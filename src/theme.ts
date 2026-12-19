@@ -3,7 +3,7 @@ import { TeamLogoConfig } from './engine/types';
 
 export type ThemeMode = 'dark' | 'light';
 
-export const THEME_STORAGE_KEY = 'hoopsgm-theme';
+export const THEME_STORAGE_KEY = 'dynastyhoopsgm-theme';
 
 export interface Theme {
   mode: ThemeMode;
@@ -29,7 +29,7 @@ export interface Theme {
   textDim: string;
   /** Faintest text */
   textFaint: string;
-  /** Brand amber (HOOPSGM logo, awards, milestones) */
+  /** Brand amber (Dynasty Hoops GM logo, awards, milestones) */
   brand: string;
   /** Light brand shade */
   goldLight: string;

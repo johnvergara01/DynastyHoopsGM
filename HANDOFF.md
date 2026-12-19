@@ -1,7 +1,7 @@
-# HoopsGM — Agent Handoff
+# Dynasty Hoops GM — Agent Handoff
 
 **Last updated:** 2026-12-19 (offense balance pass §79; the pre-restructure version is kept as `HANDOFF.previous.md`)
-**Project:** HoopsGM — a basketball GM simulation (Expo / React Native + TypeScript), single-player first, with optional Supabase cloud sync and multiplayer.
+**Project:** Dynasty Hoops GM — a basketball GM simulation (Expo / React Native + TypeScript), single-player first, with optional Supabase cloud sync and multiplayer.
 **Stack (from `package.json`):** Expo SDK ~58.1.2 · React Native 0.88.2 · React 19.3.0 · TypeScript ~6.0.3 · `@supabase/supabase-js` ^2.120.0 · AsyncStorage 2.2.0 · `tsx` for scripts · ESLint 9 + `eslint-config-expo`.
 **Last recorded verification (§79):** `tsc --noEmit` clean, `expo lint` clean, `npm run verify:engine` 5-season pass (PPG 116.7–117.5, FG% 44.6–45.2%), `npm run analyze:styles` completed (12 near-equal pairs + 60-roster offense review, ~42s). Earlier §75 runs: seeded `analyzeBalance.ts`, `analyzeStrategy.ts`, and two 10-season runs completed.
 
@@ -114,7 +114,7 @@ regular season ─(last game played)─► playoffs ─(Finals decided)─► fi
 
 ### 2.4 Persistence & sync
 
-- **Local:** the snapshot is stored in AsyncStorage; box scores are stored one row per game (`hoopsgm:box:<gameId>`) plus an ordered index, capped at `MAX_STORED_BOX_SCORES = 1600`. Only the index is loaded at startup; individual games load on demand (§56). A corrupt snapshot is stashed under `hoopsgm:snapshot:corrupt-backup` before a fresh start (§55).
+- **Local:** the snapshot is stored in AsyncStorage (`dynastyhoopsgm:` key prefix); box scores are stored one row per game (`dynastyhoopsgm:box:<gameId>`) plus an ordered index, capped at `MAX_STORED_BOX_SCORES = 1600`. Only the index is loaded at startup; individual games load on demand (§56). A corrupt snapshot is stashed under `dynastyhoopsgm:snapshot:corrupt-backup` before a fresh start (§55).
 - **Old saves:** `migrateSnapshot` backfills new optional fields (future picks, strategy field rename, secondary positions, news watermark…). **When you add a `LeagueSnapshot` field, add it to the cloud `state_json` push/pull as well** — otherwise it silently disappears for cloud leagues (§57).
 - **Cloud (optional):** every push is a compare-and-swap on `leagues.rev`; on conflict the client pulls the latest state and discards its pending change (§57). `next_sim_timestamp` plus the server clock (`get_server_time()` RPC) drive day progression; each device sims due days locally. Team claims live in `teams[].ownerUserId` using a per-install GM id; claimed teams are skipped by all CPU logic.
 - **Offline:** if Supabase is configured but pushes fail, the Dashboard badge shows "OFFLINE — SAVED LOCALLY" and recovers automatically (§54).

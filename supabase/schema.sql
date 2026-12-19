@@ -1,4 +1,4 @@
--- HoopsGM Multiplayer & Server-Time Schema for Supabase
+-- Dynasty Hoops GM Multiplayer & Server-Time Schema for Supabase
 -- Run this in your Supabase SQL Editor to enable cloud sync & authoritative server-time day progression.
 
 create table if not exists public.leagues (

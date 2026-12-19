@@ -1,4 +1,4 @@
-# HoopsGM
+# Dynasty Hoops GM
 
 A basketball general manager simulation for Android and iOS, built with Expo, React Native and TypeScript. Manage a franchise through the regular season, playoffs, draft, free agency and trades. Cloud sync and multiplayer leagues are optional and use Supabase.
 

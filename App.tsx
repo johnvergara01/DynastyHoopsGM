@@ -926,7 +926,7 @@ export default function App() {
         <SafeAreaProvider>
           <View style={styles.loadingScreen}>
             <ActivityIndicator size="large" color={theme.brand} />
-            <Text style={styles.loadingText}>Loading HoopsGM...</Text>
+            <Text style={styles.loadingText}>Loading Dynasty Hoops GM...</Text>
           </View>
         </SafeAreaProvider>
       </ThemeContext.Provider>
@@ -942,7 +942,7 @@ export default function App() {
       <SafeAreaView style={styles.safeArea}>
         <StatusBar style={themeMode === 'dark' ? 'light' : 'dark'} />
         <View style={styles.header}>
-          <Text style={styles.brand}>HOOPSGM</Text>
+          <Text style={styles.brand}>DYNASTY HOOPS GM</Text>
           <Text style={styles.leagueBadge} numberOfLines={1}>
             {snapshot.league.name} · {snapshot.league.seasonYear}
           </Text>
@@ -1148,7 +1148,7 @@ export default function App() {
         >
           <View style={styles.onboardingOverlay}>
             <View style={styles.onboardingCard}>
-              <Text style={styles.onboardingTitle}>Welcome to HoopsGM</Text>
+              <Text style={styles.onboardingTitle}>Welcome to Dynasty Hoops GM</Text>
               <Text style={styles.onboardingSub}>
                 You are the GM of a 30-team league. Build your dynasty one game day at a time.
               </Text>

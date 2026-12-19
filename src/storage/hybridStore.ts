@@ -34,10 +34,10 @@ import {
 } from '../engine/types';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 
-const SNAPSHOT_KEY = 'hoopsgm:snapshot:v1';
-const BOXSCORES_KEY = 'hoopsgm:boxscores:v1'; // legacy single-blob key (migration only)
-const BOXSCORE_PREFIX = 'hoopsgm:box:';
-const BOXSCORE_INDEX_KEY = 'hoopsgm:box:index';
+const SNAPSHOT_KEY = 'dynastyhoopsgm:snapshot:v1';
+const BOXSCORES_KEY = 'dynastyhoopsgm:boxscores:v1'; // legacy single-blob key (migration only)
+const BOXSCORE_PREFIX = 'dynastyhoopsgm:box:';
+const BOXSCORE_INDEX_KEY = 'dynastyhoopsgm:box:index';
 /** Covers a full 82-game season (~1230 games) plus playoffs with headroom. */
 export const MAX_STORED_BOX_SCORES = 1600;
 
@@ -255,7 +255,7 @@ async function loadBoxScoreIndex(): Promise<string[]> {
 }
 
 /**
- * One-time migration from the legacy single-blob `hoopsgm:boxscores:v1` key to
+ * One-time migration from the legacy single-blob `dynastyhoopsgm:boxscores:v1` key to
  * per-game keys. Old saves keep their box scores; the blob is removed after.
  */
 async function migrateLegacyBoxScores(): Promise<string[]> {
@@ -347,7 +347,7 @@ export async function saveLocalBoxScores(
   }
 }
 
-const PLAYER_ID_KEY = 'hoopsgm:player-id';
+const PLAYER_ID_KEY = 'dynastyhoopsgm:player-id';
 
 /** Stable per-install multiplayer identity, created on first use. */
 export async function getOrCreatePlayerId(): Promise<string> {

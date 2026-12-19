@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "HoopsGM",
-    "slug": "HoopsGM",
+    "name": "Dynasty Hoops GM",
+    "slug": "dynasty-hoops-gm",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -17,7 +17,7 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.anonymous.HoopsGM"
+      "package": "com.dynastyhoopsgm.app"
     },
     "web": {
       "favicon": "./assets/favicon.png"

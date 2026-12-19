@@ -1,7 +1,7 @@
-# HoopsGM — Agent Handoff
+# Dynasty Hoops GM — Agent Handoff
 
 **Last updated:** 2026-12-17
-**Project:** HoopsGM (Expo / React Native + TypeScript, iOS & Android)
+**Project:** Dynasty Hoops GM (Expo / React Native + TypeScript, iOS & Android)
 **Typecheck status:** `npx tsc --noEmit` passes with 0 errors. `npx expo lint` clean.
 **Engine verification:** `npm run verify:engine` (tsx `scripts/verifyEngine.ts`) — 5-season headless sim passes all checks.
 

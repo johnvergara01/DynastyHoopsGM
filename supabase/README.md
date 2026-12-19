@@ -1,4 +1,4 @@
-# HoopsGM Multiplayer Setup (Supabase)
+# Dynasty Hoops GM Multiplayer Setup (Supabase)
 
 The app runs fully in local mode without Supabase. To enable cloud sync and
 multiplayer leagues:
