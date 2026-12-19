@@ -1,0 +1,352 @@
+import { createRookiePlayer, gaussianRandom } from './generateLeague';
+import { ActionResult } from './gmActions';
+import {
+  DraftPick,
+  FutureDraftPick,
+  LeagueSnapshot,
+  LotteryResult,
+  OffseasonState,
+  Player,
+  PlayoffState,
+  Team,
+} from './types';
+
+export const DRAFT_CLASS_SIZE = 45;
+export const FUTURE_DRAFT_YEARS = 7;
+
+/** NBA-style lottery weights for the worst teams, worst record first. */
+const LOTTERY_WEIGHTS = [14, 14, 14, 12.5, 10.5, 9, 7.5, 6, 4.5, 3, 2, 1.5, 1, 0.5];
+const LOTTERY_PICKS = 4;
+
+const winPct = (t: Team): number =>
+  t.wins + t.losses > 0 ? t.wins / (t.wins + t.losses) : 0;
+
+/**
+ * Generates future draft picks (Rounds 1 & 2) for each team across `yearsOut` upcoming drafts.
+ */
+export function generateFutureDraftPicks(
+  teams: Team[],
+  baseSeasonYear: number,
+  yearsOut = FUTURE_DRAFT_YEARS
+): FutureDraftPick[] {
+  const picks: FutureDraftPick[] = [];
+  for (let offset = 1; offset <= yearsOut; offset++) {
+    const draftYear = baseSeasonYear + offset;
+    for (const team of teams) {
+      for (const round of [1, 2] as const) {
+        picks.push({
+          id: `pick-${draftYear}-r${round}-${team.id}`,
+          seasonYear: draftYear,
+          round,
+          originalTeamId: team.id,
+          ownerTeamId: team.id,
+        });
+      }
+    }
+  }
+  return picks;
+}
+
+/**
+ * Ensures `futurePicks` contains entries for all active teams across the next `yearsOut` draft years,
+ * preserving any existing ownership changes.
+ */
+export function ensureFutureDraftPicks(
+  existing: FutureDraftPick[] | undefined,
+  teams: Team[],
+  baseSeasonYear: number,
+  yearsOut = FUTURE_DRAFT_YEARS
+): FutureDraftPick[] {
+  const byId = new Map<string, FutureDraftPick>();
+  for (const p of existing ?? []) {
+    if (p.seasonYear > baseSeasonYear) {
+      byId.set(p.id, p);
+    }
+  }
+  for (let offset = 1; offset <= yearsOut; offset++) {
+    const draftYear = baseSeasonYear + offset;
+    for (const team of teams) {
+      for (const round of [1, 2] as const) {
+        const id = `pick-${draftYear}-r${round}-${team.id}`;
+        if (!byId.has(id)) {
+          byId.set(id, {
+            id,
+            seasonYear: draftYear,
+            round,
+            originalTeamId: team.id,
+            ownerTeamId: team.id,
+          });
+        }
+      }
+    }
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) =>
+      a.seasonYear - b.seasonYear ||
+      a.round - b.round ||
+      a.originalTeamId.localeCompare(b.originalTeamId)
+  );
+}
+
+/**
+ * Tiered NBA-style rookie scale:
+ * - #1 pick: $12.5M, tapering smoothly through lottery (#14: ~$4.6M)
+ * - Late 1st (#15-#30): $4.3M down to $2.5M
+ * - 2nd round (#31+): $2.1M minimum
+ */
+export function rookieSalary(pick: number): number {
+  if (pick <= 14) {
+    const t = (pick - 1) / 13;
+    return Math.round((12_500_000 - t * 7_900_000) / 100_000) * 100_000;
+  }
+  if (pick <= 30) {
+    const t = (pick - 15) / 15;
+    return Math.round((4_300_000 - t * 1_800_000) / 100_000) * 100_000;
+  }
+  return 2_100_000;
+}
+
+export function rookieContractYears(pick: number): number {
+  return pick <= 30 ? 4 : 2;
+}
+
+/** How a scout would rank a prospect: current ability, upside, and youth. */
+export function prospectValue(p: Player): number {
+  return (
+    p.ratings.overall * 0.55 +
+    p.ratings.potential * 0.45 +
+    (p.age <= 19 ? 2 : p.age === 20 ? 1 : 0)
+  );
+}
+
+export function generateDraftClass(draftYear: number, size = DRAFT_CLASS_SIZE): Player[] {
+  const out: Player[] = [];
+  const usedNames = new Set<string>();
+  for (let i = 0; i < size; i++) {
+    const mean = i < 10 ? 69 : i < 28 ? 65 : 61;
+    out.push(createRookiePlayer(`r-${draftYear}-${String(i + 1).padStart(2, '0')}`, mean, usedNames));
+  }
+  return out;
+}
+
+/** Furthest round a team reached (champion = 5, missed the playoffs = 0). */
+function playoffExitRound(playoffs: PlayoffState | null | undefined, teamId: string): number {
+  if (!playoffs) return 0;
+  if (playoffs.championId === teamId) return 5;
+  const rounds = playoffs.series
+    .filter((s) => s.highSeedId === teamId || s.lowSeedId === teamId)
+    .map((s) => s.round);
+  return rounds.length ? Math.max(...rounds) : 0;
+}
+
+/**
+ * Lottery for the teams that missed the playoffs (top 4 picks), then the rest of
+ * the non-playoff teams by record, then playoff teams by how far they got.
+ * Resolves Round 1 and Round 2 pick ownership via `futurePicks` when provided,
+ * preserving lottery odds based on the original team's record.
+ */
+export function computeDraftOrder(
+  teams: Team[],
+  playoffs: PlayoffState | null | undefined,
+  futurePicks?: FutureDraftPick[],
+  draftYear?: number
+): { order: DraftPick[]; lottery: LotteryResult[] } {
+  const byWorst = (a: Team, b: Team) => winPct(a) - winPct(b) || a.id.localeCompare(b.id);
+
+  const nonPlayoff = teams.filter((t) => playoffExitRound(playoffs, t.id) === 0).sort(byWorst);
+  const playoffTeams = teams
+    .filter((t) => playoffExitRound(playoffs, t.id) > 0)
+    .sort(
+      (a, b) =>
+        playoffExitRound(playoffs, a.id) - playoffExitRound(playoffs, b.id) || byWorst(a, b)
+    );
+
+  const pool = nonPlayoff.map((t, i) => ({ team: t, weight: LOTTERY_WEIGHTS[i] ?? 0.25 }));
+  const winners: Team[] = [];
+  for (let n = 0; n < Math.min(LOTTERY_PICKS, pool.length); n++) {
+    const total = pool.reduce((s, e) => s + e.weight, 0);
+    let roll = Math.random() * total;
+    let idx = pool.length - 1;
+    for (let i = 0; i < pool.length; i++) {
+      roll -= pool[i].weight;
+      if (roll <= 0) {
+        idx = i;
+        break;
+      }
+    }
+    winners.push(pool[idx].team);
+    pool.splice(idx, 1);
+  }
+
+  const winnerIds = new Set(winners.map((t) => t.id));
+  const round1Slots = [
+    ...winners,
+    ...nonPlayoff.filter((t) => !winnerIds.has(t.id)),
+    ...playoffTeams,
+  ];
+
+  // Round 2 follows pure inverse standings / playoff exit order (no lottery jump)
+  const round2Slots = [...nonPlayoff, ...playoffTeams];
+
+  const resolveOwner = (originalTeamId: string, round: 1 | 2): string => {
+    if (!futurePicks || draftYear === undefined) return originalTeamId;
+    const match = futurePicks.find(
+      (fp) =>
+        fp.seasonYear === draftYear &&
+        fp.round === round &&
+        fp.originalTeamId === originalTeamId
+    );
+    return match ? match.ownerTeamId : originalTeamId;
+  };
+
+  const lottery: LotteryResult[] = winners.map((t, i) => ({
+    teamId: resolveOwner(t.id, 1),
+    pick: i + 1,
+    seedBefore: nonPlayoff.findIndex((x) => x.id === t.id) + 1,
+  }));
+
+  const round1Order: DraftPick[] = round1Slots.map((t, i) => ({
+    pick: i + 1,
+    teamId: resolveOwner(t.id, 1),
+    originalTeamId: t.id,
+    round: 1,
+    playerId: null,
+  }));
+
+  const round2Order: DraftPick[] = round2Slots
+    .slice(0, Math.max(0, DRAFT_CLASS_SIZE - round1Order.length))
+    .map((t, i) => ({
+      pick: round1Order.length + i + 1,
+      teamId: resolveOwner(t.id, 2),
+      originalTeamId: t.id,
+      round: 2,
+      playerId: null,
+    }));
+
+  return {
+    order: [...round1Order, ...round2Order],
+    lottery,
+  };
+}
+
+/** CPU front offices rank by value with some scouting noise. */
+export function aiChooseProspect(prospects: Player[]): Player {
+  let best = prospects[0];
+  let bestScore = -Infinity;
+  for (const p of prospects) {
+    const score = prospectValue(p) + gaussianRandom(0, 2.5);
+    if (score > bestScore) {
+      bestScore = score;
+      best = p;
+    }
+  }
+  return best;
+}
+
+export function bestAvailableProspect(prospects: Player[]): Player | undefined {
+  return [...prospects].sort((a, b) => prospectValue(b) - prospectValue(a))[0];
+}
+
+export function getOnTheClock(offseason: OffseasonState | null | undefined): DraftPick | null {
+  if (!offseason || offseason.phase !== 'draft') return null;
+  return offseason.draftOrder.find((p) => p.playerId === null) ?? null;
+}
+
+interface DraftContext {
+  players: Player[];
+  prospects: Player[];
+  order: DraftPick[];
+  news: string[];
+  teams: Team[];
+}
+
+function makePick(ctx: DraftContext, slot: DraftPick, prospect: Player): void {
+  slot.playerId = prospect.id;
+  ctx.prospects = ctx.prospects.filter((p) => p.id !== prospect.id);
+  ctx.players.push({
+    ...prospect,
+    teamId: slot.teamId,
+    rotationMinutes: slot.pick <= 14 ? 14 : 6,
+    contract: {
+      annualSalary: rookieSalary(slot.pick),
+      yearsRemaining: rookieContractYears(slot.pick),
+      playerOption: false,
+    },
+  });
+  const abbr = ctx.teams.find((t) => t.id === slot.teamId)?.abbreviation ?? '???';
+  const origAbbr =
+    slot.originalTeamId && slot.originalTeamId !== slot.teamId
+      ? ` (via ${ctx.teams.find((t) => t.id === slot.originalTeamId)?.abbreviation ?? '???'})`
+      : '';
+  ctx.news.unshift(
+    `Draft #${slot.pick} - ${abbr}${origAbbr}: ${prospect.firstName} ${prospect.lastName} (${prospect.position}, ${prospect.ratings.overall}/${prospect.ratings.potential})`
+  );
+}
+
+function applyContext(snapshot: LeagueSnapshot, ctx: DraftContext): LeagueSnapshot {
+  const off = snapshot.offseason as OffseasonState;
+  return {
+    ...snapshot,
+    players: ctx.players,
+    offseason: {
+      ...off,
+      prospects: ctx.prospects,
+      draftOrder: ctx.order,
+      news: ctx.news.slice(0, 80),
+    },
+  };
+}
+
+function newContext(snapshot: LeagueSnapshot): DraftContext {
+  const off = snapshot.offseason as OffseasonState;
+  return {
+    players: [...snapshot.players],
+    prospects: [...off.prospects],
+    order: off.draftOrder.map((p) => ({ ...p })),
+    news: [...off.news],
+    teams: snapshot.teams,
+  };
+}
+
+/** The user makes their pick (only while they are on the clock). */
+export function draftProspect(
+  snapshot: LeagueSnapshot,
+  prospectId: string
+): ActionResult<LeagueSnapshot> {
+  const off = snapshot.offseason;
+  if (!off || off.phase !== 'draft') return { ok: false, error: 'The draft is not in progress.' };
+  const clock = getOnTheClock(off);
+  if (!clock) return { ok: false, error: 'The draft is complete.' };
+  if (clock.teamId !== snapshot.userTeamId) {
+    return { ok: false, error: 'You are not on the clock. Sim to your pick first.' };
+  }
+  const prospect = off.prospects.find((p) => p.id === prospectId);
+  if (!prospect) return { ok: false, error: 'That prospect is no longer available.' };
+
+  const ctx = newContext(snapshot);
+  const slot = ctx.order.find((p) => p.playerId === null) as DraftPick;
+  makePick(ctx, slot, prospect);
+  return { ok: true, data: applyContext(snapshot, ctx) };
+}
+
+/**
+ * Runs CPU picks. With stopAtUser, stops when the user is on the clock; otherwise
+ * finishes the whole draft (auto-picking the best available for the user).
+ */
+export function simulateDraft(snapshot: LeagueSnapshot, stopAtUser: boolean): LeagueSnapshot {
+  const off = snapshot.offseason;
+  if (!off || off.phase !== 'draft') return snapshot;
+
+  const ctx = newContext(snapshot);
+  for (const slot of ctx.order) {
+    if (slot.playerId) continue;
+    if (ctx.prospects.length === 0) break;
+    const isUser = slot.teamId === snapshot.userTeamId;
+    if (isUser && stopAtUser) break;
+    const prospect = isUser
+      ? (bestAvailableProspect(ctx.prospects) as Player)
+      : aiChooseProspect(ctx.prospects);
+    makePick(ctx, slot, prospect);
+  }
+  return applyContext(snapshot, ctx);
+}

@@ -1,0 +1,324 @@
+import {
+  DefensiveSchemeStyle,
+  OffensiveSchemeStyle,
+  Player,
+  TeamStrategy,
+} from './types';
+
+const clamp = (val: number, min: number, max: number) =>
+  Math.max(min, Math.min(max, val));
+
+/**
+ * Roster-derived attributes that determine how well a team executes its
+ * coaching style. Computed from the full roster (not just the rotation).
+ */
+export interface TeamStyleProfile {
+  avgSpeed: number;
+  avgStamina: number;
+  avgAge: number;
+  /** Avg threePoint rating — perimeter shooting talent */
+  perimeterOff: number;
+  /** Avg of finishing/closeRange/midRange — interior scoring talent */
+  interiorOff: number;
+  /** Avg perimeterDefense rating */
+  perimeterDef: number;
+  /** Avg interiorDefense rating */
+  interiorDef: number;
+  avgOffIQ: number;
+  avgDefIQ: number;
+  avgPassing: number;
+  avgBallHandling: number;
+  avgSteals: number;
+  avgBlocks: number;
+  avgRebounding: number;
+  /** Gap between best creator and roster mean — drives Heliocentric vs Motion */
+  starGap: number;
+}
+
+export function profileForRoster(players: Player[]): TeamStyleProfile {
+  const n = Math.max(1, players.length);
+  let speed = 0;
+  let stamina = 0;
+  let age = 0;
+  let perOff = 0;
+  let intOff = 0;
+  let perDef = 0;
+  let intDef = 0;
+  let offIQ = 0;
+  let defIQ = 0;
+  let passing = 0;
+  let ballHandling = 0;
+  let steals = 0;
+  let blocks = 0;
+  let rebounding = 0;
+  let topCreator = 0;
+  let sumOvr = 0;
+
+  for (const p of players) {
+    const r = p.ratings;
+    speed += r.speed;
+    stamina += r.stamina;
+    age += p.age;
+    perOff += r.threePoint;
+    intOff += (r.finishing + r.closeRange + r.midRange) / 3;
+    perDef += r.perimeterDefense;
+    intDef += r.interiorDefense;
+    offIQ += r.offenseIQ;
+    defIQ += r.defenseIQ;
+    passing += r.passing;
+    ballHandling += r.ballHandling;
+    steals += r.steals;
+    blocks += r.blocks;
+    rebounding += (r.offensiveRebounding + r.defensiveRebounding) / 2;
+    sumOvr += r.overall;
+    const creatorScore = r.overall * 0.5 + r.ballHandling * 0.3 + r.passing * 0.2;
+    if (creatorScore > topCreator) topCreator = creatorScore;
+  }
+  const meanOvr = sumOvr / n;
+  return {
+    avgSpeed: speed / n,
+    avgStamina: stamina / n,
+    avgAge: age / n,
+    perimeterOff: perOff / n,
+    interiorOff: intOff / n,
+    perimeterDef: perDef / n,
+    interiorDef: intDef / n,
+    avgOffIQ: offIQ / n,
+    avgDefIQ: defIQ / n,
+    avgPassing: passing / n,
+    avgBallHandling: ballHandling / n,
+    avgSteals: steals / n,
+    avgBlocks: blocks / n,
+    avgRebounding: rebounding / n,
+    starGap: Math.max(0, topCreator - meanOvr),
+  };
+}
+
+/**
+ * How well this roster is built for high pace. >1 = young/fast/stamina-rich
+ * ( thrives in transition), <1 = old/slow (paces them into turnovers).
+ */
+export function paceFit(p: TeamStyleProfile): number {
+  const raw =
+    1 +
+    (p.avgSpeed - 76) * 0.022 +
+    (p.avgStamina - 72) * 0.012 +
+    (27 - p.avgAge) * 0.028;
+  return Math.max(0.55, Math.min(1.45, raw));
+}
+
+/** Normalizes a ~60-86 rating scale into 0..1 "has this skill" measure. */
+export const skillFit = (v: number) => Math.max(0, Math.min(1, (v - 60) / 26));
+
+// ---------------------------------------------------------------------------
+// Named playstyles — NBA-flavored identities layered on top of the numeric
+// dials. Offense styles are pure presets over pace/threePointRate (the sim
+// only needs the numbers). Defense styles additionally carry defStyle, which
+// picks scheme-specific modifiers the single paint/perimeter dial can't
+// express (zone sag, trap pressure, etc.).
+// ---------------------------------------------------------------------------
+
+export type OffStyle = OffensiveSchemeStyle;
+export type { DefensiveSchemeStyle as DefStyle };
+
+export interface StyleDetails {
+  label: string;
+  pros: string;
+  cons: string;
+  idealFor: string;
+}
+
+export const OFF_STYLE_DETAILS: Record<OffStyle, StyleDetails> = {
+  'pace-space': {
+    label: 'Pace & Space',
+    pros: 'Highest tempo, extra possessions, and boosted 3PT/rim volume',
+    cons: 'More turnovers and worse transition defense; needs 3PT shooters and young legs',
+    idealFor: 'Fast, high-stamina rosters with strong 3PT shooting',
+  },
+  motion: {
+    label: 'Motion Offense',
+    pros: 'Highest pass rate (1.25x); scales shot quality with team Offense IQ',
+    cons: 'Needs high IQ to thrive; Switch Everything disrupts ball movement',
+    idealFor: 'High-IQ, strong-passing lineups',
+  },
+  pnr: {
+    label: 'Pick & Roll',
+    pros: 'Low-IQ friendly; hunts weak defenders with balanced pace and 3PT diet',
+    cons: 'Slightly fewer assists; high-IQ defenses read the action',
+    idealFor: 'Strong ball handlers, interior finishers, and shooters',
+  },
+  heliocentric: {
+    label: 'Heliocentric',
+    pros: 'Funnels creation to your top ball handler with a 3PT-heavy kickout diet',
+    cons: 'Slowest pace; drains star stamina and is vulnerable to Blitz/Trap',
+    idealFor: 'One elite creator surrounded by shooters and finishers',
+  },
+};
+
+export const DEF_STYLE_DETAILS: Record<DefensiveSchemeStyle, StyleDetails> = {
+  switch: {
+    label: 'Switch Everything',
+    pros: 'Denies 3PT efficiency and counters Motion Offense',
+    cons: 'Vulnerable to mismatch hunting; gives up extra offensive rebounds',
+    idealFor: 'Versatile defenders strong on both the perimeter and interior',
+  },
+  drop: {
+    label: 'Drop Coverage',
+    pros: 'Protects the paint and rim against inside and close-range shots',
+    cons: 'Concedes perimeter space and higher 3PT efficiency',
+    idealFor: 'Teams with strong interior defenders and shot blockers',
+  },
+  blitz: {
+    label: 'Blitz / Trap',
+    pros: 'Forces extra turnovers and steals; counters Heliocentric stars',
+    cons: 'Leaves the paint open; strong passers punish the weak side',
+    idealFor: 'High-steal, fast perimeter defenders',
+  },
+  zone: {
+    label: 'Zone',
+    pros: 'Protects the paint and blends ratings to hide weak individual defenders',
+    cons: 'Concedes 3PT volume/efficiency, offensive boards, and high-IQ attacks',
+    idealFor: 'Strong rebounding teams or rosters hiding poor perimeter defenders',
+  },
+};
+
+export const OFF_STYLE_LABELS: Record<OffStyle, string> = {
+  'pace-space': OFF_STYLE_DETAILS['pace-space'].label,
+  motion: OFF_STYLE_DETAILS.motion.label,
+  pnr: OFF_STYLE_DETAILS.pnr.label,
+  heliocentric: OFF_STYLE_DETAILS.heliocentric.label,
+};
+
+export const DEF_STYLE_LABELS: Record<DefensiveSchemeStyle, string> = {
+  switch: DEF_STYLE_DETAILS.switch.label,
+  drop: DEF_STYLE_DETAILS.drop.label,
+  blitz: DEF_STYLE_DETAILS.blitz.label,
+  zone: DEF_STYLE_DETAILS.zone.label,
+};
+
+export const OFF_PRESETS: Record<OffStyle, { pace: number; threePointRate: number }> = {
+  'pace-space': { pace: 76, threePointRate: 74 },
+  'motion': { pace: 58, threePointRate: 60 },
+  'pnr': { pace: 64, threePointRate: 52 },
+  'heliocentric': { pace: 58, threePointRate: 60 },
+};
+
+export const DEF_PRESETS: Record<DefensiveSchemeStyle, { scheme: number }> = {
+  switch: { scheme: 78 },
+  drop: { scheme: 22 },
+  blitz: { scheme: 88 },
+  zone: { scheme: 34 },
+};
+
+/** Builds a TeamStrategy from named styles (exact preset values). */
+export function strategyForStyles(
+  off: OffStyle,
+  def: DefensiveSchemeStyle
+): TeamStrategy {
+  return {
+    pace: OFF_PRESETS[off].pace,
+    threePointRate: OFF_PRESETS[off].threePointRate,
+    defensiveScheme: DEF_PRESETS[def].scheme,
+    offStyle: off,
+    defStyle: def,
+  };
+}
+
+/** Team's offensive identity — explicit offStyle wins, else nearest preset. */
+export function offStyleOf(s: TeamStrategy | undefined): OffStyle {
+  if (s?.offStyle) return s.offStyle;
+  const pace = s?.pace ?? 50;
+  const three = s?.threePointRate ?? 50;
+  let best: OffStyle = 'motion';
+  let bestDist = Infinity;
+  for (const key of Object.keys(OFF_PRESETS) as OffStyle[]) {
+    const p = OFF_PRESETS[key];
+    const d = Math.abs(p.pace - pace) + Math.abs(p.threePointRate - three);
+    if (d < bestDist) {
+      bestDist = d;
+      best = key;
+    }
+  }
+  return best;
+}
+
+/** The team's defensive identity — explicit defStyle wins, else nearest scheme. */
+export function defStyleOf(team: { strategy?: TeamStrategy }): DefensiveSchemeStyle {
+  if (team.strategy?.defStyle) return team.strategy.defStyle;
+  const scheme = team.strategy?.defensiveScheme ?? 50;
+  let best: DefensiveSchemeStyle = 'drop';
+  let bestDist = Infinity;
+  for (const key of Object.keys(DEF_PRESETS) as DefensiveSchemeStyle[]) {
+    const d = Math.abs(DEF_PRESETS[key].scheme - scheme);
+    if (d < bestDist) {
+      bestDist = d;
+      best = key;
+    }
+  }
+  return best;
+}
+
+/** The style a roster is best suited to run — argmax over fit scores so all
+ *  four identities in each category are reachable (threshold heuristics
+ *  collapsed most rosters onto zone/motion). */
+export function suggestedStrategy(p: TeamStyleProfile): TeamStrategy {
+  const spdF = skillFit(p.avgSpeed);
+  const stmF = skillFit(p.avgStamina);
+  const perOF = skillFit(p.perimeterOff);
+  const intOF = skillFit(p.interiorOff);
+  const perDF = skillFit(p.perimeterDef);
+  const intDF = skillFit(p.interiorDef);
+  const offIqF = skillFit(p.avgOffIQ);
+  const passF = skillFit(p.avgPassing);
+  const hdlF = skillFit(p.avgBallHandling);
+  const stlF = skillFit(p.avgSteals);
+  const blkF = skillFit(p.avgBlocks);
+  const rebF = skillFit(p.avgRebounding);
+  // Only true superstar-gap rosters (topCreator >> roster mean) score high for Heliocentric
+  const starF = clamp((p.starGap - 10) / 10, 0, 1);
+
+  const offScores: Record<OffStyle, number> = {
+    pnr: 0.042 + hdlF * 0.35 + intOF * 0.35 + perOF * 0.3,
+    'pace-space': 0.056 + spdF * 0.38 + stmF * 0.27 + perOF * 0.35,
+    motion: 0.026 + offIqF * 0.45 + passF * 0.4 + perOF * 0.15,
+    heliocentric: 0.022 + starF * 0.55 + hdlF * 0.25 + (1 - passF) * 0.2,
+  };
+
+  const defScores: Record<DefensiveSchemeStyle, number> = {
+    drop: 0.094 + intDF * 0.55 + blkF * 0.45,
+    switch: 0.026 + Math.min(perDF, intDF) * 0.6 + perDF * 0.4,
+    zone: 0.058 + rebF * 0.45 + intDF * 0.3 + (1 - perDF) * 0.25,
+    blitz: stlF * 0.5 + perDF * 0.35 + spdF * 0.15 - 0.044,
+  };
+  const argmax = <K extends string>(scores: Record<K, number>): K =>
+    (Object.keys(scores) as K[]).reduce((a, b) => (scores[b] > scores[a] ? b : a));
+
+  return strategyForStyles(argmax(offScores), argmax(defScores));
+}
+
+/**
+ * Coaches adapt gradually — moves each axis ~20% toward the roster-fit
+ * suggestion per roster-management cycle.
+ */
+export function coachNudge(
+  current: TeamStrategy | undefined,
+  suggested: TeamStrategy
+): TeamStrategy {
+  const base = current ?? { pace: 50, threePointRate: 50, defensiveScheme: 50 };
+  const nudge = (a: number, b: number) => Math.round(a + (b - a) * 0.2);
+  const offStyle =
+    suggested.offStyle && suggested.offStyle !== base.offStyle
+      ? suggested.offStyle
+      : base.offStyle ?? suggested.offStyle;
+  const defStyle =
+    suggested.defStyle && suggested.defStyle !== base.defStyle
+      ? suggested.defStyle
+      : base.defStyle ?? suggested.defStyle;
+  return {
+    pace: nudge(base.pace, suggested.pace),
+    threePointRate: nudge(base.threePointRate, suggested.threePointRate),
+    defensiveScheme: nudge(base.defensiveScheme, suggested.defensiveScheme),
+    offStyle,
+    defStyle,
+  };
+}

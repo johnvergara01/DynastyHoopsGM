@@ -1,0 +1,230 @@
+import { Player, Team } from './types';
+
+export type TeamMode = 'contender' | 'bubble' | 'rebuilding';
+
+export interface TradeBlockEntry {
+  player: Player;
+  reason: string;
+  score: number;
+}
+
+export interface TradeTargetEntry {
+  player: Player;
+  fromTeamId: string;
+  fromTeamAbbr: string;
+  reason: string;
+}
+
+export interface ScoutReport {
+  team: Team;
+  mode: TeamMode;
+  modeLabel: string;
+  summary: string;
+  tradeBlock: TradeBlockEntry[];
+  targets: TradeTargetEntry[];
+}
+
+export const TEAM_MODE_INFO: Record<
+  TeamMode,
+  { label: string; summary: string }
+> = {
+  contender: {
+    label: 'CONTENDER',
+    summary:
+      'Chasing a title. Protects its core and only moves pieces for a clearly better return.',
+  },
+  bubble: {
+    label: 'PLAYOFF BUBBLE',
+    summary:
+      'On the bubble. Will sell expiring vets or buy if the price is right — nothing desperate.',
+  },
+  rebuilding: {
+    label: 'REBUILDING',
+    summary:
+      'Tanking for the future. Moving veterans and expiring contracts for youth and picks.',
+  },
+};
+
+export function teamModeOf(team: Team, players?: Player[]): TeamMode {
+  const gp = team.wins + team.losses;
+  if (gp >= 10) {
+    const pct = team.wins / gp;
+    if (pct >= 0.58) return 'contender';
+    if (pct <= 0.42) return 'rebuilding';
+    return 'bubble';
+  }
+  // Too few games for the record to mean anything — project from roster
+  // strength (top-8 average OVR) until ~10 games are in the books.
+  if (players) {
+    const top8 = players
+      .filter((p) => p.teamId === team.id)
+      .map((p) => p.ratings.overall)
+      .sort((a, b) => b - a)
+      .slice(0, 8);
+    if (top8.length > 0) {
+      const avg = top8.reduce((s, v) => s + v, 0) / top8.length;
+      if (avg >= 80) return 'contender';
+      if (avg <= 77) return 'rebuilding';
+    }
+  }
+  return 'bubble';
+}
+
+/**
+ * Derives a scouting report for a team: its competitive direction, which of
+ * its players are likely available (trade block), and which opponents it
+ * would most plausibly target based on positional need.
+ */
+export function scoutTeam(
+  teamId: string,
+  teams: Team[],
+  players: Player[]
+): ScoutReport | null {
+  const team = teams.find((t) => t.id === teamId);
+  if (!team) return null;
+
+  const mode = teamModeOf(team, players);
+  const info = TEAM_MODE_INFO[mode];
+  const earlyRead = team.wins + team.losses < 10;
+  const roster = players
+    .filter((p) => p.teamId === teamId)
+    .sort((a, b) => b.ratings.overall - a.ratings.overall);
+  if (roster.length === 0) return null;
+
+  const byOvrDesc = [...roster];
+  const coreIds = new Set(
+    (team.startingLineupIds ?? []).concat(
+      byOvrDesc.slice(0, 5).map((p) => p.id)
+    )
+  );
+
+  // ---- Trade block: score each rostered player by movability ----
+  const block: TradeBlockEntry[] = [];
+  for (const p of roster) {
+    // Contenders don't shop their core; rebuilders shop almost anyone movable
+    if (mode === 'contender' && coreIds.has(p.id)) continue;
+
+    let score = 0;
+    const reasons: string[] = [];
+
+    if (p.age >= 31) {
+      score += 3;
+      reasons.push('aging vet');
+    } else if (p.age >= 28 && mode !== 'contender') {
+      score += 1;
+      reasons.push('veteran');
+    }
+    if (p.contract.yearsRemaining <= 1) {
+      score += 2;
+      reasons.push('expiring');
+    }
+    // Position logjam: two+ teammates at the position rated within ~4 OVR
+    const peers = roster.filter(
+      (x) => x.id !== p.id && x.position === p.position
+    );
+    if (peers.some((x) => Math.abs(x.ratings.overall - p.ratings.overall) <= 4)) {
+      score += 2;
+      reasons.push('logjam');
+    }
+    if (p.ratings.overall <= 62 && mode !== 'contender') {
+      score += 1;
+      reasons.push('depth piece');
+    }
+    if (mode === 'rebuilding' && (p.age >= 27 || p.ratings.overall >= 76)) {
+      score += 2;
+    }
+    if (score <= 0) continue;
+    block.push({
+      player: p,
+      reason: reasons.slice(0, 2).join(' + ') || 'available',
+      score,
+    });
+  }
+  block.sort(
+    (a, b) => b.score - a.score || a.player.ratings.overall - b.player.ratings.overall
+  );
+
+  // ---- Targets: weakest positions -> best upgrade options league-wide ----
+  const positions = ['PG', 'SG', 'SF', 'PF', 'C'] as const;
+  const bestAtPos = new Map<string, number>();
+  for (const pos of positions) {
+    const best = roster
+      .filter((p) => p.position === pos)
+      .reduce((m, p) => Math.max(m, p.ratings.overall), 0);
+    bestAtPos.set(pos, best);
+  }
+  const weakest = [...positions]
+    .sort((a, b) => (bestAtPos.get(a) ?? 0) - (bestAtPos.get(b) ?? 0))
+    .slice(0, 2);
+
+  const targets: TradeTargetEntry[] = [];
+  const seen = new Set<string>();
+
+  if (mode === 'rebuilding') {
+    // Rebuilders hunt young upside anywhere on the league, not positional fits
+    const youth = players
+      .filter(
+        (p) =>
+          p.teamId !== null &&
+          p.teamId !== teamId &&
+          p.age <= 25 &&
+          p.ratings.potential >= 74
+      )
+      .sort(
+        (a, b) =>
+          b.ratings.potential - a.ratings.potential ||
+          b.ratings.overall - a.ratings.overall
+      )
+      .slice(0, 6);
+    for (const c of youth) {
+      const from = teams.find((t) => t.id === c.teamId);
+      targets.push({
+        player: c,
+        fromTeamId: c.teamId as string,
+        fromTeamAbbr: from?.abbreviation ?? '???',
+        reason: `${c.age}yo · POT ${c.ratings.potential}`,
+      });
+    }
+  } else {
+    // Contenders/bubble teams chase upgrades at their weakest positions
+    for (const pos of weakest) {
+      const teamBest = bestAtPos.get(pos) ?? 0;
+      const candidates = players
+        .filter(
+          (p) =>
+            p.teamId !== null &&
+            p.teamId !== teamId &&
+            p.position === pos &&
+            p.ratings.overall >= Math.max(teamBest + 3, 72)
+        )
+        .sort((a, b) => b.ratings.overall - a.ratings.overall)
+        .slice(0, 2);
+      for (const c of candidates) {
+        if (seen.has(c.id)) continue;
+        seen.add(c.id);
+        const from = teams.find((t) => t.id === c.teamId);
+        targets.push({
+          player: c,
+          fromTeamId: c.teamId as string,
+          fromTeamAbbr: from?.abbreviation ?? '???',
+          reason:
+            c.ratings.overall >= teamBest + 8
+              ? `big ${pos} upgrade`
+              : `fills ${pos} need`,
+        });
+      }
+    }
+    targets.sort((a, b) => b.player.ratings.overall - a.player.ratings.overall);
+  }
+
+  return {
+    team,
+    mode,
+    modeLabel: info.label,
+    summary:
+      (earlyRead ? 'Early read — projected from roster strength. ' : '') +
+      info.summary,
+    tradeBlock: block.slice(0, 6),
+    targets: targets.slice(0, 6),
+  };
+}

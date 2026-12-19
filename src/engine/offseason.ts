@@ -1,0 +1,1082 @@
+import { runCpuRosterManagement, runCpuTrades } from './cpuAI';
+import {
+  computeDraftOrder,
+  ensureFutureDraftPicks,
+  FUTURE_DRAFT_YEARS,
+  generateDraftClass,
+  simulateDraft,
+} from './draft';
+import { FREE_AGENCY_DAYS, simulateFreeAgencyDays } from './freeAgency';
+import { emptyStats, recalculateOverall } from './generateLeague';
+import {
+  ActionResult,
+  capScaleFor,
+  getContractAsk,
+  MAX_ROSTER_SIZE,
+  MIN_ROSTER_SIZE,
+  signFreeAgent,
+} from './gmActions';
+import { autoCompletePlayoffs } from './leagueDay';
+import { describeSeasonResult, sortStandings } from './playoffs';
+import { generateSeasonSchedule } from './schedule';
+import {
+  HallOfFameEntry,
+  LeagueSnapshot,
+  OffseasonPhase,
+  OffseasonProgressionEntry,
+  OffseasonReport,
+  OffseasonRetirement,
+  OffseasonState,
+  Player,
+  PlayerAwards,
+  PlayerRatings,
+  SeasonHistoryEntry,
+  SeasonStats,
+  Team,
+} from './types';
+
+// Kept here so existing imports (`from './offseason'`) keep working
+export { isRegularSeasonComplete } from './schedule';
+
+const clamp = (val: number, min: number, max: number) =>
+  Math.max(min, Math.min(max, val));
+
+/** Unsigned free agents beyond this many leave the league at the end of each season. */
+const MAX_LEFTOVER_FREE_AGENTS = 60;
+
+const NO_CONTRACT = { annualSalary: 0, yearsRemaining: 0, playerOption: false };
+const fmtM = (n: number) => `$${(n / 1e6).toFixed(1)}M`;
+
+function addSeasonToCareer(
+  career: SeasonStats | undefined,
+  season: SeasonStats
+): SeasonStats {
+  const base = career ?? emptyStats();
+  return {
+    gamesPlayed: base.gamesPlayed + season.gamesPlayed,
+    minutes: base.minutes + season.minutes,
+    points: base.points + season.points,
+    rebounds: base.rebounds + season.rebounds,
+    assists: base.assists + season.assists,
+    steals: base.steals + season.steals,
+    blocks: base.blocks + season.blocks,
+    turnovers: base.turnovers + season.turnovers,
+    fgMade: base.fgMade + season.fgMade,
+    fgAttempted: base.fgAttempted + season.fgAttempted,
+    threePtMade: base.threePtMade + season.threePtMade,
+    threePtAttempted: base.threePtAttempted + season.threePtAttempted,
+    ftMade: base.ftMade + season.ftMade,
+    ftAttempted: base.ftAttempted + season.ftAttempted,
+  };
+}
+
+function isHallOfFameWorthy(
+  career: SeasonStats,
+  awards: PlayerAwards,
+  overall: number
+): boolean {
+  if (career.gamesPlayed < 80) return false;
+  if (awards.mvps > 0 || awards.finalsMvps > 0) return true;
+  if ((awards.allNba ?? 0) >= 5) return true;
+  if (awards.championships >= 2 && career.points >= 6_000) return true;
+  if (career.points >= 12_000 || (overall >= 82 && career.points >= 8_000)) return true;
+  return false;
+}
+
+/** Shared per-game production score used for MVP, All-NBA, All-Star, and ROY. */
+function seasonPerformanceScore(p: Player, teamWins: Map<string, number>): number {
+  const gp = Math.max(1, p.seasonStats.gamesPlayed);
+  const s = p.seasonStats;
+  const wins = p.teamId ? (teamWins.get(p.teamId) ?? 0) : 0;
+  return (
+    s.points / gp +
+    (s.rebounds / gp) * 0.7 +
+    (s.assists / gp) * 0.8 +
+    ((s.steals + s.blocks) / gp) * 0.5 +
+    wins * 0.25
+  );
+}
+
+function statsLineFor(p: Player): string {
+  const gp = Math.max(1, p.seasonStats.gamesPlayed);
+  const s = p.seasonStats;
+  return `${(s.points / gp).toFixed(1)} PPG / ${(s.rebounds / gp).toFixed(1)} RPG / ${(
+    s.assists / gp
+  ).toFixed(1)} APG`;
+}
+
+function pickSeasonMvp(teams: Team[], players: Player[]): {
+  player: Player;
+  statsLine: string;
+} {
+  const teamWins = new Map(teams.map((t) => [t.id, t.wins]));
+  const eligible = players.filter((p) => p.seasonStats.gamesPlayed > 0);
+  const pool = eligible.length > 0 ? eligible : players;
+
+  let best = pool[0];
+  let bestScore = -1;
+
+  for (const p of pool) {
+    const score = seasonPerformanceScore(p, teamWins);
+    if (score > bestScore) {
+      bestScore = score;
+      best = p;
+    }
+  }
+
+  return { player: best, statsLine: statsLineFor(best) };
+}
+
+function pickTopByScore(
+  pool: Player[],
+  scoreFn: (p: Player) => number,
+  count: number
+): Player[] {
+  return [...pool].sort((a, b) => scoreFn(b) - scoreFn(a)).slice(0, count);
+}
+
+/** Rookie of the Year: best first-year player (no prior career games). */
+function pickRookieOfYear(
+  players: Player[],
+  teamWins: Map<string, number>
+): { player: Player; statsLine: string } | null {
+  const pool = players.filter(
+    (p) =>
+      p.seasonStats.gamesPlayed >= 30 &&
+      (!p.careerStats || p.careerStats.gamesPlayed === 0)
+  );
+  if (pool.length === 0) return null;
+  // Counting stats minus the team-wins bonus (ROYA often lands on bad teams)
+  const score = (p: Player) => {
+    const wins = p.teamId ? (teamWins.get(p.teamId) ?? 0) : 0;
+    return (
+      seasonPerformanceScore(p, teamWins) -
+      wins * 0.25 +
+      Math.min(3, p.ratings.potential - p.ratings.overall) * 0.1
+    );
+  };
+  const best = pickTopByScore(pool, score, 1)[0];
+  return { player: best, statsLine: statsLineFor(best) };
+}
+
+/** Defensive Player of the Year: stocks + team success, min 50 games. */
+function pickDefensivePoy(
+  players: Player[],
+  teamWins: Map<string, number>
+): { player: Player; statsLine: string } | null {
+  const pool = players.filter((p) => p.seasonStats.gamesPlayed >= 50);
+  if (pool.length === 0) return null;
+  const score = (p: Player) => {
+    const gp = Math.max(1, p.seasonStats.gamesPlayed);
+    const s = p.seasonStats;
+    const wins = p.teamId ? (teamWins.get(p.teamId) ?? 0) : 0;
+    return (
+      ((s.steals + s.blocks) * 2.2 + s.rebounds * 0.35) / gp +
+      wins * 0.15 +
+      (s.turnovers / gp) * -0.3
+    );
+  };
+  const best = pickTopByScore(pool, score, 1)[0];
+  const gp = Math.max(1, best.seasonStats.gamesPlayed);
+  const s = best.seasonStats;
+  const statsLine = `${(s.steals / gp).toFixed(1)} SPG / ${(s.blocks / gp).toFixed(1)} BPG / ${(
+    s.rebounds / gp
+  ).toFixed(1)} RPG`;
+  return { player: best, statsLine };
+}
+
+function pickAllNbaAndAllStar(
+  teams: Team[],
+  players: Player[],
+  teamWins: Map<string, number>
+): {
+  allNba: Set<string>;
+  allStar: Set<string>;
+  allNbaTeams: { first: Player[]; second: Player[]; third: Player[] };
+  allStarEast: Player[];
+  allStarWest: Player[];
+} {
+  const confOf = new Map(teams.map((t) => [t.id, t.conference]));
+  const score = (p: Player) => seasonPerformanceScore(p, teamWins);
+
+  const allNbaPool = players.filter((p) => p.seasonStats.gamesPlayed >= 40);
+  const top15 = pickTopByScore(allNbaPool, score, 15);
+  const allNba = new Set(top15.map((p) => p.id));
+  const allNbaTeams = {
+    first: top15.slice(0, 5),
+    second: top15.slice(5, 10),
+    third: top15.slice(10, 15),
+  };
+
+  const allStar = new Set<string>();
+  const allStarByConf: Record<'East' | 'West', Player[]> = { East: [], West: [] };
+  for (const conf of ['East', 'West'] as const) {
+    const confPool = players.filter(
+      (p) =>
+        p.seasonStats.gamesPlayed >= 20 &&
+        p.teamId !== null &&
+        confOf.get(p.teamId) === conf
+    );
+    const picks = pickTopByScore(confPool, score, 12);
+    for (const p of picks) {
+      allStar.add(p.id);
+      allStarByConf[conf].push(p);
+    }
+  }
+  return { allNba, allStar, allNbaTeams, allStarEast: allStarByConf.East, allStarWest: allStarByConf.West };
+}
+
+function progressPlayerRatings(
+  ratings: PlayerRatings,
+  age: number,
+  majorInjury = false
+): PlayerRatings {
+  const next = { ...ratings };
+  const skillKeys: (keyof Omit<PlayerRatings, 'overall' | 'potential'>)[] = [
+    'finishing', 'closeRange', 'midRange', 'threePoint', 'freeThrow',
+    'passing', 'ballHandling', 'offensiveRebounding', 'offenseIQ',
+    'perimeterDefense', 'interiorDefense', 'steals', 'blocks',
+    'defensiveRebounding', 'defenseIQ', 'speed', 'strength',
+    'vertical', 'hustle', 'stamina', 'durability',
+  ];
+  const physicals: (keyof Omit<PlayerRatings, 'overall' | 'potential'>)[] = [
+    'speed', 'vertical', 'stamina', 'durability', 'finishing', 'perimeterDefense',
+  ];
+
+  if (age <= 24) {
+    const gap = Math.max(0, ratings.potential - ratings.overall);
+    if (gap > 0) {
+      const maxStep = Math.min(3, Math.ceil(gap * 0.28));
+      const prob = Math.min(0.65, 0.25 + gap * 0.04);
+      for (const key of skillKeys) {
+        if (Math.random() < prob) {
+          next[key] = clamp(next[key] + Math.ceil(Math.random() * maxStep), 40, 99);
+        }
+      }
+    }
+  } else if (age <= 29) {
+    // Prime years: minor skill polish or slight physical variance, net neutral
+    for (const key of skillKeys) {
+      if (Math.random() < 0.15) {
+        const delta = Math.random() < 0.5 ? 1 : -1;
+        next[key] = clamp(next[key] + delta, 40, 99);
+      }
+    }
+  } else {
+    const maxDecline = age >= 35 ? 4 : age >= 33 ? 3 : 2;
+    const declineProb = age >= 34 ? 0.75 : 0.55;
+    for (const key of physicals) {
+      if (Math.random() < declineProb) {
+        next[key] = clamp(next[key] - Math.ceil(Math.random() * maxDecline), 35, 99);
+      }
+    }
+    if (age >= 34) {
+      for (const key of ['midRange', 'closeRange', 'steals', 'blocks'] as const) {
+        if (Math.random() < 0.4) {
+          next[key] = clamp(next[key] - 1, 35, 99);
+        }
+      }
+    }
+  }
+
+  // Significant injuries (3+ weeks missed) cost athleticism the following offseason
+  if (majorInjury) {
+    next.speed = clamp(next.speed - (Math.random() < 0.5 ? 2 : 1), 35, 99);
+    next.durability = clamp(next.durability - (Math.random() < 0.5 ? 2 : 1), 35, 99);
+    if (Math.random() < 0.3) {
+      next.vertical = clamp(next.vertical - 1, 35, 99);
+    }
+  }
+
+  next.overall = recalculateOverall(next);
+  // Cap growth at potential for young players unless they already exceeded it
+  if (age <= 24 && next.overall > ratings.potential) {
+    next.overall = ratings.potential;
+  }
+  return next;
+}
+
+
+const withNews = (off: OffseasonState, ...lines: string[]): OffseasonState => ({
+  ...off,
+  news: [...lines.reverse(), ...off.news].slice(0, 80),
+});
+
+function wrongPhase(snapshot: LeagueSnapshot, phase: OffseasonPhase): string | null {
+  const off = snapshot.offseason;
+  if (!off) return 'The offseason has not started.';
+  if (off.phase !== phase) return 'That step is not available in the current offseason phase.';
+  return null;
+}
+
+const abbrOf = (teams: Team[], id: string | null): string =>
+  teams.find((t) => t.id === id)?.abbreviation ?? 'FA';
+
+// ---------------------------------------------------------------------------
+// 1. Season wrap-up: awards, aging, progression, retirement, expiring contracts
+// ---------------------------------------------------------------------------
+
+/**
+ * Closes the season: records the champion/MVP, ages and progresses every player,
+ * retires veterans, and flags expiring contracts for the re-sign phase.
+ */
+export function beginOffseason(input: LeagueSnapshot): {
+  snapshot: LeagueSnapshot;
+  summary: SeasonHistoryEntry;
+} {
+  // Make sure a champion exists (plays out anything the GM skipped)
+  const snapshot = autoCompletePlayoffs(input);
+  const { league, teams, players, userTeamId } = snapshot;
+  const playoffs = snapshot.playoffs ?? null;
+
+  const champion = teams.find((t) => t.id === playoffs?.championId) ?? sortStandings(teams)[0];
+  const finals = playoffs?.series.find((s) => s.round === 4);
+  const runnerUpId =
+    finals && finals.winnerId
+      ? finals.winnerId === finals.highSeedId
+        ? finals.lowSeedId
+        : finals.highSeedId
+      : undefined;
+  const runnerUp = teams.find((t) => t.id === runnerUpId);
+  const champIsHigh = finals?.winnerId === finals?.highSeedId;
+  const finalsScore = finals
+    ? champIsHigh
+      ? `${finals.highWins}-${finals.lowWins}`
+      : `${finals.lowWins}-${finals.highWins}`
+    : '-';
+
+  const mvp = pickSeasonMvp(teams, players);
+  const userTeam = teams.find((t) => t.id === userTeamId) ?? teams[0];
+
+  // Expanded season awards
+  const teamWins = new Map(teams.map((t) => [t.id, t.wins]));
+  const roy = pickRookieOfYear(players, teamWins);
+  const dpoy = pickDefensivePoy(players, teamWins);
+  const { allNba, allStar, allNbaTeams, allStarEast, allStarWest } = pickAllNbaAndAllStar(teams, players, teamWins);
+  const allNbaPlayers = players.filter((p) => allNba.has(p.id));
+  const allStarPlayers = players.filter((p) => allStar.has(p.id));
+  const playerName = (p: Player) => `${p.firstName} ${p.lastName}`;
+  const honoreeName = (p: Player) =>
+    `${playerName(p)} (${p.position}/${p.teamId ? abbrOf(teams, p.teamId) : 'FA'})`;
+
+  const summary: SeasonHistoryEntry = {
+    seasonYear: league.seasonYear,
+    championTeamId: champion.id,
+    championName: `${champion.city} ${champion.name}`,
+    runnerUpName: runnerUp ? `${runnerUp.city} ${runnerUp.name}` : 'N/A',
+    finalsScore,
+    mvpPlayerId: mvp.player.id,
+    mvpName: `${mvp.player.firstName} ${mvp.player.lastName}`,
+    mvpStatsLine: mvp.statsLine,
+    userRecord: `${userTeam.wins}-${userTeam.losses}`,
+    finalsMvpName: playoffs?.finalsMvp?.name,
+    finalsMvpStatsLine: playoffs?.finalsMvp?.statsLine,
+    royName: roy ? playerName(roy.player) : undefined,
+    royStatsLine: roy?.statsLine,
+    dpoyName: dpoy ? playerName(dpoy.player) : undefined,
+    dpoyStatsLine: dpoy?.statsLine,
+    allNbaNames: allNbaPlayers.map(honoreeName),
+    allNbaFirstTeam: allNbaTeams.first.map(honoreeName),
+    allNbaSecondTeam: allNbaTeams.second.map(honoreeName),
+    allNbaThirdTeam: allNbaTeams.third.map(honoreeName),
+    allStarNames: allStarPlayers.map(honoreeName),
+    allStarEast: allStarEast.map(honoreeName),
+    allStarWest: allStarWest.map(honoreeName),
+    userPlayoffResult: describeSeasonResult(playoffs, userTeam.id),
+  };
+
+  const progression: OffseasonProgressionEntry[] = [];
+  const retired: OffseasonRetirement[] = [];
+  const newHofEntries: HallOfFameEntry[] = [];
+  const retiredNumbersByTeam = new Map<string, Set<number>>();
+  const expiringPlayerIds: string[] = [];
+  const playerOptionIds: string[] = [];
+  const releasedByOption = new Set<string>();
+  const optionNews: string[] = [];
+  const nextPlayers: Player[] = [];
+
+  // Only the best leftover free agents stay in the league; the rest quietly leave
+  // (otherwise the pool would grow by ~30 players every year).
+  const faValue = (p: Player) => p.ratings.overall + Math.max(0, p.ratings.potential - p.ratings.overall) * 0.3;
+  const staying = new Set(
+    players
+      .filter((p) => p.teamId === null)
+      .sort((a, b) => faValue(b) - faValue(a))
+      .slice(0, MAX_LEFTOVER_FREE_AGENTS)
+      .map((p) => p.id)
+  );
+
+  for (const p of players) {
+    if (p.teamId === null && !staying.has(p.id)) continue;
+
+    const updatedCareer = addSeasonToCareer(p.careerStats, p.seasonStats);
+    const updatedAwards: PlayerAwards = {
+      mvps: (p.awards?.mvps ?? 0) + (p.id === mvp.player.id ? 1 : 0),
+      finalsMvps:
+        (p.awards?.finalsMvps ?? 0) +
+        (p.id === playoffs?.finalsMvp?.playerId ? 1 : 0),
+      championships:
+        (p.awards?.championships ?? 0) + (p.teamId === champion.id ? 1 : 0),
+      roy: (p.awards?.roy ?? 0) + (roy && p.id === roy.player.id ? 1 : 0),
+      dpoy: (p.awards?.dpoy ?? 0) + (dpoy && p.id === dpoy.player.id ? 1 : 0),
+      allStar: (p.awards?.allStar ?? 0) + (allStar.has(p.id) ? 1 : 0),
+      allNba: (p.awards?.allNba ?? 0) + (allNba.has(p.id) ? 1 : 0),
+    };
+
+    const nextAge = p.age + 1;
+    const majorInjury = (p.injuryHistory ?? []).some(
+      (h) => h.seasonYear === league.seasonYear && h.daysOut >= 21
+    );
+    const nextRatings = progressPlayerRatings(p.ratings, nextAge, majorInjury);
+
+    if (nextAge >= 38 || (nextAge >= 35 && nextRatings.overall < 70)) {
+      retired.push({
+        name: `${p.firstName} ${p.lastName}`,
+        age: nextAge,
+        overall: p.ratings.overall,
+        teamId: p.teamId,
+      });
+      if (isHallOfFameWorthy(updatedCareer, updatedAwards, p.ratings.overall)) {
+        newHofEntries.push({
+          playerId: p.id,
+          name: `${p.firstName} ${p.lastName}`,
+          position: p.position,
+          retiredYear: league.seasonYear,
+          peakOverall: p.ratings.overall,
+          careerGames: updatedCareer.gamesPlayed,
+          careerPoints: updatedCareer.points,
+          careerRebounds: updatedCareer.rebounds,
+          careerAssists: updatedCareer.assists,
+          mvps: updatedAwards.mvps,
+          finalsMvps: updatedAwards.finalsMvps,
+          championships: updatedAwards.championships,
+          teamId: p.teamId,
+          jerseyNumber: p.jerseyNumber,
+        });
+        // Franchise legends get their number retired
+        if (p.teamId) {
+          const set = retiredNumbersByTeam.get(p.teamId) ?? new Set<number>();
+          set.add(p.jerseyNumber);
+          retiredNumbersByTeam.set(p.teamId, set);
+        }
+      }
+      continue;
+    }
+
+    progression.push({
+      playerId: p.id,
+      name: `${p.firstName} ${p.lastName}`,
+      teamId: p.teamId,
+      age: nextAge,
+      before: p.ratings.overall,
+      after: nextRatings.overall,
+    });
+
+    const onTeam = p.teamId !== null;
+    const yearsLeft = onTeam ? p.contract.yearsRemaining - 1 : 0;
+    const expiring = onTeam && yearsLeft <= 0;
+    if (expiring) expiringPlayerIds.push(p.id);
+
+    // Final-year player options get decided now: the player chooses to play
+    // out the last season at the current salary or hit free agency instead.
+    const playerOptionYear = onTeam && yearsLeft === 1 && p.contract.playerOption;
+    let nextPlayerOption = p.contract.playerOption;
+    if (playerOptionYear) {
+      const name = `${p.firstName} ${p.lastName}`;
+      const team = teams.find((t) => t.id === p.teamId);
+      const abbr = team ? `${team.city} ${team.name}` : 'his team';
+      const ask = getContractAsk(
+        { ...p, ratings: nextRatings },
+        capScaleFor(league.salaryCap)
+      );
+      // Rational player: opt out only if the open market pays meaningfully more
+      const optsOut = ask > p.contract.annualSalary * 1.15;
+      if (p.teamId === userTeamId) {
+        // Human decision deferred to the re-sign phase
+        playerOptionIds.push(p.id);
+      } else if (optsOut) {
+        releasedByOption.add(p.id);
+        nextPlayerOption = false;
+        optionNews.push(`${name} declines his player option and hits free agency`);
+      } else {
+        nextPlayerOption = false;
+        optionNews.push(`${name} exercises his player option and stays with ${abbr}`);
+      }
+    }
+
+    nextPlayers.push({
+      ...p,
+      age: nextAge,
+      fatigue: 0,
+      injury: null,
+      // Waivers are a regular-season mechanism; everyone unsigned hits the open market
+      onWaivers: false,
+      ratings: nextRatings,
+      contract: {
+        ...p.contract,
+        yearsRemaining: Math.max(0, yearsLeft),
+        playerOption: nextPlayerOption,
+      },
+      seasonStats: emptyStats(),
+      careerStats: updatedCareer,
+      awards: updatedAwards,
+      gamesMissed: 0,
+    });
+  }
+
+  // Players who opted out are released to free agency (but survive the
+  // leftover-FA trim since they were on a roster this season)
+  const finalPlayers = nextPlayers.map((p) =>
+    releasedByOption.has(p.id) ? releaseToFreeAgency(p) : p
+  );
+
+  const delta = (e: OffseasonProgressionEntry) => e.after - e.before;
+  const report: OffseasonReport = {
+    risers: [...progression].sort((a, b) => delta(b) - delta(a)).filter((e) => delta(e) > 0).slice(0, 5),
+    fallers: [...progression].sort((a, b) => delta(a) - delta(b)).filter((e) => delta(e) < 0).slice(0, 5),
+    userTeam: progression.filter((e) => e.teamId === userTeamId).sort((a, b) => b.after - a.after),
+    retired: [...retired].sort((a, b) => b.overall - a.overall).slice(0, 10),
+    retiredCount: retired.length,
+  };
+
+  const offseason: OffseasonState = {
+    seasonYear: league.seasonYear,
+    phase: 'resign',
+    report,
+    expiringPlayerIds,
+    playerOptionIds: playerOptionIds.length > 0 ? playerOptionIds : undefined,
+    prospects: [],
+    draftOrder: [],
+    lottery: [],
+    freeAgencyDay: 0,
+    freeAgencyDays: FREE_AGENCY_DAYS,
+    news: [
+      `${summary.championName} won the ${league.seasonYear} championship (${finalsScore})`,
+      `${summary.mvpName} wins MVP${roy ? `; ${playerName(roy.player)} wins ROY` : ''}${dpoy ? `; ${playerName(dpoy.player)} wins DPOY` : ''}`,
+      `${allNba.size} All-NBA and ${allStar.size} All-Star selections announced`,
+      `${retired.length} player${retired.length === 1 ? '' : 's'} retired; ${expiringPlayerIds.length} contracts expired league-wide`,
+      ...(playerOptionIds.length > 0
+        ? [`${playerOptionIds.length} player option${playerOptionIds.length === 1 ? '' : 's'} on your roster need a decision`]
+        : []),
+      ...optionNews.slice(0, 15),
+    ],
+  };
+
+  return {
+    snapshot: {
+      ...snapshot,
+      teams: snapshot.teams.map((t) => {
+        const nums = retiredNumbersByTeam.get(t.id);
+        if (!nums) return t;
+        return {
+          ...t,
+          retiredNumbers: [...new Set([...(t.retiredNumbers ?? []), ...nums])].sort(
+            (a, b) => a - b
+          ),
+        };
+      }),
+      players: finalPlayers,
+      history: [summary, ...(snapshot.history ?? [])],
+      hallOfFame: [...newHofEntries, ...(snapshot.hallOfFame ?? [])],
+      news: [
+        ...newHofEntries.map((h) => ({
+          text: `${h.name} elected to the Hall of Fame`,
+          seasonYear: league.seasonYear,
+        })),
+        ...(roy
+          ? [{ text: `${playerName(roy.player)} wins ${league.seasonYear} Rookie of the Year`, seasonYear: league.seasonYear }]
+          : []),
+        ...(dpoy
+          ? [{ text: `${playerName(dpoy.player)} wins ${league.seasonYear} Defensive Player of the Year`, seasonYear: league.seasonYear }]
+          : []),
+        {
+          text: `${allNba.size} All-NBA and ${allStar.size} All-Star selections announced for ${league.seasonYear}`,
+          seasonYear: league.seasonYear,
+        },
+        ...(snapshot.news ?? []),
+      ].slice(0, 100),
+      offseason,
+      lastSyncedAt: new Date().toISOString(),
+    },
+    summary,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Re-sign phase
+// ---------------------------------------------------------------------------
+
+/** The user's players whose contracts have ended and who still need a decision. */
+export function getUserExpiringPlayers(snapshot: LeagueSnapshot): Player[] {
+  const ids = new Set(snapshot.offseason?.expiringPlayerIds ?? []);
+  return snapshot.players
+    .filter((p) => ids.has(p.id) && p.teamId === snapshot.userTeamId)
+    .sort((a, b) => b.ratings.overall - a.ratings.overall);
+}
+
+export function resignPlayer(
+  snapshot: LeagueSnapshot,
+  playerId: string,
+  years: number
+): ActionResult<LeagueSnapshot> {
+  const err = wrongPhase(snapshot, 'resign');
+  if (err) return { ok: false, error: err };
+  const off = snapshot.offseason as OffseasonState;
+
+  const player = snapshot.players.find((p) => p.id === playerId);
+  if (!player || player.teamId !== snapshot.userTeamId || !off.expiringPlayerIds.includes(playerId)) {
+    return { ok: false, error: 'That player is not awaiting a contract decision.' };
+  }
+
+  const ask = getContractAsk(player, capScaleFor(snapshot.league.salaryCap));
+  const length = clamp(Math.round(years), 1, 4);
+  return {
+    ok: true,
+    data: {
+      ...snapshot,
+      players: snapshot.players.map((p) =>
+        p.id === playerId
+          ? { ...p, contract: { annualSalary: ask, yearsRemaining: length, playerOption: false } }
+          : p
+      ),
+      offseason: withNews(
+        { ...off, expiringPlayerIds: off.expiringPlayerIds.filter((id) => id !== playerId) },
+        `You re-signed ${player.firstName} ${player.lastName} (${length}y, ${fmtM(ask)})`
+      ),
+    },
+  };
+}
+
+function releaseToFreeAgency(p: Player): Player {
+  return { ...p, teamId: null, rotationMinutes: 0, contract: { ...NO_CONTRACT } };
+}
+
+/** The user's players with a final-year player option awaiting a decision. */
+export function getUserPlayerOptionPlayers(snapshot: LeagueSnapshot): Player[] {
+  const ids = new Set(snapshot.offseason?.playerOptionIds ?? []);
+  return snapshot.players
+    .filter((p) => ids.has(p.id) && p.teamId === snapshot.userTeamId)
+    .sort((a, b) => b.ratings.overall - a.ratings.overall);
+}
+
+function playerOptionGuard(
+  snapshot: LeagueSnapshot,
+  playerId: string
+): { player: Player; off: OffseasonState } | { error: string } {
+  const err = wrongPhase(snapshot, 'resign');
+  if (err) return { error: err };
+  const off = snapshot.offseason as OffseasonState;
+  const player = snapshot.players.find((p) => p.id === playerId);
+  if (
+    !player ||
+    player.teamId !== snapshot.userTeamId ||
+    !(off.playerOptionIds ?? []).includes(playerId)
+  ) {
+    return { error: 'That player has no pending player option.' };
+  }
+  return { player, off };
+}
+
+/** Player opts in: plays out the final season at the current salary. */
+export function exercisePlayerOption(
+  snapshot: LeagueSnapshot,
+  playerId: string
+): ActionResult<LeagueSnapshot> {
+  const g = playerOptionGuard(snapshot, playerId);
+  if ('error' in g) return { ok: false, error: g.error };
+  const { player, off } = g;
+  return {
+    ok: true,
+    data: {
+      ...snapshot,
+      players: snapshot.players.map((p) =>
+        p.id === playerId
+          ? { ...p, contract: { ...p.contract, playerOption: false } }
+          : p
+      ),
+      offseason: withNews(
+        { ...off, playerOptionIds: (off.playerOptionIds ?? []).filter((id) => id !== playerId) },
+        `${player.firstName} ${player.lastName} exercises his player option`
+      ),
+    },
+  };
+}
+
+/** Player opts out: hits free agency immediately. */
+export function declinePlayerOption(
+  snapshot: LeagueSnapshot,
+  playerId: string
+): ActionResult<LeagueSnapshot> {
+  const g = playerOptionGuard(snapshot, playerId);
+  if ('error' in g) return { ok: false, error: g.error };
+  const { player, off } = g;
+  return {
+    ok: true,
+    data: {
+      ...snapshot,
+      players: snapshot.players.map((p) =>
+        p.id === playerId ? releaseToFreeAgency(p) : p
+      ),
+      offseason: withNews(
+        { ...off, playerOptionIds: (off.playerOptionIds ?? []).filter((id) => id !== playerId) },
+        `${player.firstName} ${player.lastName} declines his player option and hits free agency`
+      ),
+    },
+  };
+}
+
+export function releaseExpiringPlayer(
+  snapshot: LeagueSnapshot,
+  playerId: string
+): ActionResult<LeagueSnapshot> {
+  const err = wrongPhase(snapshot, 'resign');
+  if (err) return { ok: false, error: err };
+  const off = snapshot.offseason as OffseasonState;
+
+  const player = snapshot.players.find((p) => p.id === playerId);
+  if (!player || player.teamId !== snapshot.userTeamId || !off.expiringPlayerIds.includes(playerId)) {
+    return { ok: false, error: 'That player is not awaiting a contract decision.' };
+  }
+
+  return {
+    ok: true,
+    data: {
+      ...snapshot,
+      players: snapshot.players.map((p) => (p.id === playerId ? releaseToFreeAgency(p) : p)),
+      offseason: withNews(
+        { ...off, expiringPlayerIds: off.expiringPlayerIds.filter((id) => id !== playerId) },
+        `You let ${player.firstName} ${player.lastName} walk into free agency`
+      ),
+    },
+  };
+}
+
+function aiResignProbability(p: Player): number {
+  let prob = clamp(0.35 + (p.ratings.overall - 65) * 0.02, 0.1, 0.95);
+  if (p.age >= 33) prob *= 0.6;
+  return prob;
+}
+
+/**
+ * Closes the re-sign phase: CPU teams re-sign some of their expiring players (the
+ * rest hit free agency), the user's undecided players walk, then the draft opens.
+ */
+export function advanceToDraft(snapshot: LeagueSnapshot): ActionResult<LeagueSnapshot> {
+  const err = wrongPhase(snapshot, 'resign');
+  if (err) return { ok: false, error: err };
+  const off = snapshot.offseason as OffseasonState;
+
+  const expiring = new Set(off.expiringPlayerIds);
+  const pendingOptions = new Set(off.playerOptionIds ?? []);
+  const news: string[] = [];
+
+  const players = snapshot.players.map((p) => {
+    if (pendingOptions.has(p.id) && p.teamId !== null) {
+      // Auto-pilot resolution: opt out only if the market pays meaningfully more
+      const ask = getContractAsk(p, capScaleFor(snapshot.league.salaryCap));
+      const name = `${p.firstName} ${p.lastName}`;
+      if (ask > p.contract.annualSalary * 1.15) {
+        news.push(`${name} declines his player option and hits free agency`);
+        return releaseToFreeAgency(p);
+      }
+      news.push(`${name} exercises his player option`);
+      return { ...p, contract: { ...p.contract, playerOption: false } };
+    }
+    if (!expiring.has(p.id) || p.teamId === null) return p;
+    const team = snapshot.teams.find((t) => t.id === p.teamId);
+    const isHuman = p.teamId === snapshot.userTeamId || Boolean(team?.ownerUserId);
+    const name = `${p.firstName} ${p.lastName}`;
+
+    if (isHuman) {
+      news.push(`You let ${name} walk into free agency`);
+      return releaseToFreeAgency(p);
+    }
+
+    if (Math.random() < aiResignProbability(p)) {
+      const ask = Math.round((getContractAsk(p, capScaleFor(snapshot.league.salaryCap)) * (0.95 + Math.random() * 0.1)) / 100_000) * 100_000;
+      const years = p.age <= 25 ? 3 + Math.floor(Math.random() * 2) : p.age <= 30 ? 2 + Math.floor(Math.random() * 2) : 1 + Math.floor(Math.random() * 2);
+      if (p.ratings.overall >= 75) {
+        news.push(`${abbrOf(snapshot.teams, p.teamId)} re-signs ${name} (${p.ratings.overall} OVR): ${years}y, ${fmtM(ask)}`);
+      }
+      return { ...p, contract: { annualSalary: ask, yearsRemaining: years, playerOption: false } };
+    }
+
+    if (p.ratings.overall >= 75) {
+      news.push(`${name} (${p.ratings.overall} OVR) hits free agency after leaving ${abbrOf(snapshot.teams, p.teamId)}`);
+    }
+    return releaseToFreeAgency(p);
+  });
+
+  const draftYear = snapshot.league.seasonYear + 1;
+  const prospects = generateDraftClass(draftYear);
+  const { order, lottery } = computeDraftOrder(
+    snapshot.teams,
+    snapshot.playoffs,
+    snapshot.futurePicks,
+    draftYear
+  );
+
+  const lotteryNews = lottery.map(
+    (l) =>
+      `Lottery: ${abbrOf(snapshot.teams, l.teamId)} lands pick #${l.pick}${l.seedBefore !== l.pick ? ` (from #${l.seedBefore})` : ''}`
+  );
+
+  return {
+    ok: true,
+    data: {
+      ...snapshot,
+      players,
+      offseason: withNews(
+        { ...off, phase: 'draft', expiringPlayerIds: [], playerOptionIds: [], prospects, draftOrder: order, lottery },
+        ...news,
+        ...lotteryNews.reverse()
+      ),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Draft -> free agency
+// ---------------------------------------------------------------------------
+
+/** Auto-completes any remaining draft picks, then opens free agency. */
+export function advanceToFreeAgency(snapshot: LeagueSnapshot): ActionResult<LeagueSnapshot> {
+  const err = wrongPhase(snapshot, 'draft');
+  if (err) return { ok: false, error: err };
+
+  const drafted = simulateDraft(snapshot, false);
+  const off = drafted.offseason as OffseasonState;
+
+  // Undrafted prospects become free agents
+  const undrafted: Player[] = off.prospects.map((p) => ({
+    ...p,
+    teamId: null,
+    rotationMinutes: 0,
+    contract: { ...NO_CONTRACT },
+  }));
+
+  return {
+    ok: true,
+    data: {
+      ...drafted,
+      players: [...drafted.players, ...undrafted],
+      offseason: withNews(
+        { ...off, phase: 'freeAgency', prospects: [], freeAgencyDay: 0 },
+        `Free agency opens: ${drafted.players.filter((p) => p.teamId === null).length + undrafted.length} players available`
+      ),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 4. Start the next season
+// ---------------------------------------------------------------------------
+
+/** Waives the lowest-rated players on any CPU team that is over the roster limit. */
+function trimCpuRosters(players: Player[], teams: Team[], userTeamId: string): Player[] {
+  let next = players;
+  for (const team of teams) {
+    if (team.id === userTeamId || team.ownerUserId) continue;
+    const roster = next
+      .filter((p) => p.teamId === team.id)
+      .sort((a, b) => b.ratings.overall - a.ratings.overall);
+    if (roster.length <= MAX_ROSTER_SIZE) continue;
+    const cut = new Set(roster.slice(MAX_ROSTER_SIZE).map((p) => p.id));
+    next = next.map((p) => (cut.has(p.id) ? releaseToFreeAgency(p) : p));
+  }
+  return next;
+}
+
+export function validateUserRosterForSeason(snapshot: LeagueSnapshot): string | null {
+  const count = snapshot.players.filter((p) => p.teamId === snapshot.userTeamId).length;
+  if (count > MAX_ROSTER_SIZE) {
+    return `Your roster has ${count} players (max ${MAX_ROSTER_SIZE}). Waive ${count - MAX_ROSTER_SIZE} before starting the season.`;
+  }
+  if (count < MIN_ROSTER_SIZE) {
+    return `Your roster has ${count} players (min ${MIN_ROSTER_SIZE}). Sign ${MIN_ROSTER_SIZE - count} more before starting the season.`;
+  }
+  return null;
+}
+
+/**
+ * Finishes free agency, trims/fills CPU rosters, resets records, rolls forward
+ * future draft picks, and builds the new schedule.
+ */
+export function startNextSeason(input: LeagueSnapshot): ActionResult<LeagueSnapshot> {
+  const err = wrongPhase(input, 'freeAgency');
+  if (err) return { ok: false, error: err };
+  const rosterError = validateUserRosterForSeason(input);
+  if (rosterError) return { ok: false, error: rosterError };
+
+  const off0 = input.offseason as OffseasonState;
+  const snapshot = simulateFreeAgencyDays(input, off0.freeAgencyDays - off0.freeAgencyDay);
+  const { league, teams, userTeamId } = snapshot;
+
+  const players = trimCpuRosters(snapshot.players, teams, userTeamId);
+
+  const resetTeams: Team[] = teams.map((t) => {
+    const roster = players
+      .filter((p) => p.teamId === t.id)
+      .sort((a, b) => b.ratings.overall - a.ratings.overall);
+    const validStarters = t.startingLineupIds.filter((id) => roster.some((p) => p.id === id));
+    for (const candidate of roster) {
+      if (validStarters.length >= 5) break;
+      if (!validStarters.includes(candidate.id)) validStarters.push(candidate.id);
+    }
+    return {
+      ...t,
+      wins: 0,
+      losses: 0,
+      startingLineupIds: validStarters,
+      usedMidLevelException: false,
+      tradeExceptionAmount: 0,
+    };
+  });
+
+  const aiManaged = runCpuRosterManagement(resetTeams, players, league.salaryCap, userTeamId);
+  const nextSeasonYear = league.seasonYear + 1;
+  const schedule = generateSeasonSchedule(aiManaged.teams, 82, nextSeasonYear);
+  const rolledFuturePicks = ensureFutureDraftPicks(
+    snapshot.futurePicks,
+    aiManaged.teams,
+    nextSeasonYear,
+    FUTURE_DRAFT_YEARS
+  );
+
+  // CPU teams also wheel and deal once the new league year begins
+  const cpuDeals = runCpuTrades(
+    aiManaged.teams,
+    aiManaged.players,
+    rolledFuturePicks,
+    userTeamId,
+    nextSeasonYear,
+    3
+  );
+
+  return {
+    ok: true,
+    data: {
+      ...snapshot,
+      league: {
+        ...league,
+        seasonYear: nextSeasonYear,
+        currentGameDay: 1,
+        salaryCap: Math.round(league.salaryCap * 1.03),
+        nextSimTimestamp: new Date(
+          Date.now() + league.simIntervalHours * 60 * 60 * 1000
+        ).toISOString(),
+      },
+      teams: cpuDeals.teams,
+      // Standard-contract escalators (~3%/yr) keep payroll roughly in step with the rising cap
+      players: cpuDeals.players.map((p) => ({
+        ...p,
+        fatigue: 0,
+        contract:
+          p.contract.annualSalary > 0
+            ? {
+                ...p.contract,
+                annualSalary:
+                  Math.round((p.contract.annualSalary * 1.03) / 10_000) * 10_000,
+              }
+            : p.contract,
+      })),
+      schedule,
+      futurePicks: cpuDeals.futurePicks,
+      playoffs: null,
+      offseason: null,
+      pendingTradeOffer: null,
+      waivers: [],
+      // Offseason transactions become the newest ticker items
+      news: [
+        ...cpuDeals.trades.map((text) => ({ text, seasonYear: nextSeasonYear })),
+        ...off0.news.map((text) => ({ text, seasonYear: off0.seasonYear })),
+        ...(snapshot.news ?? []),
+      ].slice(0, 100),
+      lastSyncedAt: new Date().toISOString(),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Auto-pilot (used by "Skip offseason" and the legacy one-call advance)
+// ---------------------------------------------------------------------------
+
+/** Trims the user's roster to the limit and fills it to 13 with the best affordable free agents. */
+function autoFixUserRoster(snapshot: LeagueSnapshot): LeagueSnapshot {
+  const uid = snapshot.userTeamId;
+  let players = snapshot.players;
+
+  const roster = players
+    .filter((p) => p.teamId === uid)
+    .sort((a, b) => b.ratings.overall - a.ratings.overall);
+  if (roster.length > MAX_ROSTER_SIZE) {
+    const cut = new Set(roster.slice(MAX_ROSTER_SIZE).map((p) => p.id));
+    players = players.map((p) => (cut.has(p.id) ? releaseToFreeAgency(p) : p));
+  }
+
+  for (let guard = 0; guard < 30; guard++) {
+    if (players.filter((p) => p.teamId === uid).length >= 13) break;
+    const candidates = players
+      .filter((p) => p.teamId === null)
+      .sort((a, b) => b.ratings.overall - a.ratings.overall);
+    let signed = false;
+    for (const fa of candidates) {
+      const res = signFreeAgent(
+        fa.id,
+        uid,
+        players,
+        snapshot.teams,
+        snapshot.league.salaryCap
+      );
+      if (res.ok && res.data) {
+        players = res.data.players;
+        signed = true;
+        break;
+      }
+    }
+    if (!signed) break;
+  }
+  return { ...snapshot, players };
+}
+
+/** Plays through whatever is left of the offseason with sensible automatic choices. */
+export function autoCompleteOffseason(input: LeagueSnapshot): LeagueSnapshot {
+  let snap = input;
+  if (!snap.offseason) snap = beginOffseason(snap).snapshot;
+
+  if (snap.offseason?.phase === 'resign') {
+    // Keep useful players, let the rest go
+    for (const p of getUserExpiringPlayers(snap)) {
+      const keep = p.ratings.overall >= 68;
+      const res = keep
+        ? resignPlayer(snap, p.id, p.age <= 27 ? 3 : 2)
+        : releaseExpiringPlayer(snap, p.id);
+      if (res.ok && res.data) snap = res.data;
+    }
+    const res = advanceToDraft(snap);
+    if (res.ok && res.data) snap = res.data;
+  }
+
+  if (snap.offseason?.phase === 'draft') {
+    const res = advanceToFreeAgency(snap);
+    if (res.ok && res.data) snap = res.data;
+  }
+
+  if (snap.offseason?.phase === 'freeAgency') {
+    const off = snap.offseason;
+    snap = simulateFreeAgencyDays(snap, off.freeAgencyDays - off.freeAgencyDay);
+    snap = autoFixUserRoster(snap);
+    const res = startNextSeason(snap);
+    if (res.ok && res.data) snap = res.data;
+  }
+  return snap;
+}
+
+/** One-call version of the whole offseason with automatic decisions (kept for scripts/tests). */
+export function advanceToNextSeason(snapshot: LeagueSnapshot): {
+  snapshot: LeagueSnapshot;
+  summary: SeasonHistoryEntry;
+} {
+  const begun = beginOffseason(snapshot);
+  return { snapshot: autoCompleteOffseason(begun.snapshot), summary: begun.summary };
+}

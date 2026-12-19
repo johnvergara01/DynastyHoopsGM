@@ -1,0 +1,148 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { GameSimulationResult } from '../engine/simulateGame';
+import { LeagueSnapshot } from '../engine/types';
+import { Theme, useTheme } from '../theme';
+import { HistoryScreen } from './HistoryScreen';
+import { NewsScreen } from './NewsScreen';
+import { PlayoffsScreen } from './PlayoffsScreen';
+import { ScheduleScreen } from './ScheduleScreen';
+import { StandingsScreen } from './StandingsScreen';
+
+interface LeagueScreenProps {
+  snapshot: LeagueSnapshot;
+  /** Session cache of fetched/simulated box scores (history loads on demand) */
+  boxScores: Record<string, GameSimulationResult>;
+  /** Ids of all box scores in local storage (for "has box" checks) */
+  boxScoreIds?: ReadonlySet<string>;
+  /** Fetches a single game's box score from storage on demand */
+  onLoadBoxScore?: (gameId: string) => Promise<GameSimulationResult | null>;
+  /** Unread news items (badge count on the News segment) */
+  unreadNews?: number;
+  /** Called when the user views the News segment (clears the badge) */
+  onNewsViewed?: () => void;
+}
+
+type Seg = 'news' | 'history' | 'standings' | 'playoffs' | 'schedule';
+
+const SEGMENTS: { id: Seg; label: string }[] = [
+  { id: 'news', label: 'News' },
+  { id: 'history', label: 'History' },
+  { id: 'standings', label: 'Standings' },
+  { id: 'playoffs', label: 'Playoffs' },
+  { id: 'schedule', label: 'Schedule' },
+];
+
+/** League tab: news wire, history/HoF, standings, playoffs, and schedule. */
+export function LeagueScreen({
+  snapshot,
+  boxScores,
+  boxScoreIds,
+  onLoadBoxScore,
+  unreadNews = 0,
+  onNewsViewed,
+}: LeagueScreenProps) {
+  const { theme } = useTheme();
+  const styles = useMemo(() => makeStyles(theme), [theme]);
+  const [seg, setSeg] = useState<Seg>('news');
+
+  // Viewing the News segment marks the wire as read
+  useEffect(() => {
+    if (seg === 'news') onNewsViewed?.();
+  }, [seg, onNewsViewed]);
+
+  return (
+    <View style={styles.wrap}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.segScroll}
+        contentContainerStyle={styles.segRow}
+      >
+        {SEGMENTS.map((s) => (
+          <TouchableOpacity
+            key={s.id}
+            style={[styles.segBtn, seg === s.id && styles.segBtnActive]}
+            onPress={() => setSeg(s.id)}
+          >
+            <View style={styles.segLabelRow}>
+              <Text style={[styles.segText, seg === s.id && styles.segTextActive]}>
+                {s.label}
+              </Text>
+              {s.id === 'news' && unreadNews > 0 && (
+                <View style={styles.badge}>
+                  <Text style={styles.badgeText}>{unreadNews > 9 ? '9+' : unreadNews}</Text>
+                </View>
+              )}
+            </View>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
+      <View style={styles.body}>
+        {seg === 'news' && <NewsScreen snapshot={snapshot} />}
+        {seg === 'history' && <HistoryScreen snapshot={snapshot} />}
+        {seg === 'standings' && (
+          <StandingsScreen
+            teams={snapshot.teams}
+            players={snapshot.players}
+            userTeamId={snapshot.userTeamId}
+            hallOfFame={snapshot.hallOfFame}
+          />
+        )}
+        {seg === 'playoffs' && (
+          <PlayoffsScreen
+            snapshot={snapshot}
+            boxScores={boxScores}
+            boxScoreIds={boxScoreIds}
+            onLoadBoxScore={onLoadBoxScore}
+          />
+        )}
+        {seg === 'schedule' && (
+          <ScheduleScreen
+            teams={snapshot.teams}
+            schedule={snapshot.schedule}
+            currentGameDay={snapshot.league.currentGameDay}
+            userTeamId={snapshot.userTeamId}
+            boxScores={boxScores}
+            boxScoreIds={boxScoreIds}
+            onLoadBoxScore={onLoadBoxScore}
+          />
+        )}
+      </View>
+    </View>
+  );
+}
+
+const makeStyles = (t: Theme) => StyleSheet.create({
+  wrap: { flex: 1, backgroundColor: t.bg },
+  segScroll: { flexGrow: 0 },
+  segRow: {
+    flexDirection: 'row',
+    marginHorizontal: 12,
+    marginTop: 8,
+    gap: 6,
+  },
+  segBtn: {
+    backgroundColor: t.card,
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderWidth: 1,
+    borderColor: t.border,
+  },
+  segBtnActive: { backgroundColor: t.accentSoft, borderColor: t.accentBorder },
+  segLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  badge: {
+    backgroundColor: t.danger,
+    borderRadius: 8,
+    minWidth: 16,
+    height: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  badgeText: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
+  segText: { color: t.textMuted, fontSize: 12, fontWeight: '700' },
+  segTextActive: { color: t.accentText },
+  body: { flex: 1 },
+});

@@ -1,0 +1,58 @@
+/** Letter-grade breakdown for 35–99 attribute ratings. */
+export type RatingGrade =
+  | 'S'
+  | 'A+'
+  | 'A'
+  | 'A-'
+  | 'B+'
+  | 'B'
+  | 'B-'
+  | 'C+'
+  | 'C'
+  | 'C-'
+  | 'D+'
+  | 'D'
+  | 'D-'
+  | 'F';
+
+export function ratingGrade(value: number): RatingGrade {
+  if (value >= 97) return 'S';
+  if (value >= 93) return 'A+';
+  if (value >= 90) return 'A';
+  if (value >= 87) return 'A-';
+  if (value >= 84) return 'B+';
+  if (value >= 81) return 'B';
+  if (value >= 78) return 'B-';
+  if (value >= 75) return 'C+';
+  if (value >= 72) return 'C';
+  if (value >= 69) return 'C-';
+  if (value >= 66) return 'D+';
+  if (value >= 63) return 'D';
+  if (value >= 55) return 'D-';
+  return 'F';
+}
+
+export function ratingGradeColor(grade: RatingGrade): string {
+  switch (grade) {
+    case 'S':
+      return '#F59E0B';
+    case 'A+':
+    case 'A':
+    case 'A-':
+      return '#34D399';
+    case 'B+':
+    case 'B':
+    case 'B-':
+      return '#60A5FA';
+    case 'C+':
+    case 'C':
+    case 'C-':
+      return '#CBD5E1';
+    case 'D+':
+    case 'D':
+    case 'D-':
+      return '#C084FC';
+    case 'F':
+      return '#F87171';
+  }
+}

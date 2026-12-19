@@ -1,0 +1,435 @@
+export type Position = 'PG' | 'SG' | 'SF' | 'PF' | 'C';
+
+export interface FutureDraftPick {
+  id: string;
+  seasonYear: number;
+  round: 1 | 2;
+  originalTeamId: string;
+  ownerTeamId: string;
+}
+
+export interface LeagueState {
+  id: string;
+  name: string;
+  seasonYear: number;
+  currentGameDay: number;
+  /** ISO timestamp from server dictating when the next day sims */
+  nextSimTimestamp: string;
+  /** Hours between automatic server-time day progressions (e.g. 24 for daily, 1 for fast leagues) */
+  simIntervalHours: number;
+  salaryCap: number;
+}
+
+export interface ScheduledGame {
+  id: string;
+  gameDay: number;
+  homeTeamId: string;
+  awayTeamId: string;
+  played: boolean;
+  homeScore?: number;
+  awayScore?: number;
+  /** True when a team could not field a lineup and the game was auto-resolved */
+  forfeit?: boolean;
+}
+
+export interface SeasonHistoryEntry {
+  seasonYear: number;
+  championTeamId: string;
+  championName: string;
+  runnerUpName: string;
+  finalsScore: string;
+  mvpPlayerId: string;
+  mvpName: string;
+  mvpStatsLine: string;
+  userRecord: string;
+  /** Finals MVP (added with the day-by-day playoffs; absent on older history entries) */
+  finalsMvpName?: string;
+  finalsMvpStatsLine?: string;
+  /** Season awards (absent on older history entries) */
+  royName?: string;
+  royStatsLine?: string;
+  dpoyName?: string;
+  dpoyStatsLine?: string;
+  /** All-NBA honorees formatted as "Name (POS/TEAM)" (flat list; superseded by team lists on newer entries) */
+  allNbaNames?: string[];
+  /** All-NBA First/Second/Third Team honorees formatted as "Name (POS/TEAM)" */
+  allNbaFirstTeam?: string[];
+  allNbaSecondTeam?: string[];
+  allNbaThirdTeam?: string[];
+  /** All-Star selections formatted as "Name (POS/TEAM)" (absent on older entries) */
+  allStarNames?: string[];
+  /** All-Star selections split by conference, formatted as "Name (POS/TEAM)" */
+  allStarEast?: string[];
+  allStarWest?: string[];
+  /** e.g. "Champions", "Lost in the Conference Finals", "Missed the playoffs" */
+  userPlayoffResult?: string;
+}
+
+export interface HallOfFameEntry {
+  playerId: string;
+  name: string;
+  position: Position;
+  retiredYear: number;
+  peakOverall: number;
+  careerGames: number;
+  careerPoints: number;
+  careerRebounds: number;
+  careerAssists: number;
+  mvps: number;
+  finalsMvps: number;
+  championships: number;
+  teamId: string | null;
+  jerseyNumber?: number;
+}
+
+export interface Milestone {
+  icon: string;
+  title: string;
+  detail?: string;
+  seasonYear?: number;
+}
+
+export interface LeagueNewsItem {
+  text: string;
+  seasonYear: number;
+  /** Regular-season game day or playoff day when relevant */
+  gameDay?: number;
+}
+
+/** A CPU team proactively offering a trade to the user's team. */
+export interface PendingTradeOffer {
+  id: string;
+  /** The CPU team making the offer */
+  fromTeamId: string;
+  /** The user's team */
+  toTeamId: string;
+  /** Player ids the CPU team sends to the user */
+  cpuPlayerIds: string[];
+  /** Player ids the user team sends to the CPU team */
+  userPlayerIds: string[];
+  cpuPickIds: string[];
+  userPickIds: string[];
+  createdGameDay: number;
+}
+
+/** A player awaiting waiver clearance or a CPU claim (user-initiated waivers). */
+export interface WaiverEntry {
+  playerId: string;
+  formerTeamId: string;
+  waivedGameDay: number;
+  expiresGameDay: number;
+}
+
+export interface LeagueSnapshot {
+  league: LeagueState;
+  teams: Team[];
+  players: Player[];
+  schedule: ScheduledGame[];
+  /** League-wide news ticker, newest first (capped) */
+  news?: LeagueNewsItem[];
+  /** Key of the newest news item the user has viewed (unread badge watermark) */
+  newsSeenKey?: string;
+  /** Player ids the user has starred on their watchlist (roster screen) */
+  watchlistIds?: string[];
+  /** Future draft picks (3 years out, Rounds 1 & 2) */
+  futurePicks?: FutureDraftPick[];
+  userTeamId: string;
+  lastSyncedAt: string;
+  /** Cloud `rev` of the last pulled/pushed league row (optimistic concurrency) */
+  cloudRev?: number;
+  history?: SeasonHistoryEntry[];
+  hallOfFame?: HallOfFameEntry[];
+  /** Present once the regular season ends; cleared when the next season starts */
+  playoffs?: PlayoffState | null;
+  /** Present from the end of the playoffs until the next season starts */
+  offseason?: OffseasonState | null;
+  /** An unanswered CPU trade offer to the user's team (cleared on accept/decline/new season) */
+  pendingTradeOffer?: PendingTradeOffer | null;
+  /** Players on the waiver wire, processed daily during the regular season */
+  waivers?: WaiverEntry[];
+}
+
+export type OffseasonPhase = 'resign' | 'draft' | 'freeAgency';
+
+export interface OffseasonProgressionEntry {
+  playerId: string;
+  name: string;
+  teamId: string | null;
+  age: number;
+  before: number;
+  after: number;
+}
+
+export interface OffseasonRetirement {
+  name: string;
+  age: number;
+  overall: number;
+  teamId: string | null;
+}
+
+export interface OffseasonReport {
+  /** Biggest league-wide overall gains / drops */
+  risers: OffseasonProgressionEntry[];
+  fallers: OffseasonProgressionEntry[];
+  /** Every player on the user's team, with their change */
+  userTeam: OffseasonProgressionEntry[];
+  /** Highest-rated retirees (max 10) */
+  retired: OffseasonRetirement[];
+  retiredCount: number;
+}
+
+export interface DraftPick {
+  /** Overall pick number */
+  pick: number;
+  /** Active team selecting with this pick */
+  teamId: string;
+  /** Team whose record/lottery determined this pick slot */
+  originalTeamId?: string;
+  round?: 1 | 2;
+  playerId: string | null;
+}
+
+export interface LotteryResult {
+  teamId: string;
+  pick: number;
+  /** Where the team would have picked without the lottery (1 = worst record) */
+  seedBefore: number;
+}
+
+export interface OffseasonState {
+  /** The season that just ended */
+  seasonYear: number;
+  phase: OffseasonPhase;
+  report: OffseasonReport;
+  /** Players (any team) whose contracts ended and who are awaiting a decision */
+  expiringPlayerIds: string[];
+  /** User-team players with a final-year player option awaiting a decision */
+  playerOptionIds?: string[];
+  /** Undrafted prospects (kept out of the free-agent pool until the draft ends) */
+  prospects: Player[];
+  draftOrder: DraftPick[];
+  lottery: LotteryResult[];
+  freeAgencyDay: number;
+  freeAgencyDays: number;
+  /** Transaction log, newest first */
+  news: string[];
+}
+
+export interface PlayoffStatLine {
+  teamId: string;
+  name: string;
+  gp: number;
+  min: number;
+  pts: number;
+  reb: number;
+  ast: number;
+  stl: number;
+  blk: number;
+}
+
+export interface PlayoffGame {
+  /** Key into the box score map (e.g. `po-2026-E-R1-1-g3`) */
+  gameId: string;
+  gameNumber: number;
+  gameDay: number;
+  homeTeamId: string;
+  awayTeamId: string;
+  homeScore: number;
+  awayScore: number;
+  overtimes?: number;
+  forfeit?: boolean;
+  winnerId: string;
+}
+
+export interface PlayoffSeries {
+  id: string;
+  round: 1 | 2 | 3 | 4;
+  conference: 'East' | 'West' | 'Finals';
+  /** Position within the round (top of the bracket = 0) */
+  slot: number;
+  /** The team with home-court advantage */
+  highSeedId: string;
+  lowSeedId: string;
+  /** Conference seed numbers (1-8) */
+  highSeedNum?: number;
+  lowSeedNum?: number;
+  highWins: number;
+  lowWins: number;
+  games: PlayoffGame[];
+  /** Per-player totals for this series, keyed by player id */
+  playerStats: Record<string, PlayoffStatLine>;
+  winnerId: string | null;
+}
+
+export interface PlayoffState {
+  seasonYear: number;
+  /** The round currently being played (1-4) */
+  round: 1 | 2 | 3 | 4;
+  /** Conference seed number by team id */
+  seeds: Record<string, number>;
+  series: PlayoffSeries[];
+  championId: string | null;
+  finalsMvp?: {
+    playerId: string;
+    name: string;
+    teamId: string;
+    statsLine: string;
+  };
+}
+
+export interface TeamLogoConfig {
+  primaryColor: string;
+  secondaryColor: string;
+  shape: 'shield' | 'circle' | 'diamond';
+  monogram: string;
+}
+
+/**
+ * Team coaching style, 0-100 per axis (50 = league average).
+ * All three axes are roster-dependent — see teamStyle.ts for the fit model.
+ * pace: higher = more possessions; best with young, fast, high-stamina rosters
+ * threePointRate: higher = more perimeter-oriented shot diet; needs shooting
+ * defensiveScheme: lower = protect the paint, higher = protect the perimeter
+ * defStyle: named defensive scheme (switch/drop/blitz/zone) — the dial is the
+ *   magnitude, the style picks the flavor (zone sags, blitz traps, etc.)
+ */
+export type OffensiveSchemeStyle = 'pace-space' | 'motion' | 'pnr' | 'heliocentric';
+export type DefensiveSchemeStyle = 'switch' | 'drop' | 'blitz' | 'zone';
+
+export interface TeamStrategy {
+  pace: number;
+  threePointRate: number;
+  defensiveScheme: number;
+  /** Named offensive identity — drives scheme-specific sim modifiers. */
+  offStyle?: OffensiveSchemeStyle;
+  /** Named defensive identity — drives scheme-specific sim modifiers.
+   *  Absent on legacy saves (sim falls back to the defensiveScheme dial). */
+  defStyle?: DefensiveSchemeStyle;
+}
+
+export interface Team {
+  id: string;
+  ownerUserId: string | null;
+  city: string;
+  name: string;
+  abbreviation: string;
+  conference: 'East' | 'West';
+  wins: number;
+  losses: number;
+  logo: TeamLogoConfig;
+  startingLineupIds: string[];
+  strategy?: TeamStrategy;
+  /** Jersey numbers retired by this franchise (HoF legends) */
+  retiredNumbers?: number[];
+  /** Mid-level exception consumed this season (one over-cap signing) */
+  usedMidLevelException?: boolean;
+  /** Traded player exception: salary room earned by taking back less than sent (one signing) */
+  tradeExceptionAmount?: number;
+}
+
+export interface PlayerRatings {
+  overall: number;
+  potential: number;
+
+  // Offense
+  finishing: number; // Dunks & layups at the rim
+  closeRange: number; // Paint shots, floaters, hooks & low-post moves
+  midRange: number; // Stand-still, pull-up, & high post scoring
+  threePoint: number;
+  freeThrow: number;
+  passing: number;
+  ballHandling: number;
+  offensiveRebounding: number;
+  offenseIQ: number; // Offensive decision-making & consistency
+
+  // Defense
+  perimeterDefense: number;
+  interiorDefense: number;
+  steals: number;
+  blocks: number;
+  defensiveRebounding: number;
+  defenseIQ: number; // Defensive positioning & consistency
+
+  // Athleticism
+  speed: number;
+  strength: number;
+  vertical: number;
+  hustle: number;
+  stamina: number;
+  durability: number;
+}
+
+export interface PlayerContract {
+  annualSalary: number;
+  yearsRemaining: number;
+  playerOption: boolean;
+}
+
+export interface SeasonStats {
+  gamesPlayed: number;
+  minutes: number;
+  points: number;
+  rebounds: number;
+  assists: number;
+  steals: number;
+  blocks: number;
+  turnovers: number;
+  fgMade: number;
+  fgAttempted: number;
+  threePtMade: number;
+  threePtAttempted: number;
+  ftMade: number;
+  ftAttempted: number;
+}
+
+export interface PlayerInjury {
+  description: string;
+  daysRemaining: number;
+  /** True for injuries that end the player's season (e.g. a torn ACL) */
+  seasonEnding?: boolean;
+}
+
+export interface InjuryHistoryEntry {
+  description: string;
+  daysOut: number;
+  seasonYear: number;
+}
+
+export interface PlayerAwards {
+  mvps: number;
+  finalsMvps: number;
+  championships: number;
+  /** Optional so saves from before expanded awards still typecheck */
+  roy?: number;
+  dpoy?: number;
+  allStar?: number;
+  allNba?: number;
+}
+
+export interface Player {
+  id: string;
+  /** Null when the player is an unsigned free agent */
+  teamId: string | null;
+  firstName: string;
+  lastName: string;
+  position: Position;
+  /** Optional second position the player can slide to (e.g. PG/SG). null = none. */
+  secondaryPosition?: Position | null;
+  age: number;
+  heightInches: number;
+  jerseyNumber: number;
+  fatigue: number;
+  rotationMinutes: number;
+  ratings: PlayerRatings;
+  contract: PlayerContract;
+  seasonStats: SeasonStats;
+  careerStats?: SeasonStats;
+  awards?: PlayerAwards;
+  injury?: PlayerInjury | null;
+  /** Most recent injuries, newest last (capped) */
+  injuryHistory?: InjuryHistoryEntry[];
+  /** Games missed this season due to injury (reset each offseason) */
+  gamesMissed?: number;
+  /** True while the player is on the waiver wire (cannot be signed) */
+  onWaivers?: boolean;
+}

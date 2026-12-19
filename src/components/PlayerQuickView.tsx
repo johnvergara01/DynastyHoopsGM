@@ -1,0 +1,269 @@
+import React, { useMemo } from 'react';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { playerTradeValue } from '../engine/gmActions';
+import { Player, PlayerRatings, Team } from '../engine/types';
+import { ratingGrade, ratingGradeColor } from '../utils/grades';
+import { Theme, useTheme } from '../theme';
+
+const RATING_GROUPS: { title: string; rows: [keyof PlayerRatings, string][] }[] = [
+  {
+    title: 'OFFENSE',
+    rows: [
+      ['finishing', 'Finishing'],
+      ['closeRange', 'Close Range'],
+      ['midRange', 'Mid Range'],
+      ['threePoint', '3PT'],
+      ['freeThrow', 'FT'],
+      ['passing', 'Passing'],
+      ['ballHandling', 'Ball Handling'],
+      ['offensiveRebounding', 'Off Reb'],
+      ['offenseIQ', 'Off IQ'],
+    ],
+  },
+  {
+    title: 'DEFENSE',
+    rows: [
+      ['perimeterDefense', 'Perimeter D'],
+      ['interiorDefense', 'Interior D'],
+      ['steals', 'Steals'],
+      ['blocks', 'Blocks'],
+      ['defensiveRebounding', 'Def Reb'],
+      ['defenseIQ', 'Def IQ'],
+    ],
+  },
+  {
+    title: 'ATHLETICISM',
+    rows: [
+      ['speed', 'Speed'],
+      ['strength', 'Strength'],
+      ['vertical', 'Vertical'],
+      ['hustle', 'Hustle'],
+      ['stamina', 'Stamina'],
+      ['durability', 'Durability'],
+    ],
+  },
+];
+
+const fmtHeight = (inches: number) => `${Math.floor(inches / 12)}'${inches % 12}"`;
+const fmtMoney = (amount: number) => `$${(amount / 1_000_000).toFixed(1)}M`;
+
+interface PlayerQuickViewProps {
+  player: Player | null;
+  teams?: Team[];
+  /** Shown instead of "Free Agent" when the player has no team (e.g. draft prospect) */
+  uncontractedLabel?: string;
+  onClose: () => void;
+}
+
+/** Long-press player detail card — shared by trade, draft, and free agency. */
+export function PlayerQuickView({
+  player,
+  teams = [],
+  uncontractedLabel = 'Free Agent',
+  onClose,
+}: PlayerQuickViewProps) {
+  const { theme } = useTheme();
+  const styles = useMemo(() => makeStyles(theme), [theme]);
+  return (
+    <Modal
+      visible={player !== null}
+      animationType="fade"
+      transparent
+      onRequestClose={onClose}
+    >
+      <View style={styles.modalOverlay}>
+        <View style={styles.modalCard}>
+          {player && (() => {
+            const p = player;
+            const pTeam = teams.find((t) => t.id === p.teamId);
+            const gp = p.seasonStats?.gamesPlayed ?? 0;
+            const perGame = (n: number) => (gp > 0 ? (n / gp).toFixed(1) : '—');
+            return (
+              <>
+                <View style={styles.modalHeader}>
+                  <Text style={styles.modalTitle} numberOfLines={1}>
+                    {p.firstName} {p.lastName}
+                  </Text>
+                  <Pressable onPress={onClose}>
+                    <Text style={styles.closeText}>Close</Text>
+                  </Pressable>
+                </View>
+                <ScrollView style={styles.qvScroll}>
+                  <Text style={styles.qvSub}>
+                    {pTeam ? `${pTeam.city} ${pTeam.name}` : uncontractedLabel} · {p.position}
+                    {p.secondaryPosition ? `/${p.secondaryPosition}` : ''} · {p.age}y ·{' '}
+                    {fmtHeight(p.heightInches)} · #{p.jerseyNumber}
+                  </Text>
+                  <View style={styles.qvTopRow}>
+                    <View style={styles.qvStatBox}>
+                      <Text style={styles.qvStatNum}>{p.ratings.overall}</Text>
+                      <Text style={styles.qvStatLabel}>OVR</Text>
+                    </View>
+                    <View style={styles.qvStatBox}>
+                      <Text style={styles.qvStatNum}>{p.ratings.potential}</Text>
+                      <Text style={styles.qvStatLabel}>POT</Text>
+                    </View>
+                    <View style={styles.qvStatBox}>
+                      <Text style={styles.qvStatNum}>~{Math.round(playerTradeValue(p))}</Text>
+                      <Text style={styles.qvStatLabel}>VALUE</Text>
+                    </View>
+                  </View>
+                  <Text style={styles.qvContract}>
+                    {p.teamId
+                      ? `${fmtMoney(p.contract.annualSalary)}/yr · ${p.contract.yearsRemaining}y`
+                      : 'Unsigned'}
+                    {p.contract.playerOption ? ' · player option' : ''}
+                    {p.injury ? ` · INJURED: ${p.injury.description} (${p.injury.daysRemaining}d)` : ''}
+                  </Text>
+                  {gp > 0 && (
+                    <Text style={styles.qvStatsLine}>
+                      {gp}GP · {perGame(p.seasonStats.points)} PTS ·{' '}
+                      {perGame(p.seasonStats.rebounds)} REB · {perGame(p.seasonStats.assists)} AST
+                    </Text>
+                  )}
+                  {RATING_GROUPS.map((g) => (
+                    <View key={g.title} style={styles.qvGroup}>
+                      <Text style={styles.qvGroupTitle}>{g.title}</Text>
+                      <View style={styles.qvRatingsGrid}>
+                        {g.rows.map(([key, label]) => {
+                          const grade = ratingGrade(p.ratings[key]);
+                          return (
+                            <View key={key} style={styles.qvRatingCell}>
+                              <Text style={styles.qvRatingLabel}>{label}</Text>
+                              <Text
+                                style={[
+                                  styles.qvRatingVal,
+                                  grade && { color: ratingGradeColor(grade) },
+                                ]}
+                              >
+                                {grade ?? p.ratings[key]}
+                              </Text>
+                            </View>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  ))}
+                </ScrollView>
+              </>
+            );
+          })()}
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const makeStyles = (t: Theme) => StyleSheet.create({
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: t.overlayHeavy,
+    justifyContent: 'center',
+    padding: 16,
+  },
+  modalCard: {
+    backgroundColor: t.card,
+    borderRadius: 12,
+    padding: 16,
+    maxHeight: '85%',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  modalTitle: {
+    color: t.text,
+    fontSize: 17,
+    fontWeight: '800',
+    flex: 1,
+    marginRight: 10,
+  },
+  closeText: {
+    color: t.accentText,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  qvScroll: {
+    paddingHorizontal: 2,
+  },
+  qvSub: {
+    color: t.textMuted,
+    fontSize: 11,
+    marginBottom: 10,
+  },
+  qvTopRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 8,
+  },
+  qvStatBox: {
+    flex: 1,
+    backgroundColor: t.inset,
+    borderWidth: 1,
+    borderColor: t.borderSoft,
+    borderRadius: 8,
+    paddingVertical: 8,
+    alignItems: 'center',
+  },
+  qvStatNum: {
+    color: t.text,
+    fontSize: 18,
+    fontWeight: '900',
+    fontVariant: ['tabular-nums'],
+  },
+  qvStatLabel: {
+    color: t.textDim,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 1,
+    marginTop: 2,
+  },
+  qvContract: {
+    color: t.textBody,
+    fontSize: 11,
+    marginBottom: 4,
+  },
+  qvStatsLine: {
+    color: t.accentText,
+    fontSize: 11,
+    fontWeight: '700',
+    marginBottom: 10,
+    fontVariant: ['tabular-nums'],
+  },
+  qvGroup: {
+    marginTop: 4,
+  },
+  qvGroupTitle: {
+    color: t.textMuted,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+    marginBottom: 6,
+  },
+  qvRatingsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  qvRatingCell: {
+    width: '31%',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    backgroundColor: t.inset,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+  },
+  qvRatingLabel: {
+    color: t.textMuted,
+    fontSize: 10,
+  },
+  qvRatingVal: {
+    color: t.text,
+    fontSize: 10,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+});
