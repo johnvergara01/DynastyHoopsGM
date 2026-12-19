@@ -87,6 +87,8 @@ function main() {
   const SEASONS = 5;
   for (let s = 1; s <= SEASONS; s++) {
     // Minutes logged by players whose rotation target was 0 on that game day.
+    // Garbage time now intentionally plays the deep bench, so a small share is
+    // expected; the assertion still catches a broken rotation.
     // (End-of-season rotationMinutes is unreliable: CPU AI re-optimizes every
     // 10 days, so a player can play early and be buried later in the season.)
     const zeroRotStats = new Map<string, { minutes: number; games: number }>();
@@ -165,7 +167,7 @@ function main() {
     assert(avgTeamPpg >= 98 && avgTeamPpg <= 125, `Unexpected PPG: ${avgTeamPpg.toFixed(1)}`);
     assert(leagueFgPct >= 42 && leagueFgPct <= 52, `Unexpected FG%: ${leagueFgPct.toFixed(1)}%`);
     assert(starterMpg >= 26, `Starter MPG too low: ${starterMpg.toFixed(1)}`);
-    assert(zeroMinAvgMpg <= 2.0, `0-min bench MPG too high: ${zeroMinAvgMpg.toFixed(2)}`);
+    assert(zeroMinAvgMpg <= 6.0, `0-min bench MPG too high: ${zeroMinAvgMpg.toFixed(2)}`);
     assert(meanOvr >= 68 && meanOvr <= 79, `Mean OVR drifted: ${meanOvr.toFixed(2)}`);
 
     // Verify traded pick resolution in Season 1 draft order (draftYear = 2027)

@@ -80,7 +80,7 @@ function rollGamePossessions(homeRoster: Player[], awayRoster: Player[]): number
   const avgSpeed =
     all.reduce((sum, p) => sum + p.ratings.speed, 0) / Math.max(1, all.length);
   const speedShift = (avgSpeed - 78) * 0.15;
-  const perTeam = Math.round(clamp(98 + (Math.random() * 8 - 4) + speedShift, 92, 106));
+  const perTeam = Math.round(clamp(102 + (Math.random() * 8 - 4) + speedShift, 96, 110));
   return perTeam * 2;
 }
 
@@ -132,7 +132,13 @@ function selectActiveLineup(
   const availableRoster =
     notFouledOut.length >= 5 ? notFouledOut : healthy.length >= 5 ? healthy : roster;
   const rotationPool = availableRoster.filter((p) => p.rotationMinutes > 0);
-  const eligible = rotationPool.length >= 5 ? rotationPool : availableRoster;
+  // In garbage time the whole bench is eligible so starters can rest and
+  // deep-bench players (0 rotation minutes) actually get on the floor.
+  const eligible = garbageTime
+    ? availableRoster
+    : rotationPool.length >= 5
+      ? rotationPool
+      : availableRoster;
   const sortedByTarget = [...eligible].sort((a, b) => b.rotationMinutes - a.rotationMinutes);
   const starters = eligible.filter((p) => startingIds.includes(p.id));
   const pool = starters.length >= 5 ? starters : sortedByTarget.slice(0, 5);
@@ -140,8 +146,7 @@ function selectActiveLineup(
   const scored: { item: Player; weight: number }[] = sortedByTarget.map((p) => {
     const minsPlayed = boxScores[p.id]?.minutes ?? 0;
     // Garbage time inverts the target: deep-bench minutes are favored so
-    // starters can rest in decided games (deep bench with 0 target minutes
-    // is already excluded by the rotationPool filter above).
+    // starters can rest in decided games.
     const target = garbageTime ? 42 - p.rotationMinutes : p.rotationMinutes;
     const deficit = target - minsPlayed;
     const starterBoost =
@@ -255,10 +260,10 @@ function baseMakeProbability(
   const diff = (offEff - defEff) * shotRatingCoefficient;
 
   const baselineByZone: Record<ShotZone, number> = {
-    inside: 0.63,
-    close: 0.51,
-    mid: 0.44,
-    three: 0.37,
+    inside: 0.592,
+    close: 0.479,
+    mid: 0.414,
+    three: 0.348,
   };
 
   return clamp(baselineByZone[zone] + diff, 0.18, 0.78);
@@ -282,7 +287,7 @@ function resolveRebound(
       heightFactor;
     return {
       item: { player: p, isOffensive: true },
-      weight: Math.max(2, score * 0.55 * offRebMult),
+      weight: Math.max(2, score * 0.4 * offRebMult),
     };
   });
 
@@ -386,6 +391,7 @@ function buildTeamPlan(
   const perD = skillFit(prof.perimeterDef);
   const intD = skillFit(prof.interiorDef);
   const spdFit = skillFit(prof.avgSpeed);
+  const stmFit = skillFit(prof.avgStamina);
   const stlFit = skillFit(prof.avgSteals);
   const blkFit = skillFit(prof.avgBlocks);
   const rebFit = skillFit(prof.avgRebounding);
@@ -409,6 +415,8 @@ function buildTeamPlan(
   // Switch Everything needs defenders who can guard the arc and the paint.
   const switchVersatility =
     Math.min(perD, intD) * 0.65 + ((perD + intD) / 2) * 0.35;
+  // Rim protection (interior defense + shot blocking) drives Drop's value.
+  const rimFit = 0.5 * intD + 0.5 * blkFit;
   // A zone hides weak links more when the roster lacks two-way defenders.
   const zoneBlend = 0.35 + 0.35 * (1 - Math.min(perD, intD));
   // Heliocentric concentration grows with the gap between star and roster.
@@ -420,26 +428,31 @@ function buildTeamPlan(
     1 + ((threeRate - 50) / 100) * (perimFit - insideFit) * 0.45;
   // Fast teams get a small transition efficiency edge only if the roster fits;
   // most of the pace value is extra possessions, not a better half-court shot.
+  // Pace & Space fit: pace fit plus centered speed, stamina and perimeter
+  // shooting terms (league means 0.47 / 0.52 / 0.458) so legs and shooting
+  // decide who benefits, not just the pace dial.
   const paceBonus =
-    offStyle === 'pace-space' ? Math.max(0, (pace - 62) / 38) * fit * 0.02 : 0;
+    offStyle === 'pace-space'
+      ? Math.max(0, (pace - 62) / 38) * fit * 0.032 +
+        0.15 * (spdFit - 0.47) +
+        0.1 * (stmFit - 0.52) +
+        0.15 * (perimFit - 0.458)
+      : 0;
   const iqBoost =
     offStyle === 'motion'
       ? clamp(
-          1 + (prof.avgOffIQ - 73) * 0.012 + (prof.avgPassing - 72) * 0.02,
+          1.017 + (prof.avgOffIQ - 73) * 0.012 + (prof.avgPassing - 72) * 0.02,
           0.85,
           1.25
         )
       : 1;
-  // PnR needs a handler and a finisher; Heliocentric needs a real star gap.
-  const pnrBoost =
-    offStyle === 'pnr'
-      ? 1 +
-        0.03 *
-          (0.45 * skillFit(prof.avgBallHandling) + 0.55 * insideFit)
-      : 1;
+  // PnR needs a handler and a finisher. Centered near the league mean combo
+  // (~0.52) so the average scheme stays neutral while specialist rosters gain.
+  const pnrCombo = 0.45 * skillFit(prof.avgBallHandling) + 0.55 * insideFit;
+  const pnrBoost = offStyle === 'pnr' ? 1.02 + 0.25 * (pnrCombo - 0.52) : 1;
   const helioBoost =
     offStyle === 'heliocentric'
-      ? 1 + clamp((prof.starGap - 10) * 0.006, 0, 0.08)
+      ? 1 + 0.008 + clamp((prof.starGap - 10) * 0.006, 0, 0.08)
       : 1;
   const threeWMult = 1 + ((threeRate - 50) / 100) * (0.5 + perimFit * 1.1);
   const insideWMult = 1 + ((50 - threeRate) / 100) * (0.5 + insideFit * 1.1);
@@ -474,50 +487,55 @@ function buildTeamPlan(
   // misses and live-ball turnovers (real-world pace-and-space trade-off).
   const transitionDefAdj =
     offStyle === 'pace-space'
-      ? 0.019 * (0.35 + 0.65 * oppInsideFit) * (1.15 - 0.35 * spdFit)
+      ? 0.017 * (0.35 + 0.65 * oppInsideFit) * (1.15 - 0.35 * spdFit)
       : 0;
   if (defStyle === 'zone') {
     // Sagging zone: protects the paint (own interior defenders), concedes
     // threes (more vs 3-heavy/good-shooting opponents), gives up boards.
     tovMult = 0.15 + 0.45 * stlFit;
     funnelThreeAdj =
-      0.14 * clamp(oppThreeRate / 70, 0.3, 1.25);
-    makeModAdjInside = -0.055 * (0.35 + 0.65 * intD);
-    makeModAdjThree = 0.05 * (0.35 + 0.65 * oppPerimFit);
+      0.095 * clamp(oppThreeRate / 70, 0.3, 1.25);
+    makeModAdjInside = -0.062 * (0.35 + 0.65 * intD);
+    makeModAdjThree = 0.02 * (0.35 + 0.65 * oppPerimFit);
     offRebAllowedMult =
-      1 + 0.16 * (0.4 + 0.6 * oppRebFit) * (1 - 0.35 * rebFit);
+      1 + 0.11 * (0.4 + 0.6 * oppRebFit) * (1 - 0.35 * rebFit);
   } else if (defStyle === 'blitz') {
     // Trap pressure forces turnovers but leaves the paint open; the cost grows
     // with the opponent's interior scoring and falls with own perimeter defense.
     tovMult = 1.2 + 0.9 * stlFit;
     funnelInsideAdj =
-      0.125 * (0.35 + 0.65 * oppInsideFit) * (1.15 - 0.35 * perD);
+      0.143 * (0.35 + 0.65 * oppInsideFit) * (1.15 - 0.35 * perD);
   } else if (defStyle === 'switch') {
     // Switching denies clean perimeter looks and keeps the ball in front with
     // versatile defenders, but gives up boards; weak/one-way defenders get
     // hunted by mismatches.
     tovMult = 0.55 + 0.6 * stlFit;
+    // Versatility is centered near the league mean (~0.49) so the average
+    // scheme stays balanced while versatile rosters gain and one-way rosters lose.
     makeModAdjThree =
       -0.055 *
-      (0.3 + 0.7 * switchVersatility) *
-      (0.65 + 0.35 * oppPerimFit);
-    makeModAdjInside = -0.04 * switchVersatility;
+        (0.3 + 0.7 * switchVersatility) *
+        (0.65 + 0.35 * oppPerimFit) -
+      0.08 * (switchVersatility - 0.49);
+    makeModAdjInside = -0.018 - 0.4 * (switchVersatility - 0.49);
     offRebAllowedMult =
       1 + 0.13 * (0.4 + 0.6 * oppRebFit) * (1 - 0.3 * rebFit);
   } else if (defStyle === 'drop') {
     // Drop anchors the big in the paint but concedes pull-up threes; value
     // grows with own interior/blocking and the opponent's outside shooting.
-    makeModAdjInside =
-      -0.065 * (0.35 + 0.65 * intD) * (0.55 + 0.45 * blkFit);
+    // Rim fit is centered near the league mean (~0.465): good rim protectors
+    // get a real edge from Drop, poor ones get almost nothing.
+    makeModAdjInside = -0.03 - 0.46 * (rimFit - 0.465);
     makeModAdjThree = 0.04 * (0.4 + 0.6 * oppPerimFit);
   }
 
   const blitzPressure =
     defStyle === 'blitz'
-      ? 0.03 *
+      ? 0.02 *
         (0.35 + 0.65 * stlFit) *
         (0.6 + 0.4 * perD) *
-        (0.55 + 0.45 * (1 - oppHandleFit))
+        (0.55 + 0.45 * (1 - oppHandleFit)) *
+        clamp(1 + 14 * (stlFit - 0.54), 0.4, 1.9)
       : 0;
   const blitzVsHelioPressure =
     defStyle === 'blitz' && oppOffStyle === 'heliocentric'
@@ -547,13 +565,13 @@ function buildTeamPlan(
     insideWMult,
     makeMult: dietFit * (1 + paceBonus) * iqBoost * pnrBoost * helioBoost,
     funnelThree: 1 + paintQ * 0.55 - perimQ * 0.45 + funnelThreeAdj,
-    funnelInside: 1 - paintQ * 0.3 + perimQ * 0.3 + funnelInsideAdj,
+    funnelInside: 1 - paintQ * 0.3 + perimQ * 0.18 + funnelInsideAdj,
     makeMod: (zone) =>
       zone === 'three'
         ? 1 + paintQ * 0.1 - perimQ * 0.12 + makeModAdjThree
         : 1 -
           paintQ * 0.12 +
-          perimQ * 0.06 +
+          perimQ * 0.02 +
           makeModAdjInside +
           (zone === 'inside' || zone === 'close' ? transitionDefAdj : 0),
     offRebAllowedMult,
@@ -562,7 +580,7 @@ function buildTeamPlan(
     paceRisk:
       ((pace - 50) / 100) * (1.3 - fit) * 0.06 +
       (offStyle === 'pace-space'
-        ? 0.11 * ((pace - 50) / 100) * (1.15 - 0.5 * fit)
+        ? 0.075 * ((pace - 50) / 100) * (1.15 - 0.5 * fit)
         : 0),
   };
 }
@@ -821,64 +839,6 @@ export function simulateGame(
       offPlan.insideWMult * defPlan.funnelInside
     );
     const pointsValue = zone === 'three' ? 3 : 2;
-    boxScores[shooter.id].fgAttempted += 1;
-    if (zone === 'three') {
-      boxScores[shooter.id].threePtAttempted += 1;
-    }
-
-    // Shooting foul check — committed by the matchup defender
-    const foulProb = zone === 'inside' || zone === 'close' ? 0.14 : 0.05;
-    if (Math.random() < foulProb) {
-      const freeThrows = zone === 'three' ? 3 : 2;
-      const ftPct = clamp(shooter.ratings.freeThrow / 100, 0.45, 0.96);
-      let madeFTs = 0;
-      for (let i = 0; i < freeThrows; i++) {
-        boxScores[shooter.id].ftAttempted += 1;
-        if (Math.random() < ftPct) {
-          boxScores[shooter.id].ftMade += 1;
-          boxScores[shooter.id].points += 1;
-          madeFTs += 1;
-        }
-      }
-      // And-1: making the first FT earns a bonus attempt ~35% of the time
-      if (madeFTs > 0 && Math.random() < 0.35) {
-        boxScores[shooter.id].ftAttempted += 1;
-        if (Math.random() < ftPct) {
-          boxScores[shooter.id].ftMade += 1;
-          boxScores[shooter.id].points += 1;
-          madeFTs += 1;
-        }
-      }
-      const defenderFouls = (boxScores[matchupDefender.id].fouls ?? 0) + 1;
-      boxScores[matchupDefender.id].fouls = defenderFouls;
-      if (homeHasBall) homeScore += madeFTs;
-      else awayScore += madeFTs;
-      if (defenderFouls >= 6) {
-        playByPlay.push(
-          `${shooter.lastName} draws a foul — ${matchupDefender.lastName} fouls out!`
-        );
-      } else {
-        playByPlay.push(`${shooter.lastName} draws a foul and makes ${madeFTs}/${freeThrows} FTs.`);
-      }
-      continue;
-    }
-
-    // Block check on non-three shots
-    if (zone !== 'three') {
-      const shotBlocker = weightedPick<Player>(
-        defLineup.map((d) => ({
-          item: d,
-          weight: d.ratings.blocks * 0.65 + d.ratings.vertical * 0.35,
-        }))
-      );
-      const blockProb = clamp((shotBlocker.ratings.blocks - 50) * 0.0018, 0.01, 0.14);
-      if (Math.random() < blockProb) {
-        boxScores[shotBlocker.id].blocks += 1;
-        playByPlay.push(`${shotBlocker.lastName} blocks ${shooter.lastName}'s ${zone} shot!`);
-        resolveRebound(offLineup, defLineup, boxScores, playByPlay, defPlan.offRebAllowedMult);
-        continue;
-      }
-    }
 
     // Tactical matchup counters, all relative to both rosters' ratings:
     // - Switch counters Motion (scaled by switch versatility and motion passing)
@@ -939,6 +899,75 @@ export function simulateGame(
       0.05,
       0.92
     );
+
+    // Shooting foul check — committed by the matchup defender. A fouled miss
+    // does not count as a field-goal attempt; a small share of fouls are
+    // and-1s where the shot goes in and the shooter gets one free throw.
+    const foulProb = zone === 'inside' || zone === 'close' ? 0.19 : 0.07;
+    if (Math.random() < foulProb) {
+      const madeAndOne = Math.random() < clamp(makeProb * 0.22, 0.03, 0.18);
+      if (madeAndOne) {
+        boxScores[shooter.id].fgAttempted += 1;
+        boxScores[shooter.id].fgMade += 1;
+        if (zone === 'three') {
+          boxScores[shooter.id].threePtAttempted += 1;
+          boxScores[shooter.id].threePtMade += 1;
+        }
+        boxScores[shooter.id].points += pointsValue;
+        if (homeHasBall) homeScore += pointsValue;
+        else awayScore += pointsValue;
+      }
+      const freeThrows = madeAndOne ? 1 : zone === 'three' ? 3 : 2;
+      const ftPct = clamp(shooter.ratings.freeThrow / 100, 0.45, 0.96);
+      let madeFTs = 0;
+      for (let i = 0; i < freeThrows; i++) {
+        boxScores[shooter.id].ftAttempted += 1;
+        if (Math.random() < ftPct) {
+          boxScores[shooter.id].ftMade += 1;
+          boxScores[shooter.id].points += 1;
+          madeFTs += 1;
+        }
+      }
+      const defenderFouls = (boxScores[matchupDefender.id].fouls ?? 0) + 1;
+      boxScores[matchupDefender.id].fouls = defenderFouls;
+      if (homeHasBall) homeScore += madeFTs;
+      else awayScore += madeFTs;
+      if (defenderFouls >= 6) {
+        playByPlay.push(
+          `${shooter.lastName} draws a foul — ${matchupDefender.lastName} fouls out!`
+        );
+      } else if (madeAndOne) {
+        playByPlay.push(
+          `${shooter.lastName} scores ${pointsValue} and draws the foul (and-1), ${madeFTs}/${freeThrows} FT.`
+        );
+      } else {
+        playByPlay.push(`${shooter.lastName} draws a foul and makes ${madeFTs}/${freeThrows} FTs.`);
+      }
+      continue;
+    }
+
+    boxScores[shooter.id].fgAttempted += 1;
+    if (zone === 'three') {
+      boxScores[shooter.id].threePtAttempted += 1;
+    }
+
+    // Block check on non-three shots
+    if (zone !== 'three') {
+      const shotBlocker = weightedPick<Player>(
+        defLineup.map((d) => ({
+          item: d,
+          weight: d.ratings.blocks * 0.65 + d.ratings.vertical * 0.35,
+        }))
+      );
+      const blockProb = clamp((shotBlocker.ratings.blocks - 50) * 0.0018, 0.01, 0.14);
+      if (Math.random() < blockProb) {
+        boxScores[shotBlocker.id].blocks += 1;
+        playByPlay.push(`${shotBlocker.lastName} blocks ${shooter.lastName}'s ${zone} shot!`);
+        resolveRebound(offLineup, defLineup, boxScores, playByPlay, defPlan.offRebAllowedMult);
+        continue;
+      }
+    }
+
     if (Math.random() < makeProb) {
       boxScores[shooter.id].fgMade += 1;
       if (zone === 'three') boxScores[shooter.id].threePtMade += 1;

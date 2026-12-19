@@ -277,18 +277,30 @@ export function suggestedStrategy(p: TeamStyleProfile): TeamStrategy {
   // Only true superstar-gap rosters (topCreator >> roster mean) score high for Heliocentric
   const starF = clamp((p.starGap - 10) / 10, 0, 1);
 
+  // Fit scores mirror the sim's own scheme bonuses (§82): pace-space needs
+  // legs plus perimeter shooting over interior scoring; pnr needs a handler
+  // and finisher; motion needs IQ and passing; heliocentric needs a star gap
+  // and low pass reliance. Each weight is centered so all four stay reachable.
+  const minDefF = Math.min(perDF, intDF);
+  const versF = minDefF * 0.65 + ((perDF + intDF) / 2) * 0.35;
+  const rimF = 0.5 * intDF + 0.5 * blkF;
+
   const offScores: Record<OffStyle, number> = {
-    pnr: 0.042 + hdlF * 0.35 + intOF * 0.35 + perOF * 0.3,
-    'pace-space': 0.056 + spdF * 0.38 + stmF * 0.27 + perOF * 0.35,
-    motion: 0.026 + offIqF * 0.45 + passF * 0.4 + perOF * 0.15,
-    heliocentric: 0.022 + starF * 0.55 + hdlF * 0.25 + (1 - passF) * 0.2,
+    pnr: -0.015 + hdlF * 0.36 + intOF * 0.4 + perOF * 0.24,
+    'pace-space':
+      0.09 + spdF * 0.45 + stmF * 0.3 + (perOF - intOF) * 0.35 + perOF * 0.15,
+    motion: -0.025 + offIqF * 0.47 + passF * 0.45 + perOF * 0.08,
+    heliocentric: 0.025 + starF * 0.6 + hdlF * 0.2 + (1 - passF) * 0.18,
   };
 
   const defScores: Record<DefensiveSchemeStyle, number> = {
-    drop: 0.094 + intDF * 0.55 + blkF * 0.45,
-    switch: 0.026 + Math.min(perDF, intDF) * 0.6 + perDF * 0.4,
-    zone: 0.058 + rebF * 0.45 + intDF * 0.3 + (1 - perDF) * 0.25,
-    blitz: stlF * 0.5 + perDF * 0.35 + spdF * 0.15 - 0.044,
+    // Drop: rim protection; Switch: versatile two-way defenders;
+    // Zone: rebounders + interior defense covering weak perimeter defenders;
+    // Blitz: steals, perimeter pressure and speed.
+    drop: 0.064 + rimF * 0.55 + intDF * 0.25 + rebF * 0.1,
+    switch: 0.008 + versF * 0.55 + minDefF * 0.25 + perDF * 0.15,
+    zone: -0.05 + rebF * 0.55 + intDF * 0.35 + (1 - perDF) * 0.2,
+    blitz: -0.082 + stlF * 0.5 + perDF * 0.35 + spdF * 0.15,
   };
   const argmax = <K extends string>(scores: Record<K, number>): K =>
     (Object.keys(scores) as K[]).reduce((a, b) => (scores[b] > scores[a] ? b : a));

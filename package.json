@@ -28,6 +28,7 @@
     "verify:engine": "tsx scripts/verifyEngine.ts",
     "analyze:strategy": "tsx scripts/analyzeStrategy.ts",
     "analyze:balance": "tsx scripts/analyzeBalance.ts",
+    "analyze:engine": "tsx scripts/analyzeEngine.ts",
     "analyze:styles": "tsx scripts/analyzeStyleSweep.ts"
   },
   "private": true
