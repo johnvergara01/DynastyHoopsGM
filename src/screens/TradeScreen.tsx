@@ -12,9 +12,9 @@ import { Theme, useTheme } from '../theme';
 import { TeamLogo } from '../components/TeamLogo';
 import {
   evaluateDraftPickTradeValue,
+  evaluateTradeAcceptance,
   getTeamPayroll,
   playerTradeValue,
-  playerTradeValueForTeam,
   validateTrade,
 } from '../engine/gmActions';
 import {
@@ -232,22 +232,39 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       .filter((fp) => partnerSelectedPicks.includes(fp.id))
       .reduce((s, fp) => s + pickValue(fp), 0);
   const hasOffer = userValue > 0 && partnerValue > 0;
-  // Mirrors executeTrade's acceptance check: the partner's incoming package
-  // is valued by its needs, its outgoing package by its own direction/core
-  // retention (~4 lowball slack; overpayment is allowed)
-  const pkgPlayerValue = (ids: string[], tid: string) =>
-    players
-      .filter((p) => ids.includes(p.id))
-      .reduce((s, p) => s + playerTradeValueForTeam(p, tid, players, teams, salaryCap), 0);
-  const pkgPickValue = (ids: string[]) =>
-    futurePicks
-      .filter((fp) => ids.includes(fp.id))
-      .reduce((s, fp) => s + pickValue(fp), 0);
-  const partnerReceives =
-    pkgPlayerValue(userSelected, activePartnerId) + pkgPickValue(userSelectedPicks);
-  const partnerGives =
-    pkgPlayerValue(partnerSelected, activePartnerId) + pkgPickValue(partnerSelectedPicks);
-  const likelyAccepted = hasOffer && partnerReceives + 4 >= partnerGives;
+  // Same acceptance function executeTrade uses (shared engine rule): value
+  // in/out from the partner's perspective, core/star protection, contracts,
+  // age/injury risk, pick timing and team direction.
+  const acceptance = useMemo(
+    () =>
+      evaluateTradeAcceptance(
+        activePartnerId,
+        userSelected,
+        userSelectedPicks,
+        partnerSelected,
+        partnerSelectedPicks,
+        players,
+        teams,
+        futurePicks,
+        seasonYear,
+        salaryCap
+      ),
+    [
+      activePartnerId,
+      userSelected,
+      userSelectedPicks,
+      partnerSelected,
+      partnerSelectedPicks,
+      players,
+      teams,
+      futurePicks,
+      seasonYear,
+      salaryCap,
+    ]
+  );
+  const partnerReceives = acceptance.incoming;
+  const partnerGives = acceptance.outgoing;
+  const likelyAccepted = hasOffer && acceptance.accepted;
   const anySelection =
     userSelected.length +
       userSelectedPicks.length +
@@ -465,7 +482,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           <Text style={styles.verdictText}>
             {likelyAccepted
               ? `${partnerTeam?.abbreviation ?? 'CPU'} likely accepts this deal (they'd get ~${Math.round(partnerReceives)}, give ~${Math.round(partnerGives)})`
-              : `${partnerTeam?.abbreviation ?? 'CPU'} likely declines — they're asking for more than you're offering (they'd get ~${Math.round(partnerReceives)}, give ~${Math.round(partnerGives)})`}
+              : `${partnerTeam?.abbreviation ?? 'CPU'} likely declines — ${
+                  acceptance.reasons[0] ?? "they're asking for more than you're offering"
+                } (they'd get ~${Math.round(partnerReceives)}, give ~${Math.round(partnerGives)})`}
           </Text>
         </View>
       )}

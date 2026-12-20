@@ -11,8 +11,22 @@ import {
   Team,
 } from './types';
 
-export const DRAFT_CLASS_SIZE = 45;
+/** Draft class size for a 30-team league (kept for callers that use the default). */
+export const DRAFT_CLASS_SIZE = 100;
 export const FUTURE_DRAFT_YEARS = 7;
+
+/**
+ * Prospects per team in a draft class; the class scales with league size
+ * (30 teams → 100 prospects). The draft itself stays two rounds (60 picks), so
+ * the rest become undrafted free agents.
+ */
+const DRAFT_PROSPECTS_PER_TEAM = 100 / 30;
+const MIN_DRAFT_CLASS_SIZE = 10;
+
+/** Draft class size for a league with `teamCount` teams. */
+export function draftClassSizeFor(teamCount: number): number {
+  return Math.max(MIN_DRAFT_CLASS_SIZE, Math.round(teamCount * DRAFT_PROSPECTS_PER_TEAM));
+}
 
 /** NBA-style lottery weights for the worst teams, worst record first. */
 const LOTTERY_WEIGHTS = [14, 14, 14, 12.5, 10.5, 9, 7.5, 6, 4.5, 3, 2, 1.5, 1, 0.5];
@@ -213,9 +227,9 @@ export function computeDraftOrder(
     playerId: null,
   }));
 
-  const round2Order: DraftPick[] = round2Slots
-    .slice(0, Math.max(0, DRAFT_CLASS_SIZE - round1Order.length))
-    .map((t, i) => ({
+  // Every team gets one second-round pick; prospects left after round 2 become
+  // undrafted free agents.
+  const round2Order: DraftPick[] = round2Slots.map((t, i) => ({
       pick: round1Order.length + i + 1,
       teamId: resolveOwner(t.id, 2),
       originalTeamId: t.id,

@@ -67,11 +67,161 @@ const clamp = (val: number, min: number, max: number) =>
 
 export const DEFAULT_SHOT_RATING_COEFFICIENT = 0.0045;
 
+/** Floor weight so zero-weight pick candidates stay selectable. */
+const MIN_PICK_WEIGHT = 0.0001;
+
+/**
+ * Game-loop tuning constants. These values are calibrated (HANDOFF §73, §75,
+ * §83) — change them with `npm run analyze:engine`, `npm run analyze:styles`
+ * and `scripts/analyzeBlowouts.ts`, not by feel. Style-scheme coefficients in
+ * `buildTeamPlan` stay inline next to their comments because they are tuned as
+ * one block with the style sweep.
+ */
+// Possession model
+const POSSESSION_BASE_PER_TEAM = 102;
+const POSSESSION_RANDOM_SPREAD = 4;
+const POSSESSION_MIN_PER_TEAM = 96;
+const POSSESSION_MAX_PER_TEAM = 110;
+const POSSESSION_SPEED_BASELINE = 78;
+const POSSESSION_SPEED_SHIFT = 0.15;
+const PACE_DIAL_MIDPOINT = 50;
+const PACE_FACTOR_WEIGHT = 0.25;
+const POSSESSION_SHARE_BASE = 0.5;
+const POSSESSION_SHARE_EDGE = 0.014;
+const POSSESSION_SHARE_SCALE = 30;
+const POSSESSION_SHARE_MIN = 0.475;
+const POSSESSION_SHARE_MAX = 0.525;
+// Rating effectiveness
+const FATIGUE_RATING_WEIGHT = 18;
+const IQ_BASELINE = 70;
+const IQ_CONSISTENCY_WEIGHT = 4;
+const EFFECTIVE_RATING_MIN = 25;
+const EFFECTIVE_RATING_MAX = 99;
+// Lineup selection
+const FOUL_OUT_COUNT = 6;
+const LINEUP_WEIGHT_MIN = 0.25;
+const LINEUP_DEFICIT_WEIGHT = 2.4;
+const LINEUP_STARTER_BOOST = 4;
+const LINEUP_FATIGUE_WEIGHT = 0.12;
+const LINEUP_DUPLICATE_POSITION_WEIGHT = 0.35;
+const LINEUP_GARBAGE_TIME_TARGET = 42;
+const LINEUP_DEFICIT_CUTOFF = -3;
+const LINEUP_OVER_MINUTES_WEIGHT = 0.05;
+// Shot selection
+const SHOT_ZONE_RATING_BASELINE = 50;
+const SHOT_ZONE_PHYSICAL_BASELINE = 75;
+const FINISHING_WEIGHT_EXPONENT = 2.2;
+const CLOSE_RANGE_WEIGHT_EXPONENT = 2.0;
+const MID_RANGE_WEIGHT_EXPONENT = 1.8;
+const THREE_POINT_WEIGHT_EXPONENT = 2.1;
+// Make probability
+const MAKE_BASELINE_BY_ZONE: Record<ShotZone, number> = {
+  inside: 0.592,
+  close: 0.479,
+  mid: 0.414,
+  three: 0.348,
+};
+const MAKE_PROBABILITY_MIN = 0.18;
+const MAKE_PROBABILITY_MAX = 0.78;
+const FOUL_TROUBLE_FOULS = 5;
+const FOUL_TROUBLE_FATIGUE = 22;
+const DEFAULT_ZONE_BLEND = 0.5;
+// Rebounds
+const REBOUND_HEIGHT_BASELINE = 70;
+const REBOUND_HEIGHT_WEIGHT = 1.4;
+const REBOUND_WEIGHT_SCALE = 0.4;
+const MIN_OFFENSIVE_REBOUND_WEIGHT = 2;
+const MIN_DEFENSIVE_REBOUND_WEIGHT = 4;
+// Game flow
+const REGULATION_MINUTES = 48;
+const OVERTIME_MINUTES = 5;
+const MAX_OVERTIMES = 8;
+const REGULATION_QUARTERS = 4;
+const MIN_OVERTIME_POSSESSIONS = 2;
+const GARBAGE_TIME_POSSESSION_SHARE = 0.82;
+const GARBAGE_TIME_MARGIN = 14;
+// In-game fatigue
+const STAMINA_BASELINE = 115;
+const FATIGUE_GAIN_BASE = 0.45;
+const FATIGUE_GAIN_MIN = 0.08;
+const FATIGUE_GAIN_MAX = 0.65;
+const FATIGUE_HUSTLE_WEIGHT = 0.35;
+const FATIGUE_RECOVERY_BASE = 0.35;
+const FATIGUE_RECOVERY_STAMINA_WEIGHT = 0.25;
+// Turnovers, passing and ball handlers
+const BASE_TURNOVER_PROB = 0.125;
+const TURNOVER_RATING_WEIGHT = 0.002;
+const TURNOVER_PROB_MIN = 0.055;
+const TURNOVER_PROB_MAX = 0.28;
+const STEAL_ON_TURNOVER_PROB = 0.55;
+const HANDLER_HANDLE_WEIGHT = 0.6;
+const HANDLER_PASS_WEIGHT = 0.4;
+const DEFENDER_PERIMETER_WEIGHT = 0.6;
+const DEFENDER_STEAL_WEIGHT = 0.4;
+const HELIOCENTRIC_HANDLER_BASE = 40;
+const HELIOCENTRIC_HANDLER_EXPONENT = 1.8;
+const HELIOCENTRIC_STAMINA_BASE = 1.2;
+const HELIOCENTRIC_STAMINA_COST_MIN = 0.35;
+const HELIOCENTRIC_STAMINA_COST_MAX = 1.1;
+const HELIOCENTRIC_STAMINA_COST_WEIGHT = 0.08;
+const PASS_TENDENCY_BASE = 0.58;
+const PASS_TENDENCY_MIN = 0.15;
+const PASS_TENDENCY_MAX = 0.82;
+const PASSER_IQ_WEIGHT = 0.4;
+const PASSER_THREE_WEIGHT = 0.3;
+const PASSER_FINISHING_WEIGHT = 0.3;
+// Matchups, shooting fouls, blocks and assists
+const MISMATCH_MIN_WEIGHT = 8;
+const PNR_MISMATCH_BASE = 120;
+const PNR_HUNT_BASE = 0.65;
+const PNR_HUNT_SKILL_WEIGHT = 0.7;
+const SWITCH_MISMATCH_BASE = 50;
+const SWITCH_MISMATCH_SCALE = 2;
+const MISMATCH_RATING_BASELINE = 70;
+const MOTION_VS_SWITCH_PENALTY = 0.12;
+const MOTION_VS_SWITCH_FLOOR = 0.55;
+const PNR_IQ_PENALTY_WEIGHT = 0.005;
+const PNR_IQ_PENALTY_MAX = 0.05;
+const PASSER_VS_BLITZ_BONUS = 0.075;
+const BLITZ_PERIMETER_MITIGATION = 0.35;
+const BLITZ_IQ_MITIGATION = 0.4;
+const ZONE_IQ_BASELINE = 74;
+const ZONE_PASSING_BASELINE = 72;
+const ZONE_IQ_WEIGHT = 0.004;
+const ZONE_PASSING_WEIGHT = 0.002;
+const ZONE_MITIGATION_BASE = 1.15;
+const ZONE_MITIGATION_IQ_WEIGHT = 0.35;
+const ZONE_IQ_EDGE_MAX = 0.06;
+const MAKE_PROB_FLOOR = 0.05;
+const MAKE_PROB_CEILING = 0.92;
+const FOUL_PROB_PAINT = 0.19;
+const FOUL_PROB_PERIMETER = 0.07;
+const AND_ONE_FACTOR = 0.22;
+const AND_ONE_MIN = 0.03;
+const AND_ONE_MAX = 0.18;
+const FREE_THROW_MIN = 0.45;
+const FREE_THROW_MAX = 0.96;
+const BLOCK_WEIGHT_RATING = 0.65;
+const BLOCK_WEIGHT_VERTICAL = 0.35;
+const BLOCK_RATING_BASELINE = 50;
+const BLOCK_PROB_WEIGHT = 0.0018;
+const BLOCK_PROB_MIN = 0.01;
+const BLOCK_PROB_MAX = 0.14;
+const ASSIST_PASSING_DIVISOR = 115;
+const ASSIST_PROB_MIN = 0.25;
+const ASSIST_PROB_MAX = 0.85;
+// Injuries
+const INJURY_SEASON_ENDING_PROB = 0.05;
+const INJURY_SEASON_ENDING_DAYS = 400;
+const INJURY_DURABILITY_FACTOR_MIN = 0.05;
+const INJURY_BASE_PROB = 0.011;
+const INJURY_MINUTES_BASELINE = 30;
+
 const weightedPick = <T>(items: { item: T; weight: number }[]): T => {
-  const total = items.reduce((sum, entry) => sum + Math.max(0.0001, entry.weight), 0);
+  const total = items.reduce((sum, entry) => sum + Math.max(MIN_PICK_WEIGHT, entry.weight), 0);
   let roll = Math.random() * total;
   for (const entry of items) {
-    roll -= Math.max(0.0001, entry.weight);
+    roll -= Math.max(MIN_PICK_WEIGHT, entry.weight);
     if (roll <= 0) return entry.item;
   }
   return items[items.length - 1].item;
@@ -81,8 +231,16 @@ function rollGamePossessions(homeRoster: Player[], awayRoster: Player[]): number
   const all = [...homeRoster, ...awayRoster];
   const avgSpeed =
     all.reduce((sum, p) => sum + p.ratings.speed, 0) / Math.max(1, all.length);
-  const speedShift = (avgSpeed - 78) * 0.15;
-  const perTeam = Math.round(clamp(102 + (Math.random() * 8 - 4) + speedShift, 96, 110));
+  const speedShift = (avgSpeed - POSSESSION_SPEED_BASELINE) * POSSESSION_SPEED_SHIFT;
+  const perTeam = Math.round(
+    clamp(
+      POSSESSION_BASE_PER_TEAM +
+        (Math.random() * (POSSESSION_RANDOM_SPREAD * 2) - POSSESSION_RANDOM_SPREAD) +
+        speedShift,
+      POSSESSION_MIN_PER_TEAM,
+      POSSESSION_MAX_PER_TEAM
+    )
+  );
   return perTeam * 2;
 }
 
@@ -117,9 +275,9 @@ function createEmptyBoxScore(player: Player): PlayerBoxScore {
  * High fatigue reduces output; high IQ stabilizes consistency.
  */
 function effectiveRating(base: number, iq: number, fatigue: number): number {
-  const fatiguePenalty = (fatigue / 100) * 18;
-  const iqConsistencyBonus = ((iq - 70) / 100) * 4;
-  return clamp(base - fatiguePenalty + iqConsistencyBonus, 25, 99);
+  const fatiguePenalty = (fatigue / 100) * FATIGUE_RATING_WEIGHT;
+  const iqConsistencyBonus = ((iq - IQ_BASELINE) / 100) * IQ_CONSISTENCY_WEIGHT;
+  return clamp(base - fatiguePenalty + iqConsistencyBonus, EFFECTIVE_RATING_MIN, EFFECTIVE_RATING_MAX);
 }
 
 function selectActiveLineup(
@@ -130,7 +288,7 @@ function selectActiveLineup(
 ): Player[] {
   const healthy = roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0);
   // Foul-out rule: 6 personal fouls removes a player for the rest of the game
-  const notFouledOut = healthy.filter((p) => (boxScores[p.id]?.fouls ?? 0) < 6);
+  const notFouledOut = healthy.filter((p) => (boxScores[p.id]?.fouls ?? 0) < FOUL_OUT_COUNT);
   const availableRoster =
     notFouledOut.length >= 5 ? notFouledOut : healthy.length >= 5 ? healthy : roster;
   const rotationPool = availableRoster.filter((p) => p.rotationMinutes > 0);
@@ -149,17 +307,23 @@ function selectActiveLineup(
     const minsPlayed = boxScores[p.id]?.minutes ?? 0;
     // Garbage time inverts the target: deep-bench minutes are favored so
     // starters can rest in decided games.
-    const target = garbageTime ? 42 - p.rotationMinutes : p.rotationMinutes;
+    const target = garbageTime
+      ? LINEUP_GARBAGE_TIME_TARGET - p.rotationMinutes
+      : p.rotationMinutes;
     const deficit = target - minsPlayed;
     const starterBoost =
       !garbageTime && pool.some((s) => s.id === p.id) && minsPlayed < p.rotationMinutes
-        ? 4
+        ? LINEUP_STARTER_BOOST
         : 0;
-    const fatiguePenalty = (boxScores[p.id]?.fatigueEnd ?? p.fatigue) * 0.12;
+    const fatiguePenalty =
+      (boxScores[p.id]?.fatigueEnd ?? p.fatigue) * LINEUP_FATIGUE_WEIGHT;
     const weight =
-      deficit <= -3
-        ? 0.05
-        : Math.max(0.25, deficit * 2.4 + starterBoost - fatiguePenalty);
+      deficit <= LINEUP_DEFICIT_CUTOFF
+        ? LINEUP_OVER_MINUTES_WEIGHT
+        : Math.max(
+            LINEUP_WEIGHT_MIN,
+            deficit * LINEUP_DEFICIT_WEIGHT + starterBoost - fatiguePenalty
+          );
     return {
       item: p,
       weight,
@@ -177,7 +341,9 @@ function selectActiveLineup(
       item: entry.item,
       weight:
         entry.weight *
-        (chosen.some((c) => c.position === entry.item.position) ? 0.35 : 1),
+        (chosen.some((c) => c.position === entry.item.position)
+          ? LINEUP_DUPLICATE_POSITION_WEIGHT
+          : 1),
     }));
     const picked: Player = weightedPick<Player>(adjusted);
     chosen.push(picked);
@@ -195,18 +361,30 @@ function chooseShotZone(
 ): ShotZone {
   const r = shooter.ratings;
   const insideW =
-    Math.pow(effectiveRating(r.finishing, r.offenseIQ, fatigue) / 50, 2.2) *
-    (r.vertical / 75) *
+    Math.pow(
+      effectiveRating(r.finishing, r.offenseIQ, fatigue) / SHOT_ZONE_RATING_BASELINE,
+      FINISHING_WEIGHT_EXPONENT
+    ) *
+    (r.vertical / SHOT_ZONE_PHYSICAL_BASELINE) *
     insideMult;
   const closeW =
-    Math.pow(effectiveRating(r.closeRange, r.offenseIQ, fatigue) / 50, 2.0) *
-    (r.strength / 75) *
+    Math.pow(
+      effectiveRating(r.closeRange, r.offenseIQ, fatigue) / SHOT_ZONE_RATING_BASELINE,
+      CLOSE_RANGE_WEIGHT_EXPONENT
+    ) *
+    (r.strength / SHOT_ZONE_PHYSICAL_BASELINE) *
     insideMult;
   const midW =
-    Math.pow(effectiveRating(r.midRange, r.offenseIQ, fatigue) / 50, 1.8) * insideMult;
+    Math.pow(
+      effectiveRating(r.midRange, r.offenseIQ, fatigue) / SHOT_ZONE_RATING_BASELINE,
+      MID_RANGE_WEIGHT_EXPONENT
+    ) * insideMult;
   // Team system nudges the shot diet toward (or away from) the arc
   const threeW =
-    Math.pow(effectiveRating(r.threePoint, r.offenseIQ, fatigue) / 50, 2.1) * threeMult;
+    Math.pow(
+      effectiveRating(r.threePoint, r.offenseIQ, fatigue) / SHOT_ZONE_RATING_BASELINE,
+      THREE_POINT_WEIGHT_EXPONENT
+    ) * threeMult;
 
   return weightedPick<ShotZone>([
     { item: 'inside', weight: insideW },
@@ -233,7 +411,7 @@ function baseMakeProbability(
   defenderFouls = 0,
   zoneLineupAvgDef?: number,
   shotRatingCoefficient = DEFAULT_SHOT_RATING_COEFFICIENT,
-  zoneBlend = 0.5
+  zoneBlend = DEFAULT_ZONE_BLEND
 ): number {
   const sr = shooter.ratings;
   const dr = defender.ratings;
@@ -257,18 +435,16 @@ function baseMakeProbability(
       : rawDefBase;
 
   // Foul trouble (5+) makes a defender less effective — they play tentatively
-  const defFatigue = fatigue + (defenderFouls >= 5 ? 22 : 0);
+  const defFatigue =
+    fatigue + (defenderFouls >= FOUL_TROUBLE_FOULS ? FOUL_TROUBLE_FATIGUE : 0);
   const defEff = effectiveRating(defBase, dr.defenseIQ, defFatigue);
   const diff = (offEff - defEff) * shotRatingCoefficient;
 
-  const baselineByZone: Record<ShotZone, number> = {
-    inside: 0.592,
-    close: 0.479,
-    mid: 0.414,
-    three: 0.348,
-  };
-
-  return clamp(baselineByZone[zone] + diff, 0.18, 0.78);
+  return clamp(
+    MAKE_BASELINE_BY_ZONE[zone] + diff,
+    MAKE_PROBABILITY_MIN,
+    MAKE_PROBABILITY_MAX
+  );
 }
 
 function resolveRebound(
@@ -280,7 +456,7 @@ function resolveRebound(
 ): { rebounder: Player; isOffensive: boolean } {
   const offCandidates: { item: ReboundOutcome; weight: number }[] = offense.map((p) => {
     const r = p.ratings;
-    const heightFactor = (p.heightInches - 70) * 1.4;
+    const heightFactor = (p.heightInches - REBOUND_HEIGHT_BASELINE) * REBOUND_HEIGHT_WEIGHT;
     const score =
       r.offensiveRebounding * 0.5 +
       r.vertical * 0.2 +
@@ -289,20 +465,26 @@ function resolveRebound(
       heightFactor;
     return {
       item: { player: p, isOffensive: true },
-      weight: Math.max(2, score * 0.4 * offRebMult),
+      weight: Math.max(
+        MIN_OFFENSIVE_REBOUND_WEIGHT,
+        score * REBOUND_WEIGHT_SCALE * offRebMult
+      ),
     };
   });
 
   const defCandidates: { item: ReboundOutcome; weight: number }[] = defense.map((p) => {
     const r = p.ratings;
-    const heightFactor = (p.heightInches - 70) * 1.4;
+    const heightFactor = (p.heightInches - REBOUND_HEIGHT_BASELINE) * REBOUND_HEIGHT_WEIGHT;
     const score =
       r.defensiveRebounding * 0.52 +
       r.strength * 0.18 +
       r.vertical * 0.15 +
       r.hustle * 0.15 +
       heightFactor;
-    return { item: { player: p, isOffensive: false }, weight: Math.max(4, score) };
+    return {
+      item: { player: p, isOffensive: false },
+      weight: Math.max(MIN_DEFENSIVE_REBOUND_WEIGHT, score),
+    };
   });
 
   const winner: ReboundOutcome = weightedPick<ReboundOutcome>([...offCandidates, ...defCandidates]);
@@ -614,7 +796,7 @@ export function simulateGame(
   // Pace is now team-relative: each side's effective pace (roster-fit adjusted)
   // sets the game tempo AND their share of possessions.
   const avgPace = (homePlan.pace + awayPlan.pace) / 2;
-  const paceFactor = 1 + ((avgPace - 50) / 100) * 0.25;
+  const paceFactor = 1 + ((avgPace - PACE_DIAL_MIDPOINT) / 100) * PACE_FACTOR_WEIGHT;
   const gamePossessions =
     totalPossessions ??
     Math.round(rollGamePossessions(homeRoster, awayRoster) * paceFactor);
@@ -622,7 +804,12 @@ export function simulateGame(
   // Real games converge to a shared tempo, so the edge is small: tanh saturates
   // near ±1.4% (~51.4/48.6 split) even at extreme mismatches.
   const paceDiff = homePlan.pace - awayPlan.pace;
-  const homeBallProb = clamp(0.5 + 0.014 * Math.tanh(paceDiff / 30), 0.475, 0.525);
+  const homeBallProb = clamp(
+    POSSESSION_SHARE_BASE +
+      POSSESSION_SHARE_EDGE * Math.tanh(paceDiff / POSSESSION_SHARE_SCALE),
+    POSSESSION_SHARE_MIN,
+    POSSESSION_SHARE_MAX
+  );
   const boxScores: Record<string, PlayerBoxScore> = {};
   for (const p of [...homeRoster, ...awayRoster]) {
     boxScores[p.id] = createEmptyBoxScore(p);
@@ -633,12 +820,14 @@ export function simulateGame(
   let awayScore = 0;
 
   // Each possession advances 48 game minutes / total possessions across both teams
-  const minsPerPossession = 48 / gamePossessions;
+  const minsPerPossession = REGULATION_MINUTES / gamePossessions;
 
   // A 5-minute overtime is ~5/48 of a regulation game. Keep it even so each side
   // gets the same number of possessions.
-  const otPossessions = Math.max(2, 2 * Math.round((gamePossessions * 5) / 48 / 2));
-  const MAX_OVERTIMES = 8;
+  const otPossessions = Math.max(
+    MIN_OVERTIME_POSSESSIONS,
+    2 * Math.round((gamePossessions * OVERTIME_MINUTES) / REGULATION_MINUTES / 2)
+  );
   let possessionsToPlay = gamePossessions;
   // The game length is already fixed; allocate that total by the pace-based
   // share without adding a second binomial source of team-level variance.
@@ -653,7 +842,7 @@ export function simulateGame(
 
   const regulationPossessions = gamePossessions;
   const quarterMarks = [1, 2, 3].map((q) =>
-    Math.floor((regulationPossessions * q) / 4)
+    Math.floor((regulationPossessions * q) / REGULATION_QUARTERS)
   );
   const quarterLabels = ['2nd Quarter', '3rd Quarter', '4th Quarter'];
   let quarterIdx = 0;
@@ -703,7 +892,8 @@ export function simulateGame(
 
     // Garbage time: decided game late in regulation -> deep bench plays
     const garbageTime =
-      poss > regulationPossessions * 0.82 && Math.abs(homeScore - awayScore) > 14;
+      poss > regulationPossessions * GARBAGE_TIME_POSSESSION_SHARE &&
+      Math.abs(homeScore - awayScore) > GARBAGE_TIME_MARGIN;
 
     const offLineup = selectActiveLineup(
       offenseRoster,
@@ -722,12 +912,18 @@ export function simulateGame(
     for (const p of [...offenseRoster, ...defenseRoster]) {
       if (onCourtIds.has(p.id)) {
         boxScores[p.id].minutes += minsPerPossession;
-        const staminaFactor = (115 - p.ratings.stamina) / 100;
-        const hustleFactor = (p.ratings.hustle / 100) * 0.35;
-        const gain = clamp(minsPerPossession * (0.45 + staminaFactor + hustleFactor), 0.08, 0.65);
+        const staminaFactor = (STAMINA_BASELINE - p.ratings.stamina) / 100;
+        const hustleFactor = (p.ratings.hustle / 100) * FATIGUE_HUSTLE_WEIGHT;
+        const gain = clamp(
+          minsPerPossession * (FATIGUE_GAIN_BASE + staminaFactor + hustleFactor),
+          FATIGUE_GAIN_MIN,
+          FATIGUE_GAIN_MAX
+        );
         boxScores[p.id].fatigueEnd = clamp(boxScores[p.id].fatigueEnd + gain, 0, 100);
       } else {
-        const recovery = minsPerPossession * (0.35 + (p.ratings.stamina / 100) * 0.25);
+        const recovery =
+          minsPerPossession *
+          (FATIGUE_RECOVERY_BASE + (p.ratings.stamina / 100) * FATIGUE_RECOVERY_STAMINA_WEIGHT);
         boxScores[p.id].fatigueEnd = clamp(boxScores[p.id].fatigueEnd - recovery, 0, 100);
       }
     }
@@ -738,20 +934,30 @@ export function simulateGame(
     // 1. Choose ball handler / primary creator (Heliocentric concentrates on top creator)
     const handler = weightedPick<Player>(
       offLineup.map((p) => {
-        const base = p.ratings.ballHandling * 0.6 + p.ratings.passing * 0.4;
+        const base =
+          p.ratings.ballHandling * HANDLER_HANDLE_WEIGHT +
+          p.ratings.passing * HANDLER_PASS_WEIGHT;
         return {
           item: p,
           weight:
             offPlan.offStyle === 'heliocentric'
-              ? Math.pow(base / 40, 1 + 1.8 * offPlan.helioConc) * 40
+              ? Math.pow(
+                  base / HELIOCENTRIC_HANDLER_BASE,
+                  1 + HELIOCENTRIC_HANDLER_EXPONENT * offPlan.helioConc
+                ) * HELIOCENTRIC_HANDLER_BASE
               : base,
         };
       })
     );
     if (offPlan.offStyle === 'heliocentric') {
-      const staminaCost = clamp(1.2 - handler.ratings.stamina / 100, 0.35, 1.1);
+      const staminaCost = clamp(
+        HELIOCENTRIC_STAMINA_BASE - handler.ratings.stamina / 100,
+        HELIOCENTRIC_STAMINA_COST_MIN,
+        HELIOCENTRIC_STAMINA_COST_MAX
+      );
       boxScores[handler.id].fatigueEnd = clamp(
-        boxScores[handler.id].fatigueEnd + 0.08 * offPlan.helioConc * staminaCost,
+        boxScores[handler.id].fatigueEnd +
+          HELIOCENTRIC_STAMINA_COST_WEIGHT * offPlan.helioConc * staminaCost,
         0,
         100
       );
@@ -759,7 +965,9 @@ export function simulateGame(
     const primaryDefender = weightedPick<Player>(
       defLineup.map((p) => ({
         item: p,
-        weight: p.ratings.perimeterDefense * 0.6 + p.ratings.steals * 0.4,
+        weight:
+          p.ratings.perimeterDefense * DEFENDER_PERIMETER_WEIGHT +
+          p.ratings.steals * DEFENDER_STEAL_WEIGHT,
       }))
     );
 
@@ -777,18 +985,18 @@ export function simulateGame(
     );
     const blitzVsHelio = defPlan.blitzVsHelioPressure;
     const tovProb = clamp(
-      0.125 +
-        (stealEff - handleEff) * 0.002 +
+      BASE_TURNOVER_PROB +
+        (stealEff - handleEff) * TURNOVER_RATING_WEIGHT +
         offPlan.paceRisk +
         defPlan.tovPressure +
         blitzVsHelio,
-      0.055,
-      0.28
+      TURNOVER_PROB_MIN,
+      TURNOVER_PROB_MAX
     );
 
     if (Math.random() < tovProb) {
       boxScores[handler.id].turnovers += 1;
-      if (Math.random() < 0.55) {
+      if (Math.random() < STEAL_ON_TURNOVER_PROB) {
         boxScores[primaryDefender.id].steals += 1;
         playByPlay.push(`${primaryDefender.lastName} steals the ball from ${handler.lastName}!`);
       } else {
@@ -801,14 +1009,20 @@ export function simulateGame(
     let shooter = handler;
     let passer: Player | null = null;
     const passScale = offPlan.passScale;
-    const passWeight = clamp((handler.ratings.passing / 100) * 0.58 * passScale, 0.15, 0.82);
+    const passWeight = clamp(
+      (handler.ratings.passing / 100) * PASS_TENDENCY_BASE * passScale,
+      PASS_TENDENCY_MIN,
+      PASS_TENDENCY_MAX
+    );
     if (Math.random() < passWeight) {
       const teammates = offLineup.filter((p) => p.id !== handler.id);
       shooter = weightedPick<Player>(
         teammates.map((p) => ({
           item: p,
           weight:
-            p.ratings.offenseIQ * 0.4 + p.ratings.threePoint * 0.3 + p.ratings.finishing * 0.3,
+            p.ratings.offenseIQ * PASSER_IQ_WEIGHT +
+            p.ratings.threePoint * PASSER_THREE_WEIGHT +
+            p.ratings.finishing * PASSER_FINISHING_WEIGHT,
         }))
       );
       passer = handler;
@@ -825,11 +1039,17 @@ export function simulateGame(
               const huntSkill = skillFit(
                 (handler.ratings.ballHandling + handler.ratings.offenseIQ) / 2
               );
-              const pnrW = Math.max(8, (120 - defScore) * (0.65 + 0.7 * huntSkill));
+              const pnrW = Math.max(
+                MISMATCH_MIN_WEIGHT,
+                (PNR_MISMATCH_BASE - defScore) * (PNR_HUNT_BASE + PNR_HUNT_SKILL_WEIGHT * huntSkill)
+              );
               const switchW =
-                50 + (1 - defPlan.switchVersatility) * 2 * (70 - defScore);
+                SWITCH_MISMATCH_BASE +
+                (1 - defPlan.switchVersatility) *
+                  SWITCH_MISMATCH_SCALE *
+                  (MISMATCH_RATING_BASELINE - defScore);
               const mismatchW =
-                offPlan.offStyle === 'pnr' ? pnrW : Math.max(8, switchW);
+                offPlan.offStyle === 'pnr' ? pnrW : Math.max(MISMATCH_MIN_WEIGHT, switchW);
               return { item: d, weight: mismatchW };
             })
           )
@@ -861,30 +1081,31 @@ export function simulateGame(
     if (offPlan.offStyle === 'motion' && defPlan.defStyle === 'switch') {
       const motionPassFit = skillFit(offPlan.avgPassing);
       matchupMod -=
-        0.12 *
+        MOTION_VS_SWITCH_PENALTY *
         defPlan.switchVersatility *
-        (0.55 + 0.45 * motionPassFit);
+        (MOTION_VS_SWITCH_FLOOR + (1 - MOTION_VS_SWITCH_FLOOR) * motionPassFit);
     }
     if (offPlan.offStyle === 'pnr') {
       matchupMod -= clamp(
-        (defPlan.avgDefIQ - offPlan.avgOffIQ) * 0.005,
+        (defPlan.avgDefIQ - offPlan.avgOffIQ) * PNR_IQ_PENALTY_WEIGHT,
         0,
-        0.05
+        PNR_IQ_PENALTY_MAX
       );
     }
     if (defPlan.defStyle === 'blitz' && passer) {
       matchupMod +=
-        0.075 *
+        PASSER_VS_BLITZ_BONUS *
         skillFit(passer.ratings.passing) *
-        (1 - 0.35 * defPlan.perimDefFit) *
-        (1 - 0.4 * skillFit(defPlan.avgDefIQ));
+        (1 - BLITZ_PERIMETER_MITIGATION * defPlan.perimDefFit) *
+        (1 - BLITZ_IQ_MITIGATION * skillFit(defPlan.avgDefIQ));
     }
     if (defPlan.defStyle === 'zone') {
       const iqEdge =
-        (offPlan.avgOffIQ - 74) * 0.004 +
-        (offPlan.avgPassing - 72) * 0.002;
-      const defenseMitigation = 1.15 - 0.35 * skillFit(defPlan.avgDefIQ);
-      matchupMod += clamp(iqEdge * defenseMitigation, 0, 0.06);
+        (offPlan.avgOffIQ - ZONE_IQ_BASELINE) * ZONE_IQ_WEIGHT +
+        (offPlan.avgPassing - ZONE_PASSING_BASELINE) * ZONE_PASSING_WEIGHT;
+      const defenseMitigation =
+        ZONE_MITIGATION_BASE - ZONE_MITIGATION_IQ_WEIGHT * skillFit(defPlan.avgDefIQ);
+      matchupMod += clamp(iqEdge * defenseMitigation, 0, ZONE_IQ_EDGE_MAX);
     }
 
     // Zone masks weak individual defenders by blending toward the 5-man lineup avg
@@ -908,16 +1129,18 @@ export function simulateGame(
         offPlan.makeMult *
         defPlan.makeMod(zone) *
         matchupMod,
-      0.05,
-      0.92
+      MAKE_PROB_FLOOR,
+      MAKE_PROB_CEILING
     );
 
     // Shooting foul check — committed by the matchup defender. A fouled miss
     // does not count as a field-goal attempt; a small share of fouls are
     // and-1s where the shot goes in and the shooter gets one free throw.
-    const foulProb = zone === 'inside' || zone === 'close' ? 0.19 : 0.07;
+    const foulProb =
+      zone === 'inside' || zone === 'close' ? FOUL_PROB_PAINT : FOUL_PROB_PERIMETER;
     if (Math.random() < foulProb) {
-      const madeAndOne = Math.random() < clamp(makeProb * 0.22, 0.03, 0.18);
+      const madeAndOne =
+        Math.random() < clamp(makeProb * AND_ONE_FACTOR, AND_ONE_MIN, AND_ONE_MAX);
       if (madeAndOne) {
         boxScores[shooter.id].fgAttempted += 1;
         boxScores[shooter.id].fgMade += 1;
@@ -930,7 +1153,7 @@ export function simulateGame(
         else awayScore += pointsValue;
       }
       const freeThrows = madeAndOne ? 1 : zone === 'three' ? 3 : 2;
-      const ftPct = clamp(shooter.ratings.freeThrow / 100, 0.45, 0.96);
+      const ftPct = clamp(shooter.ratings.freeThrow / 100, FREE_THROW_MIN, FREE_THROW_MAX);
       let madeFTs = 0;
       for (let i = 0; i < freeThrows; i++) {
         boxScores[shooter.id].ftAttempted += 1;
@@ -944,7 +1167,7 @@ export function simulateGame(
       boxScores[matchupDefender.id].fouls = defenderFouls;
       if (homeHasBall) homeScore += madeFTs;
       else awayScore += madeFTs;
-      if (defenderFouls >= 6) {
+      if (defenderFouls >= FOUL_OUT_COUNT) {
         playByPlay.push(
           `${shooter.lastName} draws a foul — ${matchupDefender.lastName} fouls out!`
         );
@@ -968,10 +1191,16 @@ export function simulateGame(
       const shotBlocker = weightedPick<Player>(
         defLineup.map((d) => ({
           item: d,
-          weight: d.ratings.blocks * 0.65 + d.ratings.vertical * 0.35,
+          weight:
+            d.ratings.blocks * BLOCK_WEIGHT_RATING +
+            d.ratings.vertical * BLOCK_WEIGHT_VERTICAL,
         }))
       );
-      const blockProb = clamp((shotBlocker.ratings.blocks - 50) * 0.0018, 0.01, 0.14);
+      const blockProb = clamp(
+        (shotBlocker.ratings.blocks - BLOCK_RATING_BASELINE) * BLOCK_PROB_WEIGHT,
+        BLOCK_PROB_MIN,
+        BLOCK_PROB_MAX
+      );
       if (Math.random() < blockProb) {
         boxScores[shotBlocker.id].blocks += 1;
         playByPlay.push(`${shotBlocker.lastName} blocks ${shooter.lastName}'s ${zone} shot!`);
@@ -988,7 +1217,15 @@ export function simulateGame(
       if (homeHasBall) homeScore += pointsValue;
       else awayScore += pointsValue;
 
-      if (passer && Math.random() < clamp(passer.ratings.passing / 115, 0.25, 0.85)) {
+      if (
+        passer &&
+        Math.random() <
+          clamp(
+            passer.ratings.passing / ASSIST_PASSING_DIVISOR,
+            ASSIST_PROB_MIN,
+            ASSIST_PROB_MAX
+          )
+      ) {
         boxScores[passer.id].assists += 1;
         playByPlay.push(
           `${shooter.lastName} hits a ${zone} bucket (${pointsValue} pts), assisted by ${passer.lastName}.`
@@ -1019,8 +1256,8 @@ export function simulateGame(
           ) *
             offPlan.makeMult *
             defPlan.makeMod('inside'),
-          0.05,
-          0.92
+          MAKE_PROB_FLOOR,
+          MAKE_PROB_CEILING
         );
         if (Math.random() < putbackProb) {
           boxScores[reb.rebounder.id].fgMade += 1;
@@ -1051,15 +1288,15 @@ export function simulateGame(
     if (p.injury && p.injury.daysRemaining > 0) continue;
     const mins = boxScores[p.id]?.minutes ?? 0;
     if (mins <= 0) continue;
-    const durFactor = Math.max(0.05, (100 - p.ratings.durability) / 100);
-    const injuryProb = durFactor * 0.011 * (mins / 30);
+    const durFactor = Math.max(INJURY_DURABILITY_FACTOR_MIN, (100 - p.ratings.durability) / 100);
+    const injuryProb = durFactor * INJURY_BASE_PROB * (mins / INJURY_MINUTES_BASELINE);
     if (Math.random() < injuryProb) {
       // Rare season-ending injury (e.g. torn ACL) — out well past the season end
-      if (Math.random() < 0.05) {
+      if (Math.random() < INJURY_SEASON_ENDING_PROB) {
         injuries.push({
           playerId: p.id,
           description: 'Season-Ending Injury (Torn ACL)',
-          daysRemaining: 400,
+          daysRemaining: INJURY_SEASON_ENDING_DAYS,
           seasonEnding: true,
         });
         playByPlay.push(

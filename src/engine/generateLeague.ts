@@ -1,5 +1,6 @@
 import { Player, PlayerContract, PlayerRatings, Position, SeasonStats, Team, DefensiveSchemeStyle } from './types';
 import { offStyleOf, OffStyle, profileForRoster, strategyForStyles, suggestedStrategy } from './teamStyle';
+import { maxAgeForOverall } from './gmActions';
 
 const POSITIONS: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
 
@@ -96,7 +97,7 @@ const LAST_NAME_POOL = [...new Set(LAST_NAMES)];
 
 /** Draw a first+last name pair that hasn't been used this league. */
 function drawName(usedNames: Set<string>): { firstName: string; lastName: string } {
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 200; i++) {
     const firstName = pick(FIRST_NAME_POOL);
     const lastName = pick(LAST_NAME_POOL);
     const key = `${firstName} ${lastName}`.toLowerCase();
@@ -105,7 +106,21 @@ function drawName(usedNames: Set<string>): { firstName: string; lastName: string
       return { firstName, lastName };
     }
   }
-  return { firstName: pick(FIRST_NAME_POOL), lastName: pick(LAST_NAME_POOL) };
+  // Random retries were unlucky: scan the pool for any unused pair.
+  for (const firstName of FIRST_NAME_POOL) {
+    for (const lastName of LAST_NAME_POOL) {
+      const key = `${firstName} ${lastName}`.toLowerCase();
+      if (!usedNames.has(key)) {
+        usedNames.add(key);
+        return { firstName, lastName };
+      }
+    }
+  }
+  // Every pair is used (very large league): repeat a name but keep the set accurate.
+  const firstName = pick(FIRST_NAME_POOL);
+  const lastName = pick(LAST_NAME_POOL);
+  usedNames.add(`${firstName} ${lastName}`.toLowerCase());
+  return { firstName, lastName };
 }
 
 const CITIES: {
@@ -117,36 +132,36 @@ const CITIES: {
   secondary: string;
   shape: 'shield' | 'circle' | 'diamond';
 }[] = [
-  { city: 'Dallas', name: 'Titans', abbr: 'DAL', conf: 'West', primary: '#0F4C81', secondary: '#F59E0B', shape: 'shield' },
-  { city: 'Chicago', name: 'Vipers', abbr: 'CHI', conf: 'East', primary: '#111827', secondary: '#10B981', shape: 'diamond' },
-  { city: 'Denver', name: 'Mariners', abbr: 'DEN', conf: 'West', primary: '#065F46', secondary: '#34D399', shape: 'circle' },
+  { city: 'Dallas', name: 'Dynamos', abbr: 'DAL', conf: 'West', primary: '#0F4C81', secondary: '#F59E0B', shape: 'shield' },
+  { city: 'Chicago', name: 'Cobras', abbr: 'CHI', conf: 'East', primary: '#111827', secondary: '#10B981', shape: 'diamond' },
+  { city: 'Denver', name: 'Summit', abbr: 'DEN', conf: 'West', primary: '#065F46', secondary: '#34D399', shape: 'circle' },
   { city: 'Boston', name: 'Forge', abbr: 'BOS', conf: 'East', primary: '#7C2D12', secondary: '#FBBF24', shape: 'shield' },
-  { city: 'San Francisco', name: 'Avalanche', abbr: 'SFA', conf: 'West', primary: '#1E3A8A', secondary: '#93C5FD', shape: 'diamond' },
+  { city: 'San Francisco', name: 'Peaks', abbr: 'SFA', conf: 'West', primary: '#1E3A8A', secondary: '#93C5FD', shape: 'diamond' },
   { city: 'Houston', name: 'Canyon', abbr: 'HOU', conf: 'West', primary: '#991B1B', secondary: '#FDE68A', shape: 'shield' },
-  { city: 'Toronto', name: 'Royals', abbr: 'TOR', conf: 'East', primary: '#4C1D95', secondary: '#FACC15', shape: 'circle' },
+  { city: 'Toronto', name: 'Towers', abbr: 'TOR', conf: 'East', primary: '#4C1D95', secondary: '#FACC15', shape: 'circle' },
   { city: 'Phoenix', name: 'Gulls', abbr: 'PHX', conf: 'West', primary: '#0369A1', secondary: '#E0F2FE', shape: 'diamond' },
   { city: 'Los Angeles', name: 'Miners', abbr: 'LAM', conf: 'West', primary: '#92400E', secondary: '#FCD34D', shape: 'shield' },
   { city: 'Memphis', name: 'Solstice', abbr: 'MEM', conf: 'West', primary: '#B45309', secondary: '#FEF08A', shape: 'circle' },
   { city: 'Philadelphia', name: 'Sentinels', abbr: 'PHI', conf: 'East', primary: '#1F2937', secondary: '#60A5FA', shape: 'shield' },
-  { city: 'Minneapolis', name: 'Sharks', abbr: 'MIN', conf: 'West', primary: '#0F766E', secondary: '#5EEAD4', shape: 'diamond' },
+  { city: 'Minneapolis', name: 'Frost', abbr: 'MIN', conf: 'West', primary: '#0F766E', secondary: '#5EEAD4', shape: 'diamond' },
   { city: 'Miami', name: 'Stags', abbr: 'MIA', conf: 'East', primary: '#3F6212', secondary: '#BEF264', shape: 'shield' },
   { city: 'Milwaukee', name: 'Monarchs', abbr: 'MIL', conf: 'East', primary: '#581C87', secondary: '#E9D5FF', shape: 'circle' },
   { city: 'New Orleans', name: 'Crescent', abbr: 'NOL', conf: 'West', primary: '#14532D', secondary: '#86EFAC', shape: 'diamond' },
   { city: 'Charlotte', name: 'Surge', abbr: 'CHA', conf: 'East', primary: '#1D4ED8', secondary: '#38BDF8', shape: 'circle' },
   { city: 'Cleveland', name: 'Keepers', abbr: 'CLE', conf: 'East', primary: '#374151', secondary: '#F97316', shape: 'shield' },
   { city: 'Oklahoma City', name: 'Bison', abbr: 'OKC', conf: 'West', primary: '#7F1D1D', secondary: '#FCA5A5', shape: 'diamond' },
-  { city: 'Detroit', name: 'Patriots', abbr: 'DET', conf: 'East', primary: '#172554', secondary: '#EF4444', shape: 'shield' },
+  { city: 'Detroit', name: 'Foundry', abbr: 'DET', conf: 'East', primary: '#172554', secondary: '#EF4444', shape: 'shield' },
   { city: 'Inglewood', name: 'Voyagers', abbr: 'ING', conf: 'West', primary: '#312E81', secondary: '#FBBF24', shape: 'circle' },
   { city: 'Portland', name: 'Pioneers', abbr: 'POR', conf: 'West', primary: '#78350F', secondary: '#A7F3D0', shape: 'diamond' },
   { city: 'Brooklyn', name: 'Foxes', abbr: 'BKN', conf: 'East', primary: '#9A3412', secondary: '#FED7AA', shape: 'circle' },
-  { city: 'Sacramento', name: 'Legends', abbr: 'SAC', conf: 'West', primary: '#881337', secondary: '#FDA4AF', shape: 'shield' },
-  { city: 'Orlando', name: 'Outlaws', abbr: 'ORL', conf: 'East', primary: '#27272A', secondary: '#F43F5E', shape: 'diamond' },
-  { city: 'Washington', name: 'Eagles', abbr: 'WAS', conf: 'East', primary: '#0C4A6E', secondary: '#FDE047', shape: 'shield' },
+  { city: 'Sacramento', name: 'Skyline', abbr: 'SAC', conf: 'West', primary: '#881337', secondary: '#FDA4AF', shape: 'shield' },
+  { city: 'Orlando', name: 'Orbit', abbr: 'ORL', conf: 'East', primary: '#27272A', secondary: '#F43F5E', shape: 'diamond' },
+  { city: 'Washington', name: 'Brigade', abbr: 'WAS', conf: 'East', primary: '#0C4A6E', secondary: '#FDE047', shape: 'shield' },
   { city: 'New York', name: 'Corsairs', abbr: 'NYK', conf: 'East', primary: '#134E4A', secondary: '#2DD4BF', shape: 'circle' },
-  { city: 'San Antonio', name: 'Bears', abbr: 'SAS', conf: 'West', primary: '#451A03', secondary: '#F59E0B', shape: 'shield' },
-  { city: 'Indianapolis', name: 'Dolphins', abbr: 'IND', conf: 'East', primary: '#1E40AF', secondary: '#67E8F9', shape: 'diamond' },
-  { city: 'Atlanta', name: 'Steelers', abbr: 'ATL', conf: 'East', primary: '#18181B', secondary: '#EAB308', shape: 'shield' },
-  { city: 'Salt Lake City', name: 'Condors', abbr: 'SLC', conf: 'West', primary: '#701A75', secondary: '#F0ABFC', shape: 'circle' },
+  { city: 'San Antonio', name: 'Centurions', abbr: 'SAS', conf: 'West', primary: '#451A03', secondary: '#F59E0B', shape: 'shield' },
+  { city: 'Indianapolis', name: 'Founders', abbr: 'IND', conf: 'East', primary: '#1E40AF', secondary: '#67E8F9', shape: 'diamond' },
+  { city: 'Atlanta', name: 'Talons', abbr: 'ATL', conf: 'East', primary: '#18181B', secondary: '#EAB308', shape: 'shield' },
+  { city: 'Salt Lake City', name: 'Alpine', abbr: 'SLC', conf: 'West', primary: '#701A75', secondary: '#F0ABFC', shape: 'circle' },
 ];
 
 const clamp = (val: number, min: number, max: number) =>
@@ -442,9 +457,12 @@ export function recalculateOverall(ratings: PlayerRatings): number {
 
 export function createRookiePlayer(id: string, talentMean = 70, usedNames?: Set<string>): Player {
   const position = pick(POSITIONS);
-  const age = randInt(19, 22);
+  const rawAge = randInt(19, 22);
   const talentBase = clamp(gaussianRandom(talentMean, 6.5), 55, 88);
-  const ratings = buildRatingsForTalent(talentBase, position, age);
+  const ratings = buildRatingsForTalent(talentBase, position, rawAge);
+  // Keep rookies in line with the retirement criteria (no 21+ player below the
+  // minimum rating for his age); a low-rated roll becomes a younger prospect.
+  const age = Math.min(rawAge, maxAgeForOverall(ratings.overall));
   // Rookies have higher ceiling potential
   ratings.potential = Math.round(clamp(ratings.overall + randInt(5, 16), ratings.overall, 99));
   const { firstName, lastName } = drawName(usedNames ?? new Set());
@@ -497,9 +515,17 @@ export function generateBellCurvePlayers(
   const pool: Player[] = [];
   for (let i = 0; i < totalPlayers; i++) {
     const position = POSITIONS[i % POSITIONS.length];
-    const age = Math.round(clamp(gaussianRandom(26.5, 3.8), 19, 38));
+    const rawAge = Math.round(clamp(gaussianRandom(26.5, 3.8), 19, 38));
     const talentBase = clamp(gaussianRandom(72, 7.5), 48, 95);
-    const ratings = buildRatingsForTalent(talentBase, position, age);
+    const ratings = buildRatingsForTalent(talentBase, position, rawAge);
+    // A player must meet the league's retirement criteria for his age, so a
+    // low-rated player cannot be old (no 30-year-old 63 OVR). Old low-rated
+    // rolls become younger players instead.
+    const age = Math.min(rawAge, maxAgeForOverall(ratings.overall));
+    if (age !== rawAge) {
+      const growthRoom = age <= 25 ? randInt(1, 9) : age <= 28 ? randInt(0, 4) : 0;
+      ratings.potential = Math.round(clamp(ratings.overall + growthRoom, ratings.overall, 99));
+    }
     const { firstName, lastName } = drawName(usedNames);
 
     pool.push({

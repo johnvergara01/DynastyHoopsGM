@@ -53,6 +53,6 @@ This app does **not** use Expo Router or any navigation library. Do not migrate 
 
 - Read `HANDOFF.md` sections 1–6 before engine work. Section 5 points to the §90 audit, which lists verified open bugs (fix these before building on the affected systems) and false positives already checked — do not re-investigate them. The session log in Appendix A records why things are the way they are; do not re-try approaches marked reverted without new evidence.
 - Keep long loops of work behind the busy overlay in `App.tsx`, and yield to the UI thread between steps (the existing step/generator helpers are the pattern to follow).
-- When you add a `LeagueSnapshot` field, make it optional and backfill it in `migrateSnapshot` in `src/storage/hybridStore.ts` so old saves keep loading. A `schemaVersion` field on the snapshot is a known pending improvement (HANDOFF §90) — if you add one, gate migrations on it.
+- When you add a `LeagueSnapshot` field, make it optional, bump `CURRENT_SCHEMA_VERSION`, and add the next migration step in `src/storage/hybridStore.ts` so old saves keep loading (see HANDOFF §2.4). Also add the field to the cloud `state_json` push/pull mapping.
 - Also update the cloud `state_json` push/pull mapping in `hybridStore.ts` for new snapshot fields, or they silently disappear for cloud leagues (HANDOFF §57).
 - Snapshots are immutable in the engine (spread returns new objects); never mutate engine state in place.

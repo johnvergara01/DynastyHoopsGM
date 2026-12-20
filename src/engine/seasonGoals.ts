@@ -11,9 +11,21 @@ const top8Average = (players: Player[], teamId: string): number | null => {
   return ratings.reduce((sum, r) => sum + r, 0) / ratings.length;
 };
 
+/** Deterministic 0..1 hash so season-goal variety is stable for a team and season. */
+function hash01(key: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 10_000) / 10_000;
+}
+
 /**
  * Builds the user's goals for the current season from roster strength (top-8
- * OVR rank among teams with players). Goals are stored on the snapshot so the
+ * OVR rank among teams with players). Each tier has two goal sets, picked
+ * deterministically per team and season, so two teams of similar strength do
+ * not always get the same list. Goals are stored on the snapshot so the
  * Dashboard can show them and beginOffseason can grade them.
  */
 export function generateSeasonGoals(snapshot: LeagueSnapshot): SeasonGoal[] {
@@ -29,35 +41,58 @@ export function generateSeasonGoals(snapshot: LeagueSnapshot): SeasonGoal[] {
   // 0 = strongest roster in the league, 1 = weakest
   const percentile = ranked.length > 1 ? rank / (ranked.length - 1) : 0;
   const id = (kind: string) => `${seasonYear}-${kind}`;
+  const variant = hash01(`${seasonYear}:${userTeam.id}:goals`) < 0.5 ? 0 : 1;
+  const seedGoal = (target: number): SeasonGoal => ({
+    id: id('seed'),
+    kind: 'seed',
+    target,
+    text:
+      target <= 2
+        ? `Earn a top-${target} seed in the conference`
+        : `Finish with a top-${target} seed in the conference`,
+  });
+  const winsGoal = (target: number): SeasonGoal => ({
+    id: id('wins'),
+    kind: 'wins',
+    target,
+    text: `Win ${target}+ games`,
+  });
 
   if (percentile <= 0.15) {
-    return [
-      { id: id('wins'), kind: 'wins', target: 52, text: 'Win 52+ games' },
-      { id: id('round'), kind: 'round', target: 3, text: 'Reach the Conference Finals' },
-      { id: id('title'), kind: 'title', text: 'Win the championship' },
-    ];
+    return variant === 0
+      ? [
+          winsGoal(52),
+          { id: id('round'), kind: 'round', target: 3, text: 'Reach the Conference Finals' },
+          { id: id('title'), kind: 'title', text: 'Win the championship' },
+        ]
+      : [winsGoal(50), seedGoal(2), { id: id('title'), kind: 'title', text: 'Win the championship' }];
   }
   if (percentile <= 0.35) {
-    return [
-      { id: id('wins'), kind: 'wins', target: 46, text: 'Win 46+ games' },
-      { id: id('playoffs'), kind: 'playoffs', text: 'Make the playoffs' },
-      { id: id('round'), kind: 'round', target: 2, text: 'Win a playoff series' },
-    ];
+    return variant === 0
+      ? [
+          winsGoal(46),
+          { id: id('playoffs'), kind: 'playoffs', text: 'Make the playoffs' },
+          { id: id('round'), kind: 'round', target: 2, text: 'Win a playoff series' },
+        ]
+      : [
+          winsGoal(45),
+          seedGoal(4),
+          { id: id('round'), kind: 'round', target: 2, text: 'Win a playoff series' },
+        ];
   }
   if (percentile <= 0.65) {
-    return [
-      { id: id('wins'), kind: 'wins', target: 38, text: 'Win 38+ games' },
-      { id: id('playoffs'), kind: 'playoffs', text: 'Make the playoffs' },
-    ];
+    return variant === 0
+      ? [winsGoal(38), { id: id('playoffs'), kind: 'playoffs', text: 'Make the playoffs' }]
+      : [winsGoal(40), seedGoal(6)];
   }
   if (percentile <= 0.85) {
     return [
-      { id: id('wins'), kind: 'wins', target: 32, text: 'Win 32+ games' },
+      winsGoal(variant === 0 ? 32 : 34),
       { id: id('playin'), kind: 'playin', text: 'Reach the play-in or playoffs' },
     ];
   }
   return [
-    { id: id('wins'), kind: 'wins', target: 26, text: 'Win 26+ games' },
+    winsGoal(variant === 0 ? 26 : 28),
     { id: id('playin'), kind: 'playin', text: 'Reach the play-in or playoffs' },
   ];
 }
@@ -79,6 +114,7 @@ export function evaluateSeasonGoals(snapshot: LeagueSnapshot): SeasonGoal[] {
   const deepestRound = bracketSeries.reduce((max, s) => Math.max(max, s.round), 0);
   const champion = playoffs?.championId === userTeamId;
   const seasonResult = describeSeasonResult(playoffs, userTeamId);
+  const seed = playoffs?.seeds?.[userTeamId];
 
   return goals.map((g) => {
     let met = false;
@@ -98,9 +134,16 @@ export function evaluateSeasonGoals(snapshot: LeagueSnapshot): SeasonGoal[] {
       case 'title':
         met = champion;
         break;
+      case 'seed':
+        met = seed !== undefined && seed <= (g.target ?? 4);
+        break;
     }
     const resultText =
-      g.kind === 'wins' ? `${wins} wins` : `${wins} wins, ${seasonResult}`;
+      g.kind === 'wins'
+        ? `${wins} wins`
+        : g.kind === 'seed' && seed !== undefined
+          ? `#${seed} seed, ${wins} wins`
+          : `${wins} wins, ${seasonResult}`;
     return { ...g, met, resultText };
   });
 }

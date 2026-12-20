@@ -1,6 +1,7 @@
 import { runCpuRosterManagement, runCpuTrades } from './cpuAI';
 import {
   computeDraftOrder,
+  draftClassSizeFor,
   ensureFutureDraftPicks,
   FUTURE_DRAFT_YEARS,
   generateDraftClass,
@@ -12,9 +13,11 @@ import {
   ActionResult,
   capScaleFor,
   getContractAsk,
+  getContractLengthPreference,
   MAX_ROSTER_SIZE,
   MIN_ROSTER_SIZE,
   MIN_VETERAN_SALARY,
+  shouldRetire,
   signFreeAgent,
 } from './gmActions';
 import { autoCompletePlayoffs } from './leagueDay';
@@ -42,6 +45,32 @@ export { isRegularSeasonComplete } from './schedule';
 
 const clamp = (val: number, min: number, max: number) =>
   Math.max(min, Math.min(max, val));
+
+const randRange = (min: number, max: number) =>
+  min + Math.floor(Math.random() * (max - min + 1));
+
+/** Pick an index from a weight table (weights are relative, need not sum to 1). */
+const weightedIndex = (weights: number[]): number => {
+  const total = weights.reduce((sum, w) => sum + w, 0);
+  let roll = Math.random() * total;
+  for (let i = 0; i < weights.length; i++) {
+    roll -= weights[i];
+    if (roll < 0) return i;
+  }
+  return weights.length - 1;
+};
+
+/**
+ * Potential-drop weights by injury severity (longest injury this season): the
+ * array index is the drop in points and the value is its relative chance.
+ * Shorter absences lean heavily to little or no drop; season-ending injuries
+ * spread close to evenly across 0-10.
+ */
+const INJURY_POTENTIAL_DROP_WEIGHTS: { minDays: number; weights: number[] }[] = [
+  { minDays: 90, weights: [14, 13, 12, 11, 11, 10, 9, 8, 5, 4, 3] }, // 0-10
+  { minDays: 45, weights: [35, 25, 17, 12, 7, 4] }, // 0-5
+  { minDays: 21, weights: [60, 30, 10] }, // 0-2
+];
 
 /** Unsigned free agents beyond this many leave the league at the end of each season. */
 const MAX_LEFTOVER_FREE_AGENTS = 60;
@@ -231,11 +260,93 @@ function pickAllNbaAndAllStar(
   return { allNba, allStar, allNbaTeams, allStarEast: allStarByConf.East, allStarWest: allStarByConf.West };
 }
 
+interface PotentialContext {
+  /** Age during the season just played. */
+  age: number;
+  overall: number;
+  potential: number;
+  seasonStats: SeasonStats;
+  careerStats?: SeasonStats;
+  /** Longest injury this season in days (0 if none). */
+  longestInjuryDays: number;
+  firstTimeAllStar: boolean;
+  firstTimeAllNba: boolean;
+  isRoy: boolean;
+  isMvp: boolean;
+}
+
+/**
+ * Dynamic potential ("ceiling"). Real-life inspiration:
+ * - Major injuries can cut a ceiling: Derrick Rose (torn ACL at 23) and
+ *   Victor Oladipo (quad tendon at 27) never got back to their best, while
+ *   Paul George (leg fracture at 24) and Kevin Durant (Achilles at 30) came
+ *   back near their old level — so recovery has a roll.
+ * - Big minutes and breakout seasons raise it: Giannis Antetokounmpo, Jimmy
+ *   Butler and Pascal Siakam turned starter minutes into All-Star ceilings.
+ * - First-time awards confirm the leap (first All-Star or All-NBA nod).
+ * The ceiling never drops below the player's current overall and caps at 99.
+ */
+function dynamicPotential(ctx: PotentialContext): {
+  potential: number;
+  change: number;
+  reason: 'injury' | 'breakout' | null;
+} {
+  const { age, overall, potential, seasonStats: s } = ctx;
+  let drop = 0;
+  let gain = 0;
+
+  // --- Injuries: the ceiling drop is a weighted roll based on severity
+  // (days out). Short absences mostly cost nothing; season-ending injuries
+  // spread close to evenly over 0-10. Injuries under 21 days cost nothing.
+  const days = ctx.longestInjuryDays;
+  const injuryRule = INJURY_POTENTIAL_DROP_WEIGHTS.find((r) => days >= r.minDays);
+  if (injuryRule) drop = weightedIndex(injuryRule.weights);
+
+  // --- Breakout seasons and heavy minutes (young players only).
+  if (age <= 26 && s.gamesPlayed > 0) {
+    const gp = s.gamesPlayed;
+    const priorGp = ctx.careerStats?.gamesPlayed ?? 0;
+    const priorMin = ctx.careerStats?.minutes ?? 0;
+    const priorMpg = priorGp > 0 ? priorMin / priorGp : 0;
+    const mpg = s.minutes / gp;
+    // Per-game production with the same weights as the awards score.
+    const impact =
+      (s.points + 0.7 * s.rebounds + 0.8 * s.assists + 0.5 * (s.steals + s.blocks)) / gp;
+    // A full-time starter at this overall produces about (overall - 59).
+    // Outproducing that by 1.5+ (with big minutes) is a breakout season.
+    const expectedImpact = Math.max(0, overall - 59);
+    const playedEnough = gp >= 50 && mpg >= 24;
+    const breakout = playedEnough && impact - expectedImpact >= 1.5;
+    // A bench player who became a big-minutes starter (e.g., Siakam, Butler).
+    const roleLeap =
+      playedEnough && priorGp >= 20 && priorMpg >= 8 && mpg >= priorMpg + 7;
+
+    if (breakout) gain += randRange(2, 4);
+    if (roleLeap) gain += randRange(1, 3);
+    if (breakout && roleLeap) gain += 1;
+    if (breakout && age <= 22) gain += randRange(0, 2);
+    // Reliable heavy minutes earn trust even without a statistical leap.
+    if (gain === 0 && gp >= 60 && mpg >= 30 && Math.random() < 0.35) gain += 1;
+    if (ctx.isRoy) gain += randRange(2, 3);
+    if (ctx.firstTimeAllStar) gain += randRange(1, 2);
+    if (ctx.firstTimeAllNba) gain += randRange(1, 2);
+    if (ctx.isMvp) gain += randRange(1, 2);
+    gain = Math.min(7, gain);
+  }
+
+  const nextPotential = Math.max(overall, Math.min(99, potential + gain - drop));
+  const change = nextPotential - potential;
+  const reason: 'injury' | 'breakout' | null =
+    drop > gain ? 'injury' : gain > drop ? 'breakout' : null;
+  return { potential: nextPotential, change, reason };
+}
+
 function progressPlayerRatings(
   ratings: PlayerRatings,
   age: number,
   majorInjury = false,
-  gamesPlayed = 0
+  gamesPlayed = 0,
+  minutesPlayed = 0
 ): PlayerRatings {
   const next = { ...ratings };
   const skillKeys: (keyof Omit<PlayerRatings, 'overall' | 'potential'>)[] = [
@@ -249,11 +360,18 @@ function progressPlayerRatings(
     'speed', 'vertical', 'stamina', 'durability', 'finishing', 'perimeterDefense',
   ];
 
-  // Development depends on playing time: players who barely played (injured or
-  // parked on the bench) grow less than full-season regulars.
-  const participation = clamp(0.4 + 0.6 * Math.min(1, Math.max(0, gamesPlayed) / 60), 0.4, 1);
+  // Development depends on playing time: players who log more games and more
+  // minutes grow more; players who barely played (injured or parked on the
+  // bench) grow less than full-season regulars.
+  const participation = clamp(
+    0.3 +
+      0.4 * Math.min(1, Math.max(0, gamesPlayed) / 60) +
+      0.3 * Math.min(1, Math.max(0, minutesPlayed) / 1800),
+    0.3,
+    1
+  );
+  const gap = Math.max(0, ratings.potential - ratings.overall);
   if (age <= 24) {
-    const gap = Math.max(0, ratings.potential - ratings.overall);
     if (gap > 0) {
       const maxStep = Math.min(3, Math.ceil(gap * 0.28));
       const prob = Math.min(0.65, 0.25 + gap * 0.04) * participation;
@@ -261,6 +379,16 @@ function progressPlayerRatings(
         if (Math.random() < prob) {
           next[key] = clamp(next[key] + Math.ceil(Math.random() * maxStep), 40, 99);
         }
+      }
+    }
+  } else if (age <= 27 && gap > 0) {
+    // Late bloomers (25-27) still grow toward an updated potential, slower than
+    // players 24 and under (e.g., Victor Oladipo, Lauri Markkanen).
+    const maxStep = Math.min(2, Math.ceil(gap * 0.2));
+    const prob = Math.min(0.4, 0.12 + gap * 0.03) * participation;
+    for (const key of skillKeys) {
+      if (Math.random() < prob) {
+        next[key] = clamp(next[key] + Math.ceil(Math.random() * maxStep), 40, 99);
       }
     }
   } else if (age <= 29) {
@@ -298,10 +426,15 @@ function progressPlayerRatings(
   }
 
   next.overall = recalculateOverall(next);
-  // Cap growth at potential for young players unless they already exceeded it
-  if (age <= 24 && next.overall > ratings.potential) {
+  // Cap growth at potential through age 27 unless the player already exceeded it
+  if (age <= 27 && next.overall > ratings.potential) {
     next.overall = ratings.potential;
   }
+  // Veterans' ceilings shrink with age; potential never sits below overall.
+  if (age >= 30 && next.potential > next.overall) {
+    next.potential = Math.max(next.overall, next.potential - randRange(0, 2));
+  }
+  if (next.potential < next.overall) next.potential = next.overall;
   return next;
 }
 
@@ -405,6 +538,7 @@ export function beginOffseason(input: LeagueSnapshot): {
   const playerOptionIds: string[] = [];
   const releasedByOption = new Set<string>();
   const optionNews: string[] = [];
+  const potentialNews: string[] = [];
   const nextPlayers: Player[] = [];
 
   // Only the best leftover free agents stay in the league; the rest quietly leave
@@ -436,19 +570,44 @@ export function beginOffseason(input: LeagueSnapshot): {
     };
 
     const nextAge = p.age + 1;
-    const majorInjury = (p.injuryHistory ?? []).some(
-      (h) => h.seasonYear === league.seasonYear && h.daysOut >= 21
-    );
+    const longestInjuryDays = (p.injuryHistory ?? [])
+      .filter((h) => h.seasonYear === league.seasonYear)
+      .reduce((max, h) => Math.max(max, h.daysOut), 0);
+    const majorInjury = longestInjuryDays >= 21;
+    // Dynamic potential: a major injury lowers the ceiling; a big role or a
+    // breakout season raises it.
+    const potentialUpdate = dynamicPotential({
+      age: p.age,
+      overall: p.ratings.overall,
+      potential: p.ratings.potential,
+      seasonStats: p.seasonStats,
+      careerStats: p.careerStats,
+      longestInjuryDays,
+      firstTimeAllStar: (p.awards?.allStar ?? 0) === 0 && allStar.has(p.id),
+      firstTimeAllNba: (p.awards?.allNba ?? 0) === 0 && allNba.has(p.id),
+      isRoy: !!roy && roy.player.id === p.id,
+      isMvp: p.id === mvp.player.id,
+    });
     const nextRatings = progressPlayerRatings(
-      p.ratings,
+      { ...p.ratings, potential: potentialUpdate.potential },
       nextAge,
       majorInjury,
-      p.seasonStats.gamesPlayed
+      p.seasonStats.gamesPlayed,
+      p.seasonStats.minutes
     );
+    if (potentialUpdate.reason === 'injury' && potentialUpdate.change <= -2) {
+      potentialNews.push(
+        `${p.firstName} ${p.lastName}: major injury lowers his potential to ${nextRatings.potential}`
+      );
+    } else if (potentialUpdate.reason === 'breakout' && potentialUpdate.change >= 2) {
+      potentialNews.push(
+        `${p.firstName} ${p.lastName}: breakout season raises his potential to ${nextRatings.potential}`
+      );
+    }
     // Career peak rating (includes this season's rating before progression).
     const peakOverall = Math.max(p.peakOverall ?? p.ratings.overall, p.ratings.overall);
 
-    if (nextAge >= 38 || (nextAge >= 35 && nextRatings.overall < 70)) {
+    if (shouldRetire(nextAge, nextRatings.overall)) {
       retired.push({
         name: `${p.firstName} ${p.lastName}`,
         age: nextAge,
@@ -581,6 +740,7 @@ export function beginOffseason(input: LeagueSnapshot): {
       ...(playerOptionIds.length > 0
         ? [`${playerOptionIds.length} player option${playerOptionIds.length === 1 ? '' : 's'} on your roster need a decision`]
         : []),
+      ...potentialNews.slice(0, 10),
       ...optionNews.slice(0, 15),
     ],
   };
@@ -652,8 +812,10 @@ export function resignPlayer(
     return { ok: false, error: 'That player is not awaiting a contract decision.' };
   }
 
-  const ask = getContractAsk(player, capScaleFor(snapshot.league.salaryCap));
   const length = clamp(Math.round(years), 1, 4);
+  // The player accepts any length at his asking price for that length (which is
+  // higher the further it is from what he prefers).
+  const ask = getContractAsk(player, capScaleFor(snapshot.league.salaryCap), length);
   return {
     ok: true,
     data: {
@@ -817,8 +979,10 @@ export function advanceToDraft(snapshot: LeagueSnapshot): ActionResult<LeagueSna
     }
 
     if (Math.random() < aiResignProbability(p)) {
-      const ask = Math.round((getContractAsk(p, capScaleFor(snapshot.league.salaryCap)) * (0.95 + Math.random() * 0.1)) / 100_000) * 100_000;
-      const years = p.age <= 25 ? 3 + Math.floor(Math.random() * 2) : p.age <= 30 ? 2 + Math.floor(Math.random() * 2) : 1 + Math.floor(Math.random() * 2);
+      const prefYears = getContractLengthPreference(p).preferredYears;
+      // Teams sometimes re-sign a player to a shorter deal than he would prefer.
+      const years = prefYears > 1 && Math.random() < 0.3 ? prefYears - 1 : prefYears;
+      const ask = Math.round((getContractAsk(p, capScaleFor(snapshot.league.salaryCap), years) * (1 + Math.random() * 0.05)) / 100_000) * 100_000;
       if (p.ratings.overall >= 75) {
         news.push(`${abbrOf(snapshot.teams, p.teamId)} re-signs ${name} (${p.ratings.overall} OVR): ${years}y, ${fmtM(ask)}`);
       }
@@ -832,7 +996,7 @@ export function advanceToDraft(snapshot: LeagueSnapshot): ActionResult<LeagueSna
   });
 
   const draftYear = snapshot.league.seasonYear + 1;
-  const prospects = generateDraftClass(draftYear);
+  const prospects = generateDraftClass(draftYear, draftClassSizeFor(snapshot.teams.length));
   const { order, lottery } = computeDraftOrder(
     snapshot.teams,
     snapshot.playoffs,
@@ -885,7 +1049,7 @@ export function advanceToFreeAgency(snapshot: LeagueSnapshot): ActionResult<Leag
       ...drafted,
       players: [...drafted.players, ...undrafted],
       offseason: withNews(
-        { ...off, phase: 'freeAgency', prospects: [], freeAgencyDay: 0 },
+        { ...off, phase: 'freeAgency', prospects: [], freeAgencyDay: 0, userOffers: [] },
         `Free agency opens: ${drafted.players.filter((p) => p.teamId === null).length + undrafted.length} players available`
       ),
     },
@@ -977,6 +1141,13 @@ export function startNextSeason(input: LeagueSnapshot): ActionResult<LeagueSnaps
     3
   );
 
+  // Bad leftover free agents retire instead of piling up in the free-agent pool
+  // (mainly undrafted rookies who are not good enough to stick in the league).
+  const keptPlayers = cpuDeals.players.filter(
+    (p) => p.teamId !== null || !shouldRetire(p.age, p.ratings.overall)
+  );
+  const retiredFreeAgents = cpuDeals.players.length - keptPlayers.length;
+
   const nextSnapshot: LeagueSnapshot = {
     ...snapshot,
     league: {
@@ -991,7 +1162,7 @@ export function startNextSeason(input: LeagueSnapshot): ActionResult<LeagueSnaps
     teams: cpuDeals.teams,
     // Standard-contract escalators (~3%/yr) keep payroll roughly in step with the
     // rising cap; minimum deals stay flat (MIN_VETERAN_SALARY is not cap-indexed).
-    players: cpuDeals.players.map((p) => ({
+    players: keptPlayers.map((p) => ({
       ...p,
       fatigue: 0,
       contract:
@@ -1011,6 +1182,14 @@ export function startNextSeason(input: LeagueSnapshot): ActionResult<LeagueSnaps
     waivers: [],
     // Offseason transactions become the newest ticker items
     news: [
+      ...(retiredFreeAgents > 0
+        ? [
+            {
+              text: `${retiredFreeAgents} free agent${retiredFreeAgents === 1 ? '' : 's'} retired before the ${nextSeasonYear} season`,
+              seasonYear: nextSeasonYear,
+            },
+          ]
+        : []),
       ...cpuDeals.trades.map((text) => ({ text, seasonYear: nextSeasonYear })),
       ...off0.news.map((text) => ({ text, seasonYear: off0.seasonYear })),
       ...(snapshot.news ?? []),
@@ -1092,7 +1271,7 @@ export function* autoCompleteOffseasonSteps(
     for (const p of getUserExpiringPlayers(snap)) {
       const keep = p.ratings.overall >= 68;
       const res = keep
-        ? resignPlayer(snap, p.id, p.age <= 27 ? 3 : 2)
+        ? resignPlayer(snap, p.id, getContractLengthPreference(p).preferredYears)
         : releaseExpiringPlayer(snap, p.id);
       if (res.ok && res.data) snap = res.data;
     }

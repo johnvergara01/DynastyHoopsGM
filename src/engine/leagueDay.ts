@@ -12,7 +12,14 @@ import {
 } from './schedule';
 import { processWaiversDay } from './waivers';
 import { GameInjuryEvent, GameSimulationResult } from './simulateGame';
-import { LeagueNewsItem, LeagueSnapshot, Player } from './types';
+import {
+  capScaleFor,
+  estimateFreeAgentSalary,
+  MAX_ROSTER_SIZE,
+  midLevelExceptionAmount,
+  MIN_VETERAN_SALARY,
+} from './gmActions';
+import { LeagueNewsItem, LeagueSnapshot, Player, Team } from './types';
 
 const MAX_NEWS_ITEMS = 100;
 
@@ -76,6 +83,95 @@ function recoverInjuriesOneDay(players: Player[]): Player[] {
       injury: nextDays > 0 ? { ...p.injury, daysRemaining: nextDays } : null,
     };
   });
+}
+
+/**
+ * Playoff injury replacements: a CPU team still alive in the playoffs that has an
+ * injured player and an open roster spot signs the best free agent it can pay for
+ * (true cap room, vet minimum, the traded-player exception, or the mid-level
+ * exception — the same rules CPU teams use in free agency). No trades or waivers
+ * run during the playoffs; this only fills injury holes. One signing per team per day.
+ */
+function signPlayoffInjuryReplacements(
+  teams: Team[],
+  players: Player[],
+  salaryCap: number,
+  userTeamId: string,
+  aliveTeamIds: Set<string>
+): { teams: Team[]; players: Player[]; news: string[] } {
+  let nextTeams = teams;
+  let nextPlayers = players;
+  const news: string[] = [];
+  const capScale = capScaleFor(salaryCap);
+  const mle = midLevelExceptionAmount(salaryCap);
+
+  const freeAgents = nextPlayers
+    .filter((p) => p.teamId === null && !p.onWaivers)
+    .sort((a, b) => b.ratings.overall - a.ratings.overall);
+  if (freeAgents.length === 0) return { teams, players, news };
+
+  for (const baseTeam of teams) {
+    if (baseTeam.id === userTeamId || baseTeam.ownerUserId) continue;
+    if (!aliveTeamIds.has(baseTeam.id)) continue;
+    const roster = nextPlayers.filter((p) => p.teamId === baseTeam.id);
+    if (roster.length >= MAX_ROSTER_SIZE) continue;
+    if (!roster.some((p) => p.injury && p.injury.daysRemaining > 0)) continue;
+
+    const payroll = roster.reduce((sum, p) => sum + p.contract.annualSalary, 0);
+    const team = nextTeams.find((t) => t.id === baseTeam.id) ?? baseTeam;
+    const fitsCap = (sal: number) => sal <= MIN_VETERAN_SALARY || payroll + sal <= salaryCap;
+    const exceptionFor = (sal: number): 'tpe' | 'mle' | null => {
+      if ((team.tradeExceptionAmount ?? 0) >= sal) return 'tpe';
+      if (!team.usedMidLevelException && sal <= mle) return 'mle';
+      return null;
+    };
+
+    let target: Player | undefined;
+    let usedException: 'tpe' | 'mle' | null = null;
+    for (const fa of freeAgents) {
+      if (fa.teamId !== null) continue;
+      const sal = estimateFreeAgentSalary(fa, capScale);
+      if (fitsCap(sal)) {
+        target = fa;
+        break;
+      }
+      const ex = exceptionFor(sal);
+      if (ex) {
+        target = fa;
+        usedException = ex;
+        break;
+      }
+    }
+    if (!target) continue;
+
+    const sal = estimateFreeAgentSalary(target, capScale);
+    const signedId = target.id;
+    if (usedException === 'tpe') {
+      nextTeams = nextTeams.map((t) =>
+        t.id === team.id ? { ...t, tradeExceptionAmount: 0 } : t
+      );
+    } else if (usedException === 'mle') {
+      nextTeams = nextTeams.map((t) =>
+        t.id === team.id ? { ...t, usedMidLevelException: true } : t
+      );
+    }
+    nextPlayers = nextPlayers.map((p) =>
+      p.id === signedId
+        ? {
+            ...p,
+            teamId: team.id,
+            rotationMinutes: 8,
+            contract: { annualSalary: sal, yearsRemaining: 1, playerOption: false },
+          }
+        : p
+    );
+    const tag = usedException === 'mle' ? ' (MLE)' : usedException === 'tpe' ? ' (TPE)' : '';
+    const fa = nextPlayers.find((p) => p.id === signedId) as Player;
+    news.push(
+      `${team.abbreviation} signs ${fa.firstName} ${fa.lastName} (${fa.position}, ${fa.ratings.overall} OVR)${tag} as a playoff injury replacement`
+    );
+  }
+  return { teams: nextTeams, players: nextPlayers, news };
 }
 
 /** Applies injury events from simulated games to the player pool (with history). */
@@ -183,11 +279,45 @@ export function simulateLeagueDay(
       playoffDay
     );
 
+    // CPU playoff teams fill injury holes from the free-agent pool (no trades/waivers).
+    let nextTeams = current.teams;
+    let nextPlayers = withFatigue;
+    if (!out.playoffs.championId) {
+      const eliminated = new Set<string>();
+      for (const s of out.playoffs.series) {
+        if (!s.winnerId) continue;
+        eliminated.add(s.winnerId === s.highSeedId ? s.lowSeedId : s.highSeedId);
+      }
+      const alive = new Set<string>();
+      for (const s of out.playoffs.series) {
+        for (const id of [s.highSeedId, s.lowSeedId]) {
+          if (!eliminated.has(id)) alive.add(id);
+        }
+      }
+      const filled = signPlayoffInjuryReplacements(
+        current.teams,
+        withFatigue,
+        current.league.salaryCap,
+        current.userTeamId,
+        alive
+      );
+      nextTeams = filled.teams;
+      nextPlayers = filled.players;
+      for (const text of filled.news) {
+        playoffNews.push({
+          text,
+          seasonYear: current.league.seasonYear,
+          gameDay: playoffDay,
+        });
+      }
+    }
+
     return {
       snapshot: {
         ...current,
         league: out.league,
-        players: recoverInjuriesOneDay(withFatigue),
+        teams: nextTeams,
+        players: recoverInjuriesOneDay(nextPlayers),
         playoffs: out.playoffs,
         news: prependNews(current, playoffNews),
         lastSyncedAt: new Date().toISOString(),

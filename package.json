@@ -29,6 +29,7 @@
     "analyze:strategy": "tsx scripts/analyzeStrategy.ts",
     "analyze:balance": "tsx scripts/analyzeBalance.ts",
     "analyze:engine": "tsx scripts/analyzeEngine.ts",
+    "analyze:trades": "tsx scripts/analyzeTrades.ts",
     "analyze:styles": "tsx scripts/analyzeStyleSweep.ts"
   },
   "private": true

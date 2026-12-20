@@ -67,13 +67,14 @@ export interface SeasonHistoryEntry {
   goalResults?: SeasonGoal[];
 }
 
-export type SeasonGoalKind = 'wins' | 'playoffs' | 'playin' | 'round' | 'title';
+export type SeasonGoalKind = 'wins' | 'playoffs' | 'playin' | 'round' | 'title' | 'seed';
 
 /** A user-team goal for one season, graded at beginOffseason. */
 export interface SeasonGoal {
   id: string;
   kind: SeasonGoalKind;
-  /** Win total for 'wins'; round number for 'round' (2 = win a series, 3 = Conf Finals) */
+  /** Win total for 'wins'; round number for 'round' (2 = win a series, 3 = Conf Finals);
+   *  seed cutoff for 'seed' (finish with seed <= target) */
   target?: number;
   text: string;
   /** Set once the season is graded */
@@ -216,6 +217,13 @@ export interface LotteryResult {
   seedBefore: number;
 }
 
+export interface FreeAgentOffer {
+  playerId: string;
+  /** Annual salary offered */
+  salary: number;
+  years: number;
+}
+
 export interface OffseasonState {
   /** The season that just ended */
   seasonYear: number;
@@ -231,6 +239,8 @@ export interface OffseasonState {
   lottery: LotteryResult[];
   freeAgencyDay: number;
   freeAgencyDays: number;
+  /** User offers awaiting the next free-agency day */
+  userOffers?: FreeAgentOffer[];
   /** Transaction log, newest first */
   news: string[];
 }

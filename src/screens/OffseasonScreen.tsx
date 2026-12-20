@@ -10,11 +10,10 @@ import {
 import { PlayerQuickView } from '../components/PlayerQuickView';
 import { TeamLogo } from '../components/TeamLogo';
 import { bestAvailableProspect, getOnTheClock, prospectValue } from '../engine/draft';
-import { bestRivalOffer } from '../engine/freeAgency';
 import {
   capScaleFor,
-  estimateFreeAgentSalary,
   getContractAsk,
+  getContractLengthPreference,
   getTeamPayroll,
   MAX_ROSTER_SIZE,
   MIN_ROSTER_SIZE,
@@ -42,7 +41,8 @@ interface OffseasonScreenProps {
   onSimDraft: (mode: 'to-user' | 'all') => void;
   onAdvanceToFreeAgency: () => void;
   onSimFreeAgency: (days: number) => void;
-  onSignFreeAgent: (playerId: string, years: number) => void;
+  onOfferFreeAgent: (playerId: string, salary: number, years: number) => void;
+  onWithdrawOffer: (playerId: string) => void;
   onStartSeason: () => void;
   onAutoOffseason: () => void;
 }
@@ -56,6 +56,8 @@ const PHASES: { id: OffseasonPhase; label: string }[] = [
 const POSITIONS: (Position | 'ALL')[] = ['ALL', 'PG', 'SG', 'SF', 'PF', 'C'];
 
 const fmtM = (n: number) => `$${(n / 1_000_000).toFixed(1)}M`;
+const fmtYears = (n: number) => `${n} year${n === 1 ? '' : 's'}`;
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const fmtHeight = (inches: number) => `${Math.floor(inches / 12)}'${inches % 12}"`;
 
 function ratingColor(val: number, t: Theme): string {
@@ -115,7 +117,8 @@ export function OffseasonScreen({
   onSimDraft,
   onAdvanceToFreeAgency,
   onSimFreeAgency,
-  onSignFreeAgent,
+  onOfferFreeAgent,
+  onWithdrawOffer,
   onStartSeason,
   onAutoOffseason,
 }: OffseasonScreenProps) {
@@ -130,6 +133,14 @@ export function OffseasonScreen({
   const [posFilter, setPosFilter] = useState<Position | 'ALL'>('ALL');
   const [showReport, setShowReport] = useState(true);
   const [quickView, setQuickView] = useState<{ p: Player; label: string } | null>(null);
+  const [offerFor, setOfferFor] = useState<string | null>(null);
+  const [offerSalary, setOfferSalary] = useState(0);
+  const [offerYears, setOfferYears] = useState(2);
+
+  const pendingOffers = useMemo(
+    () => new Map((off?.userOffers ?? []).map((o) => [o.playerId, o])),
+    [off?.userOffers]
+  );
 
   const teamMap = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
   const userTeam = teams.find((t) => t.id === userTeamId) ?? teams[0];
@@ -154,25 +165,11 @@ export function OffseasonScreen({
     [userTeamId, players]
   );
 
-  // Just-finished season recap (recorded by beginOffseason into history[0])
-  const recap = snapshot.history?.[0];
-  const userAwardNames = useMemo(
-    () => new Set(userRoster.map((p) => `${p.firstName} ${p.lastName}`)),
-    [userRoster]
-  );
-
-  const nameChips = (names: string[] | undefined) =>
-    (names ?? []).map((n) => {
-      const name = n.replace(/\s*\([^)]*\)\s*$/, '');
-      return (
-        <View key={n} style={styles.nameChip}>
-          <Text style={styles.nameChipText} numberOfLines={1}>
-            {n}
-            {userAwardNames.has(name) ? ' 🏅' : ''}
-          </Text>
-        </View>
-      );
-    });
+  // One-line ask at the player's preferred length: "$21.7M/yr for 3 years".
+  const askingLine = (p: Player) => {
+    const pref = getContractLengthPreference(p);
+    return `${fmtM(getContractAsk(p, capScaleFor(league.salaryCap), pref.preferredYears))}/yr for ${fmtYears(pref.preferredYears)}`;
+  };
 
   const freeAgents = useMemo(
     () =>
@@ -183,14 +180,6 @@ export function OffseasonScreen({
         .slice(0, 50),
     [players, posFilter]
   );
-
-  // Rival offers are deterministic for a snapshot/day: compute once per FA list
-  // instead of calling bestRivalOffer for every row on every render.
-  const rivalOffers = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof bestRivalOffer>>();
-    for (const p of freeAgents) map.set(p.id, bestRivalOffer(snapshot, p.id));
-    return map;
-  }, [snapshot, freeAgents]);
 
   if (!off) {
     return (
@@ -209,6 +198,13 @@ export function OffseasonScreen({
     id ? players.find((p) => p.id === id) : undefined;
   const bestProspect = bestAvailableProspect(off.prospects);
   const nextYear = league.seasonYear + 1;
+  const faDaysLeft = off.freeAgencyDays - off.freeAgencyDay;
+  // News lines about the user's team (or the user's own actions) get highlighted.
+  const userNewsPattern = new RegExp(
+    `\\b(You|you|Your|your)\\b|\\bGoal (met|missed)\\b|\\b${escapeRegExp(
+      userTeam.abbreviation
+    )}\\b|${escapeRegExp(`${userTeam.city} ${userTeam.name}`)}`
+  );
 
   const confirm = (title: string, message: string, action: () => void, okLabel = 'Continue') =>
     Alert.alert(title, message, [
@@ -284,9 +280,7 @@ export function OffseasonScreen({
                   </Text>
                   /{p.ratings.potential} • {fmtM(p.contract.annualSalary)} player option
                 </Text>
-                <Text style={styles.askText}>
-                  Market ask {fmtM(getContractAsk(p, capScaleFor(league.salaryCap)))} / yr
-                </Text>
+                <Text style={styles.askText}>Market ask {askingLine(p)}</Text>
               </View>
               <View style={styles.btnCol}>
                 <TouchableOpacity
@@ -313,7 +307,8 @@ export function OffseasonScreen({
         <Text style={styles.cardTitle}>EXPIRING CONTRACTS ({expiring.length})</Text>
         <Text style={styles.mutedText}>
           Re-signing can take you over the cap. Players you don&apos;t re-sign become free agents
-          and compete on the open market.
+          and compete on the open market. Each player wants a certain contract length — the asking
+          price rises the further the offer is from that length.
         </Text>
         <View style={styles.chipRow}>
           <Text style={styles.chipLabel}>Length</Text>
@@ -325,7 +320,10 @@ export function OffseasonScreen({
         {expiring.length === 0 ? (
           <Text style={styles.emptyText}>No players on your roster have expiring contracts.</Text>
         ) : (
-          expiring.map((p) => (
+          expiring.map((p) => {
+            const pref = getContractLengthPreference(p);
+            const ask = getContractAsk(p, capScaleFor(league.salaryCap), years);
+            return (
             <View key={p.id} style={styles.playerRow}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.pName} numberOfLines={1}>
@@ -338,7 +336,10 @@ export function OffseasonScreen({
                   </Text>
                   /{p.ratings.potential} • was {fmtM(p.contract.annualSalary)}
                 </Text>
-                <Text style={styles.askText}>Asking {fmtM(getContractAsk(p, capScaleFor(league.salaryCap)))} / yr</Text>
+                <Text style={styles.askText}>
+                  Asking {fmtM(ask)}/yr for {fmtYears(years)}
+                  {years !== pref.preferredYears ? ` · prefers ${pref.preferredYears}y` : ''}
+                </Text>
               </View>
               <View style={styles.btnCol}>
                 <TouchableOpacity
@@ -357,7 +358,8 @@ export function OffseasonScreen({
                 </TouchableOpacity>
               </View>
             </View>
-          ))
+            );
+          })
         )}
       </View>
 
@@ -570,9 +572,10 @@ export function OffseasonScreen({
             FREE AGENCY • DAY {off.freeAgencyDay}/{off.freeAgencyDays}
           </Text>
           <Text style={styles.mutedText}>
-            You act before the CPU each day. Star free agents draw rival offers — you must outbid
-            the best offer to sign them. Over the cap you can only sign minimum-salary players (up
-            to 115% of the cap for others).
+            Make an offer to a free agent — he decides when the next free-agency day is simulated,
+            and signs with the higher of your offer and any rival offer. Players want a certain
+            contract length; the ask rises the further the offer is from it. Over the cap you can
+            only sign minimum-salary players (up to 115% of the cap for others).
           </Text>
           <View style={styles.btnRow}>
             <TouchableOpacity
@@ -595,12 +598,6 @@ export function OffseasonScreen({
         <View style={styles.card}>
           <Text style={styles.cardTitle}>AVAILABLE FREE AGENTS</Text>
           <View style={styles.chipRow}>
-            <Text style={styles.chipLabel}>Length</Text>
-            {[1, 2, 3, 4].map((y) => (
-              <Chip key={y} label={`${y}y`} active={years === y} onPress={() => setYears(y)} />
-            ))}
-          </View>
-          <View style={styles.chipRow}>
             {POSITIONS.map((p) => (
               <Chip key={p} label={p} active={posFilter === p} onPress={() => setPosFilter(p)} />
             ))}
@@ -608,60 +605,123 @@ export function OffseasonScreen({
 
           {freeAgents.length === 0 && <Text style={styles.emptyText}>No free agents found.</Text>}
           {freeAgents.map((p) => {
-            const ask = estimateFreeAgentSalary(p, capScaleFor(league.salaryCap));
-            const needsCap = ask > MIN_VETERAN_SALARY;
-            const overCap = needsCap && payroll + ask > league.salaryCap * 1.15;
-            const rival = rivalOffers.get(p.id) ?? null;
+            const pref = getContractLengthPreference(p);
+            const capScale = capScaleFor(league.salaryCap);
+            const ask = getContractAsk(p, capScale, pref.preferredYears);
+            const askForYears = getContractAsk(p, capScale, offerYears);
+            const pending = pendingOffers.get(p.id);
+            const editing = offerFor === p.id;
             return (
-              <TouchableOpacity
-                key={p.id}
-                style={styles.playerRow}
-                onLongPress={() => setQuickView({ p, label: 'Free Agent' })}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.pName} numberOfLines={1}>
-                    {p.firstName} {p.lastName}
-                  </Text>
-                  <Text style={styles.pMeta}>
-                    {p.position} • age {p.age} •{' '}
-                    <Text style={{ color: ratingColor(p.ratings.overall, theme) }}>{p.ratings.overall}</Text>
-                    /{p.ratings.potential}
-                  </Text>
-                </View>
-                <View style={styles.btnCol}>
-                  <TouchableOpacity
-                    style={[styles.smallBtn, overCap && styles.smallBtnGhost, isBusy && styles.disabled]}
-                    disabled={isBusy}
-                    onPress={() => onSignFreeAgent(p.id, years)}
-                  >
-                    <Text style={styles.smallBtnText}>Sign {fmtM(ask)}</Text>
-                  </TouchableOpacity>
-                  {overCap && <Text style={styles.overCap}>Over cap</Text>}
-                  {rival && (
-                    <Text style={styles.overCap}>Rival: {fmtM(rival.salary)}</Text>
-                  )}
-                </View>
-              </TouchableOpacity>
+              <React.Fragment key={p.id}>
+                <TouchableOpacity
+                  style={styles.playerRow}
+                  onLongPress={() => setQuickView({ p, label: 'Free Agent' })}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.pName} numberOfLines={1}>
+                      {p.firstName} {p.lastName}
+                    </Text>
+                    <Text style={styles.pMeta}>
+                      {p.position} • age {p.age} •{' '}
+                      <Text style={{ color: ratingColor(p.ratings.overall, theme) }}>{p.ratings.overall}</Text>
+                      /{p.ratings.potential}
+                    </Text>
+                    <Text style={styles.askText}>
+                      Asking {askingLine(p)}
+                    </Text>
+                  </View>
+                  <View style={styles.btnCol}>
+                    {pending ? (
+                      <>
+                        <Text style={styles.pendingText}>
+                          Pending: {fmtM(pending.salary)}/yr, {pending.years}y
+                        </Text>
+                        <TouchableOpacity
+                          style={[styles.smallBtn, styles.smallBtnGhost, isBusy && styles.disabled]}
+                          disabled={isBusy}
+                          onPress={() => onWithdrawOffer(p.id)}
+                        >
+                          <Text style={styles.smallBtnText}>Withdraw</Text>
+                        </TouchableOpacity>
+                      </>
+                    ) : daysLeft > 0 ? (
+                      <>
+                        <TouchableOpacity
+                          style={[styles.smallBtn, isBusy && styles.disabled]}
+                          disabled={isBusy}
+                          onPress={() => {
+                            setOfferFor(editing ? null : p.id);
+                            setOfferSalary(ask);
+                            setOfferYears(pref.preferredYears);
+                          }}
+                        >
+                          <Text style={styles.smallBtnText}>{editing ? 'Close' : 'Negotiate'}</Text>
+                        </TouchableOpacity>
+                      </>
+                    ) : null}
+                  </View>
+                </TouchableOpacity>
+                {editing && !pending && (
+                  <View style={styles.offerBox}>
+                    <View style={styles.chipRow}>
+                      <Text style={styles.chipLabel}>Salary</Text>
+                      <Chip
+                        label="−$0.5M"
+                        active={false}
+                        onPress={() => setOfferSalary((v) => Math.max(MIN_VETERAN_SALARY, v - 500_000))}
+                      />
+                      <Text style={styles.offerSalary}>{fmtM(offerSalary)}/yr</Text>
+                      <Chip label="+$0.5M" active={false} onPress={() => setOfferSalary((v) => v + 500_000)} />
+                      {offerSalary > askForYears && (
+                        <Chip
+                          label={`Ask ${fmtM(askForYears)}`}
+                          active={false}
+                          onPress={() => setOfferSalary(askForYears)}
+                        />
+                      )}
+                    </View>
+                    <View style={styles.chipRow}>
+                      <Text style={styles.chipLabel}>Length</Text>
+                      {[1, 2, 3, 4].map((y) => (
+                        <Chip
+                          key={y}
+                          label={`${y}y`}
+                          active={offerYears === y}
+                          onPress={() => {
+                            setOfferYears(y);
+                          }}
+                        />
+                      ))}
+                    </View>
+                    <Text style={styles.askText}>
+                      Asks {fmtM(askForYears)}/yr for {fmtYears(offerYears)}
+                    </Text>
+                    {offerSalary < askForYears && (
+                      <Text style={styles.warnText}>
+                        Below his asking price — he may reject and wait for a better offer.
+                      </Text>
+                    )}
+                    <View style={styles.btnRow}>
+                      <TouchableOpacity style={styles.secondaryBtn} onPress={() => setOfferFor(null)}>
+                        <Text style={styles.secondaryBtnText}>Cancel</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.smallBtn, styles.offerSubmit, isBusy && styles.disabled]}
+                        disabled={isBusy}
+                        onPress={() => {
+                          onOfferFreeAgent(p.id, offerSalary, offerYears);
+                          setOfferFor(null);
+                        }}
+                      >
+                        <Text style={styles.smallBtnText}>Submit Offer</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
+              </React.Fragment>
             );
           })}
         </View>
-
-        <TouchableOpacity
-          style={[styles.primaryBtn, isBusy && styles.disabled]}
-          disabled={isBusy}
-          onPress={() =>
-            confirm(
-              `Start the ${nextYear} season?`,
-              daysLeft > 0
-                ? `Free agency will be wrapped up (${daysLeft} day${daysLeft === 1 ? '' : 's'} left) and the new schedule begins.`
-                : 'The new schedule begins.',
-              onStartSeason,
-              'Start Season'
-            )
-          }
-        >
-          <Text style={styles.primaryBtnText}>Start {nextYear} Season</Text>
-        </TouchableOpacity>
       </>
     );
   };
@@ -713,115 +773,61 @@ export function OffseasonScreen({
         </View>
       </View>
 
-      {recap && recap.seasonYear === league.seasonYear && (
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>SEASON {recap.seasonYear} RECAP</Text>
-
-          <View style={styles.recapSection}>
-            <Text style={styles.recapSectionLabel}>CHAMPION</Text>
-            <Text style={styles.recapChampion}>🏆 {recap.championName}</Text>
-            <Text style={styles.recapSub}>
-              def. {recap.runnerUpName} • Finals {recap.finalsScore}
-            </Text>
-          </View>
-
-          <View style={styles.recapSection}>
-            <Text style={styles.recapSectionLabel}>AWARDS</Text>
-            <View style={styles.awardGrid}>
-              {[
-                { emoji: '⭐', label: 'MVP', name: recap.mvpName, stats: recap.mvpStatsLine },
-                { emoji: '🎖️', label: 'FINALS MVP', name: recap.finalsMvpName, stats: recap.finalsMvpStatsLine },
-                { emoji: '🥇', label: 'ROY', name: recap.royName, stats: recap.royStatsLine },
-                { emoji: '🛡️', label: 'DPOY', name: recap.dpoyName, stats: recap.dpoyStatsLine },
-              ]
-                .filter((a) => a.name)
-                .map((a) => (
-                  <View key={a.label} style={styles.awardTile}>
-                    <Text style={styles.awardLabel}>
-                      {a.emoji} {a.label}
-                    </Text>
-                    <Text style={styles.awardName} numberOfLines={1}>
-                      {a.name}
-                      {userAwardNames.has(a.name!) ? ' 🏅' : ''}
-                    </Text>
-                    {a.stats ? (
-                      <Text style={styles.awardStats} numberOfLines={2}>
-                        {a.stats}
-                      </Text>
-                    ) : null}
-                  </View>
-                ))}
-            </View>
-          </View>
-
-          {recap.allNbaFirstTeam ? (
-            <View style={styles.recapSection}>
-              <Text style={styles.recapSectionLabel}>ALL-LEAGUE</Text>
-              {(
-                [
-                  ['FIRST TEAM', recap.allNbaFirstTeam],
-                  ['SECOND TEAM', recap.allNbaSecondTeam],
-                  ['THIRD TEAM', recap.allNbaThirdTeam],
-                ] as const
-              ).map(([teamLabel, names]) => (
-                <View key={teamLabel} style={styles.nameGroup}>
-                  <Text style={styles.nameGroupLabel}>{teamLabel}</Text>
-                  <View style={styles.nameChipRow}>{nameChips(names)}</View>
-                </View>
-              ))}
-            </View>
-          ) : recap.allNbaNames && recap.allNbaNames.length > 0 ? (
-            <View style={styles.recapSection}>
-              <Text style={styles.recapSectionLabel}>ALL-LEAGUE</Text>
-              <View style={styles.nameChipRow}>{nameChips(recap.allNbaNames)}</View>
-            </View>
-          ) : null}
-
-          {recap.allStarEast ? (
-            <View style={styles.recapSection}>
-              <Text style={styles.recapSectionLabel}>ALL-STAR GAME</Text>
-              <View style={styles.confRow}>
-                <View style={styles.confCol}>
-                  <Text style={styles.nameGroupLabel}>EAST</Text>
-                  <View style={styles.nameChipRow}>{nameChips(recap.allStarEast)}</View>
-                </View>
-                <View style={styles.confCol}>
-                  <Text style={styles.nameGroupLabel}>WEST</Text>
-                  <View style={styles.nameChipRow}>{nameChips(recap.allStarWest)}</View>
-                </View>
-              </View>
-            </View>
-          ) : recap.allStarNames && recap.allStarNames.length > 0 ? (
-            <View style={styles.recapSection}>
-              <Text style={styles.recapSectionLabel}>ALL-STAR GAME</Text>
-              <View style={styles.nameChipRow}>{nameChips(recap.allStarNames)}</View>
-            </View>
-          ) : null}
-
-          <View style={styles.recapFooter}>
-            <Text style={styles.recapSectionLabel}>YOUR SEASON</Text>
-            <Text style={styles.recapNames}>
-              {recap.userRecord}
-              {recap.userPlayoffResult ? ` — ${recap.userPlayoffResult}` : ''}
-            </Text>
-          </View>
-        </View>
-      )}
-
       {off.phase === 'resign' && renderResign()}
       {off.phase === 'draft' && renderDraft()}
       {off.phase === 'freeAgency' && renderFreeAgency()}
+
+      <View style={styles.actionRow}>
+        {off.phase === 'freeAgency' && (
+          <TouchableOpacity
+            style={[styles.primaryBtn, styles.actionBtn, isBusy && styles.disabled]}
+            disabled={isBusy}
+            onPress={() =>
+              confirm(
+                `Start the ${nextYear} season?`,
+                faDaysLeft > 0
+                  ? `Your roster stays as built. Free agency wraps up (${faDaysLeft} day${faDaysLeft === 1 ? '' : 's'} left) and the new schedule begins.`
+                  : 'Your roster stays as built and the new schedule begins.',
+                onStartSeason,
+                'Start Season'
+              )
+            }
+          >
+            <Text style={styles.primaryBtnText}>Start Season</Text>
+          </TouchableOpacity>
+        )}
+        <TouchableOpacity
+          style={[styles.secondaryBtnWide, styles.actionBtn, isBusy && styles.disabled]}
+          disabled={isBusy}
+          onPress={() =>
+            confirm(
+              'Auto-pilot the offseason?',
+              'The CPU makes every remaining decision for you: it keeps your useful expiring players, drafts for you, fills your roster, then starts the season.',
+              onAutoOffseason,
+              'Auto-Pilot'
+            )
+          }
+        >
+          <Text style={styles.secondaryBtnText}>Auto-Pilot Offseason</Text>
+        </TouchableOpacity>
+      </View>
 
       <View style={styles.card}>
         <Text style={styles.cardTitle}>OFFSEASON NEWS</Text>
         {off.news.length === 0 ? (
           <Text style={styles.mutedText}>Nothing yet.</Text>
         ) : (
-          off.news.slice(0, 15).map((line, i) => (
-            <Text key={`${i}-${line}`} style={styles.newsLine}>
-              • {line}
-            </Text>
-          ))
+          off.news.slice(0, 15).map((line, i) => {
+            const isUserNews = userNewsPattern.test(line);
+            return (
+              <Text
+                key={`${i}-${line}`}
+                style={[styles.newsLine, isUserNews && styles.newsLineUser]}
+              >
+                • {line}
+              </Text>
+            );
+          })
         )}
       </View>
 
@@ -832,20 +838,6 @@ export function OffseasonScreen({
         onClose={() => setQuickView(null)}
       />
 
-      <TouchableOpacity
-        style={[styles.ghostBtn, isBusy && styles.disabled]}
-        disabled={isBusy}
-        onPress={() =>
-          confirm(
-            'Skip the offseason?',
-            'The CPU will make every remaining decision for you: it keeps your useful expiring players, auto-drafts, fills your roster and starts the next season.',
-            onAutoOffseason,
-            'Skip'
-          )
-        }
-      >
-        <Text style={styles.ghostBtnText}>Skip offseason (auto-pilot)</Text>
-      </TouchableOpacity>
     </ScrollView>
   );
 }
@@ -933,7 +925,18 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   ovrPot: { fontSize: 14, fontWeight: '800' },
   potText: { color: t.textDim },
   btnCol: { gap: 4, alignItems: 'stretch' },
-  overCap: { color: t.brand, fontSize: 10, textAlign: 'center' },
+  warnText: { color: t.brand, fontSize: 10, fontWeight: '700', marginTop: 2 },
+  pendingText: { color: t.goldLight, fontSize: 10, fontWeight: '700', textAlign: 'center' },
+  offerBox: {
+    backgroundColor: t.inset,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: t.accentBorder,
+    padding: 8,
+    gap: 6,
+  },
+  offerSalary: { color: t.text, fontSize: 12, fontWeight: '800' },
+  offerSubmit: { flex: 1, paddingVertical: 10 },
 
   smallBtn: {
     backgroundColor: t.accent,
@@ -967,8 +970,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'center',
   },
   secondaryBtnText: { color: t.text, fontSize: 12, fontWeight: '700' },
-  ghostBtn: { paddingVertical: 10, alignItems: 'center' },
-  ghostBtnText: { color: t.textDim, fontSize: 12, fontWeight: '700' },
+  actionRow: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
+  actionBtn: { flex: 1, justifyContent: 'center' },
   disabled: { opacity: 0.4 },
 
   clockBox: {
@@ -998,45 +1001,5 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   boardMeta: { color: t.textMuted, fontSize: 11 },
 
   newsLine: { color: t.textBody, fontSize: 11, lineHeight: 16 },
-
-  recapSection: { gap: 4, marginTop: 2 },
-  recapSectionLabel: { color: t.textDim, fontSize: 10, fontWeight: '800', letterSpacing: 0.8 },
-  recapChampion: { color: t.text, fontSize: 14, fontWeight: '800' },
-  recapSub: { color: t.textMuted, fontSize: 11 },
-  recapNames: { color: t.textBody, fontSize: 11, lineHeight: 16 },
-  recapFooter: {
-    gap: 4,
-    marginTop: 8,
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: t.border,
-  },
-  awardGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  awardTile: {
-    flexBasis: '47%',
-    flexGrow: 1,
-    backgroundColor: t.inset,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: t.borderSoft,
-    padding: 8,
-    gap: 2,
-  },
-  awardLabel: { color: t.textMuted, fontSize: 10, fontWeight: '800', letterSpacing: 0.5 },
-  awardName: { color: t.text, fontSize: 12, fontWeight: '700' },
-  awardStats: { color: t.textMuted, fontSize: 10, lineHeight: 13 },
-  nameChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  nameChip: {
-    backgroundColor: t.inset,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: t.borderSoft,
-    paddingVertical: 4,
-    paddingHorizontal: 8,
-  },
-  nameChipText: { color: t.textBody, fontSize: 11, fontWeight: '600' },
-  nameGroup: { gap: 4 },
-  nameGroupLabel: { color: t.textMuted, fontSize: 10, fontWeight: '700', letterSpacing: 0.5 },
-  confRow: { flexDirection: 'row', gap: 10 },
-  confCol: { flex: 1, gap: 4 },
+  newsLineUser: { color: t.accentText, fontWeight: '700' },
 });

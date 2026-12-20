@@ -1,3 +1,4 @@
+import { estimateFreeAgentSalary, getTeamDirection } from './gmActions';
 import { Player, Position, Team } from './types';
 
 export type TeamMode = 'contender' | 'bubble' | 'rebuilding';
@@ -45,27 +46,22 @@ export const TEAM_MODE_INFO: Record<
   },
 };
 
+/**
+ * Team mode for display. Uses the same shared team direction as trade
+ * valuation (roster-strength early read blended with the record), so the scout
+ * badge and the trade math cannot disagree. Without `players` it falls back to
+ * the raw record after 10 games.
+ */
 export function teamModeOf(team: Team, players?: Player[]): TeamMode {
+  if (players && players.length > 0) {
+    const dir = getTeamDirection(team.id, [team], players);
+    if (dir) return dir.mode;
+  }
   const gp = team.wins + team.losses;
   if (gp >= 10) {
     const pct = team.wins / gp;
     if (pct >= 0.58) return 'contender';
     if (pct <= 0.42) return 'rebuilding';
-    return 'bubble';
-  }
-  // Too few games for the record to mean anything — project from roster
-  // strength (top-8 average OVR) until ~10 games are in the books.
-  if (players) {
-    const top8 = players
-      .filter((p) => p.teamId === team.id)
-      .map((p) => p.ratings.overall)
-      .sort((a, b) => b - a)
-      .slice(0, 8);
-    if (top8.length > 0) {
-      const avg = top8.reduce((s, v) => s + v, 0) / top8.length;
-      if (avg >= 80) return 'contender';
-      if (avg <= 77) return 'rebuilding';
-    }
   }
   return 'bubble';
 }
@@ -83,20 +79,14 @@ export function scoutTeam(
   const team = teams.find((t) => t.id === teamId);
   if (!team) return null;
 
-  const mode = teamModeOf(team, players);
+  const direction = getTeamDirection(teamId, teams, players);
+  const mode = direction?.mode ?? teamModeOf(team, players);
   const info = TEAM_MODE_INFO[mode];
   const earlyRead = team.wins + team.losses < 10;
   const roster = players
     .filter((p) => p.teamId === teamId)
     .sort((a, b) => b.ratings.overall - a.ratings.overall);
   if (roster.length === 0) return null;
-
-  const byOvrDesc = [...roster];
-  const coreIds = new Set(
-    (team.startingLineupIds ?? []).concat(
-      byOvrDesc.slice(0, 5).map((p) => p.id)
-    )
-  );
 
   // A player counts at his primary and secondary position (mirrors the
   // lineup optimizer in cpuAI.ts, which also slides players to secondary spots).
@@ -108,10 +98,12 @@ export function scoutTeam(
       : [p.position];
 
   // ---- Trade block: score each rostered player by movability ----
+  // Untouchables (a win-now team's core, a rebuilder's young cornerstones)
+  // never appear on the block — the trade acceptance rule protects them.
+  const untouchable = new Set(direction?.untouchableIds ?? []);
   const block: TradeBlockEntry[] = [];
   for (const p of roster) {
-    // Contenders don't shop their core; rebuilders shop almost anyone movable
-    if (mode === 'contender' && coreIds.has(p.id)) continue;
+    if (untouchable.has(p.id)) continue;
 
     let score = 0;
     const reasons: string[] = [];
@@ -126,6 +118,14 @@ export function scoutTeam(
     if (p.contract.yearsRemaining <= 1) {
       score += 2;
       reasons.push('expiring');
+    }
+    // Over-market contract: a deal the team would like to move.
+    if (
+      p.contract.yearsRemaining > 0 &&
+      p.contract.annualSalary > estimateFreeAgentSalary(p) * 1.15
+    ) {
+      score += 1;
+      reasons.push('overpaid');
     }
     // Position logjam: two+ teammates sharing a position (primary or
     // secondary) rated within ~4 OVR

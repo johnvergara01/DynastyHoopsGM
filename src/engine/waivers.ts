@@ -7,7 +7,8 @@ import {
 import { LeagueSnapshot, Team, WaiverEntry } from './types';
 
 /** Days a waived player stays on the wire before becoming a free agent. */
-export const WAIVER_WINDOW_DAYS = 2;
+/** Days a waived player stays on the wire before clearing (3 game days). */
+export const WAIVER_WINDOW_DAYS = 3;
 
 /** Max players a CPU team may carry when claiming (full 15-man roster allowed). */
 const CPU_WAIVER_ROSTER_CAP = MAX_ROSTER_SIZE;

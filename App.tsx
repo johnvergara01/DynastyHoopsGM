@@ -16,6 +16,8 @@ import {
   capScaleFor,
   estimateFreeAgentSalary,
   executeTrade,
+  getContractAsk,
+  getContractLengthPreference,
   extendPlayerContract,
   signFreeAgent,
   toggleStarter,
@@ -24,7 +26,12 @@ import {
 } from './src/engine/gmActions';
 import { optimizeTeamLineupAndRotation } from './src/engine/cpuAI';
 import { draftProspect, simulateDraftStep } from './src/engine/draft';
-import { bestRivalOffer, simulateFreeAgencyDay } from './src/engine/freeAgency';
+import {
+  bestRivalOffer,
+  simulateFreeAgencyDay,
+  submitFreeAgentOffer,
+  withdrawFreeAgentOffer,
+} from './src/engine/freeAgency';
 import { simulateLeagueDay } from './src/engine/leagueDay';
 import {
   advanceToDraft,
@@ -677,6 +684,23 @@ export default function App() {
       const name = playerName(snapshot.players, playerId);
       const target = snapshot.players.find((p) => p.id === playerId);
 
+      // Offseason free agency uses offers: the player decides when the next
+      // free-agency day is simulated (see submitFreeAgentOffer).
+      if (snapshot.offseason?.phase === 'freeAgency' && target) {
+        const offerYears = getContractLengthPreference(target).preferredYears;
+        const ask = getContractAsk(target, capScaleFor(snapshot.league.salaryCap), offerYears);
+        const res = submitFreeAgentOffer(snapshot, playerId, ask, offerYears);
+        if (!res.ok || !res.data) {
+          return { ok: false, error: res.error ?? 'Could not submit the offer.' };
+        }
+        persist(res.data);
+        Alert.alert(
+          'Offer submitted',
+          `${name} has a ${offerYears}-year offer at $${(ask / 1e6).toFixed(1)}M/yr. He decides when the next free-agency day is simulated.`
+        );
+        return { ok: true };
+      }
+
       const attempt = (offerSalary?: number) => {
         let res = signFreeAgent(
           playerId,
@@ -755,6 +779,24 @@ export default function App() {
       return attempt();
     },
     [snapshot, persist, withNews, playerName]
+  );
+
+  const handleOfferFreeAgent = useCallback(
+    (playerId: string, salary: number, years: number) => {
+      if (!snapshot) return;
+      const res = submitFreeAgentOffer(snapshot, playerId, salary, years);
+      if (res.ok && res.data) persist(res.data);
+      else if (res.error) Alert.alert('Offer', res.error);
+    },
+    [snapshot, persist]
+  );
+
+  const handleWithdrawOffer = useCallback(
+    (playerId: string) => {
+      if (!snapshot) return;
+      persist(withdrawFreeAgentOffer(snapshot, playerId));
+    },
+    [snapshot, persist]
   );
 
   const handleWaivePlayer = useCallback(
@@ -1064,6 +1106,7 @@ export default function App() {
               onResign={(playerId, years) => {
                 const res = resignPlayer(snapshot, playerId, years);
                 if (res.ok && res.data) persist(res.data);
+                else if (res.error) Alert.alert('Re-sign', res.error);
               }}
               onLetGo={(playerId) => {
                 const res = releaseExpiringPlayer(snapshot, playerId);
@@ -1127,7 +1170,8 @@ export default function App() {
                   await persist(current);
                 });
               }}
-              onSignFreeAgent={(playerId, years) => handleSignFreeAgent(playerId, years)}
+              onOfferFreeAgent={handleOfferFreeAgent}
+              onWithdrawOffer={handleWithdrawOffer}
               onStartSeason={() => {
                 void runWithBusy('Starting the new season...', () => {
                   const res = startNextSeason(snapshot);
