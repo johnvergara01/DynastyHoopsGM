@@ -6,6 +6,7 @@ import {
   getSalaryFloor,
   getTeamPayroll,
   MAX_ROSTER_SIZE,
+  midLevelExceptionAmount,
   MIN_VETERAN_SALARY,
   playerTradeValueForTeam,
 } from './gmActions';
@@ -110,19 +111,46 @@ export function runCpuRosterManagement(
       .filter((p) => p.teamId === null && !p.onWaivers)
       .sort((a, b) => b.ratings.overall - a.ratings.overall);
 
+    // Teams carry their exceptions through this function; they are reset each startNextSeason.
+    const mle = midLevelExceptionAmount(salaryCap);
+    let teamState = team;
+    // True cap room only (or the vet minimum) — over-cap signings must use an exception.
+    const fitsCapRoom = (sal: number, payroll: number) =>
+      sal <= MIN_VETERAN_SALARY || payroll + sal <= salaryCap;
+    // Exception a team can use for a salary it cannot fit under the apron (mirrors signFreeAgent).
+    const exceptionFor = (sal: number): 'tpe' | 'mle' | null => {
+      if ((teamState.tradeExceptionAmount ?? 0) >= sal) return 'tpe';
+      if (!teamState.usedMidLevelException && sal <= mle) return 'mle';
+      return null;
+    };
+    const consumeException = (ex: 'tpe' | 'mle' | null) => {
+      if (ex === 'tpe') teamState = { ...teamState, tradeExceptionAmount: 0 };
+      else if (ex === 'mle') teamState = { ...teamState, usedMidLevelException: true };
+    };
+
     // 1. Fill roster to at least 13 players (14 normally, full 15 while under the 90% salary floor)
     const salaryFloor = getSalaryFloor(salaryCap);
     const underFloor = getTeamPayroll(team.id, currentPlayers) < salaryFloor;
     const targetCount = underFloor ? MAX_ROSTER_SIZE : 13;
     while (roster.length < targetCount && freeAgents.length > 0) {
       const payroll = getTeamPayroll(team.id, currentPlayers);
-      const affordable = freeAgents.find((fa) => {
-        const sal = estimateFreeAgentSalary(fa, capScale);
-        return sal <= MIN_VETERAN_SALARY || payroll + sal <= salaryCap * 1.1;
-      });
+      let affordable = freeAgents.find((fa) =>
+        fitsCapRoom(estimateFreeAgentSalary(fa, capScale), payroll)
+      );
+      let usedException: 'tpe' | 'mle' | null = null;
+      if (!affordable) {
+        // No cap room: fall back to the traded-player exception or the mid-level exception
+        affordable = freeAgents.find((fa) =>
+          exceptionFor(estimateFreeAgentSalary(fa, capScale)) !== null
+        );
+        if (affordable) {
+          usedException = exceptionFor(estimateFreeAgentSalary(affordable, capScale));
+        }
+      }
       if (!affordable) break;
 
       const sal = estimateFreeAgentSalary(affordable, capScale);
+      consumeException(usedException);
       currentPlayers = currentPlayers.map((p) =>
         p.id === affordable.id
           ? {
@@ -146,15 +174,27 @@ export function runCpuRosterManagement(
     if (roster.length >= 12 && freeAgents.length > 0) {
       const worstPlayer = roster[roster.length - 1];
       const payroll = getTeamPayroll(team.id, currentPlayers);
-      const upgrade = freeAgents.find((fa) => {
-        if (fa.ratings.overall < worstPlayer.ratings.overall + 5) return false;
+      let upgrade: Player | undefined;
+      let upgradeException: 'tpe' | 'mle' | null = null;
+      for (const fa of freeAgents) {
+        if (fa.ratings.overall < worstPlayer.ratings.overall + 5) continue;
         const sal = estimateFreeAgentSalary(fa, capScale);
         const projected = payroll - worstPlayer.contract.annualSalary + sal;
-        return sal <= MIN_VETERAN_SALARY || projected <= salaryCap * 1.1;
-      });
+        if (fitsCapRoom(sal, projected)) {
+          upgrade = fa;
+          break;
+        }
+        const ex = exceptionFor(sal);
+        if (ex) {
+          upgrade = fa;
+          upgradeException = ex;
+          break;
+        }
+      }
 
       if (upgrade && roster.length <= MAX_ROSTER_SIZE) {
         const sal = estimateFreeAgentSalary(upgrade, capScale);
+        consumeException(upgradeException);
         currentPlayers = currentPlayers.map((p) => {
           if (p.id === worstPlayer.id) {
             return {
@@ -164,7 +204,7 @@ export function runCpuRosterManagement(
               contract: { annualSalary: 0, yearsRemaining: 0, playerOption: false },
             };
           }
-          if (p.id === upgrade.id) {
+          if (p.id === upgrade!.id) {
             return {
               ...p,
               teamId: team.id,
@@ -184,7 +224,8 @@ export function runCpuRosterManagement(
       currentPlayers.filter((p) => p.teamId === team.id)
     );
     updatedTeams.push({
-      ...optimized.team,
+      ...teamState,
+      startingLineupIds: optimized.team.startingLineupIds,
       strategy: coachNudge(team.strategy, suggestedStrategy(prof)),
     });
   }

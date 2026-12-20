@@ -4,6 +4,24 @@ import { LeagueState, Player, ScheduledGame, Team } from './types';
 /** A team needs at least this many players to field a lineup. */
 export const MIN_PLAYABLE_ROSTER = 5;
 
+/**
+ * Score awarded to the team that can field a lineup when its opponent forfeits.
+ * Scaled by roster strength (top-8 average OVR) instead of a fixed 20-0 so
+ * point differential — a standings tiebreaker — reflects the matchup.
+ */
+export function forfeitWinScore(winnerRoster: Player[], loserRoster: Player[]): number {
+  const strength = (roster: Player[]): number => {
+    const top = roster
+      .map((p) => p.ratings.overall)
+      .sort((a, b) => b - a)
+      .slice(0, 8);
+    if (top.length === 0) return 70;
+    return top.reduce((sum, v) => sum + v, 0) / top.length;
+  };
+  const diff = strength(winnerRoster) - strength(loserRoster);
+  return Math.round(Math.max(10, Math.min(45, 20 + diff * 1.5)));
+}
+
 /** Fatigue recovered per game day without playing (~3 days to fully rest) */
 export const FATIGUE_RECOVERY_PER_REST_DAY = 22;
 
@@ -83,7 +101,9 @@ export function generateSeasonSchedule(
   let cycle = 0;
   let gameCounter = 1;
 
-  while (Object.values(gamesPlayedCount).some((c) => c < gamesPerTeam)) {
+  const allTeamsReachedTarget = () =>
+    teamIds.every((id) => gamesPlayedCount[id] >= gamesPerTeam);
+  while (!allTeamsReachedTarget()) {
     const roundIdx = cycle % singleRoundPairs.length;
     const reverseHome = Math.floor(cycle / singleRoundPairs.length) % 2 === 1;
     const roundGames = singleRoundPairs[roundIdx];
@@ -123,6 +143,21 @@ export function generateSeasonSchedule(
     // Safety break if teams can't pair evenly anymore. Each cycle gives every team
     // (at most) one game, so the cap must comfortably exceed gamesPerTeam.
     if (cycle > gamesPerTeam * 2) break;
+  }
+
+  // Every team must reach the target: a silently short schedule would leave the
+  // regular season incomplete forever (playoffs would never start).
+  const short = teamIds.filter((id) => gamesPlayedCount[id] !== gamesPerTeam);
+  if (short.length > 0) {
+    throw new Error(
+      `generateSeasonSchedule: incomplete schedule — ${short.length} team(s) did not reach ${gamesPerTeam} games (` +
+        short
+          .slice(0, 5)
+          .map((id) => `${id}: ${gamesPlayedCount[id]}`)
+          .join(', ') +
+        (short.length > 5 ? ', …' : '') +
+        '). Check team count and gamesPerTeam.'
+    );
   }
 
   return schedule;
@@ -197,12 +232,16 @@ export function simulateCurrentGameDay(
         awayTeam.wins += 1;
         homeTeam.losses += 1;
       }
+      const winScore = forfeitWinScore(
+        homeWins ? homeRoster : awayRoster,
+        homeWins ? awayRoster : homeRoster
+      );
       return {
         ...game,
         played: true,
         forfeit: true,
-        homeScore: homeWins ? 20 : 0,
-        awayScore: homeWins ? 0 : 20,
+        homeScore: homeWins ? winScore : 0,
+        awayScore: homeWins ? 0 : winScore,
       };
     }
 

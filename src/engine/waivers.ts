@@ -20,10 +20,16 @@ export interface WaiverProcessResult {
 
 /** Worst-record-first claim order across the whole league (1 = first to claim). */
 export function getWaiverPriorityOrder(teams: Team[]): Team[] {
+  // Teams that have not played yet have no win percentage: rank them as the
+  // worst record (ahead of teams that already played) instead of as .500.
+  const pct = (t: Team) =>
+    t.wins + t.losses > 0 ? t.wins / (t.wins + t.losses) : 0;
   return [...teams].sort((a, b) => {
-    const pctA = a.wins + a.losses > 0 ? a.wins / (a.wins + a.losses) : 0.5;
-    const pctB = b.wins + b.losses > 0 ? b.wins / (b.wins + b.losses) : 0.5;
-    return pctA - pctB;
+    const byPct = pct(a) - pct(b);
+    if (byPct !== 0) return byPct;
+    const byGames = a.wins + a.losses - (b.wins + b.losses);
+    if (byGames !== 0) return byGames;
+    return a.wins - b.wins;
   });
 }
 

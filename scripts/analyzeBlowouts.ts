@@ -3,12 +3,17 @@
  *
  * Run all sections:   npx tsx scripts/analyzeBlowouts.ts
  * Run one section:    npx tsx scripts/analyzeBlowouts.ts --section=overview
- * Sections: overview, coeff, paired, season (comma-separated is allowed).
+ * Sections: overview, levers (opt-in; not in the default set), coeff, paired,
+ * season (comma-separated is allowed).
+ * `--spread=3.4` overrides the league team-strength target spread for any section;
+ * `--spreads=5.2,4.2` sets the list used by the levers section.
  *
  * Sections:
  * - overview: margin distribution, strength-gap/style/home splits and the
  *   box-score point sources of blowouts (fresh generated leagues, balanced
  *   possession allocation).
+ * - levers: fresh leagues generated at several team-strength target spreads
+ *   (`--spreads=5.2,4.2,3.4,2.7` overrides the list).
  * - coeff: balanced-possession sensitivity to the shot-rating coefficient.
  * - paired: repeated games for every pairing, to separate true matchup-level
  *   margin spread from within-matchup game randomness.
@@ -17,7 +22,10 @@
  */
 import { runCpuRosterManagement } from '../src/engine/cpuAI';
 import { generateFutureDraftPicks } from '../src/engine/draft';
-import { generateBellCurveLeague } from '../src/engine/generateLeague';
+import {
+  DEFAULT_TEAM_TARGET_SPREAD,
+  generateBellCurveLeague,
+} from '../src/engine/generateLeague';
 import { simulateLeagueDay } from '../src/engine/leagueDay';
 import {
   autoCompleteOffseason,
@@ -48,6 +56,24 @@ const sections = new Set<string>(
     ? sectionArg.split('=')[1].split(',').map((s: string) => s.trim())
     : ['overview', 'coeff', 'paired', 'season']
 );
+function parsePositiveNumber(raw: string, flag: string): number {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`Invalid ${flag} value: ${raw}`);
+  }
+  return value;
+}
+const spreadsArg = process.argv.find((arg: string) => arg.startsWith('--spreads='));
+const LEVER_SPREADS = spreadsArg
+  ? spreadsArg
+      .slice('--spreads='.length)
+      .split(',')
+      .map((value: string) => parsePositiveNumber(value.trim(), '--spreads'))
+  : [DEFAULT_TEAM_TARGET_SPREAD, 4.2, 3.4, 2.7];
+const spreadArg = process.argv.find((arg: string) => arg.startsWith('--spread='));
+const SPREAD_OVERRIDE = spreadArg
+  ? parsePositiveNumber(spreadArg.slice('--spread='.length), '--spread')
+  : undefined;
 
 const pct = (count: number, total: number) =>
   `${((100 * count) / Math.max(1, total)).toFixed(1)}%`;
@@ -146,8 +172,10 @@ function rosterStrength(players: Player[]): number {
   return mean(rotation.map((p) => p.ratings.overall));
 }
 
-function loadLeague(seed: number): LeagueData {
-  const league = withSeededRandom(seed, () => generateBellCurveLeague(30, 15, 50));
+function loadLeague(seed: number, teamTargetSpread = SPREAD_OVERRIDE): LeagueData {
+  const league = withSeededRandom(seed, () =>
+    generateBellCurveLeague(30, 15, 50, { teamTargetSpread })
+  );
   const rosters = new Map<string, Player[]>();
   for (const team of league.teams) {
     rosters.set(team.id, league.players.filter((p) => p.teamId === team.id));
@@ -318,10 +346,10 @@ function buildOverviewRow(
   };
 }
 
-function buildOverviewRows(): OverviewRow[] {
+function buildOverviewRows(teamTargetSpread = SPREAD_OVERRIDE): OverviewRow[] {
   const rows: OverviewRow[] = [];
   for (const seed of OVERVIEW_SEEDS) {
-    const league = loadLeague(seed);
+    const league = loadLeague(seed, teamTargetSpread);
     const rosters = league.rosters;
     withSeededRandom(seed ^ 0x5eed1234, () => {
       for (let i = 0; i < league.teams.length; i++) {
@@ -478,6 +506,39 @@ function runOverview(): void {
         `${pad(fixed(mean(nonBlowoutRows.map(col.value)), col.digits) + (col.suffix ?? ''), 6)} | ` +
         `${pad(fixed(mean(closeRows.map(col.value)), col.digits) + (col.suffix ?? ''), 6)} | ` +
         `${pad(fixed(correlation(rows.map(col.value), margins), 2), 6)}`
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Roster-strength spread lever: fresh leagues at several target spreads
+// ---------------------------------------------------------------------------
+
+function runSpreadLevers(): void {
+  console.log('\n=== SPREAD LEVER: fresh leagues at several team target spreads ===');
+  console.log(
+    'League generation only: every pairing at both venues, 3 seeds, balanced possessions. '
+  );
+  console.log('NBA 2025-26 reference: ~22.8% blowouts, ~24.6% close (<=5), mean margin ~13.3.');
+  console.log(
+    'spread | avg gap | gap 4+ | blowout | >=15 | >=25 | close | <=3 | mean margin | SD | avg team pts | stronger wins'
+  );
+  for (const spread of LEVER_SPREADS) {
+    const rows = buildOverviewRows(spread);
+    const margins = rows.map((row) => row.margin);
+    const strongerDecisions = rows.filter((row) => row.strongerWon !== null);
+    const gaps = rows.map((row) => row.gap);
+    console.log(
+      `${pad(spread.toFixed(1), 6)} | ${pad(fixed(mean(gaps), 2), 7)} | ` +
+        `${pad(pct(gaps.filter((gap) => gap >= 4).length, gaps.length), 6)} | ` +
+        `${pad(pct(margins.filter((m) => m >= 20).length, margins.length), 7)} | ` +
+        `${pad(pct(margins.filter((m) => m >= 15).length, margins.length), 4)} | ` +
+        `${pad(pct(margins.filter((m) => m >= 25).length, margins.length), 4)} | ` +
+        `${pad(pct(margins.filter((m) => m <= 5).length, margins.length), 5)} | ` +
+        `${pad(pct(margins.filter((m) => m <= 3).length, margins.length), 4)} | ` +
+        `${pad(fixed(mean(margins)), 11)} | ${pad(fixed(Math.sqrt(variance(margins))), 4)} | ` +
+        `${pad(fixed(mean(rows.map((r) => r.totalPoints)) / 2), 12)} | ` +
+        `${pad(pct(strongerDecisions.filter((r) => r.strongerWon).length, strongerDecisions.length), 13)}`
     );
   }
 }
@@ -713,7 +774,7 @@ function runPairedDecomposition(): void {
 // ---------------------------------------------------------------------------
 
 function createSeasonSnapshot(): LeagueSnapshot {
-  const gen = generateBellCurveLeague(30, 14, 50);
+  const gen = generateBellCurveLeague(30, 14, 50, { teamTargetSpread: SPREAD_OVERRIDE });
   const ai = runCpuRosterManagement(
     gen.teams.map((t) => ({ ...t, ownerUserId: null })),
     gen.players,
@@ -1055,6 +1116,7 @@ function runSeasonAnalysis(): void {
 }
 
 if (sections.has('overview')) runOverview();
+if (sections.has('levers')) runSpreadLevers();
 if (sections.has('coeff')) runCoefficientSensitivity();
 if (sections.has('paired')) runPairedDecomposition();
 if (sections.has('season')) runSeasonAnalysis();

@@ -13,6 +13,8 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import {
+  capScaleFor,
+  estimateFreeAgentSalary,
   executeTrade,
   extendPlayerContract,
   signFreeAgent,
@@ -21,13 +23,13 @@ import {
   waivePlayer,
 } from './src/engine/gmActions';
 import { optimizeTeamLineupAndRotation } from './src/engine/cpuAI';
-import { draftProspect, simulateDraft } from './src/engine/draft';
-import { simulateFreeAgencyDays } from './src/engine/freeAgency';
+import { draftProspect, simulateDraftStep } from './src/engine/draft';
+import { bestRivalOffer, simulateFreeAgencyDay } from './src/engine/freeAgency';
 import { simulateLeagueDay } from './src/engine/leagueDay';
 import {
   advanceToDraft,
   advanceToFreeAgency,
-  autoCompleteOffseason,
+  autoCompleteOffseasonSteps,
   beginOffseason,
   declinePlayerOption,
   exercisePlayerOption,
@@ -37,6 +39,7 @@ import {
 } from './src/engine/offseason';
 import { getSeasonPhase, PlayoffSimMode } from './src/engine/playoffs';
 import { isPastTradeDeadline } from './src/engine/schedule';
+import { ensureSeasonGoals } from './src/engine/seasonGoals';
 import { GameSimulationResult } from './src/engine/simulateGame';
 import { claimWaiverPlayer, WAIVER_WINDOW_DAYS } from './src/engine/waivers';
 import { LeagueNewsItem, LeagueSnapshot, TeamStrategy } from './src/engine/types';
@@ -53,6 +56,7 @@ import {
   createLeagueShellSnapshot,
   dealLeagueSnapshot,
   fetchServerTime,
+  forcePushSnapshotToCloud,
   getOrCreatePlayerId,
   listStoredBoxScoreIds,
   loadLocalBoxScore,
@@ -90,7 +94,7 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<LeagueSnapshot | null>(null);
   const [cloudOffline, setCloudOffline] = useState(false);
   const catchingUpRef = useRef(false);
-  const conflictAlertedRef = useRef(false);
+  const storageAlertedRef = useRef(false);
   const [playerId, setPlayerId] = useState<string | null>(null);
   const [boxScores, setBoxScores] = useState<Record<string, GameSimulationResult>>({});
   // Ids of every box score in local storage (full history isn't held in
@@ -146,7 +150,21 @@ export default function App() {
   const persist = useCallback(
     async (next: LeagueSnapshot, nextBoxes?: Record<string, GameSimulationResult>) => {
       setSnapshot(next);
-      await saveLocalSnapshot(next);
+      const saved = await saveLocalSnapshot(next);
+      if (!storageAlertedRef.current && (!saved.ok || saved.warning)) {
+        storageAlertedRef.current = true;
+        if (!saved.ok) {
+          Alert.alert(
+            'Save Failed',
+            'This league could not be saved on this device — storage may be full. Your progress stays open, but it may be lost if you close the app.'
+          );
+        } else {
+          Alert.alert(
+            'Storage Nearly Full',
+            `${saved.warning} Free up device space or start a new league to keep saving.`
+          );
+        }
+      }
       if (nextBoxes) {
         const pruned = pruneBoxScores(nextBoxes);
         setBoxScores(pruned);
@@ -155,26 +173,60 @@ export default function App() {
       const push = await pushSnapshotToCloud(next);
       if (!isSupabaseConfigured) return;
       if (push.conflict) {
-        // Cloud state is newer — discard this change and adopt the latest
+        // Cloud state is newer: let the GM choose between keeping this change
+        // (overwrite the cloud copy) and loading the latest cloud state.
         setCloudOffline(false);
-        const pulled = await pullLeagueFromCloud(next.league.id, next.userTeamId);
-        if (pulled.snapshot) {
-          setSnapshot(pulled.snapshot);
-          void listStoredBoxScoreIds().then((ids) => setBoxScoreIds(new Set(ids)));
-          if (!conflictAlertedRef.current) {
-            conflictAlertedRef.current = true;
-            Alert.alert(
-              'Sync Conflict',
-              'This league was updated on another device. Loaded the latest state — your last change was not applied.'
-            );
-          }
-        } else {
-          setCloudOffline(true);
-        }
+        Alert.alert(
+          'Sync Conflict',
+          'This league was changed on another device. Keep your change (overwrites the cloud league) or load the latest cloud state (your last change is lost)?',
+          [
+            {
+              text: 'Load Latest',
+              style: 'destructive',
+              onPress: () => {
+                void (async () => {
+                  const pulled = await pullLeagueFromCloud(next.league.id, next.userTeamId);
+                  if (pulled.snapshot) {
+                    setSnapshot(pulled.snapshot);
+                    void listStoredBoxScoreIds().then((ids) => setBoxScoreIds(new Set(ids)));
+                  } else {
+                    setCloudOffline(true);
+                    Alert.alert(
+                      'Sync Failed',
+                      pulled.error ?? 'Could not load the latest league state.'
+                    );
+                  }
+                })();
+              },
+            },
+            {
+              text: 'Keep Mine',
+              onPress: () => {
+                void (async () => {
+                  const forced = await forcePushSnapshotToCloud(next);
+                  if (!forced.synced) {
+                    setCloudOffline(true);
+                    Alert.alert(
+                      'Sync Failed',
+                      `${forced.error ?? 'Could not overwrite the cloud league.'} Your change is saved on this device.`
+                    );
+                    return;
+                  }
+                  setCloudOffline(false);
+                  if (forced.rev !== undefined) {
+                    const withRev = { ...next, cloudRev: forced.rev };
+                    setSnapshot(withRev);
+                    await saveLocalSnapshot(withRev);
+                  }
+                })();
+              },
+            },
+          ],
+          { cancelable: false }
+        );
         return;
       }
       setCloudOffline(!push.synced);
-      if (push.synced) conflictAlertedRef.current = false;
       // Record the new cloud rev so the next push CASes correctly
       if (push.synced && push.rev !== undefined && next.cloudRev !== push.rev) {
         const withRev = { ...next, cloudRev: push.rev };
@@ -226,7 +278,8 @@ export default function App() {
   const catchUpServerDays = useCallback(
     async (
       snap: LeagueSnapshot,
-      boxes: Record<string, GameSimulationResult>
+      boxes: Record<string, GameSimulationResult>,
+      onProgress?: (label: string) => void
     ) => {
       let cur = snap;
       let curBoxes = boxes;
@@ -234,6 +287,12 @@ export default function App() {
       let serverTime = await fetchServerTime();
       // 15 iterations x 5 days = 75 days max per call
       for (let i = 0; i < 15; i++) {
+        onProgress?.(
+          daysSimulated > 0
+            ? `Catching up — ${daysSimulated} day${daysSimulated === 1 ? '' : 's'} simulated...`
+            : 'Catching up...'
+        );
+        await new Promise((r) => setTimeout(r, 0));
         const res = await checkAndAdvanceServerDays(cur, curBoxes);
         serverTime = res.serverTime;
         daysSimulated += res.daysSimulated;
@@ -293,6 +352,8 @@ export default function App() {
           ),
         };
       }
+      // Old saves have no season goals yet: add them once the rosters exist
+      if (finalSnap.players.length > 0) finalSnap = ensureSeasonGoals(finalSnap);
       setSnapshot(finalSnap);
       setBoxScores(checked.boxScores);
       setServerTime(checked.serverTime);
@@ -385,7 +446,7 @@ export default function App() {
     catchingUpRef.current = true;
     try {
       await runWithBusy('Syncing with server...', async () => {
-      const checked = await catchUpServerDays(snapshot, boxScores);
+      const checked = await catchUpServerDays(snapshot, boxScores, (label) => setBusyLabel(label));
       setSnapshot(checked.snapshot);
       setBoxScores(checked.boxScores);
       setServerTime(checked.serverTime);
@@ -415,7 +476,7 @@ export default function App() {
       void (async () => {
         try {
           await runWithBusy('Catching up on game days...', async () => {
-            const checked = await catchUpServerDays(snapshot, boxScores);
+            const checked = await catchUpServerDays(snapshot, boxScores, (label) => setBusyLabel(label));
             setSnapshot(checked.snapshot);
             setBoxScores(checked.boxScores);
             setServerTime(checked.serverTime);
@@ -542,7 +603,7 @@ export default function App() {
           ? { ...t, ownerUserId: null }
           : t;
       });
-      await persist({ ...base, teams, userTeamId: teamId });
+      await persist(ensureSeasonGoals({ ...base, teams, userTeamId: teamId }));
     },
     [snapshot, persist, playerId]
   );
@@ -579,7 +640,7 @@ export default function App() {
           : t;
       });
       await clearLocalBoxScores();
-      await persist({ ...dealt, teams, userTeamId: teamId }, {});
+      await persist(ensureSeasonGoals({ ...dealt, teams, userTeamId: teamId }), {});
       setBoxScoreIds(new Set());
       setBoxScores({});
     },
@@ -613,46 +674,85 @@ export default function App() {
   const handleSignFreeAgent = useCallback(
     (playerId: string, years = 2) => {
       if (!snapshot) return { ok: false, error: 'League not loaded.' };
-      let res = signFreeAgent(
-        playerId,
-        snapshot.userTeamId,
-        snapshot.players,
-        snapshot.teams,
-        snapshot.league.salaryCap,
-        years
-      );
-      let usedMle = false;
-      if (!res.ok) {
-        // Retry once through the mid-level exception (one over-cap signing per season)
-        const retry = signFreeAgent(
+      const name = playerName(snapshot.players, playerId);
+      const target = snapshot.players.find((p) => p.id === playerId);
+
+      const attempt = (offerSalary?: number) => {
+        let res = signFreeAgent(
           playerId,
           snapshot.userTeamId,
           snapshot.players,
           snapshot.teams,
           snapshot.league.salaryCap,
           years,
-          true
+          false,
+          offerSalary
         );
-        if (retry.ok) {
-          res = retry;
-          usedMle = true;
+        let usedMle = false;
+        if (!res.ok) {
+          // Retry once through the mid-level exception (one over-cap signing per season)
+          const retry = signFreeAgent(
+            playerId,
+            snapshot.userTeamId,
+            snapshot.players,
+            snapshot.teams,
+            snapshot.league.salaryCap,
+            years,
+            true,
+            offerSalary
+          );
+          if (retry.ok) {
+            res = retry;
+            usedMle = true;
+          }
+        }
+        if (res.ok && res.data) {
+          const normalSalary = target
+            ? estimateFreeAgentSalary(target, capScaleFor(snapshot.league.salaryCap))
+            : 0;
+          const outbid = offerSalary !== undefined && offerSalary > normalSalary;
+          persist(
+            withNews(
+              {
+                ...snapshot,
+                players: res.data.players,
+                teams: res.data.teams,
+              },
+              [
+                `You sign ${name}${usedMle ? ' (mid-level exception)' : ''}${outbid ? ` — outbid a rival at $${((offerSalary ?? 0) / 1e6).toFixed(1)}M/yr` : ''}`,
+              ]
+            )
+          );
+        }
+        return { ok: res.ok, error: res.error };
+      };
+
+      // Offseason free agency: star free agents draw rival offers. The user must
+      // beat the best rival salary or the player signs elsewhere.
+      const rival = bestRivalOffer(snapshot, playerId);
+      if (rival && target) {
+        const normalSalary = estimateFreeAgentSalary(target, capScaleFor(snapshot.league.salaryCap));
+        if (normalSalary < rival.salary) {
+          const rivalTeam = snapshot.teams.find((t) => t.id === rival.teamId);
+          const rivalName = rivalTeam ? `${rivalTeam.city} ${rivalTeam.name}` : 'A rival team';
+          const winSalary = Math.round((rival.salary * 1.05) / 100_000) * 100_000;
+          Alert.alert(
+            'Rival Offer',
+            `${rivalName} offered ${name} ${rival.years}y at $${(rival.salary / 1e6).toFixed(1)}M/yr. Sign him at $${(winSalary / 1e6).toFixed(1)}M/yr to win the bidding?`,
+            [
+              { text: 'Cancel', style: 'cancel' },
+              {
+                text: `Sign at $${(winSalary / 1e6).toFixed(1)}M`,
+                onPress: () => {
+                  attempt(winSalary);
+                },
+              },
+            ]
+          );
+          return { ok: false, error: 'Rival offer on the table — beat it to sign the player.' };
         }
       }
-      if (res.ok && res.data) {
-        persist(
-          withNews(
-            {
-              ...snapshot,
-              players: res.data.players,
-              teams: res.data.teams,
-            },
-            [
-              `You sign ${playerName(snapshot.players, playerId)}${usedMle ? ' (mid-level exception)' : ''}`,
-            ]
-          )
-        );
-      }
-      return { ok: res.ok, error: res.error };
+      return attempt();
     },
     [snapshot, persist, withNews, playerName]
   );
@@ -991,9 +1091,21 @@ export default function App() {
                 else if (res.error) Alert.alert('Draft', res.error);
               }}
               onSimDraft={(mode) => {
-                void runWithBusy('Running the draft...', () =>
-                  persist(simulateDraft(snapshot, mode === 'to-user'))
-                );
+                void runWithBusy('Running the draft...', async () => {
+                  let current = snapshot;
+                  let picks = 0;
+                  for (;;) {
+                    const step = simulateDraftStep(current, mode === 'to-user');
+                    if (!step.progress) break;
+                    current = step.snapshot;
+                    picks++;
+                    if (picks % 5 === 0) {
+                      setBusyLabel(`Running the draft... pick ${picks}`);
+                      await new Promise((r) => setTimeout(r, 0));
+                    }
+                  }
+                  await persist(current);
+                });
               }}
               onAdvanceToFreeAgency={() => {
                 const res = advanceToFreeAgency(snapshot);
@@ -1001,9 +1113,19 @@ export default function App() {
                 else if (res.error) Alert.alert('Draft', res.error);
               }}
               onSimFreeAgency={(days) => {
-                void runWithBusy('Simulating free agency...', () =>
-                  persist(simulateFreeAgencyDays(snapshot, days))
-                );
+                void runWithBusy('Simulating free agency...', async () => {
+                  let current = snapshot;
+                  for (let i = 0; i < days; i++) {
+                    const off = current.offseason;
+                    if (!off || off.phase !== 'freeAgency' || off.freeAgencyDay >= off.freeAgencyDays) break;
+                    setBusyLabel(
+                      `Simulating free agency — day ${off.freeAgencyDay + 1} of ${off.freeAgencyDays}...`
+                    );
+                    await new Promise((r) => setTimeout(r, 0));
+                    current = simulateFreeAgencyDay(current);
+                  }
+                  await persist(current);
+                });
               }}
               onSignFreeAgent={(playerId, years) => handleSignFreeAgent(playerId, years)}
               onStartSeason={() => {
@@ -1014,9 +1136,20 @@ export default function App() {
                 });
               }}
               onAutoOffseason={() => {
-                void runWithBusy('Running the full offseason...', () =>
-                  persist(autoCompleteOffseason(snapshot))
-                );
+                void runWithBusy('Running the full offseason...', async () => {
+                  const gen = autoCompleteOffseasonSteps(snapshot);
+                  let current = snapshot;
+                  for (;;) {
+                    const next = gen.next();
+                    if (next.done) {
+                      current = next.value;
+                      break;
+                    }
+                    setBusyLabel(next.value.label);
+                    await new Promise((r) => setTimeout(r, 30));
+                  }
+                  await persist(current);
+                });
               }}
             />
           ) : activeTab === 'hub' ? (
@@ -1030,9 +1163,20 @@ export default function App() {
               onSimulateDays={handleSimDays}
               onSimulatePlayoffs={handleSimPlayoffs}
               onBeginOffseason={() => {
-                void runWithBusy('Starting the offseason...', () => {
-                  const begun = beginOffseason(snapshot);
-                  persist(begun.snapshot);
+                void runWithBusy('Starting the offseason...', async () => {
+                  let current = snapshot;
+                  // Finish any unplayed playoff days here so the UI can yield and show progress
+                  for (let day = 1; getSeasonPhase(current) === 'playoffs' && day <= 400; day++) {
+                    setBusyLabel(`Finishing the playoffs — day ${day}...`);
+                    await new Promise((r) => setTimeout(r, 0));
+                    const step = simulateLeagueDay(current, true);
+                    if (!step.simulated) break;
+                    current = step.snapshot;
+                  }
+                  setBusyLabel('Starting the offseason...');
+                  await new Promise((r) => setTimeout(r, 0));
+                  const begun = beginOffseason(current);
+                  await persist(begun.snapshot);
                 });
               }}
               onOpenOffseason={() => setActiveTab('hub')}
@@ -1229,7 +1373,7 @@ export default function App() {
                   // Closing without a pick still needs a dealt league —
                   // deal a random draw for the default franchise.
                   if (snapshot && snapshot.players.length === 0) {
-                    void persist(dealLeagueSnapshot(snapshot), {});
+                    void persist(ensureSeasonGoals(dealLeagueSnapshot(snapshot)), {});
                   }
                   setShowOnboarding(false);
                 }}

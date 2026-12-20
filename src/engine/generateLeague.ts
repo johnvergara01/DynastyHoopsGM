@@ -474,12 +474,19 @@ export function createRookiePlayer(id: string, talentMean = 70, usedNames?: Set<
 /** Quality band a preferred (user-picked) team is dealt into. */
 export type TeamQualityPreference = 'contender' | 'average' | 'rebuilding';
 
+/**
+ * Standard deviation of per-team average-OVR targets for generated leagues.
+ * Lower values give a more parity-driven league (fewer mismatches).
+ */
+export const DEFAULT_TEAM_TARGET_SPREAD = 5.2;
+
 export function generateBellCurvePlayers(
   teams: Team[],
   maxPlayersPerTeam = 15,
   freeAgentCount = 50,
   preferredTeam?: { index: number; quality: TeamQualityPreference },
-  capScale = 1
+  capScale = 1,
+  teamTargetSpread = DEFAULT_TEAM_TARGET_SPREAD
 ): Player[] {
   const contractedTotal = teams.length * maxPlayersPerTeam;
   const totalPlayers = contractedTotal + freeAgentCount;
@@ -546,7 +553,7 @@ export function generateBellCurvePlayers(
       }
       return clamp(gaussianRandom(75.5, 1.5), 72, 80);
     }
-    return clamp(gaussianRandom(74.5, 5.2), 62, 87);
+    return clamp(gaussianRandom(74.5, teamTargetSpread), 62, 87);
   });
 
   for (const p of pool) {
@@ -656,7 +663,12 @@ export function dealLeaguePlayers(
   teams: Team[],
   maxPlayersPerTeam = 15,
   freeAgentCount = 50,
-  options?: { preferredTeamIndex?: number; teamQuality?: TeamQualityPreference; capScale?: number }
+  options?: {
+    preferredTeamIndex?: number;
+    teamQuality?: TeamQualityPreference;
+    capScale?: number;
+    teamTargetSpread?: number;
+  }
 ): Player[] {
   const players = generateBellCurvePlayers(
     teams,
@@ -665,7 +677,8 @@ export function dealLeaguePlayers(
     options?.preferredTeamIndex !== undefined && options?.teamQuality
       ? { index: options.preferredTeamIndex, quality: options.teamQuality }
       : undefined,
-    options?.capScale ?? 1
+    options?.capScale ?? 1,
+    options?.teamTargetSpread ?? DEFAULT_TEAM_TARGET_SPREAD
   );
 
   // CPU coaching identities: most teams run a roster-fit scheme, but ~1/3
@@ -687,6 +700,9 @@ export function dealLeaguePlayers(
       pace: clamp(s.pace + randInt(-10, 10), 20, 80),
       threePointRate: clamp(s.threePointRate + randInt(-10, 10), 20, 80),
       defensiveScheme: clamp(s.defensiveScheme + randInt(-10, 10), 20, 80),
+      // Keep the explicit identity: Motion and Heliocentric share the same dial
+      // presets, so the legacy dial-only fallback would always read Heliocentric as Motion.
+      offStyle: off,
       defStyle: def,
     };
   }
@@ -698,7 +714,12 @@ export function generateBellCurveLeague(
   teamCount = 30,
   maxPlayersPerTeam = 15,
   freeAgentCount = 50,
-  options?: { preferredTeamIndex?: number; teamQuality?: TeamQualityPreference; capScale?: number }
+  options?: {
+    preferredTeamIndex?: number;
+    teamQuality?: TeamQualityPreference;
+    capScale?: number;
+    teamTargetSpread?: number;
+  }
 ): {
   teams: Team[];
   players: Player[];

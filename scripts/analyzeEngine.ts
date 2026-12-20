@@ -7,7 +7,7 @@
  * rebounds for the team under test, so scheme balance can be tuned from
  * box-score rates instead of margins alone.
  *
- * Run: npx tsx scripts/analyzeEngine.ts
+ * Run: npx tsx scripts/analyzeEngine.ts [--seed=20261218]
  */
 import { generateBellCurveLeague } from '../src/engine/generateLeague';
 import { simulateGame } from '../src/engine/simulateGame';
@@ -20,8 +20,10 @@ import { Player, Team } from '../src/engine/types';
 import { withSeededRandom } from './seededRandom';
 
 const GAMES_PER_VENUE = 40;
-const LEAGUE_SEED = 20261218;
-let scenarioSeed = 20261221;
+const seedArg = process.argv.find((arg: string) => arg.startsWith('--seed='));
+const LEAGUE_SEED = seedArg ? Number(seedArg.slice('--seed='.length)) : 20261218;
+if (!Number.isInteger(LEAGUE_SEED)) throw new Error(`Invalid --seed value: ${seedArg}`);
+let scenarioSeed = LEAGUE_SEED + 3; // default league seed keeps 20261221
 
 const OFF_STYLES: OffStyle[] = ['pace-space', 'motion', 'pnr', 'heliocentric'];
 const DEF_STYLES: DefStyle[] = ['switch', 'drop', 'blitz', 'zone'];

@@ -330,23 +330,41 @@ export function draftProspect(
 }
 
 /**
- * Runs CPU picks. With stopAtUser, stops when the user is on the clock; otherwise
- * finishes the whole draft (auto-picking the best available for the user).
+ * Runs one pick of the draft. With stopAtUser, stops when the user is on the
+ * clock; otherwise auto-picks the best available for the user too.
+ * Returns progress=false when no pick can be made (done, or waiting on the user).
  */
-export function simulateDraft(snapshot: LeagueSnapshot, stopAtUser: boolean): LeagueSnapshot {
+export function simulateDraftStep(
+  snapshot: LeagueSnapshot,
+  stopAtUser: boolean
+): { snapshot: LeagueSnapshot; progress: boolean } {
   const off = snapshot.offseason;
-  if (!off || off.phase !== 'draft') return snapshot;
+  if (!off || off.phase !== 'draft') return { snapshot, progress: false };
 
   const ctx = newContext(snapshot);
   for (const slot of ctx.order) {
     if (slot.playerId) continue;
-    if (ctx.prospects.length === 0) break;
+    if (ctx.prospects.length === 0) return { snapshot, progress: false };
     const isUser = slot.teamId === snapshot.userTeamId;
-    if (isUser && stopAtUser) break;
+    if (isUser && stopAtUser) return { snapshot, progress: false };
     const prospect = isUser
       ? (bestAvailableProspect(ctx.prospects) as Player)
       : aiChooseProspect(ctx.prospects);
     makePick(ctx, slot, prospect);
+    return { snapshot: applyContext(snapshot, ctx), progress: true };
   }
-  return applyContext(snapshot, ctx);
+  return { snapshot, progress: false };
+}
+
+/**
+ * Runs CPU picks. With stopAtUser, stops when the user is on the clock; otherwise
+ * finishes the whole draft (auto-picking the best available for the user).
+ */
+export function simulateDraft(snapshot: LeagueSnapshot, stopAtUser: boolean): LeagueSnapshot {
+  let current = snapshot;
+  for (;;) {
+    const step = simulateDraftStep(current, stopAtUser);
+    if (!step.progress) return step.snapshot;
+    current = step.snapshot;
+  }
 }

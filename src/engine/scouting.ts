@@ -1,4 +1,4 @@
-import { Player, Team } from './types';
+import { Player, Position, Team } from './types';
 
 export type TeamMode = 'contender' | 'bubble' | 'rebuilding';
 
@@ -98,6 +98,15 @@ export function scoutTeam(
     )
   );
 
+  // A player counts at his primary and secondary position (mirrors the
+  // lineup optimizer in cpuAI.ts, which also slides players to secondary spots).
+  const playsPosition = (p: Player, pos: Position) =>
+    p.position === pos || p.secondaryPosition === pos;
+  const positionsOf = (p: Player): Position[] =>
+    p.secondaryPosition && p.secondaryPosition !== p.position
+      ? [p.position, p.secondaryPosition]
+      : [p.position];
+
   // ---- Trade block: score each rostered player by movability ----
   const block: TradeBlockEntry[] = [];
   for (const p of roster) {
@@ -118,9 +127,13 @@ export function scoutTeam(
       score += 2;
       reasons.push('expiring');
     }
-    // Position logjam: two+ teammates at the position rated within ~4 OVR
+    // Position logjam: two+ teammates sharing a position (primary or
+    // secondary) rated within ~4 OVR
+    const pPositions = positionsOf(p);
     const peers = roster.filter(
-      (x) => x.id !== p.id && x.position === p.position
+      (x) =>
+        x.id !== p.id &&
+        positionsOf(x).some((pos) => pPositions.includes(pos))
     );
     if (peers.some((x) => Math.abs(x.ratings.overall - p.ratings.overall) <= 4)) {
       score += 2;
@@ -149,7 +162,7 @@ export function scoutTeam(
   const bestAtPos = new Map<string, number>();
   for (const pos of positions) {
     const best = roster
-      .filter((p) => p.position === pos)
+      .filter((p) => playsPosition(p, pos))
       .reduce((m, p) => Math.max(m, p.ratings.overall), 0);
     bestAtPos.set(pos, best);
   }
@@ -194,7 +207,7 @@ export function scoutTeam(
           (p) =>
             p.teamId !== null &&
             p.teamId !== teamId &&
-            p.position === pos &&
+            playsPosition(p, pos) &&
             p.ratings.overall >= Math.max(teamBest + 3, 72)
         )
         .sort((a, b) => b.ratings.overall - a.ratings.overall)

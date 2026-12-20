@@ -87,6 +87,7 @@ export function LeagueScreen({
             players={snapshot.players}
             userTeamId={snapshot.userTeamId}
             hallOfFame={snapshot.hallOfFame}
+            schedule={snapshot.schedule}
           />
         )}
         {seg === 'playoffs' && (

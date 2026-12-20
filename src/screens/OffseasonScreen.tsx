@@ -10,6 +10,7 @@ import {
 import { PlayerQuickView } from '../components/PlayerQuickView';
 import { TeamLogo } from '../components/TeamLogo';
 import { bestAvailableProspect, getOnTheClock, prospectValue } from '../engine/draft';
+import { bestRivalOffer } from '../engine/freeAgency';
 import {
   capScaleFor,
   estimateFreeAgentSalary,
@@ -148,7 +149,10 @@ export function OffseasonScreen({
         .reduce((s, p) => s + p.contract.annualSalary, 0),
     [userRoster, expiringIds]
   );
-  const payroll = getTeamPayroll(userTeamId, players);
+  const payroll = useMemo(
+    () => getTeamPayroll(userTeamId, players),
+    [userTeamId, players]
+  );
 
   // Just-finished season recap (recorded by beginOffseason into history[0])
   const recap = snapshot.history?.[0];
@@ -179,6 +183,14 @@ export function OffseasonScreen({
         .slice(0, 50),
     [players, posFilter]
   );
+
+  // Rival offers are deterministic for a snapshot/day: compute once per FA list
+  // instead of calling bestRivalOffer for every row on every render.
+  const rivalOffers = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof bestRivalOffer>>();
+    for (const p of freeAgents) map.set(p.id, bestRivalOffer(snapshot, p.id));
+    return map;
+  }, [snapshot, freeAgents]);
 
   if (!off) {
     return (
@@ -558,8 +570,9 @@ export function OffseasonScreen({
             FREE AGENCY • DAY {off.freeAgencyDay}/{off.freeAgencyDays}
           </Text>
           <Text style={styles.mutedText}>
-            You act before the CPU each day, so signings are instant. Over the cap you can only
-            sign minimum-salary players (up to 115% of the cap for others).
+            You act before the CPU each day. Star free agents draw rival offers — you must outbid
+            the best offer to sign them. Over the cap you can only sign minimum-salary players (up
+            to 115% of the cap for others).
           </Text>
           <View style={styles.btnRow}>
             <TouchableOpacity
@@ -598,6 +611,7 @@ export function OffseasonScreen({
             const ask = estimateFreeAgentSalary(p, capScaleFor(league.salaryCap));
             const needsCap = ask > MIN_VETERAN_SALARY;
             const overCap = needsCap && payroll + ask > league.salaryCap * 1.15;
+            const rival = rivalOffers.get(p.id) ?? null;
             return (
               <TouchableOpacity
                 key={p.id}
@@ -623,6 +637,9 @@ export function OffseasonScreen({
                     <Text style={styles.smallBtnText}>Sign {fmtM(ask)}</Text>
                   </TouchableOpacity>
                   {overCap && <Text style={styles.overCap}>Over cap</Text>}
+                  {rival && (
+                    <Text style={styles.overCap}>Rival: {fmtM(rival.salary)}</Text>
+                  )}
                 </View>
               </TouchableOpacity>
             );

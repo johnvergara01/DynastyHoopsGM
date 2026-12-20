@@ -18,6 +18,7 @@ import {
   getTeamPlayoffStatus,
   PlayoffSimMode,
   roundName,
+  sortStandings,
 } from '../engine/playoffs';
 import { LeagueSnapshot, OffseasonPhase, Team } from '../engine/types';
 import { Theme, useTheme } from '../theme';
@@ -48,6 +49,7 @@ interface DashboardScreenProps {
 }
 
 function formatCountdown(msRemaining: number): string {
+  if (!Number.isFinite(msRemaining)) return '—';
   if (msRemaining <= 0) return 'DUE NOW';
   const totalSec = Math.floor(msRemaining / 1000);
   const hrs = Math.floor(totalSec / 3600);
@@ -106,15 +108,12 @@ export function DashboardScreen({
   const milestones = useMemo(() => computeMilestones(snapshot), [snapshot]);
 
   const confRank = useMemo(() => {
-    const confTeams = teams
-      .filter((t) => t.conference === userTeam.conference)
-      .sort((a, b) => {
-        const pctA = a.wins + a.losses > 0 ? a.wins / (a.wins + a.losses) : 0;
-        const pctB = b.wins + b.losses > 0 ? b.wins / (b.wins + b.losses) : 0;
-        return pctB - pctA || b.wins - a.wins;
-      });
+    const confTeams = sortStandings(
+      teams.filter((t) => t.conference === userTeam.conference),
+      schedule
+    );
     return confTeams.findIndex((t) => t.id === userTeam.id) + 1;
-  }, [teams, userTeam]);
+  }, [teams, userTeam, schedule]);
 
   const todayGames = useMemo(
     () => schedule.filter((g) => g.gameDay === league.currentGameDay),
@@ -126,7 +125,8 @@ export function DashboardScreen({
     return schedule.filter((g) => g.gameDay === prevDay && g.played);
   }, [schedule, league.currentGameDay]);
 
-  const msToNextSim = Date.parse(league.nextSimTimestamp) - nowMs;
+  const nextSimMs = Date.parse(league.nextSimTimestamp);
+  const msToNextSim = Number.isNaN(nextSimMs) ? NaN : nextSimMs - nowMs;
   const capSpace = league.salaryCap - payroll;
   const remainingDays = useMemo(() => {
     const unplayedDays = new Set(
@@ -422,6 +422,38 @@ export function DashboardScreen({
           </>
         )}
       </View>
+
+      {/* Season Goals (graded at beginOffseason) */}
+      {snapshot.seasonGoals && snapshot.seasonGoals.length > 0 && (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>SEASON GOALS</Text>
+          {snapshot.seasonGoals.map((g) => {
+            const graded = g.met !== undefined;
+            return (
+              <View key={g.id} style={styles.goalRow}>
+                <Text
+                  style={[
+                    styles.goalMark,
+                    { color: graded ? (g.met ? theme.success : theme.danger) : theme.textMuted },
+                  ]}
+                >
+                  {graded ? (g.met ? '✓' : '✗') : '•'}
+                </Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.goalText}>{g.text}</Text>
+                  {graded ? (
+                    g.resultText ? <Text style={styles.goalSub}>{g.resultText}</Text> : null
+                  ) : g.kind === 'wins' && g.target !== undefined ? (
+                    <Text style={styles.goalSub}>
+                      {userTeam.wins} wins so far (need {g.target})
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+            );
+          })}
+        </View>
+      )}
 
       {/* Franchise Milestones */}
       <View style={styles.card}>
@@ -755,6 +787,10 @@ export function DashboardScreen({
 
 const makeStyles = (t: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg },
+  goalRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: 8 },
+  goalMark: { width: 18, fontSize: 14, fontWeight: '700', marginTop: 1 },
+  goalText: { color: t.text, fontSize: 13, fontWeight: '600' },
+  goalSub: { color: t.textMuted, fontSize: 11, marginTop: 1 },
   content: { padding: 12, gap: 12, paddingBottom: 28 },
   franchiseCard: {
     backgroundColor: t.card,

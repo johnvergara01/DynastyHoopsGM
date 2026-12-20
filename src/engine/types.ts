@@ -63,6 +63,22 @@ export interface SeasonHistoryEntry {
   allStarWest?: string[];
   /** e.g. "Champions", "Lost in the Conference Finals", "Missed the playoffs" */
   userPlayoffResult?: string;
+  /** Graded season goals for the user's team (absent on older entries) */
+  goalResults?: SeasonGoal[];
+}
+
+export type SeasonGoalKind = 'wins' | 'playoffs' | 'playin' | 'round' | 'title';
+
+/** A user-team goal for one season, graded at beginOffseason. */
+export interface SeasonGoal {
+  id: string;
+  kind: SeasonGoalKind;
+  /** Win total for 'wins'; round number for 'round' (2 = win a series, 3 = Conf Finals) */
+  target?: number;
+  text: string;
+  /** Set once the season is graded */
+  met?: boolean;
+  resultText?: string;
 }
 
 export interface HallOfFameEntry {
@@ -121,6 +137,8 @@ export interface WaiverEntry {
 }
 
 export interface LeagueSnapshot {
+  /** Storage schema version; absent on old saves and treated as 0. */
+  schemaVersion?: number;
   league: LeagueState;
   teams: Team[];
   players: Player[];
@@ -147,6 +165,8 @@ export interface LeagueSnapshot {
   pendingTradeOffer?: PendingTradeOffer | null;
   /** Players on the waiver wire, processed daily during the regular season */
   waivers?: WaiverEntry[];
+  /** The user's goals for the current season (optional for old saves) */
+  seasonGoals?: SeasonGoal[];
 }
 
 export type OffseasonPhase = 'resign' | 'draft' | 'freeAgency';
@@ -243,7 +263,8 @@ export interface PlayoffGame {
 
 export interface PlayoffSeries {
   id: string;
-  round: 1 | 2 | 3 | 4;
+  /** 0 = Play-In (single game), 1-4 = playoff rounds (best-of-7) */
+  round: 0 | 1 | 2 | 3 | 4;
   conference: 'East' | 'West' | 'Finals';
   /** Position within the round (top of the bracket = 0) */
   slot: number;
@@ -263,8 +284,8 @@ export interface PlayoffSeries {
 
 export interface PlayoffState {
   seasonYear: number;
-  /** The round currently being played (1-4) */
-  round: 1 | 2 | 3 | 4;
+  /** The round currently being played (0 = Play-In, 1-4 = playoff rounds) */
+  round: 0 | 1 | 2 | 3 | 4;
   /** Conference seed number by team id */
   seeds: Record<string, number>;
   series: PlayoffSeries[];
@@ -415,6 +436,8 @@ export interface Player {
   position: Position;
   /** Optional second position the player can slide to (e.g. PG/SG). null = none. */
   secondaryPosition?: Position | null;
+  /** Career-high overall rating, updated each offseason (absent on old saves). */
+  peakOverall?: number;
   age: number;
   heightInches: number;
   jerseyNumber: number;

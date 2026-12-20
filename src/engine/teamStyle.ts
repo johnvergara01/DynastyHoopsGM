@@ -33,6 +33,8 @@ export interface TeamStyleProfile {
   avgRebounding: number;
   /** Gap between best creator and roster mean — drives Heliocentric vs Motion */
   starGap: number;
+  /** Mean overall rating of the full roster (used to talent-adjust skill fits) */
+  avgOvr: number;
 }
 
 export function profileForRoster(players: Player[]): TeamStyleProfile {
@@ -91,7 +93,44 @@ export function profileForRoster(players: Player[]): TeamStyleProfile {
     avgBlocks: blocks / n,
     avgRebounding: rebounding / n,
     starGap: Math.max(0, topCreator - meanOvr),
+    avgOvr: meanOvr,
   };
+}
+
+export type RosterSkill =
+  | 'avgSpeed'
+  | 'avgStamina'
+  | 'perimeterOff'
+  | 'interiorOff'
+  | 'perimeterDef'
+  | 'interiorDef'
+  | 'avgOffIQ'
+  | 'avgDefIQ'
+  | 'avgPassing'
+  | 'avgBallHandling'
+  | 'avgSteals'
+  | 'avgBlocks'
+  | 'avgRebounding';
+
+/**
+ * Mean roster overall across 90 generated 15-player rosters (3 seeds); anchors
+ * talent-adjusted skills on the original rating scale. If the league generator's
+ * talent mean changes, refresh this constant so the style formula baselines
+ * still describe an average-talent roster.
+ */
+export const LEAGUE_MEAN_OVR = 73.77;
+
+/**
+ * Skill rating with overall talent removed, kept on the normal rating scale
+ * (an average-talent roster keeps its own skill ratings). Every skill rises
+ * about 1:1 with roster mean OVR (measured 0.9-1.1, R² 0.45-0.65 across 90
+ * generated rosters), so raw skill would reward talent twice (player ratings
+ * already drive the shot model). `skill - avgOvr` isolates pure fit: how much
+ * above or below its overall level a roster is at that skill. Uniform league
+ * OVR inflation cancels out.
+ */
+export function adjustedSkill(p: TeamStyleProfile, skill: RosterSkill): number {
+  return p[skill] - p.avgOvr + LEAGUE_MEAN_OVR;
 }
 
 /**
@@ -99,10 +138,12 @@ export function profileForRoster(players: Player[]): TeamStyleProfile {
  * ( thrives in transition), <1 = old/slow (paces them into turnovers).
  */
 export function paceFit(p: TeamStyleProfile): number {
+  // Talent-adjusted speed/stamina: pace fit is about young/fast legs relative to
+  // the roster's overall level, not a second reward for being a good team.
   const raw =
     1 +
-    (p.avgSpeed - 76) * 0.022 +
-    (p.avgStamina - 72) * 0.012 +
+    (adjustedSkill(p, 'avgSpeed') - 76) * 0.022 +
+    (adjustedSkill(p, 'avgStamina') - 72) * 0.012 +
     (27 - p.avgAge) * 0.028;
   return Math.max(0.55, Math.min(1.45, raw));
 }
@@ -262,25 +303,28 @@ export function defStyleOf(team: { strategy?: TeamStrategy }): DefensiveSchemeSt
  *  four identities in each category are reachable (threshold heuristics
  *  collapsed most rosters onto zone/motion). */
 export function suggestedStrategy(p: TeamStyleProfile): TeamStrategy {
-  const spdF = skillFit(p.avgSpeed);
-  const stmF = skillFit(p.avgStamina);
-  const perOF = skillFit(p.perimeterOff);
-  const intOF = skillFit(p.interiorOff);
-  const perDF = skillFit(p.perimeterDef);
-  const intDF = skillFit(p.interiorDef);
-  const offIqF = skillFit(p.avgOffIQ);
-  const passF = skillFit(p.avgPassing);
-  const hdlF = skillFit(p.avgBallHandling);
-  const stlF = skillFit(p.avgSteals);
-  const blkF = skillFit(p.avgBlocks);
-  const rebF = skillFit(p.avgRebounding);
+  const rel = (skill: RosterSkill) => skillFit(adjustedSkill(p, skill));
+  const spdF = rel('avgSpeed');
+  const stmF = rel('avgStamina');
+  const perOF = rel('perimeterOff');
+  const intOF = rel('interiorOff');
+  const perDF = rel('perimeterDef');
+  const intDF = rel('interiorDef');
+  const offIqF = rel('avgOffIQ');
+  const passF = rel('avgPassing');
+  const hdlF = rel('avgBallHandling');
+  const stlF = rel('avgSteals');
+  const blkF = rel('avgBlocks');
+  const rebF = rel('avgRebounding');
   // Only true superstar-gap rosters (topCreator >> roster mean) score high for Heliocentric
   const starF = clamp((p.starGap - 10) / 10, 0, 1);
 
   // Fit scores mirror the sim's own scheme bonuses (§82): pace-space needs
   // legs plus perimeter shooting over interior scoring; pnr needs a handler
   // and finisher; motion needs IQ and passing; heliocentric needs a star gap
-  // and low pass reliance. Each weight is centered so all four stay reachable.
+  // and low pass reliance. Each weight is centered so all four stay reachable,
+  // and every skill input is talent-adjusted (`adjustedSkill`) exactly like
+  // the sim, so fit measures relative strengths rather than overall talent.
   const minDefF = Math.min(perDF, intDF);
   const versF = minDefF * 0.65 + ((perDF + intDF) / 2) * 0.35;
   const rimF = 0.5 * intDF + 0.5 * blkF;

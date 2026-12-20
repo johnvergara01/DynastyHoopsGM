@@ -7,7 +7,8 @@ import {
   View,
 } from 'react-native';
 import { TeamLogo } from '../components/TeamLogo';
-import { HallOfFameEntry, Player, Team } from '../engine/types';
+import { sortStandings } from '../engine/playoffs';
+import { HallOfFameEntry, Player, ScheduledGame, Team } from '../engine/types';
 import { Theme, useTheme } from '../theme';
 
 interface StandingsScreenProps {
@@ -15,6 +16,8 @@ interface StandingsScreenProps {
   players: Player[];
   userTeamId: string;
   hallOfFame?: HallOfFameEntry[];
+  /** Regular-season schedule — enables head-to-head/conference/point-diff tiebreakers */
+  schedule?: ScheduledGame[];
 }
 
 type TabMode = 'East' | 'West' | 'Leaders';
@@ -24,6 +27,7 @@ export function StandingsScreen({
   teams,
   players,
   userTeamId,
+  schedule,
 }: StandingsScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -37,13 +41,10 @@ export function StandingsScreen({
 
   const conferenceStandings = useMemo(() => {
     if (tab === 'Leaders') return [];
-    const list = teams
-      .filter((t) => t.conference === tab)
-      .sort((a, b) => {
-        const pctA = a.wins + a.losses > 0 ? a.wins / (a.wins + a.losses) : 0;
-        const pctB = b.wins + b.losses > 0 ? b.wins / (b.wins + b.losses) : 0;
-        return pctB - pctA || b.wins - a.wins;
-      });
+    const list = sortStandings(
+      teams.filter((t) => t.conference === tab),
+      schedule
+    );
     const leader = list[0];
     return list.map((t, index) => {
       const gb = leader
@@ -58,7 +59,7 @@ export function StandingsScreen({
         gb: gb === 0 ? '—' : gb.toFixed(1),
       };
     });
-  }, [teams, tab]);
+  }, [teams, tab, schedule]);
 
   const leaders = useMemo(() => {
     const getStat = (p: Player): number => {

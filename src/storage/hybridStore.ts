@@ -27,6 +27,7 @@ import {
   Player,
   PlayoffState,
   ScheduledGame,
+  SeasonGoal,
   SeasonHistoryEntry,
   Team,
   TeamStrategy,
@@ -35,6 +36,16 @@ import {
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 
 const SNAPSHOT_KEY = 'dynastyhoopsgm:snapshot:v1';
+const HISTORY_PREFIX = 'dynastyhoopsgm:history:';
+const HISTORY_INDEX_KEY = 'dynastyhoopsgm:history:index';
+/** Android AsyncStorage rows have a ~2MB CursorWindow limit; warn before we get there. */
+export const SNAPSHOT_SIZE_WARN_BYTES = 1_500_000;
+/**
+ * Current storage schema version for `LeagueSnapshot`. Bump this and add a new
+ * step to MIGRATION_STEPS whenever the snapshot shape changes. Saves without
+ * a `schemaVersion` are version 0.
+ */
+export const CURRENT_SCHEMA_VERSION = 2;
 const BOXSCORES_KEY = 'dynastyhoopsgm:boxscores:v1'; // legacy single-blob key (migration only)
 const BOXSCORE_PREFIX = 'dynastyhoopsgm:box:';
 const BOXSCORE_INDEX_KEY = 'dynastyhoopsgm:box:index';
@@ -42,6 +53,15 @@ const BOXSCORE_INDEX_KEY = 'dynastyhoopsgm:box:index';
 export const MAX_STORED_BOX_SCORES = 1600;
 
 export type SyncMode = 'cloud' | 'local';
+
+export interface SaveSnapshotResult {
+  ok: boolean;
+  error?: string;
+  /** Estimated UTF-8 byte size of the stored snapshot (history excluded). */
+  bytes: number;
+  /** Set when the snapshot approaches the platform per-entry storage limit. */
+  warning?: string;
+}
 
 export interface ServerTimeResult {
   iso: string;
@@ -92,6 +112,7 @@ export function createLeagueShellSnapshot(
   };
 
   return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
     league,
     teams,
     players: [],
@@ -147,9 +168,11 @@ export function createFreshLeagueSnapshot(
 }
 
 /**
- * Migrates older saves to current schema (ownerUserId cleanup, future draft picks, day-by-day playoffs).
+ * v0 -> v1: all backfills that existed before schemaVersion was introduced
+ * (ownerUserId cleanup, secondary positions, strategy rename, future picks,
+ * news watermark, day-by-day playoff bracket for finished seasons).
  */
-function migrateSnapshot(snapshot: LeagueSnapshot): LeagueSnapshot {
+function migrateV0ToV1(snapshot: LeagueSnapshot): LeagueSnapshot {
   let next = snapshot;
   if (next.teams.some((t) => t.ownerUserId === 'local-user-1')) {
     next = {
@@ -216,30 +239,154 @@ function migrateSnapshot(snapshot: LeagueSnapshot): LeagueSnapshot {
   return maybeStartPlayoffs(next);
 }
 
+/** v1 -> v2: career peak rating for Hall of Fame entries (best effort: current rating). */
+function migrateV1ToV2(snapshot: LeagueSnapshot): LeagueSnapshot {
+  if (snapshot.players.every((p) => p.peakOverall !== undefined)) return snapshot;
+  return {
+    ...snapshot,
+    players: snapshot.players.map((p) =>
+      p.peakOverall === undefined ? { ...p, peakOverall: p.ratings.overall } : p
+    ),
+  };
+}
+
+type SnapshotMigration = (snapshot: LeagueSnapshot) => LeagueSnapshot;
+
+/** Ordered migrations: MIGRATION_STEPS[i] upgrades version i to i + 1. */
+const MIGRATION_STEPS: SnapshotMigration[] = [migrateV0ToV1, migrateV1ToV2];
+
+/**
+ * Migrates older saves to the current schema. Runs only the steps newer than
+ * the save's version (missing = 0) and stamps the result with
+ * CURRENT_SCHEMA_VERSION.
+ */
+function migrateSnapshot(snapshot: LeagueSnapshot): LeagueSnapshot {
+  let next = snapshot;
+  const from = typeof next.schemaVersion === 'number' ? next.schemaVersion : 0;
+  if (from >= CURRENT_SCHEMA_VERSION) return next;
+  for (let version = from; version < MIGRATION_STEPS.length; version++) {
+    next = MIGRATION_STEPS[version](next);
+  }
+  return { ...next, schemaVersion: CURRENT_SCHEMA_VERSION };
+}
+
+/** Estimates UTF-8 byte length of a string (Android AsyncStorage limits are in bytes). */
+function utf8ByteLength(str: string): number {
+  let bytes = 0;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/**
+ * Season history is stored one entry per season under its own key so the main
+ * snapshot entry stays small. The index lists season years newest-first.
+ */
+async function saveLocalHistory(history: SeasonHistoryEntry[]): Promise<void> {
+  if (history.length === 0) {
+    await AsyncStorage.removeItem(HISTORY_INDEX_KEY);
+    return;
+  }
+  const years: number[] = [];
+  const pairs: [string, string][] = [];
+  for (const entry of history) {
+    if (years.includes(entry.seasonYear)) continue;
+    years.push(entry.seasonYear);
+    pairs.push([`${HISTORY_PREFIX}${entry.seasonYear}`, JSON.stringify(entry)]);
+  }
+  await AsyncStorage.multiSet(pairs);
+  await AsyncStorage.setItem(HISTORY_INDEX_KEY, JSON.stringify(years));
+}
+
+async function loadLocalHistory(): Promise<SeasonHistoryEntry[]> {
+  try {
+    const rawIndex = await AsyncStorage.getItem(HISTORY_INDEX_KEY);
+    if (!rawIndex) return [];
+    const parsed = JSON.parse(rawIndex) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const years = parsed.filter((y): y is number => typeof y === 'number');
+    if (years.length === 0) return [];
+    const rows = await AsyncStorage.multiGet(
+      years.map((y) => `${HISTORY_PREFIX}${y}`)
+    );
+    const out: SeasonHistoryEntry[] = [];
+    for (const [, value] of rows) {
+      if (!value) continue;
+      try {
+        out.push(JSON.parse(value) as SeasonHistoryEntry);
+      } catch (err) {
+        console.warn('[storage] skipping corrupt history entry:', err);
+      }
+    }
+    return out;
+  } catch (err) {
+    console.warn('[storage] failed to load season history:', err);
+    return [];
+  }
+}
+
 export async function loadLocalSnapshot(): Promise<LeagueSnapshot | null> {
   try {
     const raw = await AsyncStorage.getItem(SNAPSHOT_KEY);
     if (!raw) return null;
     try {
-      return migrateSnapshot(JSON.parse(raw) as LeagueSnapshot);
-    } catch {
+      const parsed = JSON.parse(raw) as LeagueSnapshot;
+      // Old saves keep history inline; new saves use per-season keys.
+      const withHistory =
+        parsed.history === undefined
+          ? { ...parsed, history: await loadLocalHistory() }
+          : parsed;
+      return migrateSnapshot(withHistory);
+    } catch (err) {
       // Corrupt save: stash it under a backup key before the app starts
       // fresh, so the data isn't silently destroyed.
+      console.warn('[storage] corrupt snapshot — starting fresh after backup:', err);
       await AsyncStorage.setItem(`${SNAPSHOT_KEY}:corrupt-backup`, raw).catch(
-        () => {}
+        (backupErr) => {
+          console.warn('[storage] could not write corrupt-save backup:', backupErr);
+        }
       );
       return null;
     }
-  } catch {
+  } catch (err) {
+    console.warn('[storage] failed to read local snapshot:', err);
     return null;
   }
 }
 
-export async function saveLocalSnapshot(snapshot: LeagueSnapshot): Promise<void> {
+/**
+ * Persists the snapshot. History goes to per-season keys; everything else is
+ * one JSON entry. Failures are logged and returned (never swallowed) so the
+ * UI can tell the GM when progress stops saving.
+ */
+export async function saveLocalSnapshot(
+  snapshot: LeagueSnapshot
+): Promise<SaveSnapshotResult> {
+  const main = { ...snapshot };
+  delete main.history;
+  let json = '';
   try {
-    await AsyncStorage.setItem(SNAPSHOT_KEY, JSON.stringify(snapshot));
-  } catch {
-    // Ignore storage quota errors in prototype
+    json = JSON.stringify(main);
+    const bytes = utf8ByteLength(json);
+    let warning: string | undefined;
+    if (bytes > SNAPSHOT_SIZE_WARN_BYTES) {
+      warning = `Local save size is ${(bytes / 1_000_000).toFixed(2)}MB, close to the ~2MB per-entry storage limit.`;
+      console.warn(`[storage] ${warning}`);
+    }
+    await AsyncStorage.setItem(SNAPSHOT_KEY, json);
+    await saveLocalHistory(snapshot.history ?? []);
+    return { ok: true, bytes, warning };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    console.warn('[storage] failed to save local snapshot:', err);
+    return { ok: false, error, bytes: json.length };
   }
 }
 
@@ -342,8 +489,8 @@ export async function saveLocalBoxScores(
       );
     }
     await AsyncStorage.setItem(BOXSCORE_INDEX_KEY, JSON.stringify(nextIndex));
-  } catch {
-    // Ignore storage quota errors
+  } catch (err) {
+    console.warn('[storage] failed to save box scores:', err);
   }
 }
 
@@ -372,7 +519,50 @@ export async function clearLocalBoxScores(): Promise<void> {
 
 export async function clearLocalData(): Promise<void> {
   await clearLocalBoxScores();
+  try {
+    const keys = await AsyncStorage.getAllKeys();
+    const historyKeys = keys.filter((k) => k.startsWith(HISTORY_PREFIX));
+    if (historyKeys.length > 0) await AsyncStorage.multiRemove(historyKeys);
+  } catch (err) {
+    console.warn('[storage] failed to clear season history:', err);
+  }
   await AsyncStorage.removeItem(SNAPSHOT_KEY);
+}
+
+/** Full snapshot payload stored in `leagues.state_json` (keep in sync with LeagueSnapshot). */
+function buildCloudStateJson(snapshot: LeagueSnapshot) {
+  return {
+    schemaVersion: snapshot.schemaVersion ?? CURRENT_SCHEMA_VERSION,
+    teams: snapshot.teams,
+    players: snapshot.players,
+    schedule: snapshot.schedule,
+    news: snapshot.news ?? [],
+    newsSeenKey: snapshot.newsSeenKey ?? null,
+    watchlistIds: snapshot.watchlistIds ?? [],
+    futurePicks: snapshot.futurePicks ?? [],
+    history: snapshot.history ?? [],
+    hallOfFame: snapshot.hallOfFame ?? [],
+    playoffs: snapshot.playoffs ?? null,
+    offseason: snapshot.offseason ?? null,
+    pendingTradeOffer: snapshot.pendingTradeOffer ?? null,
+    waivers: snapshot.waivers ?? [],
+    seasonGoals: snapshot.seasonGoals ?? [],
+  };
+}
+
+type CloudStateJson = ReturnType<typeof buildCloudStateJson>;
+
+function buildCloudMeta(snapshot: LeagueSnapshot, stateJson: CloudStateJson) {
+  return {
+    name: snapshot.league.name,
+    season_year: snapshot.league.seasonYear,
+    current_game_day: snapshot.league.currentGameDay,
+    next_sim_timestamp: snapshot.league.nextSimTimestamp,
+    sim_interval_hours: snapshot.league.simIntervalHours,
+    salary_cap: snapshot.league.salaryCap,
+    state_json: stateJson,
+    updated_at: new Date().toISOString(),
+  };
 }
 
 /**
@@ -395,31 +585,8 @@ export async function pushSnapshotToCloud(
     return { synced: false };
   }
 
-  const stateJson = {
-    teams: snapshot.teams,
-    players: snapshot.players,
-    schedule: snapshot.schedule,
-    news: snapshot.news ?? [],
-    newsSeenKey: snapshot.newsSeenKey ?? null,
-    watchlistIds: snapshot.watchlistIds ?? [],
-    futurePicks: snapshot.futurePicks ?? [],
-    history: snapshot.history ?? [],
-    hallOfFame: snapshot.hallOfFame ?? [],
-    playoffs: snapshot.playoffs ?? null,
-    offseason: snapshot.offseason ?? null,
-    pendingTradeOffer: snapshot.pendingTradeOffer ?? null,
-    waivers: snapshot.waivers ?? [],
-  };
-  const meta = {
-    name: snapshot.league.name,
-    season_year: snapshot.league.seasonYear,
-    current_game_day: snapshot.league.currentGameDay,
-    next_sim_timestamp: snapshot.league.nextSimTimestamp,
-    sim_interval_hours: snapshot.league.simIntervalHours,
-    salary_cap: snapshot.league.salaryCap,
-    state_json: stateJson,
-    updated_at: new Date().toISOString(),
-  };
+  const stateJson = buildCloudStateJson(snapshot);
+  const meta = buildCloudMeta(snapshot, stateJson);
 
   try {
     // Resolve the expected rev: use the tracked cloudRev, or — for saves
@@ -468,6 +635,59 @@ export async function pushSnapshotToCloud(
 }
 
 /**
+ * Overwrites the cloud copy with the local snapshot regardless of conflicts.
+ * Reads the current remote rev and writes on top of it (or inserts when the
+ * row is missing). Used when the GM picks "Keep Mine" on a sync conflict.
+ */
+export async function forcePushSnapshotToCloud(
+  snapshot: LeagueSnapshot
+): Promise<{ synced: boolean; error?: string; rev?: number }> {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isSupabaseConfigured) {
+    return { synced: false };
+  }
+
+  const stateJson = buildCloudStateJson(snapshot);
+  const meta = buildCloudMeta(snapshot, stateJson);
+
+  try {
+    const { data: existing, error: readErr } = await supabase
+      .from('leagues')
+      .select('rev')
+      .eq('id', snapshot.league.id)
+      .maybeSingle();
+    if (readErr) return { synced: false, error: readErr.message };
+    if (!existing) {
+      const { data, error } = await supabase
+        .from('leagues')
+        .insert({ id: snapshot.league.id, ...meta })
+        .select('rev')
+        .single();
+      if (error) return { synced: false, error: error.message };
+      return { synced: true, rev: (data?.rev as number | undefined) ?? 0 };
+    }
+    const expectedRev = (existing.rev as number | undefined) ?? 0;
+    const { data, error } = await supabase
+      .from('leagues')
+      .update({ ...meta, rev: expectedRev + 1 })
+      .eq('id', snapshot.league.id)
+      .eq('rev', expectedRev)
+      .select('rev')
+      .maybeSingle();
+    if (error) return { synced: false, error: error.message };
+    if (!data) {
+      return { synced: false, error: 'Cloud state changed again while saving — try again.' };
+    }
+    return { synced: true, rev: (data.rev as number | undefined) ?? expectedRev + 1 };
+  } catch (err) {
+    return {
+      synced: false,
+      error: err instanceof Error ? err.message : 'Cloud sync failed',
+    };
+  }
+}
+
+/**
  * Pulls an existing multiplayer league from Supabase by ID and caches it locally.
  */
 export async function pullLeagueFromCloud(
@@ -491,6 +711,7 @@ export async function pullLeagueFromCloud(
     }
 
     const stateJson = data.state_json as {
+      schemaVersion?: number;
       teams: Team[];
       players: Player[];
       schedule: ScheduledGame[];
@@ -504,9 +725,11 @@ export async function pullLeagueFromCloud(
       offseason?: OffseasonState | null;
       pendingTradeOffer?: PendingTradeOffer | null;
       waivers?: WaiverEntry[];
+      seasonGoals?: SeasonGoal[];
     };
 
     const snapshot: LeagueSnapshot = {
+      schemaVersion: stateJson.schemaVersion,
       league: {
         id: data.id,
         name: data.name,
@@ -529,6 +752,7 @@ export async function pullLeagueFromCloud(
       offseason: stateJson.offseason ?? null,
       pendingTradeOffer: stateJson.pendingTradeOffer ?? null,
       waivers: stateJson.waivers ?? [],
+      seasonGoals: stateJson.seasonGoals,
       userTeamId,
       lastSyncedAt: new Date().toISOString(),
       cloudRev: (data.rev as number | undefined) ?? 0,

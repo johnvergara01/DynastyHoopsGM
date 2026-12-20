@@ -21,6 +21,7 @@
  *
  * Run: npx tsx scripts/analyzeStyleSweep.ts
  * Fast paired-only runs: --paired-offense | --paired-defense | --paired-only
+ * Alternate leagues: --seeds=20270101,20270102,20270103 (defaults to the seeds below)
  */
 import { generateBellCurveLeague } from '../src/engine/generateLeague';
 import { simulateGame } from '../src/engine/simulateGame';
@@ -38,13 +39,24 @@ const COUNTER_GAMES = 60;
 const COUNTER_PAIRS_PER_LEAGUE = 4;
 const PACE_GAMES = 25;
 const PAIRED_GAMES = 150; // per roster per cell, split across both venues
-const LEAGUE_SEEDS = [20261218, 20261219, 20261220];
+const seedsArg = process.argv.find((arg: string) => arg.startsWith('--seeds='));
+const LEAGUE_SEEDS: number[] = seedsArg
+  ? seedsArg
+      .slice('--seeds='.length)
+      .split(',')
+      .map((value: string) => {
+        const seed = Number(value.trim());
+        if (!Number.isInteger(seed)) throw new Error(`Invalid --seeds value: ${value}`);
+        return seed;
+      })
+  : [20261218, 20261219, 20261220];
 const PACE_LEAGUES = 2;
 
 const OFF_STYLES: OffStyle[] = ['pace-space', 'motion', 'pnr', 'heliocentric'];
 const DEF_STYLES: DefStyle[] = ['switch', 'drop', 'blitz', 'zone'];
 
-let scenarioSeed = 20261221;
+// Default league seeds keep the original starting scenario seed (20261221).
+let scenarioSeed = LEAGUE_SEEDS[0] + 3;
 
 interface LeagueData {
   teams: Team[];

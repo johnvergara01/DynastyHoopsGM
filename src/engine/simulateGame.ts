@@ -1,9 +1,11 @@
 import { DefensiveSchemeStyle, Player, Team } from './types';
 import {
+  adjustedSkill,
   OffStyle,
   offStyleOf,
   paceFit,
   profileForRoster,
+  RosterSkill,
   skillFit,
   TeamStyleProfile,
 } from './teamStyle';
@@ -323,10 +325,10 @@ function resolveRebound(
 interface TeamPlan {
   offStyle: OffStyle;
   defStyle?: DefensiveSchemeStyle;
+  /** Talent-adjusted style-fit inputs (see adjustedSkill) */
   avgOffIQ: number;
   avgDefIQ: number;
   avgPassing: number;
-  avgBallHandling: number;
   /** Defense's perimeter-defense skill, 0..1 */
   perimDefFit: number;
   /** How well this roster holds up when switching every action, 0..1 */
@@ -386,25 +388,31 @@ function buildTeamPlan(
   const threeRate = team.strategy?.threePointRate ?? 50;
   const scheme = schemeValue(team);
 
-  const perimFit = skillFit(prof.perimeterOff);
-  const insideFit = skillFit(prof.interiorOff);
-  const perD = skillFit(prof.perimeterDef);
-  const intD = skillFit(prof.interiorDef);
-  const spdFit = skillFit(prof.avgSpeed);
-  const stmFit = skillFit(prof.avgStamina);
-  const stlFit = skillFit(prof.avgSteals);
-  const blkFit = skillFit(prof.avgBlocks);
-  const rebFit = skillFit(prof.avgRebounding);
-  const passFit = skillFit(prof.avgPassing);
-  const offIqFit = skillFit(prof.avgOffIQ);
+  // Fit inputs use talent-adjusted skills: raw ratings rise ~1:1 with roster
+  // overall, so using them directly would pay for overall talent twice (on top
+  // of the shot model) and steepen mismatches. Talent adjustment keeps the
+  // style fit signal (roster strengths relative to its overall level).
+  const rel = (skill: RosterSkill) => adjustedSkill(prof, skill);
+  const oppRel = (skill: RosterSkill) => adjustedSkill(oppProf, skill);
+  const perimFit = skillFit(rel('perimeterOff'));
+  const insideFit = skillFit(rel('interiorOff'));
+  const perD = skillFit(rel('perimeterDef'));
+  const intD = skillFit(rel('interiorDef'));
+  const spdFit = skillFit(rel('avgSpeed'));
+  const stmFit = skillFit(rel('avgStamina'));
+  const stlFit = skillFit(rel('avgSteals'));
+  const blkFit = skillFit(rel('avgBlocks'));
+  const rebFit = skillFit(rel('avgRebounding'));
+  const passFit = skillFit(rel('avgPassing'));
+  const offIqFit = skillFit(rel('avgOffIQ'));
   const ownStar = starFactor(prof);
 
   // Opponent fits: every style effect scales with who is on the other side.
-  const oppPerimFit = skillFit(oppProf.perimeterOff);
-  const oppInsideFit = skillFit(oppProf.interiorOff);
-  const oppRebFit = skillFit(oppProf.avgRebounding);
-  const oppHandleFit = skillFit(oppProf.avgBallHandling);
-  const oppPassFit = skillFit(oppProf.avgPassing);
+  const oppPerimFit = skillFit(oppRel('perimeterOff'));
+  const oppInsideFit = skillFit(oppRel('interiorOff'));
+  const oppRebFit = skillFit(oppRel('avgRebounding'));
+  const oppHandleFit = skillFit(oppRel('avgBallHandling'));
+  const oppPassFit = skillFit(oppRel('avgPassing'));
   const oppStar = starFactor(oppProf);
   const oppOffStyle = offStyleOf(oppTeam.strategy);
   const oppThreeRate = oppTeam.strategy?.threePointRate ?? 50;
@@ -433,7 +441,7 @@ function buildTeamPlan(
   // decide who benefits, not just the pace dial.
   const paceBonus =
     offStyle === 'pace-space'
-      ? Math.max(0, (pace - 62) / 38) * fit * 0.032 +
+      ? Math.max(0, (pace - 62) / 38) * fit * 0.018 +
         0.15 * (spdFit - 0.47) +
         0.1 * (stmFit - 0.52) +
         0.15 * (perimFit - 0.458)
@@ -441,14 +449,16 @@ function buildTeamPlan(
   const iqBoost =
     offStyle === 'motion'
       ? clamp(
-          1.017 + (prof.avgOffIQ - 73) * 0.012 + (prof.avgPassing - 72) * 0.02,
+          1.017 +
+            (rel('avgOffIQ') - 73) * 0.012 +
+            (rel('avgPassing') - 72) * 0.02,
           0.85,
           1.25
         )
       : 1;
   // PnR needs a handler and a finisher. Centered near the league mean combo
   // (~0.52) so the average scheme stays neutral while specialist rosters gain.
-  const pnrCombo = 0.45 * skillFit(prof.avgBallHandling) + 0.55 * insideFit;
+  const pnrCombo = 0.45 * skillFit(rel('avgBallHandling')) + 0.55 * insideFit;
   const pnrBoost = offStyle === 'pnr' ? 1.02 + 0.25 * (pnrCombo - 0.52) : 1;
   const helioBoost =
     offStyle === 'heliocentric'
@@ -487,7 +497,7 @@ function buildTeamPlan(
   // misses and live-ball turnovers (real-world pace-and-space trade-off).
   const transitionDefAdj =
     offStyle === 'pace-space'
-      ? 0.017 * (0.35 + 0.65 * oppInsideFit) * (1.15 - 0.35 * spdFit)
+      ? 0.043 * (0.35 + 0.65 * oppInsideFit) * (1.15 - 0.35 * spdFit)
       : 0;
   if (defStyle === 'zone') {
     // Sagging zone: protects the paint (own interior defenders), concedes
@@ -549,10 +559,9 @@ function buildTeamPlan(
   return {
     offStyle,
     defStyle,
-    avgOffIQ: prof.avgOffIQ,
-    avgDefIQ: prof.avgDefIQ,
-    avgPassing: prof.avgPassing,
-    avgBallHandling: prof.avgBallHandling,
+    avgOffIQ: rel('avgOffIQ'),
+    avgDefIQ: rel('avgDefIQ'),
+    avgPassing: rel('avgPassing'),
     perimDefFit: perD,
     switchVersatility,
     zoneBlend,
@@ -577,10 +586,13 @@ function buildTeamPlan(
     offRebAllowedMult,
     tovPressure:
       ((scheme - 50) / 100) * 0.008 * tovMult + blitzPressure,
+    // Pace & Space gets a smaller extra turnover charge than before (§86): its
+    // turnover rate was ~3/g above every other style; the make% bonus and
+    // transition defense were eased to keep the offense near its old strength.
     paceRisk:
       ((pace - 50) / 100) * (1.3 - fit) * 0.06 +
       (offStyle === 'pace-space'
-        ? 0.075 * ((pace - 50) / 100) * (1.15 - 0.5 * fit)
+        ? 0.035 * ((pace - 50) / 100) * (1.15 - 0.5 * fit)
         : 0),
   };
 }

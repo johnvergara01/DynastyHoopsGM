@@ -1,41 +1,58 @@
-This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
+This is an Expo/React Native mobile application (Dynasty Hoops GM — a basketball GM simulation). Prioritize mobile-first patterns, performance, and cross-platform compatibility.
 
 ## Expo has changed — do not trust your training data
 
 Expo ships breaking changes every SDK release. APIs you remember are likely renamed, moved, or removed. Before writing any code that touches an Expo, EAS, or React Native API:
 
-1. Read the major version of the `expo` package in `package.json`.
+1. Read the major version of the `expo` package in `package.json` (currently 58).
 2. Fetch the matching versioned docs: `https://docs.expo.dev/versions/v<major>.0.0/`
 3. For anything else, fetch https://docs.expo.dev/llms.txt — an index of all Expo docs with corrections to common LLM misconceptions. Follow its links to the specific page you need; never answer from memory.
 
 ## Commands
 
-Use `bunx` instead of `npx` if the project uses bun (`bun.lock` present).
+This project uses npm (no `bun.lock`). Use `bunx` only if the project gains a bun lockfile.
 
 ```bash
-npx expo install <package>  # ALWAYS use instead of npm/yarn/pnpm/bun add — resolves SDK-compatible versions
-npx expo start              # start the dev server
+npx expo install <package>  # ALWAYS use instead of npm/yarn/pnpm add — resolves SDK-compatible versions
+npm start / npx expo start  # start the dev server
 npx expo lint               # lint
 npx tsc --noEmit            # typecheck
 npx expo-doctor             # diagnose dependency and config issues
 npx expo install --fix      # fix incompatible package versions
+
+npm run verify:engine       # 5-season headless sim + assertions (scripts/verifyEngine.ts)
+npm run analyze:engine      # same-roster scheme diagnostics (scripts/analyzeEngine.ts)
+npm run analyze:styles      # style sweep: counters, reviews, paired fit test
+npm run analyze:balance     # seeded balance diagnostics (scripts/analyzeBalance.ts)
+npx tsx scripts/analyzeBlowouts.ts   # blowout-rate diagnostics (all sections; --section=overview|coeff|paired|season|levers)
+npx tsx scripts/sim10Seasons.ts      # 10-season analytics harness
 ```
 
-Run lint and typecheck before declaring any task done.
+Run `npx expo lint` and `npx tsc --noEmit` before declaring any task done. For engine changes also run `npm run verify:engine`. For style/sim tuning, run `npm run analyze:engine` and `npm run analyze:styles --paired-only` in the loop; after the change settles, re-run the full `npm run analyze:styles` and `scripts/analyzeBlowouts.ts`.
 
-## Navigation & Routing
+## Navigation & structure
 
-- Use **Expo Router** for all navigation. Routes live in `src/app/` — every file there is a screen, `_layout.tsx` files define navigators. Keep non-route code (components, hooks, utils) outside `src/app/`.
-- Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`.
-- Docs: https://docs.expo.dev/router/introduction.md
+This app does **not** use Expo Router or any navigation library. Do not migrate to it unless asked.
 
-## Building with EAS
+- Entry: `index.ts` → `App.tsx`. `App.tsx` owns the single `LeagueSnapshot` state, persistence, the busy overlay, onboarding, and a custom 4-tab bar (`hub` | `roster` | `trade` | `league`). The Hub tab shows `DashboardScreen`, or `OffseasonScreen` while the season phase is `offseason`.
+- Screens live in `src/screens/` (`DashboardScreen`, `OffseasonScreen`, `RosterScreen`, `TradeScreen`, `LeagueScreen` and its sub-screens). `LeagueScreen` is a segmented host for News / History / Standings / Playoffs / Schedule.
+- Shared UI lives in `src/components/`, helpers in `src/utils/`, theme in `src/theme.ts` (`useTheme()`, `buildTheme`, light/dark).
+- Engine code lives in `src/engine/` as pure functions: snapshot in → snapshot out. Validated user actions return `ActionResult<T>` and check `{ ok, error?, data? }`.
+- Storage lives in `src/storage/` (`hybridStore.ts` for AsyncStorage snapshot + per-game box scores; `supabaseClient.ts` is optional cloud sync and is inert when env vars are unset).
+- Diagnostics live in `scripts/` (run with `tsx`). `scripts/seededRandom.ts` gives reproducible seeds.
+- `HANDOFF.md` is the project log and source of truth for known issues and next steps; update it when you finish a meaningful change. Its Appendix A session log is condensed (§3–§85 are one-line summaries; §86–§90 are full). Full history lives in git; `HANDOFF.previous.md` covers the pre-§86 restructure.
 
-Use EAS to build, sign, and submit the app in the cloud (`eas build`, `eas submit`) and to ship over-the-air updates (`eas update`) — no local Xcode or Android Studio required. Run EAS CLI as `bunx eas-cli <command>` in Bun projects, or `npx eas-cli@latest <command>` otherwise; substitute that for bare `eas` in docs examples.
-Docs: https://docs.expo.dev/eas/index.md
+## Expo / build rules
 
-## Rules
-
-- If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
+- If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins. (`android/` may exist locally from `expo run:android`; it is gitignored.)
 - Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
 - Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
+- Building with EAS: use EAS (`eas build`, `eas submit`, `eas update`) — no local Xcode or Android Studio required. Run the CLI as `npx eas-cli@latest <command>` in this npm project. `eas.json` has development / preview / production profiles. Docs: https://docs.expo.dev/eas/index.md
+
+## Rules of thumb
+
+- Read `HANDOFF.md` sections 1–6 before engine work. Section 5 points to the §90 audit, which lists verified open bugs (fix these before building on the affected systems) and false positives already checked — do not re-investigate them. The session log in Appendix A records why things are the way they are; do not re-try approaches marked reverted without new evidence.
+- Keep long loops of work behind the busy overlay in `App.tsx`, and yield to the UI thread between steps (the existing step/generator helpers are the pattern to follow).
+- When you add a `LeagueSnapshot` field, make it optional and backfill it in `migrateSnapshot` in `src/storage/hybridStore.ts` so old saves keep loading. A `schemaVersion` field on the snapshot is a known pending improvement (HANDOFF §90) — if you add one, gate migrations on it.
+- Also update the cloud `state_json` push/pull mapping in `hybridStore.ts` for new snapshot fields, or they silently disappear for cloud leagues (HANDOFF §57).
+- Snapshots are immutable in the engine (spread returns new objects); never mutate engine state in place.

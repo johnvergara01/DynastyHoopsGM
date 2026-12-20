@@ -1,11 +1,9 @@
 # Dynasty Hoops GM — Agent Handoff
 
-**Last updated:** 2026-12-19 (§83: shooting-foul accounting, garbage-time deep bench, offensive-rebound rate, scoring recalibration; the pre-restructure version is kept as `HANDOFF.previous.md`)**
+**Last updated:** 2026-12-20 (§93: §92 confirmed items fixed — standings tiebreakers (H2H / conference / point diff), strength-scaled forfeit scores, HOF career peak + stricter thresholds, games-played-gated development, minimum contracts no longer escalate, UI fixes + rival-offer memoization, schemaVersion 2; §92: §90 medium-confidence items re-verified — Stepien rule, forfeit path, 10-OVR jump, news key "collisions" and RosterScreen deps were false alarms; confirmed issues listed in §92; §91: §90 audit bugs 1–6 fixed — CPU FA true-cap rule, scouting secondary positions, schedule assertion + waiver 0-0, history split + visible save errors, sync-conflict Keep Mine/Load Latest, schemaVersion migrations + cloud mapping; §90: whole-codebase deep audit — verified bug list + feature backlog; this file condensed — Appendix A §3–§85 are now one-line summaries, §86–§93 kept in full; §89: Play-In waiters no longer show "Missed the playoffs"; §88: 110% trade payroll ceiling replaced by cap room + TPE absorption; §87: over-cap salary-matched trades allowed again; §86: AGENTS.md sync, mobile responsiveness, Pace & Space tuning, GM loop depth — FA rival offers, CPU exceptions, season goals, Play-In; the pre-restructure version is kept as `HANDOFF.previous.md`)**
 **Project:** Dynasty Hoops GM — a basketball GM simulation (Expo / React Native + TypeScript), single-player first, with optional Supabase cloud sync and multiplayer.
 **Stack (from `package.json`):** Expo SDK ~58.1.2 · React Native 0.88.2 · React 19.3.0 · TypeScript ~6.0.3 · `@supabase/supabase-js` ^2.120.0 · AsyncStorage 2.2.0 · `tsx` for scripts · ESLint 9 + `eslint-config-expo`.
-**Last recorded verification (§83):** `tsc --noEmit` clean, `expo lint` clean, `npm run analyze:styles` completed, `npm run analyze:engine` completed, `npm run analyze:balance` completed. `npm run verify:engine` 5-season pass (PPG 114.3–115.3, FG% 46.6–47.2%, ZeroRotMPG 4.27–4.71, FarBelowFloor 1–7/30).
-
-**How this file is organized**
+**Last recorded verification (§86):** `tsc --noEmit` clean, `expo lint` clean; `npm run verify:engine` 5-season pass after all §86 changes (PPG 114.2–114.9, FG% 46.2–47.4%, StarterMPG 28.9–29.3, ZeroRotMPG 4.13–4.41, MeanOVR 73.87–75.28, FarBelowFloor 0–4/30); full `npm run analyze:styles` completed, `npm run analyze:engine` (seeds 20261218 + 20270101) completed, `analyzeStyleSweep.ts --paired-only` completed, `scripts/analyzeBlowouts.ts --section=overview` completed, `scripts/sim10Seasons.ts` completed; an ad hoc Play-In / goals / FA-exception check script passed 21 assertions. UI screens were not viewed on a device (§86). §87: `tsc --noEmit` clean, `expo lint` clean, `npm run verify:engine` 5-season pass, ad hoc `.tmp-test/checkTradeCap.ts` passed 5 checks (over-cap matched trade allowed, over-cap mismatched trade blocked, pick-only absorption blocked). §88: `tsc --noEmit` clean, `expo lint` clean, `npm run verify:engine` 5-season pass, ad hoc trade checks passed (over-cap match, 125% block, no-room/no-TPE block, TPE-covered absorption + TPE consumed $8.0M → $1.0M, TPE too small blocked, cap-room absorption with TPE untouched). §89: `tsc --noEmit` clean, `expo lint` clean, `npm run verify:engine` 5-season pass, ad hoc `.tmp-test/checkStatus.ts` checks passed (seed 1 and seed 6 "waiting on the Play-In", seed 7 play-in series, unseeded team missed, seed 1 "First Round vs …" after the play-in, 4 play-in sim days reach round 1).**How this file is organized**
 
 | Section | What it is |
 |---|---|
@@ -15,7 +13,7 @@
 | 4. Feature inventory | What exists today, with pointers into the log |
 | 5. Known issues & limitations | Open problems and caveats |
 | 6. Suggested next steps | Prioritized |
-| Appendix A | Full session log. Entry IDs (§3–§74) are the **original section numbers**, so cross-references like "see §14" still work. Items marked *Tidy note* were added when this file was restructured. |
+| Appendix A | Condensed session log (§3–§85 one-liners, §86–§93 full). Entry IDs are the **original section numbers**, so cross-references like "see §14" still work. Full history is in git; `HANDOFF.previous.md` covers the pre-§86 restructure. |
 
 ---
 
@@ -78,7 +76,7 @@ regular season ─(last game played)─► playoffs ─(Finals decided)─► fi
 
 - The phase is **derived**, never stored: `getSeasonPhase(snapshot)` in `playoffs.ts` returns `'offseason'` if `snapshot.offseason` exists, else `'regular'` if there is no `snapshot.playoffs`, else `'finished'` if a champion exists, else `'playoffs'`.
 - `simulateLeagueDay(snapshot, advanceTimestamp)` in `leagueDay.ts` is the **single "advance one day" entry point**: it plays a regular-season slate or one game in every live playoff series, and is a no-op in `finished` / `offseason`. The Dashboard buttons, server-clock catch-up and `hybridStore.checkAndAdvanceServerDays` all go through it.
-- The playoff bracket opens automatically when the last regular-season game is played (`maybeStartPlayoffs`). That function does nothing while `snapshot.offseason` exists — **do not clear `offseason` unless the new schedule is created in the same step** (`startNextSeason` does both), otherwise a fully-played schedule would restart the playoffs.
+- With 10+ teams per conference the postseason starts with the **Play-In** (§86): round 0 is single-game series (7v8, 9v10, then 7/8 loser vs 9/10 winner for the 8 seed); Round 1 is built from the resolved seeds 1–8. Smaller leagues use the top-8 bracket directly. The bracket opens automatically when the last regular-season game is played (`maybeStartPlayoffs`). That function does nothing while `snapshot.offseason` exists — **do not clear `offseason` unless the new schedule is created in the same step** (`startNextSeason` does both), otherwise a fully-played schedule would restart the playoffs.
 - Offseason steps (all in `offseason.ts`, with `draft.ts` / `freeAgency.ts`): `beginOffseason` (awards, aging/progression, retirements, expiring contracts, player options) → **resign** (`resignPlayer`, `releaseExpiringPlayer`, `exercisePlayerOption`, `declinePlayerOption`) → `advanceToDraft` (CPU re-sign decisions, lottery, order resolved from future-pick ownership) → **draft** (`draftProspect`, `simulateDraft`) → `advanceToFreeAgency` (undrafted prospects become free agents) → **free agency** (`simulateFreeAgencyDays`, user signs via `signFreeAgent`) → `startNextSeason` (trims/fills CPU rosters, cap escalation, future-pick roll-forward, new schedule). `autoCompleteOffseason` runs the whole thing on auto-pilot.
 
 ### 2.3 Source map
@@ -101,6 +99,7 @@ regular season ─(last game played)─► playoffs ─(Finals decided)─► fi
 | `waivers.ts` | 2-day waiver wire; user and CPU claims with priority. |
 | `scouting.ts` | Team intentions (contender/bubble/rebuilding), trade block, likely targets. |
 | `teamStyle.ts` | Roster-fit profile, offense/defense style presets, suggested strategy, coach nudges, style pros/cons text. |
+| `seasonGoals.ts` | User season goals (from roster strength), grading at `beginOffseason`, `ensureSeasonGoals` for old saves. |
 | `archetype.ts` | Position-aware player archetype labels (§74). |
 | `milestones.ts` | Franchise milestones derived purely from data. |
 
@@ -114,9 +113,9 @@ regular season ─(last game played)─► playoffs ─(Finals decided)─► fi
 
 ### 2.4 Persistence & sync
 
-- **Local:** the snapshot is stored in AsyncStorage (`dynastyhoopsgm:` key prefix); box scores are stored one row per game (`dynastyhoopsgm:box:<gameId>`) plus an ordered index, capped at `MAX_STORED_BOX_SCORES = 1600`. Only the index is loaded at startup; individual games load on demand (§56). A corrupt snapshot is stashed under `dynastyhoopsgm:snapshot:corrupt-backup` before a fresh start (§55).
-- **Old saves:** `migrateSnapshot` backfills new optional fields (future picks, strategy field rename, secondary positions, news watermark…). **When you add a `LeagueSnapshot` field, add it to the cloud `state_json` push/pull as well** — otherwise it silently disappears for cloud leagues (§57).
-- **Cloud (optional):** every push is a compare-and-swap on `leagues.rev`; on conflict the client pulls the latest state and discards its pending change (§57). `next_sim_timestamp` plus the server clock (`get_server_time()` RPC) drive day progression; each device sims due days locally. Team claims live in `teams[].ownerUserId` using a per-install GM id; claimed teams are skipped by all CPU logic.
+- **Local:** the snapshot is stored in AsyncStorage (`dynastyhoopsgm:` key prefix); season history is split into one key per season (`dynastyhoopsgm:history:<year>` + index) so the main entry stays small (§91). Box scores are stored one row per game (`dynastyhoopsgm:box:<gameId>`) plus an ordered index, capped at `MAX_STORED_BOX_SCORES = 1600`. Only the index is loaded at startup; individual games load on demand (§56). A corrupt snapshot is stashed under `dynastyhoopsgm:snapshot:corrupt-backup` before a fresh start (§55). `saveLocalSnapshot` returns `{ ok, error, bytes, warning }`, logs failures, and warns above 1.5MB (§91).
+- **Old saves:** `LeagueSnapshot.schemaVersion` + ordered `MIGRATION_STEPS` (`CURRENT_SCHEMA_VERSION = 1`; v0→v1 holds all legacy backfills: future picks, strategy field rename, secondary positions, news watermark, bracket) (§91). When you add a snapshot field: bump `CURRENT_SCHEMA_VERSION`, add the next migration step, and add the field to the cloud `state_json` push/pull mapping — otherwise it silently disappears for cloud leagues (§57, §91).
+- **Cloud (optional):** every push is a compare-and-swap on `leagues.rev`; on conflict the GM chooses **Keep Mine** (`forcePushSnapshotToCloud` overwrites the cloud copy at the remote rev + 1) or **Load Latest** (§91). `next_sim_timestamp` plus the server clock (`get_server_time()` RPC) drive day progression; each device sims due days locally. Team claims live in `teams[].ownerUserId` using a per-install GM id; claimed teams are skipped by all CPU logic.
 - **Offline:** if Supabase is configured but pushes fail, the Dashboard badge shows "OFFLINE — SAVED LOCALLY" and recovers automatically (§54).
 
 ### 2.5 Key rules and constants
@@ -128,8 +127,9 @@ Values as recorded in the session log — confirm in code before relying on them
 | Salary cap | $140M base, grows ~3%/yr; market salaries scale via `capScaleFor` (vet minimum stays flat) | §11, §67 |
 | Salary floor | 90% of cap (`SALARY_FLOOR_RATIO`) | §3 |
 | Roster size | 8–15 for the user; each team starts with 14 | §50 (and earlier phases) |
-| Forfeit | a team with fewer than 5 players forfeits a game | built with the schedule/playoff work |
-| Trade salary matching | 125% + $100K, only for a team whose post-trade payroll is over the cap; post-trade payroll ceiling cap × 1.1 | §54, §61, §69 |
+| Forfeit | a team with fewer than 5 players forfeits a game; winning score scales 10–45 by roster strength (regular-season double-short is a 0–0 no-decision; playoff double-short is 20–0 for the higher seed) | built with the schedule/playoff work, §93 |
+| Standings tiebreakers | win% → wins → head-to-head → conference record → point differential → team id, derived from the played schedule (`sortStandings(teams, schedule)`) | §93 |
+| Trade salary matching | 125% + $100K, only for a team whose post-trade payroll is over the cap; absorbing salary without sending a player (pick-only return) needs cap room and/or a traded player exception; no other payroll ceiling | §54, §61, §69, §87, §88 |
 | Trade deadline | ~75% through the schedule | §52 |
 | Future picks | 7 draft years × 2 rounds per team; Stepien rule enforced | §4, §31 |
 | Mid-level exception | 9% of cap (`MID_LEVEL_EXCEPTION_RATIO`); TPE capped at that amount | §14, §19 |
@@ -189,750 +189,403 @@ Condensed from the session log; the § numbers point to the details.
 **Platform & multiplayer** — light/dark theming with franchise accent colors (§59), global busy overlay (§49), lazy box scores (§56), offline catch-up on launch and foreground (§55), compare-and-swap cloud sync with team claiming (§57), EAS build profiles (§9), first-run onboarding with team-quality selection (§64, §65).
 
 ---
-
 ## 5. Known issues, limitations & open questions
 
-**Single-player balance audit (2026-12-18)**
-- Four independent runs of `npx tsx scripts/sim10Seasons.ts` covered 49,200 regular-season games total. Because the generator and simulator use unseeded `Math.random`, these are independent runs, not reproducible seeds. The 20+ point blowout rate was **42.9% overall** (42.1–43.6% per run); games decided by 5 or fewer were **16.8%** (16.5–17.1%); overtime occurred in **1.6%** (1.4–1.8%). This is a repeatable outcome-margin concern, but does not identify its cause.
-- Added reproducible diagnostics: `scripts/seededRandom.ts`, `scripts/analyzeBalance.ts` (three fixed seeds, all pairings at both venues, top-8 OVR gaps, named styles, score/margin; `--details` prints per-game CSV), and a seeded `scripts/analyzeStrategy.ts` with named style-counter cases.
-- The 2,610-game baseline at coefficient 0.0045 reproduced the concern: 43.6% blowouts and 16.4% close games. A 0–2 top-8 OVR gap still had 41.1% blowouts, so roster-target spread alone is not the main explanation. Shot coefficient sensitivity (0.0035 / 0.0045 / 0.0055) produced 43.1% / 43.6% / 44.1% blowouts, so coefficient changes had little effect.
-- Estimated per-team possession gap averaged 14.0 and correlated 0.52 with margin; blowouts averaged an 18.6 gap. Holding the same pace-based expected share while balancing each game's integer possession allocation reduced blowouts to 31.2%, raised close games to 22.0%, and reduced mean margin from 20.1 to 15.3 across 2,610 games. `simulateGame` now uses that balanced allocation by default; overtime remains even. The old random allocation remains available only to the diagnostic comparison. After the §83 fixes, `npm run analyze:balance` (balanced possessions) reports 31.7% blowouts, 20.7% close, mean margin 15.8, average team points 113.6; near-equal same-strategy pairs are ~22–25% blowouts. The excess is tied to roster-strength spread plus normal shot variance, not one accounting bug — reducing it further is a separate design decision.
-- Generated-style offense/defense aggregates vary widely (e.g. Pace & Space averaged more points than Heliocentric), but rosters differ across these observational groups. Treat them as a follow-up signal, not a causal style verdict. No talent target or shot coefficient was changed.
+**Balance & style audit (resolved; diagnostics kept)**
+- Blowout rate (20+ margin) started ~43% in early sims; balanced integer possession allocation (§75), talent-adjusted style fit (§85) and roster/opponent-scaled style effects (§78) brought it to ~26.5–30% vs NBA ~22.8%; the remainder is mostly single-game variance plus real roster-strength spread. Narrowing generated team-strength spread was tested (§85) and rejected.
+- Style sweep (§76–§82): all four offenses land within ~0.3 margin on equal rosters; counters hold (Heliocentric weak vs Blitz/Trap, Motion relatively better vs Switch); no flat style bonuses remain — every effect scales by roster/opponent stats.
+- Keep `analyze:engine` + `analyze:styles --paired-*` in the loop before any style change; re-run `scripts/analyzeBlowouts.ts` after sim changes.
 
-**Style balance sweep (2026-12-19, §76)**
-- Heliocentric vs Blitz/Trap: the counter holds across 12 near-equal roster pairs (mean top-8 OVR gap 0.05). Changing the opponent defense from Drop to Blitz cost Heliocentric **-4.07 pts/g, -6.9 win%, +5.06 TOV/g** (margin -7.6 → -11.2, win% 31.8 → 24.9). The same Blitz switch against a control PnR offense gave **+1.16 pts/g and +2.2 win%**, so the effect is specific to Heliocentric, not general Blitz strength.
-- Motion vs Switch Everything: Switch is a net-negative defense on equal rosters (it helps the opposing PnR offense by +4.40 margin / +12.0 win%). Motion is hurt less than PnR (+1.46 vs +4.40 margin), so the Motion counter exists relatively, but it is masked by Switch being weaker than Drop overall.
-- **Offense styles were not balanced (§76).** Same-roster test (60 rosters, each team under all four offenses vs one fixed reference opponent, both venues): Pace & Space **+6.06 margin / 62.8 win%**, PnR -0.15 / 49.7, Motion -3.46 / 42.9, Heliocentric -7.25 / 34.7. Pace & Space was the best offense for about **59 of 60 rosters**, but the fit-based `suggestedStrategy` picks it for only 11 of 60 (18%). Its edge was roughly half extra possessions (208 vs 204 total game possessions, faster pace) and half higher efficiency (35.6% 3PA share vs 26.4%, plus the `paceBonus` make% kicker above pace 62). Heliocentric loses ~7 pts from slow pace, star concentration/fatigue, and then another ~4 vs Blitz.
-- **Offense balance pass (§79).** Same-roster review now has all four offenses within 0.3 margin of each other: Heliocentric -0.33 / 50.0 win%, PnR -0.51 / 49.1, Motion -0.55 / 48.7, Pace & Space -0.63 / 48.0. Best-matches-fit by suggested offense: motion 58%, heliocentric 46%, pnr 21%, pace-space 18% (the last two groups are near-ties; e.g. PS group PS +5.25 vs Motion +5.97). Counter checks still hold: Blitz vs Heliocentric -2.89 margin / +4.91 TOV/g (vs Drop), PnR vs Blitz +1.60; Switch vs Motion -0.93 margin vs PnR +1.22.
-- **All style modifiers scaled by roster/opponent stats (§78).** No flat style bonuses/penalties remain in `buildTeamPlan` or the possession-loop counters: every effect now uses `skillFit` / rating fits for the team and its opponent (switch versatility, zone blend, blitz pressure and trap-vs-pace cost, passer punish, drop paint/three trade, PnR mismatch hunting and IQ reads, Motion pass rate/IQ, Heliocentric concentration/fatigue). After this pass: Pace & Space +1.48 margin / 53.2 win% (TOV 16.02), PnR -0.57 / 49.2, Motion -1.54 / 47.4, Heliocentric -3.16 / 43.7. Counters: Heliocentric vs Blitz −2.48 margin / +4.74 TOV/g; Motion vs Switch −0.33 margin (switch helps the defense vs Motion) vs PnR vs Switch +1.19 (switch hurts the defense vs PnR). Switch is now matchup-dependent instead of net-negative for every offense. Fit suggestion still disagrees: best-matches-fit is 45% for pace-space, 8% motion, 8% pnr, 0% heliocentric.
-- **Pace & Space tuned (§77).** After the §77 changes, the same-roster review gives Pace & Space **+2.28 margin / 55.1 win%**, PnR -0.03 / 50.0, Motion -2.72 / 44.6, Heliocentric -3.03 / 43.5. Pace & Space is now best for about 13/60 rosters (near its 11 suggested rosters) and is the best choice for **82%** of the rosters that `suggestedStrategy` tags for it, with +8.12 margin for that group. TOV/g 15.25 (vs 13.18 PnR) and opponent scoring 116.4 (vs 115.0) show the added costs. The Motion/Switch counter result is unchanged: Switch still costs the defense more against PnR (+4.32 margin) than it gains against Motion (-1.33 margin), and the Heliocentric/Blitz counter still holds (-2.59 margin, +5.08 TOV/g). Heliocentric/Motion baselines are still weak and are the next balance targets.
+**Open bugs:** §90's verified bugs 1–6 are fixed in §91 (CPU FA cap bypass, scouting `secondaryPosition`, schedule-completion assertion + waiver 0-0, storage hardening/`schemaVersion`, sync-conflict choice). Confirmed §90 medium items are fixed in §93 (tiebreakers, forfeit scores, offseason edge cases, UI issues); §90 also records false positives already checked — don't re-investigate them. Still open from §90: **#7 missing `ios.bundleIdentifier` in `app.json`** (EAS iOS builds) and the low-priority items listed there.
 
 **Needs a human decision or an environment check**
-1. **Live Supabase schema.** `supabase/schema.sql` in the repo already adds the `rev` column (§57). Whether the *live* Supabase project has had it applied cannot be verified from the repo. If not, cloud pushes fail and the badge shows OFFLINE. Re-run `schema.sql` in the Supabase SQL editor.
-2. **`AGENTS.md` mismatch.** It describes Expo Router (`src/app/`); the app does not use it (see §1). Either edit `AGENTS.md` to match, or have a deliberate migration plan — don't do it incidentally.
-3. ~~`src/engine/seedData.ts` is dead code~~ — **deleted in §80** (no imports existed; tsc and lint clean after removal).
+1. **Live Supabase schema.** `supabase/schema.sql` adds the `rev` column (§57) but whether the live project has it applied can't be verified from the repo — if not, cloud pushes fail and the badge shows OFFLINE. Re-run `schema.sql` in the Supabase SQL editor.
 
 **Multiplayer limitations** (documented in `supabase/README.md`, not bugs)
-4. No auth: the league ID is the secret, and anyone with it can join and claim a team.
-5. Each device simulates the whole league locally, so concurrent sims waste work before the compare-and-swap resolves. The proper fix is a server-side sim (Edge Function).
-6. `league_members` is unused (claims live in `state_json`). Box scores are local-only and not synced.
+2. No auth: the league ID is the secret; anyone with it can join and claim a team.
+3. Each device simulates the whole league locally; concurrent sims waste work before the CAS resolves (proper fix: server-side Edge Function sim).
+4. `league_members` is unused (claims live in `state_json`); box scores are local-only.
 
-**Economy and balance**
-7. **Salary floor.** League-wide payroll deflation is structural (flat-ish cap + OVR-priced salaries + cheap rookie deals). It was mitigated in §51, §54 and §67 and `FarBelowFloor` is usually 0–7/30 by season 5, but it is high-variance (§21, §25, §33 recorded drifts to 12–24/30 before the later fixes). Watch it with `scripts/debugPayroll.ts` after any contract/cap change. Two earlier fixes were tried and **reverted** (CPU extensions, a floor-aware re-sign boost — §4, §7); don't retry them without new evidence.
-8. **Scoring after style calibration.** §72 → §73 moved FG% from ~45.5–46% to ~43% (PPG ~114–116). That is within the realistic envelope but lower than earlier runs; re-check if a later change touches shot diets.
-9. **Hall of Fame** inductions are intentionally rare — 0 in a 5-season sim is expected; the first induction realistically happens around season 8+ (§8, §10).
-10. **Trade AI:** CPU teams accept any deal where the user pays at least ~4 points of value (overpaying is allowed by design, §35); second-apron hard-cap rules are not modeled (§54); CPU waiver claims ignore the hard cap (§12).
+**Economy and balance — watch items**
+5. **Salary floor.** Payroll deflation is structural (flat-ish cap + OVR-priced salaries + cheap rookie deals); mitigated in §51/§54/§67, `FarBelowFloor` usually 0–7/30 by season 5 but high-variance. Watch with `scripts/debugPayroll.ts` after any contract/cap change. Two earlier fixes were tried and **reverted** (§4, §7) — don't retry without new evidence.
+6. **Scoring** sits ~43% FG / ~114–116 PPG after §72–§73 calibration — within envelope, lower than early runs; re-check if shot diets change.
+7. **Hall of Fame** inductions intentionally rare — §93 tightened thresholds (400 GP minimum; MVP/FMVP, 5 All-NBA, 3 DPOY, 2 titles + 8k points, 15k points, or peak 86+ with 10k) and stores career peak; `sim10Seasons` has 6 HOF members by season 10 (first induction season 6).
+8. **Trade AI:** CPU accepts user overpayment by design (§35); no second-apron hard cap (§54); CPU waiver claims ignore the hard cap (§12).
 
 **UI**
-11. The Roster table header scrolls with the content rather than sticking (§23).
-12. Extreme pace/style mismatches are intentionally swingy, though softened (§47, §51, §54).
+9. Roster table header scrolls with content rather than sticking (§23).
+10. Extreme pace/style mismatches are intentionally swingy, though softened (§47, §51, §54).
 
-**Carry-over from an early review (unverified)**
-13. Some team names are existing major-league franchise names (e.g. Titans, Mariners, Avalanche, Royals, Bears, Sharks, Eagles, Dolphins, Steelers, Patriots). If the app is published, check `generateLeague.ts` and rename as needed.
-14. There is no automated test runner (Jest etc.); `verify:engine` and the `scripts/` harnesses are the regression gate.
+**Unverified carry-over**
+11. Some generated team names are real major-league franchises — check `generateLeague.ts` and rename before publishing.
+12. No unit-test runner (Jest etc.); `verify:engine` and the `scripts/` harnesses are the regression gate.
 
 ---
 
 ## 6. Suggested next steps
 
-1. **Single-player style balance (engine + fit weights done in §82; recalibrated after §83 fixes):** same-roster `analyze:engine` margins are −0.80 to +0.03 on offense (motion −0.80, pace-space −0.23, pnr +0.03, heliocentric −0.03) and −0.41 to +0.35 on defense (switch −0.37, drop −0.41, blitz +0.28, zone +0.35). In the §83 full paired test all four offensive suggested groups have their style at/near top (pace-space best-other +0.28 SE 1.15; motion +0.62 SE 0.97; pnr ties pace-space, −0.20 SE 0.56; heliocentric +2.43 SE 0.72), and all four defensive groups are at/near top (switch ties drop, −0.10 SE 0.52; drop −0.78 SE 0.49 with switch tie; blitz −0.55 SE 0.57; zone ties blitz, +0.07 SE 0.47). Remaining: validate on new league seeds / more rosters, watch league PPG (~114–115) and Pace & Space turnover rate (16.6/g vs 13.1–13.9 for other styles), and keep `analyze:engine` + `analyze:styles --paired-*` in the loop before any further style change.
-2. **Mobile simulation responsiveness (partly done in §80):** `handleSimDays` and `handleSimPlayoffs` in `App.tsx` now yield to the UI thread between days and update the busy label with progress. Still single synchronous calls: `autoCompleteOffseason`, `simulateDraft`, `simulateFreeAgencyDays`, `beginOffseason`, and `catchUpServerDays` batches inside `hybridStore`. These run behind the busy overlay; split them only if they feel slow on a device.
-3. **GM loop depth:** improve free-agency competition and CPU use of cap exceptions; then consider season goals and the play-in tournament (seeds 7–10) as single-player progression upgrades.
-4. **Housekeeping:** reconcile the Expo Router guidance in `AGENTS.md` with the app's actual navigation (still open — needs a human decision). `src/engine/seedData.ts` is deleted (§80). Keep `debugPayroll.ts` in the loop when changing contracts, cap growth or free agency.
-5. **Deferred while single-player is the focus:** multiplayer auth and server-side simulation (the limitations remain documented in §5). Also not started: CPU roster moves during playoffs, focused unit tests for `validateTrade` / offseason phase transitions, and production EAS release-readiness work.
+1. **§90 bug #7 (last verified audit bug):** add `ios.bundleIdentifier` to `app.json` (EAS iOS builds / App Store submission fail without it) and review `ios.buildNumber` / `android.versionCode` strategy. Low-priority §90 low items (duplicate surnames, fixed `DRAFT_CLASS_SIZE`, short FA/waiver windows, magic numbers) remain when convenient.
+2. **Style balance:** validated after §86; keep the analyze scripts in the loop before style changes; watch PnR's suggested-group near-tie; re-run `analyzeBlowouts` after sim changes.
+3. **Mobile responsiveness (§86, not device-tested):** draft/offseason/playoff steps yield with busy labels; `beginOffseason`, `advanceToDraft`, `startNextSeason` and 5-day catch-up batches are still single calls — split only if slow on device.
+4. **GM loop depth (next candidates):** CPU roster moves during playoffs (injury replacements), multi-day FA bidding UI (replacing the Alert), CPU TPE use when over the apron, more season-goal variety.
+5. **Deferred while single-player is the focus:** multiplayer/Supabase work on hold; unit tests for `validateTrade`/offseason phases/season goals/Play-In bracket; production EAS release-readiness.
 
 ---
 
-# Appendix A — Session log
+# Appendix A — Session log (condensed)
 
-IDs are the original section numbers (§3–§75), kept so cross-references stay valid. *Tidy notes* mark statements that were later superseded.
+IDs are the original section numbers (§3–§90), kept so cross-references in sections 1–6 stay valid. Entries §3–§85 are one-line summaries; §86–§93 are kept in full as the most recent sessions. The pre-condensation full log is in git history (`HANDOFF.previous.md` covers the pre-§86 restructure).
 
 ### §3 · Baseline work completed before the first session log
+- Calibration pass: lineup minutes weights, scoring retune, rating-inflation fix, payroll floor + salary curve; tiered rookie scale; contract extensions (`getExtensionOffer`/`extendPlayerContract`).
 
-1. **Calibration Pass**
-   - **Minutes & Lineups (`simulateGame.ts`):** Fixed `selectActiveLineup` so `0`-minute bench players are only used as an emergency fallback (<5 rotation players) and lineup weights track `rotationMinutes - minutesPlayed`.
-   - **Scoring (`simulateGame.ts`):** Tuned `baseMakeProbability` (`0.63 / 0.51 / 0.44 / 0.37`), lowered baseline turnover probability (`0.125`), and added second-chance putbacks on offensive rebounds.
-   - **Rating Inflation (`offseason.ts`):** Updated `progressPlayerRatings` so `age <= 24` only grows when `overall < potential`, `25–29` stays net-neutral, and `30+` declines realistically without `potential` creep.
-   - **Payroll Floor & Salary Curve (`gmActions.ts`, `freeAgency.ts`, `cpuAI.ts`, `RosterScreen.tsx`):** Added `SALARY_FLOOR_RATIO = 0.9` (`getSalaryFloor`), smoothed `estimateFreeAgentSalary` (`$2.1M`–`$46.1M`), surfaced the floor in `RosterScreen`, and made CPU teams sign more actively when under the floor.
-2. **Rookie Scale Refinement (`draft.ts`)**
-   - Tiered rookie scale (`$12.5M` for `#1` down to `$4.6M` at `#14`, `$4.3M`–`$2.5M` for `#15`–`#30`, `$2.1M` for 2nd round) with `rookieContractYears` (4y 1st round, 2y 2nd round) and calibrated `generateDraftClass` talent means (`69 / 65 / 61`).
-3. **Player Contract Extensions (`gmActions.ts`, `RosterScreen.tsx`, `App.tsx`)**
-   - Added `getExtensionOffer` and `extendPlayerContract` (eligible when `yearsRemaining <= 2`, up to `130%` cap apron) and wired an **Extend Contract** button into the Player Detail modal.
-
-### §4 · Future draft pick ownership & pick trading (completed before the first session log)
-
-- Added `FutureDraftPick` model (`id`, `seasonYear`, `round`, `originalTeamId`, `ownerTeamId`) initialized on fresh snapshots (`generateFutureDraftPicks`) and backfilled on existing saves (`ensureFutureDraftPicks` in `migrateSnapshot`, 3 years out, Rounds 1 & 2 — *Tidy note: widened to 7 years in §31*).
-- Updated `computeDraftOrder` in `draft.ts` so Round 1 and Round 2 picks resolve to the current `ownerTeamId` while preserving lottery odds based on `originalTeamId`'s record, and `startNextSeason` in `offseason.ts` rolls forward a new future draft year.
-- Extended `executeTrade` in `gmActions.ts` to allow player+pick, player-only, and pick-only trades with AI pick valuation (`evaluateDraftPickTradeValue`) and Stepien-rule consecutive future 1st-round safeguards.
-- Updated `TradeScreen.tsx` and `App.tsx` so users can toggle future draft picks alongside players and execute multi-asset trades.
+### §4 · Future draft pick ownership & pick trading (pre-log)
+- `FutureDraftPick` model, pick-resolved draft order, Stepien rule, pick trading in `TradeScreen`/`executeTrade`.
 
 ### §4b · Original "Suggested Next Steps" list (historical)
-
-*Tidy note: replaced by section 6. Kept because it records what was tried.*
-
-1. ~~Multi-Season Engine Verification Script~~ — DONE (`npm run verify:engine`).
-2. **Salary-Floor Compliance (investigated, partially addressed):** Under-floor CPU teams now carry up to 15 players (`freeAgency.ts`, `cpuAI.ts`). Experiments showed league-wide payroll deflates over ~4 seasons (median ~$105–120M vs $126M floor; ~5–10/30 teams below 85% of floor by season 5) because salaries are OVR-priced while young players develop on cheap rookie deals. Two fixes were tried and REVERTED: CPU contract extensions (locks stars at below-future-market salaries → worse deflation) and a floor-aware CPU re-sign boost (suppressed FA churn → worse). Remaining lever if pursued: make CPU extensions price off `potential`/projected OVR, or add a soft cap-escalation for incumbents. *(Later addressed by §51, §54, §67.)*
-3. ~~Injury & Legacy Polish~~ — DONE (see §7–§8).
-4. Multiplayer Sync Hardening — *DONE in §57.*
+- Superseded by §6; records what was tried (multi-season verify DONE; salary-floor partial; injuries DONE; sync DONE in §57).
 
 ### §5 · 2026-12-12 — Future draft picks (session summary)
-
-- Implemented future draft pick ownership, lottery/order resolution, AI pick valuation, Stepien-rule validation, offseason roll-forward, and `TradeScreen` pick selection across `types.ts`, `draft.ts`, `gmActions.ts`, `offseason.ts`, `hybridStore.ts`, `TradeScreen.tsx`, and `App.tsx`.
-- Next priorities: multi-season automated testing, injury systems with legacy tracking, and multiplayer sync hardening.
+- Implementation summary of §4; next priorities were multi-season testing, injuries, sync hardening.
 
 ### §6 · 2026-12-14 — Engine verification fixes, App/screen reconciliation, salary floor
+- `verifyEngine.ts` zero-rotation metric fixed (tracks rotationMinutes on game day); App.tsx reconciled with screen prop interfaces; under-floor CPU teams carry 15 players; `tsx` + `verify:engine` script added.
 
-- **Fixed `scripts/verifyEngine.ts` zero-rotation metric**: it previously compared end-of-season `rotationMinutes === 0` against full-season minutes, which false-positives on players promoted then buried by the every-10-day CPU re-optimization. Now tracks each player's `rotationMinutes` on the day they played (via pre-day snapshot + `dayRes.results` box scores). Result: `ZeroRotMPG=0.00` every season — the engine never plays out-of-rotation players outside the <5-healthy emergency fallback.
-- **Reconciled `App.tsx` with screen prop interfaces** (typecheck was failing with 12 errors): screens are the newer API. `DashboardScreen` now gets `serverTimeSource`/`serverOffsetMs`/`isSyncing`/`onSimulatePlayoffs(mode)`/`onOpenOffseason`/`onJoinCloudLeague`/`onResetLeague`; added `handleSimPlayoffs` ('day' | 'round' | 'end') in App.tsx. `OffseasonScreen` props renamed to match (`onLetGo`, `onDraftPlayer`, `onSimDraft('to-user'|'all')`, `onSimFreeAgency`, `onStartSeason`, `onAutoOffseason`, `isBusy`). `RosterScreen` uses `onAutoOptimizeTeam`; fixed `handleAutoLineup` to call `optimizeTeamLineupAndRotation(team, players)` correctly. `PlayoffsScreen` is view-only (`snapshot`, `boxScores`) — playoff sim controls live on the Dashboard. Removed dead `handleCreateLeague`/`handleJoinLeague`.
-- **Salary-floor improvement**: `freeAgency.ts` lets under-floor CPU teams carry 15 players at 0.9 daily sign chance (was hard-capped at 14 / 0.75); `cpuAI.ts` targets `MAX_ROSTER_SIZE` while under floor. `FarBelowFloor` dropped from 10–11/30 to 5–7/30 by season 5.
-- Added `tsx` devDependency + `npm run verify:engine` script; fixed 2 `react/no-unescaped-entities` lint errors in `OffseasonScreen.tsx`. `npx tsc --noEmit` and `npx expo lint` both clean.
-- **5-season verification results**: PPG 109.6–110.3, FG% 45.2–45.5%, StarterMPG 32.5, ZeroRotMPG 0.00, MeanOVR stable 73.6→75.5, all assertions pass.
+### §7 · 2026-12-14 — Injury system expansion, salary-floor investigation
+- `seasonEnding` injuries (~5%, 400 days), `injuryHistory`, playoff injuries applied; salary-floor deflation investigated — CPU extensions and re-sign boost tried and REVERTED.
 
-### §7 · 2026-12-14 (cont.) — Injury system expansion, salary-floor investigation
+### §8 · 2026-12-14 — Games missed, injury decline, retired numbers
+- `Player.gamesMissed` (season-scoped), major-injury rating decline (≥21 days out), HoF retired numbers.
 
-- **Injury system expansion**: `PlayerInjury.seasonEnding` + `InjuryHistoryEntry` types; ~5% of injury events are now season-ending ("Season-Ending Injury (Torn ACL)", 400 days — out for the rest of the season, heals the following offseason since `beginOffseason` clears injuries). `schedule.ts` records up to 15 `injuryHistory` entries per player; `RosterScreen` shows "OUT FOR SEASON" in the list, an "out for the season" detail line, and an injury-history count.
-- **Playoff injuries**: `simulatePlayoffDay` now returns aggregated `GameInjuryEvent[]`; `leagueDay.ts` `applyInjuryEvents` applies them (with history) before daily recovery — playoff injuries were previously silently dropped.
-- **Salary-floor investigation**: measured end-of-season payroll over 5 seasons. League-wide deflation is intrinsic (flat $140M cap + OVR-priced salaries + cheap rookie deals). Tried and reverted: CPU contract extensions in `runCpuRosterManagement` (froze stars below future market value, `FarBelowFloor` rose to ~18/30) and a floor-aware re-sign boost in `advanceToDraft` (payroll median fell to ~$103M — suppressed FA churn). Kept: 15-man rosters for under-floor CPU teams in `freeAgency.ts`/`cpuAI.ts`. Final verify run: all assertions pass, `FarBelowFloor` 8–10/30 by season 5 (run-to-run variance is high).
-- Verified: `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run verify:engine` → ALL CHECKS PASSED.
+### §9 · 2026-12-14 — UX feature batch
+- BoxScoreModal rewrite (play-by-play + full stat columns), league news feed (`LeagueNewsItem`), trade fairness banner (shared valuation helpers), `eas.json` profiles, first-run onboarding.
 
-### §8 · 2026-12-14 (cont. 2) — Games missed, injury decline, retired numbers
+### §10 · 2026-12-14 — Storage fix + expanded awards
+- Per-game box-score storage (`dynastyhoopsgm:box:<gameId>` + index, cap 1600) replacing the 60-game blob; season-scoped schedule ids; ROY/DPOY/All-NBA/All-Star awards + history fields.
 
-- **Games missed**: `Player.gamesMissed` (season-scoped, reset in `beginOffseason`). Counted in `schedule.ts` for injured players on played regular-season games and in `leagueDay.ts` for playoff games (one per team per day, excluding same-day new injuries). Shown as a `MIS` stat in the RosterScreen player-detail grid. `verifyEngine.ts` asserts >0 missed games per season.
-- **Injury decline**: `progressPlayerRatings` takes a `majorInjury` flag — any `injuryHistory` entry in the just-ended season with `daysOut >= 21` costs 1–2 speed and durability (30% chance of -1 vertical) the following offseason.
-- **Retired numbers**: HoF-worthy retirees now get `jerseyNumber` on their `HallOfFameEntry` and their number added to `Team.retiredNumbers` (deduped, sorted). Displayed on the Dashboard franchise card (`Retired: #23, #34`) and as `#N` prefix in the StandingsScreen HoF tab (*Tidy note: HoF moved to League > History in §21*).
-- **HoF timing note**: thresholds (`isHallOfFameWorthy`) are intentionally strict — 0 inductees in a 5-season sim is expected; induction realistically begins ~season 8+. Verified end-to-end with `scripts/testHof.ts` (crafted legend → inducted, number retired, full offseason completes).
-- Verified: `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run verify:engine` → ALL CHECKS PASSED (incl. new games-missed assertion).
+### §11 · 2026-12-14 — CPU trades, cap escalation, schedule UX
+- CPU↔CPU trades, salary cap escalation, schedule screen UX.
 
-### §9 · 2026-12-14 (cont. 3) — UX feature batch
+### §12 · 2026-12-14 — CPU trade offers + waivers
+- CPU→user trade offers, waiver system (`waivers.ts`, 2-day window).
 
-- **BoxScoreModal rewrite** (`src/components/BoxScoreModal.tsx`, ~238 lines): added a play-by-play viewer (previously generated and stored but never displayed) plus full box-score stat columns (FG/3P/FT, STL/BLK/TO/PF, +/-) for both teams.
-- **League news feed**: new `NewsEntry` type in `types.ts` (*Tidy note: the type is named `LeagueNewsItem` in current code*). `leagueDay.ts` generates injury + milestone news entries during regular-season and playoff days; `offseason.ts` merges offseason transaction news and HoF inductee announcements into the same ticker; `App.tsx` wires user actions (signings, waivers, trades) into `league.news`. `DashboardScreen` gained a news card. News entries accumulate on `league.news` and are capped.
-- **Trade fairness indicator**: extracted the CPU acceptance value formula from `gmActions.ts` into exported helpers (`playerTradeValue`, `evaluateDraftPickTradeValue`, `tradeAssetValue`-style). `TradeScreen` computes both sides' package values live (players + picks via `seasonYear`) and shows a banner — "likely accepts" vs "likely declines — their side is worth ~N more" — using the same ~4-point tolerance as the AI check. `App.tsx` passes `seasonYear` to TradeScreen.
-- **EAS config**: new `eas.json` with development / preview / production build profiles (remote app version, auto-increment on prod).
-- **First-run onboarding**: `App.tsx` shows a welcome modal on fresh league creation and league reset, explaining Hub sim controls, Roster minutes/FA, Trade fairness banner, and the offseason loop.
-- **`app.json`**: `userInterfaceStyle` corrected `light` → `dark` to match the app theme (*Tidy note: later set to `automatic` in §59*).
-- Verified: `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run verify:engine` → ALL 5-SEASON CHECKS PASSED (PPG ~109.5, FG% ~45%, ZeroRotMPG 0.00).
+### §13 · 2026-12-14 — Positional fit in lineups
+- Position-aware lineup selection begins.
 
-### §10 · 2026-12-14 (cont. 4) — Storage fix + expanded awards
+### §14 · 2026-12-14 — Mid-level exception
+- MLE added (~9% of cap, one per season).
 
-- **Box-score storage rewrite** (`hybridStore.ts`): the old single AsyncStorage blob was capped at 60 games (~4 days of action) and approached Android's ~2MB row limit. Now one row per game (`hoopsgm:box:<gameId>`) plus an ordered index (`hoopsgm:box:index`), capped at `MAX_STORED_BOX_SCORES = 1600` (a full season + playoffs). Only new ids are written per save; dropped ids are removed. Legacy blob is migrated automatically on first load. `clearLocalData` removes all box keys. `App.tsx` prunes the in-memory record to the same window so memory stays bounded across seasons.
-- **Cross-season box-score ID collision fixed**: `generateSeasonSchedule` now takes `seasonYear` and emits `g-<year>-<day>-<n>` ids (was `g-<day>-<n>`, restarting every season and overwriting prior seasons' box scores). Updated callers in `hybridStore.ts` and `offseason.ts`; in-progress old saves keep their existing ids until the next schedule is generated.
-- **Expanded awards** (`offseason.ts`, `types.ts`): season wrap-up now also names a **Rookie of the Year** (first-year players, gp>=30, counting stats minus team-wins bonus plus potential tiebreak), **Defensive Player of the Year** (stocks + rebounds + team success, gp>=50), **All-NBA** (top 15, gp>=40), and **All-Star** (top 12 per conference, gp>=20). `PlayerAwards` gained optional `roy`/`dpoy`/`allStar`/`allNba` counts; `SeasonHistoryEntry` gained `royName`/`royStatsLine`/`dpoyName`/`dpoyStatsLine`/`allNbaNames`. Award announcements feed `offseason.news` and the league ticker. `isHallOfFameWorthy` now also inducts players with 5+ All-NBA selections (first HoF inductee appeared in the 5-season verify run). UI: Dashboard history card shows ROY/DPOY lines; RosterScreen career line shows ROY/DPOY/All-NBA/All-Star counts.
-- **`.tmp-test/` removed** and added to `.gitignore`.
-- Verified: `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run verify:engine` → ALL CHECKS PASSED (PPG ~110, FG% ~45%, ZeroRotMPG 0.00, HoF inductees=1). Spot-checked award output: MVP/ROY/DPOY/15 All-NBA/24 All-Star all populated correctly.
+### §15 · 2026-12-14 — Positional constraints, MLE, team strategy
+- `TeamStrategy { pace, threePointRate, defensivePressure }`, positional constraints.
 
-### §11 · 2026-12-14 (cont. 5) — CPU trades, cap escalation, schedule UX
+### §16 · 2026-12-14 — Game structure depth + player compare
+- Personal fouls/foul trouble/foul-outs, and-1s, quarter markers in PBP; side-by-side player compare modal.
 
-- **CPU-vs-CPU trades** (`cpuAI.ts` `runCpuTrades`): every 10th game day (same cadence as roster management) and once at the start of each season, CPU teams execute up to 2–3 value-neutral trades. Packages are 1-for-1 players (top-12 OVR pool) with a future 2nd-round pick covering imbalances up to ~9 pts; both sides are checked against the same ~4-point tolerance the AI uses on user offers, and every deal still goes through `executeTrade` (roster limits, 125% salary match, Stepien). The user's team is never a participant. Trade descriptions land in the league news ticker ("TRADE: TeamA sends X to TeamB for Y"). *(Tidy note: rewritten with buyer/seller logic in §20.)*
-- **Cap escalation + indexed salaries**: `league.salaryCap` now grows ~3%/yr in `startNextSeason` ($140M → ~$157M by year 5). Market salaries scale with the cap via `capScaleFor(salaryCap)` threaded through `estimateFreeAgentSalary`, `getContractAsk`, `getExtensionOffer`, `signFreeAgent`, `cpuAI`, `freeAgency`, `offseason`, `RosterScreen`, `OffseasonScreen` (`BASE_SALARY_CAP = 140M`; vet minimum stays flat). Existing contracts get a ~3%/yr escalator at season start so payroll keeps pace with the rising floor — without it, FarBelowFloor jumped to 16/30 by season 5 (measured and fixed).
-- **ScheduleScreen UX**: "My Next Game" and "Latest Results" jump buttons under the day navigator.
-- Verified: `tsc`/`expo lint` clean; `verify:engine` all checks pass (FarBelowFloor back to 6/30 by season 5, HoF inductee=1 in one run); 8 CPU trades generated in a 45-day sim smoke test.
+### §17 · 2026-12-14 — Persistent fatigue / back-to-backs + game-day banner
+- `Player.fatigue` persists between games (B2B penalty), rest-day recovery; Dashboard game-day banner.
 
-### §12 · 2026-12-14 (cont. 6) — CPU trade offers + waivers
+### §18 · 2026-12-14 — Player options
+- Player options exercised/declined in offseason; `playerOptionIds`; auto-resolve rules.
 
-- **CPU→user trade offers**: new `PendingTradeOffer` on `LeagueSnapshot`. `generateCpuTradeOffer` (cpuAI.ts) builds a balanced 1-for-1 package (top-10 pools, optional 2nd-round pick covering ≤9 pts imbalance, same ~4-pt tolerance both directions). `leagueDay.ts` rolls one on each 10-day CPU cycle at ~40% when no offer is pending or the current one is >20 days old; news ticker announces it ("TRADE OFFER: X wants to trade with you — check the Trade tab"). Offers persist until answered (no expiry, so they survive multi-day sims) and reset each season (`pendingTradeOffer: null` in `startNextSeason`). `App.tsx` `handleRespondToTradeOffer` executes via `executeTrade` or declines; `TradeScreen` shows an ⚡ TRADE OFFER card with both sides' players/picks and Accept/Decline buttons.
-- **Waivers system** (`src/engine/waivers.ts`): user waivers now go on the wire for `WAIVER_WINDOW_DAYS = 2` game days instead of instant-release. `Player.onWaivers` blocks signing (`signFreeAgent`, CPU FA pools in `cpuAI`/`freeAgency` all skip flagged players; RosterScreen shows an ON WAIVERS badge and hides the sign button). `processWaiversDay` runs each regular-season day before games: expired entries clear to free agency; otherwise CPU teams claim worst-record-first (one claim/team/day, roster <15) at market salary — claims ignore the hard cap because CPU rosters routinely operate ~$40M over it (verified: claim works, e.g. "Vipers claim C 78 OVR"). Waivers are voided at `beginOffseason` (everyone unsigned hits the open market) and cleared in `startNextSeason`.
-- **Roster generation 15→14** (`hybridStore.ts`, `seedData.ts`): every team started at exactly 15 players, so nobody could ever claim a waiver. 14-man rosters leave one open spot per team; non-floor CPU teams hold at 14, under-floor teams still sign to 15.
-- Verified: `tsc`/`expo lint` clean; `verify:engine` all checks pass (FarBelowFloor 10/30 by S5 — within run variance); smoke tests confirmed claim, expiry, and trade-offer generation.
+### §19 · 2026-12-14 — Traded Player Exception (TPE)
+- `Team.tradeExceptionAmount`, granted on salary-asymmetric trades, consumed by `signFreeAgent`, resets each season.
 
-### §13 · 2026-12-14 (cont. 7) — Positional fit in lineups
+### §20 · 2026-12-14 — 10-season analysis batch
+- Garbage time (deep bench in blowouts), initial-salary fix (NaN bug too), user waiver claims + priority rank, realistic CPU trade typing (buyers/sellers/stars), News + History tabs.
 
-- `selectActiveLineup` (`simulateGame.ts`) now applies a positional-fit discount during the weighted lineup pick: a candidate duplicating an already-chosen primary position gets 0.35x weight. Soft constraint only — never blocks play, so injury emergencies and thin positional pools still field five. Encourages real position coverage (CPU `optimizeTeamLineupAndRotation` already picks starters by position, so this mainly disciplines the 6th–10th man rotation).
-- Verified: `verify:engine` all checks pass, scoring unchanged (PPG ~109–110, FG% ~45%).
-
-### §14 · 2026-12-14 (cont. 8) — Mid-level exception
-
-- `Team.usedMidLevelException` (reset each `startNextSeason`) + `MID_LEVEL_EXCEPTION_RATIO = 0.09` (~$12.6M at the current cap) in `gmActions.ts`.
-- `signFreeAgent` signature changed: now takes `teams` and returns `{players, teams}`; optional `useMidLevelException` param lets an over-apron team sign one FA up to the MLE amount per season (doesn't consume the exception when the deal fits under the apron anyway). Callers updated: `App.tsx` (auto-retries failed signings once through the MLE and notes "(mid-level exception)" in the news ticker), `offseason.ts` auto-pilot fill.
-- RosterScreen team banner shows "MLE used" for the user's team.
-- Verified: over-cap signing fails normally, succeeds via MLE once, flag persists on the team object. `tsc` clean.
-
-### §15 · 2026-12-14 (cont. 9) — Positional constraints, MLE, team strategy
-
-- **Positional constraints** (`simulateGame.ts`): `selectActiveLineup` now applies a soft penalty when a starter's position doesn't match their lineup slot's expected position — favors covering PG/SG/SF/PF/C without hard-blocking injury emergencies. *(Tidy note: extends §13.)*
-- **Mid-Level Exception** (see §14 for details).
-- **Team strategy settings** (`types.ts`, `simulateGame.ts`, `generateLeague.ts`, `RosterScreen.tsx`, `App.tsx`): `TeamStrategy { pace, threePointRate, defensivePressure }` (0-100, 50 neutral) on `Team.strategy`. Pace scales total possessions ±10%; threePointRate tilts the shot-zone weights toward the arc; defensivePressure nudges turnover probability. CPU teams get randomized strategies at generation for league variety. RosterScreen shows a "TEAM STRATEGY" card (PACE / OFFENSE / DEFENSE chip rows) when viewing your team; changes persist via `handleUpdateTeamStrategy`. *(Tidy note: `defensivePressure` was renamed `defensiveScheme` in §47; presets added in §70–§71.)*
-- Verification: tsc + lint clean; `verify:engine` all checks pass (PPG ~110.4, FG% ~45.3%, ZeroRotMPG 0.00).
-
-### §16 · 2026-12-14 (cont. 10) — Game structure depth + player compare
-
-- **Personal fouls / foul trouble / foul-outs** (`simulateGame.ts`): `PlayerBoxScore.fouls` (optional — legacy stored box scores unaffected). Shooting fouls now credit the matchup defender; 5+ fouls degrades that defender's effectiveness (+22 effective fatigue in `baseMakeProbability`); 6 fouls = foul-out, excluded from `selectActiveLineup` for the rest of the game (bench covers; emergency fallback preserved). PBP announces "X fouls out!". BoxScoreModal gains a PF column.
-- **And-1s**: making the first FT on a shooting foul earns a ~35% bonus FT attempt.
-- **Quarter markers**: PBP now emits "--- 2nd/3rd/4th Quarter ---" at regulation quarter boundaries (OT markers unchanged).
-- Measured over 30 sims: ~18 PF/game, quarter markers every game, foul-outs rare (~NBA-realistic frequency at current foul rates).
-- **Player comparison** (`RosterScreen.tsx`): "VS" toggle in the player detail modal selects up to 2 players; "Compare →" opens a side-by-side modal — all 21 ratings plus PPG/RPG/APG, higher value highlighted green.
-- Verification: tsc + lint clean; `verify:engine` all checks pass (PPG ~112.5, FG% ~45%, ZeroRotMPG 0.00).
-
-### §17 · 2026-12-14 (cont. 11) — Persistent fatigue / back-to-backs + game-day banner
-
-- **Fatigue now persists between games** (`schedule.ts`, `leagueDay.ts`): `boxScores[].fatigueEnd` is written back to `Player.fatigue` after every game (regular season AND playoffs). Players whose team didn't play recover `FATIGUE_RECOVERY_PER_REST_DAY = 22` per game day. Previously `fatigueEnd` was discarded and every game started fresh.
-- **Back-to-backs emerge naturally**: the circle-method schedule already produces consecutive-day games for ~half the teams at cycle boundaries; those teams now carry fatigue into game 2 (effectiveRating penalty up to ~-12 at high fatigue). StarterMPG dipped ~1 min as tired players lose rotational edge — intended.
-- **Game-day banner** (`DashboardScreen.tsx`): blue banner under the franchise card when your team has an unplayed game today — "GAME DAY — vs/@ Opponent" (regular season) or "PLAYOFF GAME DAY". Checks both `schedule` and `playoffs.series[].games` (unplayed playoff games have `winnerId: null`, not `played: false`).
-- Verification: tsc + lint clean; `verify:engine` all checks pass (PPG ~112.2, FG% ~45.1%, ZeroRotMPG 0.00).
-
-### §18 · 2026-12-14 (cont. 12) — Player options
-
-- `playerOption` (previously generated for stars but never exercised) is now live. When a contract's `yearsRemaining` hits 1 with the option flag, the player chooses to play out the final year at current salary or hit free agency.
-- `beginOffseason`: CPU players auto-resolve (opt out only if market ask > 115% of current salary); user players go into `OffseasonState.playerOptionIds` for a decision during the re-sign phase. Option news lands in the offseason ticker.
-- New engine actions `exercisePlayerOption` / `declinePlayerOption` + `getUserPlayerOptionPlayers`; undecided options auto-resolve in `advanceToDraft` (same 115% rule). Exercising consumes the option (`playerOption: false`); declining releases to FA immediately.
-- OffseasonScreen "PLAYER OPTIONS" card (Exercise/Decline buttons, market-ask hint) shown in the resign phase; wired through App.tsx.
-- Verified end-to-end with a crafted snapshot: user option pending → exercise works; CPU option auto-declined to FA; decline correctly rejects non-user players.
-- Verification: tsc + lint clean; `verify:engine` all checks pass.
-
-### §19 · 2026-12-14 (cont. 13) — Traded Player Exception (TPE)
-
-- `Team.tradeExceptionAmount` added. `executeTrade` now grants a TPE to any team that sends out more salary than it takes back *and* receives a player — capped at the mid-level amount (~$12.6M). Because the 125%+250K matching rule already limits salary asymmetry, real TPEs are modest (single-digit $M). `salaryCap` added as an optional trailing param (defaults to base cap) so the MLE-sized cap tracks the escalating cap; App.tsx and `runCpuTrades` pass the live cap. *(Tidy note: the matching rule became 125% + $100K in §54.)*
-- `signFreeAgent` checks the TPE automatically before the MLE path: an over-apron signing succeeds if `salary <= tradeExceptionAmount` and consumes the exception (set to 0). No UI flag needed.
-- TPEs reset to 0 each `startNextSeason` alongside `usedMidLevelException`; RosterScreen banner shows "TPE $XM" when available.
-- Verified: crafted trade ($20M for $16M at equal value) granted exactly $4M TPE; an over-apron $3.3M FA signing consumed it.
-- Verification: tsc + lint clean; `verify:engine` all checks pass.
-
-### §20 · 2026-12-14 (cont. 14) — 10-season analysis batch
-
-Driven by `scripts/sim10Seasons.ts` (kept as an analytics harness) + UX audit:
-
-- **Garbage time** (`simulateGame.ts`): when margin >14 late in regulation (>82% of possessions), `selectActiveLineup` inverts rotation targets so deep bench plays. Blowout bench share ~50% vs ~33% normal.
-- **Initial salaries fixed** (`generateLeague.ts`): `buildContractForOverall` rescaled (~30% cut, max $42M) — opening payrolls went from ~$192M avg (37% over cap) to ~$146M. Also fixed a latent bug: OVR<55 players got `Math.pow(negative, 2.2)` = NaN salary (56 players affected). *(Tidy note: curve reworked again in §66–§68.)*
-- **Waivers: user can now claim** (`waivers.ts`, `RosterScreen`, `App.tsx`): previously only CPU teams could claim — the user could never acquire a waived player. New `claimWaiverPlayer` action + "Claim off Waivers" button. CPU claims now respect true league priority: teams ranked *behind* the user can't claim an entry while the user holds priority on it (verified: worst-record user blocked all CPU claims until acting). `getWaiverClaimRank`/`getWaiverPriorityOrder` exported; RosterScreen banner shows "Waiver priority #N".
-- **CPU strategy scouting** (`RosterScreen.tsx`): TEAM STYLE card now shows for every team — read-only for CPU squads.
-- **Realistic CPU trades** (`cpuAI.ts` `runCpuTrades` rewritten): teams are typed by record — buyers (>=.580) pair with sellers (<=.400) ~70% of the time; sellers move vets/stars, buyers pay in youth or picks; stars (OVR>=85) can be bought with a 1st-rounder + filler (~40% of the time); acceptance is mode-aware (buyers won't overpay, sellers want youth/potential/1sts). Neutral teams still do near-even swaps. Trades now read as "X acquires Star from Rebuilding Y for pick+prospect".
-- **News screen** (`NewsScreen.tsx`): new tab — full ticker with per-season filter chips (cap 300 shown).
-- **History screen** (`HistoryScreen.tsx`): new tab — season-by-season champions/MVP/awards/your record + full Hall of Fame.
-- Tab bar is now 8 entries (Hub/Roster/Standings/Playoffs/Schedule/Trade/News/History). *(Tidy note: superseded by §21 and §22 — the app now has 4 tabs.)*
-- Verification: tsc + lint clean; `verify:engine` all checks pass (StarterMPG ~29.4 reflects garbage time, PPG ~111.8, ZeroRotMPG 0.00).
-
-### §21 · 2026-12-14 (cont. 15) — UX polish: tabs, HoF, team pick, strategy hint
-
-- **Tab consolidation**: News + History merged into a single "League" tab via new `LeagueScreen.tsx` (segmented News/History switcher). Tab bar is now 7 entries: Hub/Roster/Standings/Playoffs/Schedule/Trade/League. *(Tidy note: superseded by §22.)*
-- **Hall of Fame removed from Standings** (`StandingsScreen.tsx`): the "HoF" TabMode and its table were deleted — HoF now lives exclusively in League > History. `hallOfFame` prop kept optional on the interface (App.tsx still passes it harmlessly).
-- **Initial team selection** (`App.tsx` onboarding modal): new "CHOOSE YOUR FRANCHISE" picker — scrollable grid of all 30 teams as chips; tapping one calls `handleSelectUserTeam` immediately (persists via snapshot update). Shows on first launch and after "Reset League". Default is still `teams[0]` until the user picks.
-- **Strategy label clarification** (`RosterScreen.tsx`): footnote under the TEAM STYLE card explains Pace/Offense/Defense — "Pack protects the paint with fewer forced turnovers; Pressure extends and forces more turnovers."
-- Verification: tsc + lint clean; `verify:engine` all checks pass. Note: FarBelowFloor crept to 12/30 by season 5 (was 6/30) — the ~3% contract escalator may need a bump; still within tolerance.
+### §21 · 2026-12-14 — UX polish: tabs, HoF, team pick, strategy hint
+- News+History merged into League tab, HoF moved to History, franchise picker at onboarding, strategy footnote.
 
 ### §22 · 2026-12-15 — Tab consolidation + roster crash fix
+- 4 tabs final (Hub/Roster/Trade/League); Roster FlatList-in-ScrollView crash fixed with `.map()`.
 
-- **Tabs consolidated to 4**: Standings, Playoffs, and Schedule moved into the League tab as segments. `LeagueScreen.tsx` now hosts News / History / Standings / Playoffs / Schedule via a horizontally-scrollable segment row (receives `boxScores` for the Playoffs/Schedule sub-screens). Tab bar: Hub / Roster / Trade / League.
-- **Roster crash fix** (`RosterScreen.tsx`): the player table was a `FlatList` nested inside a horizontal `ScrollView` — a documented RN anti-pattern that produces cryptic native errors ("Cannot read property 'forEach' of null") when data changes during scroll/layout. Rosters are <=15 players so virtualization was pointless; replaced with a plain `.map()`. Also added `?.` guards on `startingLineupIds` (2 sites) for old saves that may lack the field.
-- Verification: tsc + lint clean; `verify:engine` all checks pass.
+### §23 · 2026-12-15 — Roster table scroll fix
+- Vertical ScrollView wraps the horizontal table; header scrolls with content.
 
-### §23 · 2026-12-15 (cont.) — Roster table scroll fix
+### §24 · 2026-12-15 — TeamLogo `transform` crash (real root cause)
+- RN converts explicit `undefined` style values to `null`; `transform: undefined` crashed `processTransform`. Fixed via conditional spread; audit note in §3.
 
-- Follow-up to the FlatList removal: the `.map()` rows had no vertical scrolling (FlatList had provided it implicitly). Wrapped the table in an outer vertical `ScrollView` (`tableScroll`, flex:1) around the existing horizontal `ScrollView` — different-axis nesting is the supported pattern. Header row now scrolls vertically with content (acceptable; sticky header would need synchronized dual ScrollViews).
-- Verification: tsc + lint clean.
+### §25 · 2026-12-15 — Fair initial FA pool + Roster team picker
+- `generateBellCurvePlayers` rewritten: one distribution dealt to teams, bottom 50 → FAs (clean OVR cut); team-picker modal.
 
-### §24 · 2026-12-15 (cont.) — TeamLogo `transform` crash (real root cause)
+### §26 · 2026-12-15 — League-wide player browser
+- `ALL_PLAYERS` scope on RosterScreen (chip, picker entry, cycler).
 
-- User provided the full stack: `processTransform.js:142 _validateTransforms` → `transform.forEach` on null. Root cause found in RN internals (`ReactNativeAttributePayload.js:272`): **explicit `undefined` style values are converted to `null`** before attribute processing, and `processTransform` has no null guard (unlike `processColor`). `TeamLogo` emitted `transform: isDiamond ? [...] : undefined` — so switching between diamond and non-diamond logo shapes crashed the app. This is why it only happened when cycling teams (the TeamLogo instance is reused and its style diffed).
-- Fix (`TeamLogo.tsx`): build `transform` via conditional spread `...(isDiamond ? { transform: [...] } : {})` so the key is absent entirely — absent keys take the safe removal path that skips `process`. Applied to both the logo container and the counter-rotated monogram. Added a code comment warning against `transform: undefined`.
-- Audited all other `process`-handled style attrs (color, filter, boxShadow, background*, transformOrigin, fontVariant, aspectRatio): none used in the app; `processColor` is null-safe anyway.
-- Verification: tsc + lint clean.
+### §27 · 2026-12-15 — All-players view performance
+- Incremental render batches (60 rows) keyed to `filterKey`.
 
-### §25 · 2026-12-15 (cont.) — Fair initial FA pool + Roster team picker
+### §28 · 2026-12-15 — "Trade for him" from the player modal
+- Player detail → pre-targeted trade flow.
 
-- **Initial free agency fixed** (`generateLeague.ts` `generateBellCurvePlayers` rewritten): the whole 470-player pool is now generated from ONE distribution (mean 72), sorted by OVR, and dealt to teams — top 420 rostered, bottom 50 become FAs. Previously rostered/FA pools used different means (73 vs 69.5) with gaussian overlap, so good players leaked into FA. Dealing prefers teams thin at the player's position, with smaller rosters, and lower average OVR — keeps rosters position-balanced and spreads stars evenly (team avg OVR now 71.7-76.6). Starting five = best OVR per position (fill to 5 if a position is missing); rotation minutes assigned by quality tier after sorting. Verified: FA pool avg OVR 58.8 / max 62, rostered min 62 — clean cut.
-- **Roster team picker** (`RosterScreen.tsx`): tapping the team banner now opens a "Choose Team" modal — scrollable grid of all 30 teams (with logos, ★ on yours) plus a Free Agents entry. Direct jump instead of ◀ ▶ cycling; arrows still work.
-- Verification: tsc + lint clean; `verify:engine` all checks pass. Note: FarBelowFloor drifted to 17/30 by season 4 — the ~3% contract escalator likely needs another bump (still passing tolerance). *(Tidy note: addressed in §51 and §54.)*
+### §29 · 2026-12-15 — Trade button gating
+- Trade actions gated on eligibility/state.
 
-### §26 · 2026-12-15 (cont.) — League-wide player browser
+### §30 · 2026-12-15 — Independent trade column scrolling
+- Trade columns scroll independently.
 
-- RosterScreen gains an `ALL_PLAYERS` scope: new "All Players (N)" chip in the quick row, an entry in the Choose Team picker modal, and inclusion in the ◀ ▶ cycle (teams → Free Agents → All Players → wrap). The existing table/sort/filter machinery handles it unchanged.
-- Banner shows "All League Players / N Players League-Wide"; player rows show team abbreviation (or FA) in the meta line. Player detail modal works for scouting — GM actions only appear for your team / free agents as before.
-- Verification: tsc + lint clean.
+### §31 · 2026-12-15 — 7 years of tradeable draft picks
+- Future picks extended from 3 to 7 draft years.
 
-### §27 · 2026-12-15 (cont.) — All-players view performance
+### §32 · 2026-12-15 — Player-for-picks trades fixed
+- Player+pick package trades corrected.
 
-- 470 rows x ~20 stat columns (~9k native nodes) made the ALL_PLAYERS scope sluggish. Added incremental rendering: first `ROW_BATCH` (60) rows render, and scrolling within 500px of the bottom appends the next batch. A "Showing X of N" footer appears while truncated.
-- The render window is keyed to the filter/sort signature (`filterKey`) so it auto-resets on scope/position/sort changes without a setState-in-effect (lint rule). Team rosters (<=15) and typical FA lists render fully in one batch.
-- Verification: tsc + lint clean.
+### §33 · 2026-12-15 — CPU trade acceptance: overpay protection
+- CPU acceptance check hardened against user overpayment.
 
-### §28 · 2026-12-15 (cont.) — "Trade for him" from the player modal
+### §34 · 2026-12-15 — Trade UX: hidden math + pre-flight warnings
+- TradeScreen pre-flight warnings using `validateTrade`.
 
-- RosterScreen player detail modal now shows a "Trade for <n>" button for CPU-team players (teamId set and != userTeamId). Tapping it calls `onTradeForPlayer` and closes the modal.
-- App.tsx holds a `tradeTarget { teamId, playerId }` — `handleTradeForPlayer` sets it and switches to the Trade tab. `TradeScreen` accepts `initialPartnerId`/`initialPartnerPlayerIds`, applied via useState initializers (the screen remounts on each tab activation, so mount-time init is correct). The target is cleared whenever the user navigates to any tab other than Trade via the tab bar.
-- Result: the partner chip is pre-selected to the player's team and the player appears pre-checked in their assets column; the fairness banner immediately shows what you'd need to give up.
-- Verification: tsc + lint clean.
+### §35 · 2026-12-15 — CPU accepts user overpayment
+- By design: CPU accepts deals where user overpays ~4 pts (§5 watch item).
 
-### §29 · 2026-12-15 (cont.) — Trade button gating
+### §36 · 2026-12-15 — Trade value reshape
+- Valuation curve reshaped.
 
-- "Propose & Execute Trade" is now disabled (grey) until BOTH sides have offered at least one asset — your players/picks AND the partner's players/picks. Uses selection counts, not estimated value.
-- Verification: tsc + lint clean.
+### §37 · 2026-12-15 — Trade math debug display
+- Debug value display (later hidden per §34 direction).
 
-### §30 · 2026-12-15 (cont.) — Independent trade column scrolling
+### §38 · 2026-12-15 — Team-relative trade valuation
+- `playerTradeValueForTeam` — value depends on receiving team's needs.
 
-- Each asset column (yours / partner's) now has its own `ScrollView` capped at `maxHeight: 420` with `nestedScrollEnabled` (Android nested-scroll support). Columns scroll independently; the outer page ScrollView still handles the header/summary area. Scroll indicators hidden inside columns for a cleaner look.
-- Verification: tsc + lint clean.
+### §39 · 2026-12-15 — Team scouting reports
+- `scouting.ts` — intentions, trade block, targets.
 
-### §31 · 2026-12-15 (cont.) — 7 years of tradeable draft picks
+### §40 · 2026-12-15 — Trade partner picker
+- Partner selection UX on Trade screen.
 
-- `FUTURE_DRAFT_YEARS` 3 -> 7. Each team now has 14 tradeable picks (7 drafts x R1+R2). Rolling window maintained by `ensureFutureDraftPicks` — existing saves auto-backfill on load via `migrateSnapshot`; picks for past draft years drop off each `startNextSeason`.
-- `evaluateDraftPickTradeValue` discount steepened for distant picks: R1 `1-(yrs-1)*0.08` floor 0.5 (was 0.06/0.82), R2 `1-(yrs-1)*0.07` floor 0.55 (was 0.05/0.85) — a 7-years-out 1st is now worth ~half a next-year 1st instead of ~82%. Applies to user fairness meter, CPU acceptance, and CPU trade generation.
-- Stepien rule now spans the full 7-year window; draft pick ownership resolution is per-year so unaffected. TradeScreen pick lists show up to 14 picks/team inside the independently-scrolling columns.
-- Verification: tsc + lint clean; `verify:engine` all checks pass.
+### §41 · 2026-12-15 — Scouting mode fix (early season)
+- Scouting modes corrected early-season (<10 GP uses projections).
 
-### §32 · 2026-12-15 (cont.) — Player-for-picks trades fixed
+### §42 · 2026-12-15 — Player quick view on the Trade screen
+- Quick view without leaving trade flow.
 
-- **Hard block removed** (`gmActions.ts` `executeTrade`): the 125%+250K salary match ran whenever ANY salary moved, so a player-for-picks deal (one side sends $0 in players) always failed — the pick side "received" salary while sending $0. The rule now only applies when BOTH sides send at least one player; pick-only returns are treated as salary absorption (real NBA dump-for-picks archetype). *(Tidy note: §61 later added a post-trade payroll ceiling and §69 cap-space absorption.)*
-- **Pick values rebalanced** (`evaluateDraftPickTradeValue`): R1 base 14-26 -> 30-50 pts, R2 3.5-6.5 -> 10-16 pts. Previously a 1st was worth ~20 vs ~90 for a role player — picks were nearly worthless. Now ~2 firsts ≈ a good player, matching real trade math. Affects user fairness meter, CPU acceptance, and CPU trade generation uniformly.
-- Verified: 71-OVR player for partner's R1+R2 now ACCEPTED (was hard-declined on salary rule).
-- Note: CPU acceptance remains one-directional (declines only when user underpays) — overpaying with picks is allowed, the fairness banner shows the imbalance.
-- Verification: tsc + lint clean; `verify:engine` all checks pass.
+### §43 · 2026-12-15 — Letter grades for CPU attribute ratings
+- `utils/grades.ts` letter grades.
 
-### §33 · 2026-12-15 (cont.) — CPU trade acceptance: overpay protection
+### §44 · 2026-12-15 — Player finder on the Roster tab
+- Search/find UX.
 
-*Tidy note: this behavior was reversed in §35.*
+### §45 · 2026-12-15 — Consolidated filter button
+- Filters consolidated into one modal.
 
-- User reported trading a 65-OVR player for 2 first-round picks felt insane. Root cause: CPU acceptance was one-directional — declined only when the user UNDERPAID (~4 pts slack), never when the user overpaid, so CPU teams gave away premium assets for scraps.
-- `executeTrade` now has a symmetric-ish window: CPU declines if userValue < partnerValue - 4 (existing lowball check) OR userValue > partnerValue + 10 (new "they want more in return" overpay check). Applies to user trades and CPU-vs-CPU trades (both go through executeTrade).
-- Verified: 72-OVR player (~89 value) for R1+R2 (~53) now DECLINED as overpay; even-value player-for-player still ACCEPTED.
-- Note: FarBelowFloor drift continues (24/30 by season 5) — contract escalator still lagging cap growth; still within verify tolerance but worth a rebalance soon. *(Tidy note: addressed in §51 and §54.)*
-- Verification: tsc + lint clean; `verify:engine` all checks pass.
+### §45b · 2026-12-15 — Attribute filters + filter button relocation
+- Attribute-based filters added.
 
-### §34 · 2026-12-15 (cont.) — Trade UX: hidden math + pre-flight warnings
+### §45c · 2026-12-15 — Letter grades for everyone
+- Grades extended to all players.
 
-- Trade verdict banner no longer shows point values — text only: "X likely accepts this deal" / "likely declines — they're asking for more than you're offering" / "likely declines — the deal looks too lopsided" (overpay direction). *(Tidy note: point totals were re-shown in §37.)*
-- `likelyAccepted` now mirrors the full CPU acceptance window (underpay ~4 / overpay ~10 slack) instead of only checking underpayment.
-- Extracted all hard-rule checks from `executeTrade` into exported `validateTrade()` (ownership, duplicates, roster min/max, 125%+250K salary match when both sides send players, Stepien). `executeTrade` calls it; TradeScreen calls it live on every selection change.
-- New warning banner: "⚠ <reason>" appears as soon as a selection violates a rule (e.g. salaries don't match, Stepien, roster limits, unowned picks). The Propose button is now disabled while `tradeError` is non-null — hard-failing trades can't be submitted. Value verdict hidden while a rule error exists.
-- Verification: tsc + lint clean; `verify:engine` all checks pass.
+### §46 · 2026-12-15 — Edit Lineup modal
+- Starter/minutes editor.
 
-### §35 · 2026-12-15 (cont.) — CPU accepts user overpayment
+### §47 · 2026-12-15 — Roster-dependent team styles
+- Team styles derived from roster composition.
 
-- Removed the overpay decline check added in §33 — CPU teams now accept any trade where the user's side is within ~4 pts of (or exceeds) the partner's value. Only lowballs are rejected. Overpayment is the user's choice (they can fleece themselves).
-- TradeScreen verdict simplified back to two states: "likely accepts this deal" / "likely declines — they're asking for more than you're offering".
-- Verification: tsc + lint clean; `verify:engine` all checks pass.
+### §48 · 2026-12-15 — Shared PlayerQuickView
+- Quick view component shared across screens.
 
-### §36 · 2026-12-15 (cont.) — Trade value reshape
+### §49 · 2026-12-15 — Global busy overlay + QoL
+- `runWithBusy` overlay for long sims; misc QoL.
 
-- `playerTradeValue` rewritten: old formula (`OVR*1.2 + upside*0.6`) made every player positive and barely rewarded upside. New formula anchors ~50 OVR at ~0 value, goes negative for scrubs, and steepens above 70 OVR so stars stay worth ~2 firsts.
-  - Base: `(OVR-50)*1.8` up to 70 OVR, then `36 + (OVR-70)*2.6` (star premium).
-  - Upside: `max(0, POT-OVR)` scaled by youth factor (full at ≤18, fades to 0 by ~30) × 1.4.
-- Verified value table: 45/45 vet → -9, 50/50 → 0, 60/72 age-21 prospect → ~31 (≈ a 1st), 65/80 age-19 → ~46 (≈ a good 1st), 72/76 starter → ~44, 80/84 star → ~64, 90/92 superstar → ~89 (≈ 2 firsts).
-- Pick values unchanged (next-yr R1 ≈ 30–50, R2 ≈ 10–16) — still consistent with the new player scale. *(Tidy note: pick values were raised in §61–§62.)*
-- Affects CPU trade generation too (same function) — CPU packages stay self-consistent.
-- Verification: tsc + lint clean; `verify:engine` all checks pass.
+### §50 · 2026-12-15 — Secondary positions
+- `secondaryPosition` field, roster 8–15, lineup/fit usage begins.
 
-### §37 · 2026-12-15 (cont.) — Trade math debug display
+### §51 · 2026-12-15 — Tier-1 balance fixes
+- Contract escalator bump and related balance fixes (FarBelowFloor improved).
 
-- Verdict banner shows point totals again: "likely accepts/declines ... (you give ~X, get ~Y)".
-- Per-asset values added to both columns for debugging: player cards show `· ~N` trade value in the meta line; pick cards show `· ~N` next to 1st/2nd Round.
-- Verification: tsc + lint clean.
+### §52 · 2026-12-15 — Tier-2 features
+- Season recap card, news unread badges (`newsSeenKey`), trade deadline (75% of schedule, CPU spike, post-deadline freeze), injury leaders.
 
-### §38 · 2026-12-15 (cont.) — Team-relative trade valuation
+### §53 · 2026-12-15 — Tier-3 features
+- Watchlist/big board (`watchlistIds`), franchise milestones (`milestones.ts` + Dashboard card).
 
-- New `playerTradeValueForTeam(p, teamId, players, teams)`: base `playerTradeValue` adjusted by team context.
-  - Incoming player (positional need): multiplier 0.6–1.3 scaled by OVR diff vs team's best player at that position; no one at position → ×1.35; clearly worse than existing option (≤ best−5) → capped ×0.8; deep position room (3+ players ≥62 OVR) → extra ×0.9.
-  - Own player (give side, team direction): contender (≥.580) pays ×1.3 for core pieces (starter/top-5 OVR); rebuilder (≤.420) discounts movable vets/stars (age ≥29 or OVR ≥78) ×0.8.
-- `executeTrade` CPU acceptance now compares partnerReceives (their needs) vs partnerGives (their retention) instead of absolute values.
-- `cpuAI` updated throughout: directional deals value chip/package per-side; neutral swaps value each player by the receiver; `generateCpuTradeOffer` balances the CPU-perspective gap with 2nd-rounder cover and requires user-side gap ≤10.
-- TradeScreen banner mirrors the engine: "(they'd get ~X, give ~Y)" using partner-relative values.
-- Verified: star PG worth 66.7 to a team with a 90-OVR PG vs 100.9 to a team with a 70-OVR PG vs 104.8 to a team with no PG; contender's own star on give side ×1.3; rebuilder's vet ×0.8.
-- Verification: tsc + lint clean; `verify:engine` all checks pass.
+### §54 · 2026-12-15 — Offline polish pass
+- Potential-priced contracts (`contractValueOvr`), All-Star names persisted, trade match → 125% + $100K, How-to-Play modal, OFFLINE badge, pace extremes softened.
 
-### §39 · 2026-12-15 (cont.) — Team scouting reports
+### §55 · 2026-12-15 — Offline experience audit & fixes
+- Launch/foreground catch-up sim, corrupt-snapshot backup + fresh start, server-clock day advancement.
 
-- New `src/engine/scouting.ts` → `scoutTeam(teamId, teams, players)` derives a report per team (no persisted state; always reflects current record/rosters):
-  - **Intentions**: CONTENDER (≥.580), PLAYOFF BUBBLE, or REBUILDING (≤.420) from win%, with a plain-English summary of how they operate.
-  - **Trade block**: scored movability — aging vets, expiring contracts, position logjams, depth pieces; rebuilders also flag 27+ vets and 76+ players. Contenders never list core (starters/top-5 OVR). Top 6 shown with reasons.
-  - **Likely targets**: contenders/bubble chase OVR upgrades at their 2 weakest positions; rebuilders instead hunt 25-and-under players with 74+ potential league-wide.
-- Trade screen shows a "SCOUT REPORT" card under the partner chips for the selected team — mode badge (green/amber/red), summary, trade block, and targets with origin team.
-- Verification: tsc + lint clean; `verify:engine` all checks pass.
+### §56 · 2026-12-15 — Box score lazy loading (startup perf)
+- Only box-score index loaded at startup; per-game fetch on demand.
 
-### §40 · 2026-12-15 (cont.) — Trade partner picker
+### §57 · 2026-12-15 — Multiplayer sync hardening + team claiming
+- CAS on `leagues.rev`, `next_sim_timestamp` + server clock, `ownerUserId` team claims, snapshot field-sync rule (see §2.4).
 
-- Replaced the horizontal partner-chip scroller on the Trade screen with a selector button (logo, team name, record, mode label) that opens a bottom-sheet modal grid of all 29 teams — same pattern as the Roster tab's team picker.
-- Picker rows show record + colored mode dot (green contender / amber bubble / red rebuilding) via exported `teamModeOf`/`TEAM_MODE_INFO` from scouting.ts.
-- Selecting a team runs the existing `handleSelectPartner` (resets their-side selections) and closes the modal; the scout report card below updates automatically.
-- Verification: tsc + lint clean.
+### §58 · Dec 15–17 — Initial roster deal randomization
+- Deal randomness improved at generation.
 
-### §41 · 2026-12-15 (cont.) — Scouting mode fix (early season)
+### §59 · Dec 15–17 — App-wide light/dark theming
+- `theme.ts`, `useTheme()`, `buildTheme`, `userInterfaceStyle: automatic`.
 
-- Bug: every team showed PLAYOFF BUBBLE at 0-0 (pct defaults to .5), and worse, modes flipped to extreme after a single game (no small-sample guard like cpuAI's gp<10→neutral).
-- `teamModeOf(team, players?)` now requires ≥10 games for record-based modes; under 10 games it projects from roster strength (top-8 avg OVR: ≥80 contender, ≤77 rebuilding, else bubble). Scout report summary prefixes "Early read — projected from roster strength." when gp<10.
-- TradeScreen picker/selector pass `players` through. Verified: 0-0 league now projects 5 contenders / 11 bubble / 14 rebuilding; once records accumulate modes track win% as before.
-- Verification: tsc + lint clean; `verify:engine` all checks pass.
+### §60 · Dec 15–17 — Player name variety
+- Name pool expansion.
 
-### §42 · 2026-12-15 (cont.) — Player quick view on the Trade screen
+### §61 · Dec 15–17 — Trade valuation & salary-cap realism
+- Payroll-ceiling checks added to trade validation.
 
-- Long-press any player card in either asset column opens a quick-view modal: team, position(s), age, height, jersey; OVR/POT/trade-value stat boxes; contract (salary, years, player option, injury); season per-game line; and all 21 ratings grouped OFFENSE/DEFENSE/ATHLETICISM in a compact grid.
-- Verification: tsc + lint clean.
+### §62 · Dec 15–17 — Team-relative trade value refinement
+- Further `playerTradeValueForTeam` refinement.
 
-### §43 · 2026-12-15 (cont.) — Letter grades for CPU attribute ratings
+### §63 · Dec 15–17 — Deliberate roster-strength variance at league generation
+- Team-quality spread targeting at generation.
 
-- New `src/utils/grades.ts`: `ratingGrade()` (10 tiers — S≥97, A+≥93, A≥89, B+≥85, B≥80, C+≥75, C≥70, D+≥65, D≥60, D-≥55, F<55) + `ratingGradeColor()`.
-- Attribute ratings now display as letter grades for any player NOT on the user's team; own-team players keep raw numbers. OVR/POT/stats/salary unaffected. *(Tidy note: extended to everyone in §45c.)*
-- Applied in: roster table rating cells (sorted by raw value still), player-compare modal rows, and Trade screen long-press quick view.
-- Verification: tsc + lint clean.
+### §64 · Dec 15–17 — Team-quality selection at onboarding
+- First-run team-quality picker.
 
-### §44 · 2026-12-15 (cont.) — Player finder on the Roster tab
+### §65 · Dec 15–17 — Deferred league dealing
+- Two-phase league generation (shell + deal) for onboarding speed.
 
-- Search box under the team banner filters by player name (first+last, case-insensitive).
-- Filter chip row: OVR minimum (Any/70+/75+/80+/85+), age bracket (Any/≤24/25-30/31+), and a TEAM picker (All Players scope only) opening a grid modal.
-- Filters compose with existing scope/position/sort; "Clear" button resets all finder filters; render window auto-resets via filterKey.
-- Verification: tsc + lint clean.
+### §66 · Dec 15–17 — Initial contract curve rework (true $1M minimum)
+- `buildContractForOverall` reworked; opening payrolls near cap.
 
-### §45 · 2026-12-15 (cont.) — Consolidated filter button
+### §67 · Dec 15–17 — Initial contracts now cap-indexed
+- Salaries scale with `capScaleFor`; vet minimum stays flat.
 
-- All roster filter controls moved behind a single "FILTERS" button (shows active count, highlights when filters are set): name search, position, min OVR, age bracket, and team (All Players scope).
-- Filter modal has a main view + in-modal team grid view (back chevron) — avoids nested RN modals. "Clear All Filters" resets everything; Done closes.
-- Removed the standalone search bar, position chips, and OVR/age/team chip rows from the main screen.
-- Verification: tsc + lint clean.
+### §68 · Dec 15–17 — Contract variance in league generation
+- Per-player contract variance.
 
-### §45b · 2026-12-15 (cont.) — Attribute filters + filter button relocation
+### §69 · Dec 15–17 — NBA-style cap-space salary matching in trades
+- Salary-match rules moved toward cap-space model.
 
-- FILTERS button moved to sit directly above the roster table (below category tabs).
-- New ATTRIBUTE filter: main view has an "ATTRIBUTE" row opening a sub-view with all 21 attribute chips (FIN…DUR) + MIN RATING thresholds (60–90+). Counts as one active filter; included in filterKey, activeFilterCount, and Clear All.
-- Verification: tsc + lint clean.
-
-### §45c · 2026-12-15 (cont.) — Letter grades for everyone
-
-- Attribute ratings now display as letter grades for ALL players including the user's own team — roster table cells, compare modal, and trade quick-view. OVR/POT/stats/salary remain numeric. Display only; engine unaffected.
-- Verification: tsc + lint clean.
-
-### §46 · 2026-12-15 (cont.) — Edit Lineup modal
-
-- New "Edit Lineup" chip on My Team scope opens a dedicated modal: all 15 rostered players sorted by rotation minutes, each row has a starter star toggle (★/☆, locked at 5 starters) and −5/−1/+1/+5 minute steppers (engine clamps 0–42). Header shows starters count and rotation size; injured players flagged OUT.
-- Verification: tsc + lint clean.
-- "Auto-Set Lineup" chip moved from the scope row into the Edit Lineup modal (top of the list, green button); modal stays open and the list refreshes live.
-- Edit Lineup modal now shows a minutes-by-position summary row (PG/SG/SF/PF/C totals) under the header, updating live as minutes change.
-- Minutes-remaining indicator added under the position strip: "X′ allocated, Y′ remaining of a 240′ game" (turns green at exactly 240).
-
-### §47 · 2026-12-15 (cont.) — Roster-dependent team styles
-
-- New `src/engine/teamStyle.ts`: `profileForRoster` (speed/stamina/age + perimeter/interior offense + perimeter/interior defense averages), `paceFit`, `skillFit`, `suggestedStrategy`, `coachNudge`.
-- `TeamStrategy.defensivePressure` renamed to `defensiveScheme` (25=protect paint, 50=balanced, 75=protect perimeter); old saves migrated in `migrateSnapshot`, engine/UI read legacy field as fallback.
-- `simulateGame`: pace is now team-relative — effective pace = dial amplified by roster fit, sets BOTH game tempo and each team's possession share (weighted ball possession, was strict alternation). Over-pacing a low-fit roster adds turnovers; high-fit teams get a small scoring bonus.
-- Offense: threePointRate scales shot-diet weights AND make probability by roster shooting fit — perimeter style on a non-shooting team (or inside style on a shooting team) loses efficiency.
-- Defense: scheme funnels opponent shot selection (paint protection -> more opponent threes, weaker inside D; perimeter protection -> reverse) and applies zone-specific make-prob modifiers scaled by relevant defensive ratings.
-- `generateLeague`: CPU strategies now derived from roster construction + jitter (was random 25-75). `cpuAI.runCpuRosterManagement` nudges CPU strategy 20% toward roster-fit suggestion each cycle (coaches adapt).
-- RosterScreen strategy card: DEFENSE options now Paint/Balanced/Perimeter; hint text explains roster dependence.
-- `scripts/analyzeStrategy.ts` updated for new field; `npm run analyze:strategy` added.
-- Verification: tsc + lint clean; verify:engine 5 seasons pass (PPG ~106-110).
-- NOTE: extreme style mismatches are swingy by design (pace 75 vs 25 -> ~65/35 possession split). CPU teams stay near-optimal via generation + coach nudges. *(Tidy note: the possession split was later softened in §51 and §54.)*
-
-### §48 · 2026-12-15 (cont.) — Shared PlayerQuickView
-
-- Extracted the trade screen's long-press quick-view into `src/components/PlayerQuickView.tsx` (OVR/POT/value, contract, season line, all 21 attributes as letter grades).
-- TradeScreen now uses the shared component (removed ~170 lines of duplicated modal/styles).
-- OffseasonScreen: long-press a draft prospect ("Draft Prospect") or free agent ("Free Agent") row opens the same quick view; uncontracted players show "Unsigned" contract line.
-- Verification: tsc + lint clean.
-
-### §49 · 2026-12-15 (cont.) — Global busy overlay + QoL
-
-- New `busyLabel` state + `runWithBusy(label, work)` helper in App.tsx: shows a full-screen modal (ActivityIndicator + label) that also blocks touches/tab bar, yielding ~80ms first so the modal paints before synchronous engine work blocks the JS thread (native spinner keeps animating).
-- Wired into: Sim Days/Week/Month, Sim Playoff Day/Round/Champion, server sync, join cloud league, reset league, Begin Offseason, Run Draft, Sim Free Agency, Start Season, Auto Offseason.
-- QoL: filter modal ScrollView gets keyboardShouldPersistTaps="handled" (name-search keyboard dismisses on chip taps); Dashboard "Sim Day" button shows "Simulating..." while busy.
-- Verification: tsc + lint clean.
-
-### §50 · 2026-12-15 (cont.) — Secondary positions
-
-- `secondaryPosition` (already in types + quick view) is now populated: ~75% of players get one, chosen from adjacent positions (PG→SG/SF, C→PF/SF, etc.) by which candidate's key ratings fit best; <60 fit score = one-position player.
-- Applies to league generation AND draft prospects (createRookiePlayer). Old saves backfilled in migrateSnapshot (null = rolled, no secondary).
-- Used by: roster meta line (PG/SG), position filter (matches either), detail modal, cpuAI starter fill, and sim matchup defender selection.
-- Verification: tsc + lint clean; verify:engine 5 seasons pass.
-
-### §51 · 2026-12-15 (cont.) — Tier-1 balance fixes
-
-- **Salary-floor deflation FIXED** (`gmActions.ts`): root cause was `estimateFreeAgentSalary`'s 2.35 exponent pricing the OVR 70-84 bulk far below what a 14-15 man roster needs to reach the 90% floor — NOT cheap incumbent contracts (diagnostic showed salary/market ratio ~1.1, i.e. deals were already above market). Flattened exponent to 2.0 so the market curve matches the generation curve's mid-tier generosity. Measured via new `scripts/debugPayroll.ts` (5-season payroll/floor/discount report): FarBelowFloor dropped from 15-21/30 to 0-11/30 depending on run (high variance); league median payroll now tracks ~the floor instead of deflating to ~$114M vs $146M floor. Star pricing ($46M max) unchanged; vet min unchanged.
-- **Pace possession-share rebalanced** (`simulateGame.ts`): the linear clamp at ±15% (65/35 split) let pace extremes produce ~2:1 possession advantages and 96-100% win rates for mismatched styles. Replaced with `0.5 + 0.035*tanh(paceDiff/30)` clamped [0.465, 0.535] — max ~53/47 split with diminishing returns. Verified via `npm run analyze:strategy`: pace 75-vs-25 between mid teams now ~82% (was ~96-100%), maximally-mismatched strong teams hold ~58% win rate (was 24-34%), and style-matched extremes still dominate ~91%.
-
-### §52 · 2026-12-15 (cont.) — Tier-2 features
-
-- **Season recap card** (`OffseasonScreen.tsx`): SEASON {year} RECAP card at top of offseason showing champion/finals score, MVP+stats, Finals MVP, ROY, DPOY, All-NBA, and the user's record/playoff result — data was already computed into `history[0]` by beginOffseason, now surfaced. User awardees get a 🏅 marker (matched by name against user roster).
-- **News unread badges** (`types.ts`, `utils/news.ts`, `hybridStore.ts`, `App.tsx`, `LeagueScreen.tsx`): `newsSeenKey` watermark on LeagueSnapshot (key of newest viewed item, content-based since news items have no id). Badge count on the News segment inside League tab AND a red count badge on the League tab itself. Viewing the News segment marks read (persisted + cloud-synced). `migrateSnapshot` backfills the watermark to the newest item so old saves don't badge their whole backlog.
-- **Trade deadline** (`schedule.ts`, `leagueDay.ts`, `TradeScreen.tsx`, `App.tsx`): `tradeDeadlineDay` = 75% of schedule length (~day 123 of ~164). On deadline day: news announcement + CPU trades spike to 5 (vs normal 2) + CPU offer chance 0.4→0.7. After deadline: CPU trades and offers stop entirely; user proposing AND accepting pending offers is blocked (`isPastTradeDeadline` guard in App handlers + disabled Propose button + banner in TradeScreen). News ticker announces deadline day and the day after.
-- **Injury leaders** (`StandingsScreen.tsx`): new INJ category in Leaders tab — ranks by season games missed, includes currently-injured players even with 0 GP, shows "OUT Nd" in the sub-line.
-- Verification: tsc + lint clean; verify:engine 5 seasons pass (FarBelowFloor 0-5/30).
-
-### §53 · 2026-12-15 (cont.) — Tier-3 features
-
-- **Player watchlist / big board** (`types.ts`, `RosterScreen.tsx`, `App.tsx`): `watchlistIds?: string[]` on LeagueSnapshot (persists locally + cloud). New "⭐ Watchlist" scope chip on RosterScreen — a league-wide saved-players view that composes with all existing filters/sorts. Toggle via "☆ Watchlist" / "★ Watchlisted" button in the player detail modal (sits beside the VS compare button); watchlisted rows get a ☆ prefix. Also reachable via the team-picker modal and the ◀▶ team cycler. `handleToggleWatchlist` in App.tsx persists through the normal snapshot path.
-- **Franchise milestones** (`milestones.ts` new, `types.ts`, `DashboardScreen.tsx`): `computeMilestones(snapshot)` derives achievements purely from data — per-season 🏆 titles / 🥈 Finals appearances / 🥉 Conference Finals (newest first), 👑 dynasty (3+ titles), 🎟️ playoff berth count, 🌟 roster award case (MVPs/FMVP/ROY/DPOY/All-NBA/titles held by current roster), 🏛️ HOF inductees developed (hof.teamId match), 🔥 best-record-in-league when applicable. Rendered as FRANCHISE MILESTONES card on Dashboard above CHAMPIONS & MVP HISTORY; empty state prompts the user toward first achievements.
-- Playoff series detail was already fully built (PlayoffsScreen SeriesCard → modal with game-by-game scores, box scores, series leaders) — no changes needed.
-- Verification: tsc + lint clean; verify:engine 5 seasons pass (FarBelowFloor 0-7/30).
-
-### §54 · 2026-12-15 (cont.) — Offline polish pass
-
-- **Potential-priced contracts** (`gmActions.ts`): new `contractValueOvr()` prices players at current OVR plus a share of remaining upside for young players (<=23: 70%, <=25: 45%, <=27: 20% of potential-overall gap). Used by `estimateFreeAgentSalary`, so CPU re-signs, FA signings, and extension offers all pay for development upside — fixes the last salary-floor leak where developed rookies stayed on stale cheap deals. `debugPayroll.ts` shows below85 teams at 0-1/30 across all 5 seasons (was 0-11).
-- **All-Star names persisted** (`types.ts`, `offseason.ts`, `OffseasonScreen.tsx`, `milestones.ts`): `allStarNames` added to `SeasonHistoryEntry` (was computed but only the count hit the news ticker). Shown in the season recap card with 🏅 markers, and All-Star counts now appear in the milestones roster award case.
-- **Trade rule tightened to NBA spec** (`gmActions.ts`): salary match is now 125% + $100K (was $250K). Second-apron hard-cap restrictions remain unmodeled.
-- **How to Play modal** (`DashboardScreen.tsx`): "?" button next to GM Setup opens a scrollable guide covering the sim loop, roster/style, trades/waivers/deadline, offseason flow, and goals.
-- **Offline indicator** (`hybridStore.ts`, `App.tsx`, `DashboardScreen.tsx`): `checkAndAdvanceServerDays` now returns `cloudSynced`; `persist` captures push results. When Supabase is configured but pushes fail, the sync card badge turns amber "OFFLINE — SAVED LOCALLY". Clears automatically on the next successful push.
-- **Pace extremes softened** (`simulateGame.ts`): possession-share amplitude 0.035 -> 0.025 (max ~52.5/47.5 split, was ~53/47). Pace-mismatch win swing dropped ~82% -> ~71% in strategy sims; still a real lever via turnovers/transition.
-- Verification: tsc + lint clean; verify:engine 5 seasons pass.
-
-### §55 · 2026-12-15 (cont.) — Offline experience audit & fixes
-
-Audit of offline paths found and fixed four real gaps:
-
-- **Long-absence catch-up** (`App.tsx`): `checkAndAdvanceServerDays` caps at 5 days per call, so a player gone for weeks only got 5 days simulated per app open / sync tap. New `catchUpServerDays` helper loops until the league is current (75-day cap per call, yields between batches). Used by both the launch init and the Sync Server Time button. A `catchingUpRef` guards against concurrent catch-up runs (which could double-sim the same days).
-- **Foreground resume catch-up** (`App.tsx`): new AppState listener — when the app returns to 'active', it runs the same catch-up under the busy overlay ("Catching up on game days...") so taps can't race a stale snapshot, then alerts "Welcome back — simulated N game days while you were away."
-- **Corrupt save preservation** (`hybridStore.ts`): `loadLocalSnapshot` previously returned null on JSON parse failure, silently starting a fresh league. Now the corrupt blob is stashed under `hoopsgm:snapshot:corrupt-backup` before the fresh start.
-- **Sync offline feedback** (`App.tsx`): tapping Sync Server Time while the server is unreachable now explains that the sim advanced on the local clock and cloud sync will resume automatically (previously a silent no-op when 0 days were due).
-- **Onboarding copy refresh** (`App.tsx`): bullets updated for the current feature set — League tab contents, Edit Lineup, Watchlist, trade deadline + 125%/$100K rule, and a pointer to the How to Play modal.
-- Verified still-solid offline: news badges, milestones, watchlist, and all progression persist via AsyncStorage; cloud push failures degrade gracefully.
-- Verification: tsc + lint clean.
-
-### §56 · 2026-12-15 (cont.) — Box score lazy loading (startup perf)
-
-Second offline audit found a real performance problem: `loadLocalBoxScores` eagerly loaded ALL stored box scores at every app launch — measured ~19KB per game x 1600 retained games ≈ **30MB** of JSON.parse + multiGet on the loading screen, and ~30MB resident memory for data only viewed occasionally.
-
-- **Lazy per-game loading** (`hybridStore.ts`, `App.tsx`, `LeagueScreen.tsx`, `ScheduleScreen.tsx`, `PlayoffsScreen.tsx`, `BoxScoreModal.tsx`): startup now loads only the box-score *index* (~30KB of ids). `boxScores` state is a session cache (new sims + games the user opens); `boxScoreIds` Set drives "has box" checks. Tapping a game calls `handleLoadBoxScore` → `loadLocalBoxScore(id)` single-key read, cached in state. `BoxScoreModal` gained a `loading` prop ("Loading box score…") so the modal opens instantly while the fetch resolves. Inspect handlers use a seq ref to ignore stale responses.
-- **`saveLocalBoxScores` merge semantics** (`hybridStore.ts`): rewritten to merge-by-index — only ids not already stored are written, retention cap drops oldest by index order. Previously it pruned by the passed record, which would have deleted all history once callers stopped holding the full record. `loadLocalBoxScores` (bulk loader) removed — no remaining callers.
-- **Reset-league fix** (`App.tsx`): `clearLocalData()` (previously dead code) now runs on "Start New Fresh League" so the old league's ~30MB of box scores don't orphan in storage — important since game ids could collide across leagues.
-- Verification: tsc + lint clean.
-
-### §57 · 2026-12-15 (cont.) — Multiplayer sync hardening + team claiming
-
-*Tidy note: the "action required" below is about the live Supabase project. The repo's `supabase/schema.sql` already contains the `rev` column; see section 5, item 1.*
-
-**ACTION REQUIRED**: re-run `supabase/schema.sql` — it now adds a `rev bigint` column to `leagues` (via `add column if not exists`). Without it, cloud pushes will fail and show the OFFLINE badge.
-
-- **Optimistic concurrency** (`types.ts`, `hybridStore.ts`, `App.tsx`): new `cloudRev` on LeagueSnapshot + `rev` column on `leagues`. `pushSnapshotToCloud` now does compare-and-swap (`UPDATE ... WHERE rev = expected`) instead of blind upsert — two devices can no longer silently overwrite each other. Saves from before tracking fetch the remote rev first so the CAS still protects. On conflict: `checkAndAdvanceServerDays` pulls the latest cloud state and discards its simulated days; `persist` pulls latest, alerts "Sync Conflict — your last change was not applied" (once per streak), and refreshes box-score ids.
-- **Full state sync** (`hybridStore.ts`): `state_json` now carries `news`, `newsSeenKey`, `watchlistIds`, `history`, `hallOfFame`, `pendingTradeOffer`, and `waivers` — previously every push/pull silently dropped them (HOF, records, offers, watchlist all vanished for cloud leagues).
-- **Team claiming** (`hybridStore.ts`, `App.tsx`, `DashboardScreen.tsx`): per-install GM id (`mp-…`, AsyncStorage `hoopsgm:player-id`) stored in `teams[].ownerUserId` — the engine already treated claimed teams as human-controlled (CPU roster management, trades, waivers, and FA all skip them). Auto-claims your franchise on app load and after joining a league; selecting a franchise in GM Setup claims it and releases prior claims; teams owned by other GMs show an "OTHER GM" tag and can't be selected (Alert guard). Join flow now also relocates you to a free franchise if your old team id doesn't exist or is claimed.
-- **Trade offer scoping** (`TradeScreen.tsx`, `App.tsx`): `pendingTradeOffer` is league-wide but `userTeamId` is per-device — offers are now only shown/responded to when `toTeamId` matches your team (previously device B could accept device A's offer and execute it with the wrong roster).
-- **Box-score league collision fix** (`hybridStore.ts`, `App.tsx`): game ids (`g-{year}-{day}-{n}`) aren't league-scoped — joining a different league or resetting could show another league's box scores. `clearLocalBoxScores()` now runs on league join (reset already cleared via `clearLocalData`).
-- **Multiplayer model**: share league ID → other GM pulls via GM Setup → claims a free team → each device manages its own franchise while the league sims on the shared clock. CAS ensures the last writer can't clobber; conflicts resolve by pulling latest.
-- **Known limitations (documented, not bugs)**: no auth — the league ID is the secret and anyone with it can join/claim (fine for friends); each device sims the full league locally so concurrent sims waste work before CAS resolves (proper fix = server-side sim Edge Function); `league_members` table remains unused (claims live in `state_json`); other GMs' teams can't be managed for waivers/trades by your device — each GM acts only for their own team.
-- Verification: tsc + lint clean; verify:engine 5 seasons pass.
-
-### §58 · Dec 15–17, exact date not recorded — Initial roster deal randomization
-
-- **Bug**: `generateBellCurvePlayers` dealt the best players to Pacific Harbor Titans (team-01) every league. Two causes: (a) the talent-balancing term `(75 - avgOvr) * 2` was inverted — higher-OVR rosters scored *lower* (better) so stars snowballed onto already-strong teams; (b) all score ties broke to the lowest team index in CITIES order.
-- **Fix** (`generateLeague.ts`): score term corrected to `avgOvr * 1.5` (prefer less-talented rosters, per the comment's intent) and a shuffled `dealOrder` randomizes tie-breaks per league.
-- **Verified**: across 3 generated leagues the top-10 OVR players land on 10 different random teams, team avg OVR spread is ~0.1, and 85+ OVR players distribute 0–1 per team (was concentrated).
-- **Note**: only affects NEW leagues — existing saves keep their dealt rosters.
-- Verification: tsc + lint clean; verify:engine 5 seasons pass (FarBelowFloor 0/30).
-
-### §59 · Dec 15–17, exact date not recorded — App-wide light/dark theming
-
-- **`src/theme.ts`** (new): `Theme` token interface + `buildTheme(mode, accentLogo)` producing dark/light palettes. Accent colors derive from the user's franchise `logo.primaryColor` (accentSoft/accentBorder/accentText/onAccent computed via hex shade/alpha/luminance helpers). `ThemeContext`/`useTheme()` exported; `defaultTheme` = dark.
-- **App.tsx**: theme mode state persisted to AsyncStorage (`hoopsgm-theme`, default dark), provider wraps app, accent follows `userTeam.logo`, StatusBar + loading/busy/onboarding/tab-bar styles themed. Active tab label uses `accentText`.
-- **All screens/components converted** from module `StyleSheet.create` + hardcoded hex to `makeStyles(t: Theme)` + `useTheme()`/`useMemo`. Sub-components that use styles (PlayoffsScreen TeamLine/SeriesCard/PlaceholderCard, OffseasonScreen Chip/ProgressionLine) each call `useTheme`. Active/selected states use `accentSoft`+`accentBorder`+`accentText`; solid CTAs use `accent`+`onAccent`; semantic fills (successSoft/dangerSoft/warningSoft) pair with matching text colors — fixed several white-on-light-fill contrast bugs this introduces in light mode (signBtn, autoLineupBtn, vsBtn, waiveBtn→solid danger).
-- **`ratingColor(val, t)`** in Offseason/Roster now theme-aware (was returning light-theme-hostile hexes like #E2E8F0).
-- **Theme toggle**: Appearance Dark/Light segmented control in GM & Multiplayer Setup modal (DashboardScreen).
-- **app.json**: `userInterfaceStyle` → `automatic`; added `expo-splash-screen` plugin with light `#F1F5F9` / dark `#0B1120` backgrounds + splash-icon.png; Android adaptive icon bg → `#0B1120`.
-- Notes: `expo-splash-screen` only affects standalone/release builds (Expo Go shows app icon); grade colors in `utils/grades.ts` left as mid-tones (readable on both); `#FFFFFF` literals kept only on saturated team-color/semantic fills.
-- Verification: tsc + lint clean.
-
-### §60 · Dec 15–17, exact date not recorded — Player name variety
-
-- `generateLeague.ts`: name pools expanded ~10x — FIRST_NAMES 40→~90, LAST_NAMES 40→~550 (incl. compound names like "De La Cruz", "Jean-Baptiste"). `FIRST_NAME_POOL`/`LAST_NAME_POOL` dedupe the literals via `Set`.
-- New `drawName(usedNames)` helper: retries until the full name is unused this league. Real player names are allowed — common first+last pairs (e.g. "Trae Young", "Kobe Bryant") can now occur naturally with fictional ratings.
-- `generateBellCurvePlayers` shares one `usedNames` Set across all ~500 players (rosters + free agents) → zero duplicate full names per league.
-- `createRookiePlayer` accepts optional `usedNames`; `generateDraftClass` passes a shared Set → unique names within each draft class.
-- Verified: 500 league players all unique, 45-prospect class all unique, real names permitted. Existing saves keep old names — only new leagues/draft classes benefit.
-
-### §61 · Dec 15–17, exact date not recorded — Trade valuation & salary-cap realism
-
-User report: stars were too cheap via pick packages; salary cap felt inconsequential.
-Root causes found & fixed:
-- **Payroll leak in trades**: `validateTrade` only enforced the 125%+$100K rule when BOTH sides sent players — pick-only "star for picks" packages bypassed all salary constraints. New post-trade payroll check: neither team may end above `salaryCap * 1.1` unless it was already deeper and isn't getting deeper (same ceiling CPU FA signings use). `validateTrade`/`executeTrade` take `salaryCap`; TradeScreen pre-flight passes it.
-- **Salary-blind valuation**: `playerTradeValueForTeam` now takes optional `salaryCap` and subtracts contract drag — `(annualSalary - estimateFreeAgentSalary) / $1M * 1.5` pts for over-market deals (expiring 0y contracts exempt). Threaded through cpuAI (`runCpuTrades`, `generateCpuTradeOffer` — new `salaryCap` param, leagueDay passes it) and executeTrade's acceptance check.
-- **Pick values up ~30%**: 1st rounders 30-50→40-64 pts base (floor discount 0.5→0.55), 2nds 10-16→13-21. A star (~115-125 pts) now costs multiple firsts AND matching salary.
-- Verified: star-for-2x1st rejected on payroll; star+partial-salary rejected on 125%; verify:engine 5 seasons clean (FarBelowFloor 0-4/30). CPU star packages self-gate via validation — CPU buyers with real cap room can still do them.
-
-### §62 · Dec 15–17, exact date not recorded — Team-relative trade value refinement
-
-Follow-up to §61 — two valuation corrections:
-- **Dead-weight players**: incoming players below the team's ~12th-best OVR (rotation cutoff) now get `need *= 0.35` plus an extra dead-money penalty of `overpay/$1M * 0.5` — an overpaid depth player values NEGATIVE (verified: 63 OVR/$18M → -7.1; same player cheap → +1.1). Positional `need` floor lowered 0.6→0.35, "much worse than best peer" cap 0.8→0.55 so salary ballast can't prop up lopsided deals.
-- **Pick values now reflect draft equity**: 1st-round curve changed from flat `40+(1-pct)*24` to `24+(1-pct)^1.8*52` — tanking team's 1st ≈ 63 pts vs contender's late 1st ≈ 30 pts (was nearly flat ~47-50). 2nds similarly compressed 8-26. Verified across .15/.50/.70 win% teams.
-- Note: pick value keys off `originalTeamId` strength — a contender's traded pick stays cheap wherever it lands (correct).
-- `tsc`/`lint`/`verify:engine` clean (FarBelowFloor 0-1/30).
-
-### §63 · Dec 15–17, exact date not recorded — Deliberate roster-strength variance at league generation
-
-Follow-up to §58: perfect parity made every team a "Playoff Bubble" (scout mode thresholds top8-avg ≥80 contender / ≤77 rebuilding). Fix in `generateBellCurvePlayers`:
-- Each team draws a hidden `teamTargetOvr` ~ N(74.5, 5.2) clamped [62,87]; deal score is now `posN*1000 + len*20 + (avgOvr - target)*5` — rosters converge to their target mean OVR instead of league parity. Target weight (5) chosen to outweigh the len*20 parity step.
-- Result across test leagues: top8-avg spread ~75-83, every league has 4-9 contenders and 1-7 rebuilding teams; star concentration follows targets (top teams hold 90+ players, bottom teams max ~85). All rosters still 15, positions balanced, names unique.
-- Note: team strength is random per league — the user's franchise can land anywhere on the spectrum (feature, not bug).
-- `tsc`/`lint`/`verify:engine` clean.
-
-### §64 · Dec 15–17, exact date not recorded — Team-quality selection at onboarding
-
-- `generateLeague.ts`: new `TeamQualityPreference` type + optional `preferredTeam`/`options` params through `generateBellCurvePlayers`/`generateBellCurveLeague`. Preferred slot draws its talent target from a tight band: contender N(84,1.6)→[80,88], average N(75.5,1.5)→[72,80], rebuilding N(66,2.2)→[60,71]; all other teams keep N(74.5,5.2)→[62,87]. Verified: contender ~81 top8 (5-6/6 contender mode), average ~78-79 (6/6 bubble), rebuilding ~75 (6/6 rebuilding).
-- `hybridStore.createFreshLeagueSnapshot` accepts `preferredTeam: {teamIndex, quality}`.
-- `App.tsx`: TEAM QUALITY segmented control (Random/Contender/Average/Rebuilding) in onboarding above franchise picker. `handlePickTeamWithQuality` regenerates the fresh league targeted at the chosen slot when quality≠random and `currentGameDay<=1`, preserving `league.id` (same cloud row/shared link), clearing box scores, claiming the team. 'random' = pregenerated draw, no regen.
-- Note: quality selection only exists in onboarding (fresh league). Mid-season team switches via GM Setup don't regenerate — by design.
-- `tsc`/`lint`/`verify:engine` clean.
-
-### §65 · Dec 15–17, exact date not recorded — Deferred league dealing
-
-Follow-up to §64 — generation is now two-phase so the player deal runs exactly once:
-- `generateLeague.ts`: split into `generateLeagueTeams` (deterministic 30-team shell, cheap) + `dealLeaguePlayers` (expensive deal + CPU strategies). `generateBellCurveLeague` = shell + deal (API unchanged for verifyEngine/scripts).
-- `hybridStore.ts`: `createLeagueShellSnapshot` (teams only, players/schedule/picks empty), `dealLeagueSnapshot(shell, preferred?)` (deals into existing teams — preserves ownerUserId claims, league.id, cloudRev), `createFreshLeagueSnapshot` = shell+deal (compat).
-- `App.tsx`: init/reset now create the SHELL — no players generated until the GM picks a franchise in onboarding. First pick deals once (random or quality-targeted); re-picking a different team/quality on day 1 re-deals in place. Closing onboarding without a pick deals a random draw for the default franchise. Undealt guards added to sim/sync/resume paths; undealt shells are never pushed to cloud or simmed by catch-up.
-
-### §66 · Dec 15–17, exact date not recorded — Initial contract curve rework (true $1M minimum)
-
-`buildContractForOverall` replaced: old curve had a 0.25 multiplier floor → every rostered player ≥$7.5M (246/420 at exactly that), inconsistent with the $2.1M market minimum and feeding phantom "overpaid" drag in trade valuation.
-New anchored piecewise curve: ≤54 OVR → $1M flat ramp to ~$2.5M at 66; 66-78 quadratic $3.5M→$12M×MID_PREMIUM(1.3); 78-95 quadratic $12M→$40M×TOP_PREMIUM(1.3), cap $44M. Concave top prevents contender star-hoards from blowing payroll (k=1.6+ hit the cap and produced $200M payrolls).
-Result: roster min ~$2M (FAs reach $1M), median ~$8M, max $44M; mean payroll ~$129M with realistic spread (bad teams cheap, contenders pricey). ~half of teams start below the $126M floor — intentional: CPU FA signings (in-season + offseason) correct them, verify:engine shows FarBelowFloor 0-3/30 by season end.
-
-### §67 · Dec 15–17, exact date not recorded — Initial contracts now cap-indexed
-
-`buildContractForOverall` accepts `capScale` (= `capScaleFor(league.salaryCap)`): everything above the absolute $1M floor scales proportionally, and the $44M ceiling scales too — matching `estimateFreeAgentSalary`. Minimums stay flat at $1M regardless of cap (same convention as MIN_VETERAN_SALARY). Threaded through `generateBellCurvePlayers` → `dealLeaguePlayers`/`generateBellCurveLeague` options → `dealLeagueSnapshot` in hybridStore. Verified: cap $112M → mean payroll $108.8M/max $32.5M; $168M → $154.2M/$48.2M; $140M unchanged. Scripts calling generateBellCurveLeague without capScale default to 1 (identical output).
-
-### §68 · Dec 15–17, exact date not recorded — Contract variance in league generation
-
-`buildContractForOverall` now applies a per-player factor for mid-tier OVR (58-89): uniform 0.70-1.30 (mean ~1.0) plus age drift `1 + (age-27)*0.01` (vets paid for their prime, kids still cheap), clamped 0.60-1.45. Extremes pinned: <=57 OVR stays ~$1M floor, >=90 OVR stays on the star curve. Mean payroll unchanged (~$126M) but team payroll spread widens naturally. Verified: 70-72 OVR band spans $3.8M-$8.2M; 76-78 spans $8.8M-$19.4M. Bonus synergy: contract-drag trade valuation now sees real over/under-paid players — aging overpaid vets become negative-value chips, cheap late bloomers become premium.
-
-### §69 · Dec 15–17, exact date not recorded — NBA-style cap-space salary matching in trades
-
-`validateTrade` 125% + $100K rule now only binds a team whose POST-trade payroll exceeds the cap — under-cap teams absorb mismatched salary outright (real "contract for assets" dumps). Payroll before/after moved above the matching check to support this. The cap×1.1 post-trade ceiling still applies universally, and pick-only deals still bypass matching. Verified: $97M-payroll team absorbs a $40M star for $1.9M → post $135.8M allowed; same trade leaving a team over $140M still rejected.
-
-### §70 · Dec 15–17, exact date not recorded — Named NBA-style playstyles
-
-TeamStrategy gains optional `defStyle` ('switch'|'drop'|'blitz'|'zone'); offense stays pure presets over pace/threePointRate. teamStyle.ts: OFF_PRESETS (pace-space 76/74, motion 58/56, pnr 64/42, heliocentric 44/34), DEF_PRESETS (switch 78, drop 22, blitz 88, zone 34), strategyForStyles, offStyleOf/defStyleOf derivation (nearest preset; defStyle field wins). suggestedStrategy: offense = ideal continuous dials snapped to nearest preset; defense = argmax fit scores (all 4 reachable — verified drop 7-9, zone 4-6, switch 3-8, blitz 8-14 per 30 teams). coachNudge adopts suggested defStyle on identity change, eases magnitudes. simulateGame buildTeamPlan: zone = 0.3x tovPressure +0.12 three-funnel (sags, concedes threes); blitz = 1.9x tovPressure +0.08 inside-funnel (weak-side risk); switch = 1.15x tov + better 3pt makeMod. Legacy saves (no defStyle) get neutral continuum behavior. generateLeague: ~65% roster-fit suggested, ~35% random style per axis + ±10 dial jitter. RosterScreen TEAM STYLE card: OFFENSE/DEFENSE chip pickers replace dial rows; AUTO applies suggestedStrategy incl defStyle. verifyEngine PPG rose ~109→~116 (more perimeter-leaning scheme mix) — still realistic.
+### §70 · Dec 15–17 — Named NBA-style playstyles
+- Named offense/defense style presets.
 
 ### §71 · 2026-12-17 — Team style pros/cons, matchup counters & single-button picker UI
-
-- **Types & Profile (`types.ts`, `teamStyle.ts`):** Added `OffensiveSchemeStyle` (`'pace-space' | 'motion' | 'pnr' | 'heliocentric'`) and `TeamStrategy.offStyle` (with `offStyleOf` fallback for legacy saves). Extended `TeamStyleProfile` with `avgOffIQ`, `avgDefIQ`, `avgPassing`, `avgBallHandling`, `avgSteals`, `avgBlocks`, `avgRebounding`, and `starGap`; updated `suggestedStrategy` to score all 4 offense & defense styles by roster fit. Added `OFF_STYLE_DETAILS` and `DEF_STYLE_DETAILS` (`label`, `pros`, `cons`, `idealFor`).
-- **Sim Matchup Counters (`simulateGame.ts`):** Wired tactical pros/cons into `buildTeamPlan` and the possession loop:
-  - `pace-space`: +0.008 `paceRisk` (TOV tradeoff for tempo/3s).
-  - `motion`: `iqBoost` scaled by `avgOffIQ`, 1.25x pass rate, countered by `switch` (-4% make mod).
-  - `pnr`: hunts weakest individual defenders (`mismatchW`), countered by high-IQ defenses (`avgDefIQ >= 78`, -3% make mod).
-  - `heliocentric`: concentrates ball-handling (`weight^2.6`), adds +0.09 creator fatigue per handled possession, countered by `blitz` (+0.035 TOV pressure).
-  - `switch` / `zone`: `offRebAllowedMult` (1.14x / 1.12x) in `resolveRebound`; `drop` / `zone` interior vs perimeter make modifiers; `blitz` punished by `>=74` passers (+3% make mod); `zone` punished by `avgOffIQ >= 78` (+3% make mod).
-- **UI (`RosterScreen.tsx`):** Replaced the 4-chip rows in the `TEAM STYLE` card with compact single-button dropdown triggers (`OFFENSE` / `DEFENSE` side-by-side) that open a picker modal with each style's `+Pros`, `-Cons`, and `Ideal` fit, plus a `?` button in the card header opening a **Team Style Guide** modal.
-- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run verify:engine` 5-season pass (PPG 112.4–115.1, FG% 45.9%–47.7%, ZeroRotMPG 0.00, MeanOVR 73.82–75.28, FarBelowFloor 2–4/30).
+- Style descriptions, counters, picker UX.
 
 ### §72 · 2026-12-17 — Style calibration refinements
-
-- **3PT Rate Alignment (`teamStyle.ts`):** Adjusted `OFF_PRESETS` so `heliocentric` (`threePointRate: 60`), `pnr` (`52`), and `motion` (`60`) reflect modern NBA drive-and-kick / spread PnR shot diets instead of artificially suppressing 3PT volume.
-- **Blitz / Trap Calibration (`simulateGame.ts`):** Added a `+0.015` base `tovPressure` for `blitz` (with `+0.03` vs `heliocentric`) and increased the weak-side pass punish to `+4.5%` when beaten by `>=74` passers.
-- **Zone Defender Blending (`simulateGame.ts`):** Extracted `defenderZoneBase` and blended individual `matchupDefender` ratings 50/50 with the 5-man `defLineup` average when `defStyle === 'zone'`, so Zone genuinely masks weak individual defenders.
-- **Pace Ceiling (`simulateGame.ts`):** Tightened `paceFactor` multiplier from `0.35` to `0.25` so fastest matchups cap around ~105–107 possessions/team.
-- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run verify:engine` 5-season pass (PPG 109.1–112.2, FG% 45.5%–46.3%, ZeroRotMPG 0.00, MeanOVR 73.31–74.31, FarBelowFloor 5–7/30).
+- First style tuning pass (FG% moved to ~45%).
 
 ### §73 · 2026-12-17 — Real-world style distribution calibration & unified descriptions
-
-- **Unified Style Explanations (`teamStyle.ts`):** Updated `OFF_STYLE_DETAILS` and `DEF_STYLE_DETAILS` with parallel phrasing and exact alignment to actual engine behavior (PnR pace/assist tradeoff, Heliocentric 3PT kickout diet, Switch/Zone opponent ORB concession, Zone 50/50 defender blending, Blitz turnover pressure).
-- **NBA-Realistic Distribution (`teamStyle.ts` `suggestedStrategy`):** Rebalanced base offsets and raised `starF` threshold (`(starGap - 10) / 10`) so pure roster-fit recommendations across 10 simulated 30-team leagues match real NBA proportions instead of skewing 62% Heliocentric / 75% Blitz:
-  - **Offense (Pure Fit / Initial Gen):** `pnr` 12.5 / 9.5, `pace-space` 7.9 / 7.6, `motion` 5.6 / 7.5, `heliocentric` 4.0 / 5.4.
-  - **Defense (Pure Fit / Initial Gen):** `drop` 15.1 / 12.6, `switch` 7.1 / 8.2, `blitz` 4.0 / 4.8, `zone` 3.8 / 4.4.
-- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run verify:engine` 5-season pass (PPG 114.5–116.4, FG% 42.8%–43.9%, ZeroRotMPG 0.00, MeanOVR 73.93–75.09, FarBelowFloor 0–6/30).
+- Style distribution + unified text; FG% ~43%, PPG ~114–116 since.
 
 ### §74 · 2026-12-17 — Player archetypes
-
-- **Engine (`src/engine/archetype.ts`):** Added `getPlayerArchetype(player)` deriving concise, position-aware NBA archetype labels (`3&D Wing`, `Floor General`, `Stretch Rim Protector`, `Glass-Cleaning Big`, `Two-Way Superstar`, etc.) using `ELITE = 87` (`A-`, between `B+` 85 and `A` 89 in `grades.ts`) and `GOOD = 82` (`B+`), with honest fallbacks (`Upside/Energy/Balanced/Depth Guard|Wing|Big`).
-- **UI (`src/screens/RosterScreen.tsx`):** Added an `archetypeBadge` pill in the Player Detail modal header right below the player's position/height/age/OVR line.
-- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean.
+- `archetype.ts` position-aware labels.
 
 ### §75 · 2026-12-18 — Reproducible single-player balance analysis and possession allocation
-
-- **Seeded diagnostics (`scripts/seededRandom.ts`, `scripts/analyzeBalance.ts`):** Added a synchronous seeded PRNG wrapper and a three-seed matchup sweep (`npm run analyze:balance`). Each generated league tests all 435 team pairings at both venues (2,610 games per scenario); summaries group by top-8 average OVR gap and named offense/defense identity. `--details` prints per-game CSV rows.
-- **Cause probe:** Blowouts remained common for near-equal rosters (41.1% at a 0–2 top-8 OVR gap). Shot-rating coefficients 0.0035 / 0.0045 / 0.0055 yielded 43.1% / 43.6% / 44.1% blowouts, so neither talent spread nor the conversion coefficient looked like the main driver. Estimated possession gap correlated 0.52 with absolute score margin; games with 16+ estimated possessions of imbalance had a 65.8% blowout rate.
-- **Simulator (`simulateGame.ts`):** Added a controlled exact-count allocation that retains each game's pace-based expected home share and randomizes possession order without replacement. It reduces game-level possession-count variance; overtime possessions remain evenly split. The controlled 2,610-game baseline reduced blowouts from 43.6% to 31.2%, raised close games from 16.4% to 22.0%, and lowered mean margin from 20.1 to 15.3. This allocation is now the default; the legacy random split remains selectable for diagnostics.
-- **Strategy harness (`scripts/analyzeStrategy.ts`):** League generation and each scenario now use fixed seeds; reports margin, blowout, and close-game rates. Added Motion/Switch and Heliocentric/Blitz counter matchups, each with a Drop-coverage control and venue reversal. In the selected fixed mid-tier roster pair, Switch changed Motion output little (107.2 to 108.5 points); Blitz against Heliocentric raised the Helio team's turnovers from ~12 to ~17 and lowered scoring by ~2.5 points, while increasing blowouts by ~5 percentage points. Treat the latter as a signal to check across more rosters before tuning the counter.
-- **Season follow-up:** `scripts/sim10Seasons.ts` now accepts a seed. Two fixed seeds covered 24,600 regular-season games after the change: blowouts were 30.0% / 30.8%, close games 21.9% / 21.3%, and OT occurred in 2.1% for both runs. The multi-season trend confirms a material improvement; style mismatch games remain swingy.
-- **Verification:** `tsc --noEmit` and `expo lint` pass; `analyzeBalance.ts`, `analyzeStrategy.ts`, and two seeded 10-season runs completed.
+- `seededRandom.ts`, `analyzeBalance.ts`, seeded `analyzeStrategy.ts`; balanced integer possession allocation became default (blowouts 43.6% → ~31%).
 
 ### §76 · 2026-12-19 — Multi-roster style sweep and Pace & Space review
-
-- **New harness (`scripts/analyzeStyleSweep.ts`, `npm run analyze:styles`):** deterministic sweep (seeded, ~42s). Part 1 picks 12 near-equal roster pairs (4 per league across 3 seeds; mean top-8 OVR gap 0.05, max 0.13) and runs each counter test with both venues, 60 games per cell. Team A's offense and Team B's defense are varied; Team B's offense is fixed PnR and Team A's defense is fixed Drop, so each cell isolates the defense switch. Part 2 runs 60 rosters (2 leagues) under all four named offenses against one fixed reference opponent (the team half a league away in strength order), both venues, 25 games per cell, and groups results by `suggestedStrategy` offense.
-- **Heliocentric vs Blitz holds:** vs Drop, Heliocentric scored 108.9 / allowed 116.5 (margin -7.6, win 31.8%, 11.58 TOV/g). Vs Blitz: 104.8 / 116.0 (margin -11.2, win 24.9%, 16.64 TOV/g). Defense effect (Blitz minus Drop) by offense: Heliocentric -4.07 pts, -3.54 margin, -6.9 win%, +5.06 TOV/g; PnR control +1.16 pts, +0.36 margin, +2.2 win%, +2.23 TOV/g. The counter is real and specific, but it compounds an already-weak Heliocentric baseline.
-- **Motion vs Switch is weak overall:** Switch is a net-negative defense vs Drop. Defense effect (Switch minus Drop): Motion +0.75 pts, +1.46 margin, +5.0 win%; PnR control +4.02 pts, +4.40 margin, +12.0 win%. So Switch suppresses Motion relative to other offenses (the -4% modifier works) but gives up so much that it is still worse than Drop for the defense.
-- **Pace & Space is overpowered (same-roster results):** pts/g | opp pts/g | margin | win% | TOV/g | 3PA% | total game possessions — Pace & Space 120.9 | 114.9 | +6.06 | 62.8 | 14.85 | 35.6 | 208; Motion 112.4 | 115.8 | -3.46 | 42.9 | 12.71 | 29.5 | 202; PnR 115.4 | 115.6 | -0.15 | 49.7 | 13.17 | 26.4 | 204; Heliocentric 108.8 | 116.0 | -7.25 | 34.7 | 11.40 | 30.0 | 198. Mechanism: faster pace adds ~2% possessions; the 3PT-heavy diet shifts shots toward an efficient shot (base expected points 3PA 1.11 vs mid 0.88 / close 1.02); and `paceBonus` (`(pace-62)/38 * fit * 0.02`) adds make% on every shot once effective pace clears 62, while the turnover cost (`paceRisk`) only partly offsets it.
-- **Fit suggestion mismatch:** by suggested offense (rosters | pace-space | motion | pnr | heliocentric margin; % where suggested style is actually best): pace-space 11 | 10.10 | 1.82 | 4.98 | -3.06 | 91%; motion 12 | 3.88 | -5.25 | -1.36 | -10.02 | 0%; pnr 24 | 5.51 | -4.62 | -1.22 | -7.60 | 0%; heliocentric 13 | 5.68 | -4.11 | -1.38 | -7.60 | 0%. Pace & Space is the best of the four for ~59/60 rosters but is suggested for only 11/60, so the fit formula and the sim disagree about what is strong.
-- **No engine values changed in this pass** — this is analysis only. Next tuning candidates: reduce or remove the unconditional `paceBonus`, price the 3PA diet / add a ceiling on `threeWMult`, soften Heliocentric's pace and creator-fatigue penalties (or give its star concentration a compensating efficiency edge), and give Switch a compensating bonus if it should stay a viable choice.
-- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run analyze:styles` completed (12 pairs, 60 rosters, ~42s).
+- `analyzeStyleSweep.ts` (60 rosters, same-roster cells); found offenses unbalanced (Pace & Space dominant) and Switch net-negative.
 
 ### §77 · 2026-12-19 — Pace & Space tuning (real-world trade-offs)
-
-- **Real-world basis:** Pace-and-space teams (e.g. Warriors, Celtics, Heat) gain extra possessions and efficient 3PT volume, but pay with turnovers, long misses and live-ball turnovers that expose transition defense, lower half-court efficiency when shots do not fall, and a hard requirement for shooting plus young/fast legs. Real games also converge to a shared tempo: a fast team does not get 5% more possessions than its opponent; both teams mostly split the extra possessions.
-- **Engine changes (`src/engine/simulateGame.ts`):**
-  - Possession-share tilt from pace differential reduced from `0.025 * tanh(paceDiff/30)` (±2.5%) to `0.014 * tanh(paceDiff/30)` (±1.4%), so tempo no longer hands the fast team a ~10-possession edge.
-  - `dietFit` shooter-fit dependency raised from 0.3 to 0.45, so Pace & Space loses more efficiency when its roster cannot shoot.
-  - `paceBonus` now applies only to `pace-space` (still scaled by `fit`), not to any team with pace above 62.
-  - `paceRisk` for `pace-space` raised from +0.008 to +0.012 and the general pace-risk coefficient from 0.05 to 0.06 (more turnover cost).
-  - New `transitionDefAdj` (+0.01 make% on opponent inside/close shots) for `pace-space` teams: long misses and live-ball turnovers expose their transition defense.
-- **Style text (`src/engine/teamStyle.ts`):** Pace & Space cons updated to mention turnovers and transition defense.
-- **Sweep results (`npm run analyze:styles`):** Pace & Space 118.6 pts / 116.4 opp / **+2.28 margin / 55.1 win%**, TOV 15.25, 3PA% 35.7, pace 208 (was +6.06 / 62.8%, TOV 14.85, 116.7/114.9 before final pass). PnR -0.03 / 50.0, Motion -2.72 / 44.6, Heliocentric -3.03 / 43.5. By suggested offense: pace-space 11 rosters → pace-space +8.12 (best for 82%); motion 12 → -3.44 motion; pnr 24 → -1.29 pnr; heliocentric 13 → -3.50 helio. Pace & Space is now best for ~13/60 rosters instead of ~59/60.
-  - Counters unchanged in direction: Heliocentric vs Blitz −2.59 margin / +5.08 TOV/g (vs Drop); Motion vs Switch margin improves +1.33 while PnR vs Switch improves +4.32, so Switch is still net-negative overall.
-- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run verify:engine` passes (PPG 115.5–117.6, FG% 43.6–44.3%, ZeroRotMPG 0.00, FarBelowFloor 0–1/30), `npm run analyze:styles` completed.
+- Pace & Space costs raised (TOV, transition defense, paceBonus); margin reined in.
 
 ### §78 · 2026-12-19 — Style effects scaled by roster and opponent stats
-
-- **Engine (`src/engine/simulateGame.ts`):** Removed flat style bonuses/penalties. `buildTeamPlan(team, prof, oppProf, oppTeam)` now takes the opponent profile and strategy, and each style effect scales with both rosters' ratings via `skillFit`:
-  - **Zone:** turnover factor scales with own steals; three funnel scales with opponent 3PT rate; paint make suppression with own interior defense; three make concession with opponent perimeter shooting; offensive-board concession with opponent rebounding vs own rebounding; defender blend (0.5 flat → `zoneBlend` in `TeamPlan`) now 0.35–0.70 and grows when the roster lacks two-way defenders.
-  - **Blitz:** turnover multiplier and flat +0.015 pressure replaced by steal/perimeter/opponent-handling scaling; weak-side cost scales with opponent interior scoring and own perimeter defense; trap-vs-Heliocentric pressure scales with own steals/perimeter defense and opponent star gap/passing; passer punish is continuous (`skillFit(passer.passing)`) instead of a 74 threshold.
-  - **Switch:** three suppression scales with `switchVersatility` (min of perimeter/interior plus balance) and opponent shooting; new inside suppression scales with versatility; offensive-board concession scales with opponent rebounding vs own; mismatch weighting scales with versatility; Motion counter scales with versatility and opponent passing; old flat 0.0250–0.75 ranges removed.
-  - **Drop:** paint suppression scales with own interior defense and blocks; three concession scales with opponent perimeter shooting.
-  - **Motion:** pass rate (`1.25` flat → `1 + 0.4*passFit*(0.5+0.5*offIqFit)`) and IQ boost scale with passing/IQ; PnR pass rate scales with passing.
-  - **PnR:** mismatch hunt weight scales with handler ball handling/offense IQ; high-IQ defense read is continuous (`clamp((defIQ - offIQ)*0.005, 0, 0.05)`) instead of a 78 threshold.
-  - **Heliocentric:** handler concentration exponent (`2.6` flat → `1 + 1.8*helioConc`) and extra creator fatigue scale with `starGap` and handler stamina; pass rate scales with concentration; Blitz counter scales with star factor.
-  - **Pace & Space:** transition-defense cost scales with opponent inside scoring and own speed; `paceRisk` extra scales with effective pace and fit.
-- **Sweep results (`npm run analyze:styles`):** Pace & Space 117.7 / 116.2 / +1.48 / 53.2 win% / TOV 16.02; PnR 114.4 / 115.0 / -0.57 / 49.2; Motion 112.9 / 114.5 / -1.54 / 47.4; Heliocentric 110.4 / 113.5 / -3.16 / 43.7. Defense effects (switch minus drop): Motion pts -1.77, margin -0.33; PnR pts +1.21, margin +1.19 — Switch now helps vs Motion and hurts vs PnR. Blitz minus drop: Heliocentric -3.17 pts, -2.48 margin, +4.74 TOV/g; PnR +0.98 pts, +0.57 margin.
-- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run verify:engine` 5-season pass (PPG 114.1–115.1, FG% 43.8–44.4%, ZeroRotMPG 0.00, FarBelowFloor 0–1/30), `npm run analyze:styles` completed.
+- All flat style modifiers replaced by `skillFit`/rating-fit scaling.
 
 ### §79 · 2026-12-19 — Offense balance pass (Motion / Heliocentric / PnR / Pace & Space)
-
-- **Engine (`src/engine/simulateGame.ts`):**
-  - Heliocentric: preset pace 44 → 58 (real heliocentric teams do not play the slowest pace); extra creator fatigue 0.12 → 0.08; new `helioBoost` = `1 + clamp((starGap - 10) * 0.006, 0, 0.08)` make% so a real star gap creates better shots.
-  - Motion: `iqBoost` recentered on league means (IQ 73, passing 72) with steeper coefficients (0.012 / 0.02), clamped 0.85–1.25, so high-IQ/passing rosters gain and low ones lose.
-  - PnR: new `pnrBoost` = `1 + 0.03 * (0.45 * ballHandlingFit + 0.55 * interiorFit)` make%.
-  - Pace & Space: extra turnover risk coefficient 0.08 → 0.11 and transition-defense cost 0.016 → 0.019 (trimmed its ~+1.5 margin lead).
-- **Sweep results (`npm run analyze:styles`):** Pace & Space -0.63 margin / 48.0 win% / TOV 16.86; Motion -0.55 / 48.7 / 12.80; PnR -0.51 / 49.1 / 13.23; Heliocentric -0.33 / 50.0 / 12.55. Fit groups: pace-space 11 → PS +5.25, Motion +5.97, PnR +4.88, Helio +5.21 (18% best); motion 12 → Motion -0.33 (58%); pnr 24 → PnR/PS/Motion all -1.46 to -1.48 (21%); heliocentric 13 → Helio +1.36 (46%). Counters: Heliocentric vs Blitz -2.89 margin / +4.91 TOV/g, PnR vs Blitz +1.60; Motion vs Switch -0.93 margin vs PnR +1.22.
-- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run verify:engine` 5-season pass (PPG 116.7–117.5, FG% 44.6–45.2%, ZeroRotMPG 0.00, FarBelowFloor 0–4/30), `npm run analyze:styles` completed.
+- Offenses brought within ~0.3 margin on equal rosters; counters preserved.
 
 ### §80 · 2026-12-19 — Defense review, sim-loop yielding, dead-code cleanup
-
-- **Defense review (`scripts/analyzeStyleSweep.ts`):** Added a third section that runs all 60 rosters under all four named defenses against the same fixed reference opponent (team offense and opponent offense both fixed at PnR, opponent defense Drop, both venues, 25 games per venue per cell) and groups results by `suggestedStrategy` defense. Same-roster totals: switch 116.1 / 117.6 (margin -1.57, win 46.5%, opp TOV 13.68, opp 3PA% 16.5); drop 116.2 / 116.1 (+0.08, 50.1%, 13.31, 26.5%); blitz 116.1 / 117.0 (-0.91, 47.9%, 15.42, 14.2%); zone 116.8 / 117.1 (-0.29, 48.6%, 13.42, 25.6%). Defense spread is small (1.65 margin overall). By suggested defense (rosters, best-matches-fit): switch 12 (17%), drop 28 (29%), blitz 6 (17%), zone 14 (36%). Group means are dominated by roster strength, not by real scheme fit differences: each cell has only 50 games per roster (standard error ~1.5–2 margin), so the "best-matches-fit" rates are near what noise predicts. No fit weights or engine values were changed — tuning from these cells would overfit. The review now provides the missing defense baseline; a paired higher-power check is needed before tuning.
-- **Mobile sim responsiveness (`App.tsx`):** `handleSimDays` now yields to the UI thread between game days and shows `Simulating game day N of M...`. `handleSimPlayoffs` yields between playoff days and shows the day count. Long season/playoff sims no longer block the JS thread for the whole loop. Offseason bulk actions (`autoCompleteOffseason`, `simulateDraft`, `simulateFreeAgencyDays`, `beginOffseason`) still run as single synchronous calls behind the busy overlay.
-- **Cleanup:** Deleted `src/engine/seedData.ts` (legacy, unused, side-effectful at import). `AGENTS.md` Expo Router mismatch still needs a human decision.
-- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run analyze:styles` completed with all three sections (counter checks, offense review, defense review). Engine code unchanged, so `verify:engine` was not re-run.
+- Defense pass; sim-loop yielding between steps; `seedData.ts` deleted.
 
 ### §81 · 2026-12-19 — Higher-power paired style-fit test and fit-weight decision
-
-- **Paired test (`scripts/analyzeStyleSweep.ts`, section 4):** Every one of the 60 rosters plays all four offenses and all four defenses with 150 games per roster per cell (both venues, fixed reference opponent), 6x the review sample. Offense arm holds defense at the roster's suggested defense; defense arm holds offense at the roster's suggested offense; opponent stays on PnR / Drop. Output reports mean margin per style by suggested group, roster-level paired differences (suggested minus each other style) with standard errors, mean advantage over the best other style, and "beats-all" rate. Per-roster noise is still about 1.8 margin per cell, so "best-other" and "beats-all" are biased downward by max-over-noise; trust the paired means and SEs.
-- **Offense results:** ALL row best-other advantage -0.17 (SE 0.44), beats-all 42%. By suggested style (best-other advantage, SE, beats-all): pace-space 11 rosters -3.72 (0.61), 0% — suggested pace-space loses to pnr (-1.41, SE 0.46) and motion (-1.83, SE 1.31); motion 12 rosters +0.91 (1.39), 58% — beats pnr +1.47 (1.53), helio +2.18 (1.26), pace-space +3.56 (1.45); pnr 24 rosters -0.34 (0.41), 29% — paired diffs vs pace-space +1.13 (0.39), motion +1.37 (0.64), helio +1.14 (0.38), but group mean margin has pnr only 1.1–1.4 ahead and max-over-noise hurts best-other; heliocentric 13 rosters +2.16 (0.67), 85% — helio +1.44 margin vs pnr -1.63, pace-space -3.02, motion -5.51; paired diffs +3.06 (0.61) vs pnr, +4.46 (0.67) vs pace-space, +6.95 (1.53) vs motion. Fit is real for heliocentric and motion, reasonable for pnr; pace-space suggestion is anti-fit.
-- **Defense results:** ALL row best-other advantage -1.48 (SE 0.25), beats-all 20%. Drop is best on every suggested group: switch 12 rosters -2.58 (0.53), 8% (switch loses to drop -2.21, SE 0.61); drop 28 rosters -0.52 (0.30), 32% (drop beats switch +0.79 (0.39), blitz +0.51 (0.32), zone +0.72 (0.33)); blitz 6 rosters -1.87 (0.86), 17%; zone 14 rosters -2.29 (0.52), 7% (zone loses to drop -1.90, SE 0.60). Overall same-roster mean margins: drop +0.68, blitz -0.37, zone -0.55, switch -0.68.
-- **Decision:** Do not tune `suggestedStrategy` weights yet. The paired test shows the misassignment comes mainly from generic scheme strength in the sim (drop too strong; switch/zone/blitz too weak; pace-space too weak), not only from the fit formula. Tuning weights alone would push almost every roster to drop and hide the imbalance. Next step is sim-side scheme balance (raise fit-scaled benefits of switch/zone/blitz and pace-space, or lower drop's baseline), then re-run this paired test before touching weights.
-- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run analyze:styles` completed all four sections (took about 8.5 minutes, dominated by the 72,000 paired games). Engine code unchanged, so `verify:engine` was not re-run.
+- `--paired-only` high-power test; fit-weight decision recorded.
 
 ### §82 · 2026-12-19 — Engine scheme tuning and updated fit weights
+- Final scheme tuning + fit weights (see §5 for current numbers).
 
-- **New diagnostic (`scripts/analyzeEngine.ts`, `npm run analyze:engine`):** 30 rosters × all 4 offenses (defense fixed Drop) and all 4 defenses (offense fixed PnR) against a fixed reference opponent, both venues, 40 games per venue per cell. Prints pace, pts/poss, 3PA%, 3P%, 2P%, opponent 3PA%/3P%/2P%, FTA, TOV, opponent TOV, OReb, opponent OReb and fouls. This exposed the root causes: pace-space turned the ball over 16.7/g (vs 12.8–13.3) and paid a transition-defense cost for a tiny pace bonus; high-scheme defenses (switch/blitz) funneled shots into the paint where 2P% jumped to 49–51% while drop allowed only 26% threes at 37%; zone's OReb and 3PT costs outweighed its paint protection; auto-suggested blitz/zone rosters had almost no steal/rebounding edge because the fit weights barely separated rosters.
-- **Engine changes (`src/engine/simulateGame.ts`):**
-  - Pace & Space: pace bonus 0.02 → 0.024 plus centered fit terms for speed (+0.15), stamina (+0.1) and perimeter shooting (+0.15) around league means 0.47/0.52/0.458; extra pace-space turnover risk 0.11 → 0.085; transition-defense cost 0.019 → 0.017.
-  - Motion: `iqBoost` baseline 1 → 1.015 (centered on IQ 73 / passing 72 unchanged).
-  - PnR: `pnrBoost` is now 1.02 + 0.25 × (combo − 0.52) where combo = 0.45 × ball-handling fit + 0.55 × interior fit (was a flat 0.03 × combo); average unchanged, specialist rosters gain.
-  - Heliocentric: `helioBoost` base +0.008 (plus existing star-gap term up to +0.08).
-  - Defense dial: perimQ paint concession inside make mod +0.06 → +0.02; funnelInside perimQ +0.3 → +0.18; paintQ three make mod remains 0.1.
-  - Switch: centered versatility terms — three make mod `-0.055·(0.3+0.7·vers)·(0.65+0.35·oppPerim) − 0.08·(vers−0.49)`, inside make mod `-0.018 − 0.24·(vers−0.49)` (was `-0.04·vers`).
-  - Drop: rim fit = 0.5 × interior defense fit + 0.5 × block fit; inside make mod `-0.03 − 0.46·(rimFit−0.465)` (was `-0.058·(0.35+0.65·intD)·(0.55+0.45·blk)`).
-  - Blitz: funnelInsideAdj 0.125 → 0.143; pressure coefficient 0.03 → 0.02 with a centered steal multiplier `clamp(1 + 14·(stlFit−0.54), 0.4, 1.9)`.
-  - Zone: inside make mod `-0.07·(0.35+0.65·intD)`; three make mod concession 0.05 → 0.02; funnelThreeAdj 0.14 → 0.095; OReb penalty 0.16 → 0.11 (multiplier `1 - 0.35·rebFit` unchanged).
-- **Fit weight changes (`src/engine/teamStyle.ts`, `suggestedStrategy`):**
-  - Offense: pnr `-0.015 + hdl·0.36 + intO·0.40 + perO·0.24`; pace-space `0.09 + spd·0.45 + stm·0.30 + (perO−intO)·0.35 + perO·0.15`; motion `-0.025 + iq·0.47 + pass·0.45 + perO·0.08`; heliocentric `0.025 + star·0.60 + hdl·0.20 + (1−pass)·0.18`. Suggested counts across 90 rosters: pnr 25, pace-space 21, motion 20, heliocentric 24.
-  - Defense: drop `0.064 + rimF·0.55 + intD·0.25 + reb·0.10`; switch `0.008 + versF·0.55 + min(perD,intD)·0.25 + perD·0.15`; zone `-0.05 + reb·0.55 + intD·0.35 + (1−perD)·0.20`; blitz `-0.082 + stl·0.50 + perD·0.35 + spd·0.15`. Suggested counts across 90 rosters: drop 21, switch 20, blitz 21, zone 28.
-- **Final scheme diagnostics (`npm run analyze:engine`, 30 rosters):** offense margins pace-space −0.48, motion +0.23, pnr −0.57, heliocentric −0.34 (pts/poss 1.133 / 1.151 / 1.144 / 1.151; TOV/g 16.1 / 12.9 / 13.3 / 12.6; 3PA% 35.6 / 29.6 / 26.4 / 29.8). Defense margins switch +0.08, drop +0.30, blitz +0.19, zone +0.63; opponent 3PA% 17.0 / 26.5 / 14.8 / 25.1; opponent TOV/g 13.7 / 13.1 / 15.0 / 13.4; opponent OReb/g 14.9 / 15.1 / 13.4 / 15.8.
-- **Final sweep (`npm run analyze:styles`, full run):** counters hold — Blitz vs Heliocentric −3.75 margin / +4.90 TOV/g (PnR vs Blitz +0.38 / +1.97); Switch vs Motion −1.80 margin (PnR vs Switch +0.71). Same-roster review (50 games/cell): offense pace-space −0.69, motion +0.41, pnr −0.56, heliocentric −0.51; defense switch +0.10, drop +0.22, blitz +0.37, zone +1.12. Paired test (150 games/roster/cell, 60 rosters): offense ALL means pace-space +0.39, motion +0.52, pnr +0.90, heliocentric +0.80; ALL best-other +0.19 (SE 0.40), beats-all 43%. By suggested offense (best-other adv, beats-all): pace-space 10 rosters −0.84 (SE 0.80), 30% (ties motion +0.05 SE 0.90; beats pnr +1.43, helio +3.13); motion 16 rosters +0.26 (0.97), 38% (paired +2.66/+1.23/+1.65); pnr 20 rosters −0.88 (0.42), 30% (ties pace-space +0.01 SE 0.40; beats motion +1.14, helio +1.26); heliocentric 14 rosters +2.36 (0.77), 79% (paired +4.64/+5.47/+3.08). Defense ALL means switch +1.32, drop +1.68, blitz +1.86, zone +1.72; ALL best-other −0.61 (SE 0.26), beats-all 42%. By suggested defense: switch 10 rosters −0.85 (0.50), 30% (ties drop −0.16 SE 0.58; beats blitz +0.93, zone +1.09); drop 15 rosters −0.11 (0.41), 60% (paired +1.10 switch/+1.02 blitz/+0.50 zone); blitz 14 rosters −0.26 (0.40), 43% (paired +1.55/+0.80/+0.67); zone 21 rosters −1.07 (0.57), 33% (paired +0.64 switch/+0.99 drop/−0.24 blitz, SE 0.56). The negative "best-other" values are still bias from taking the max over noisy per-roster cells; paired means and SEs are the guide.
-- **Decision:** engine tuning came first, then fit weights were realigned to the sim's own bonus terms. All four schemes now give a positive paired edge on the rosters they are suggested for (switch/pnr ties and zone-vs-blitz within noise are the only ties).
-- **Other engine findings (not changed, candidates for later):** (1) shooting fouls record a missed FGA before free throws and the "and-1" bonus is an extra FT, not a made basket plus FT — correct accounting would need PPG/FG% recalibration; (2) garbage time targets favor low-rotation players but `rotationPool` excludes 0-minute players, so the deep bench never enters blowouts (verify asserts ZeroRotMPG ≤ 2.0 — changing this needs care); (3) offensive rebound rate is ~33% of misses (15.1 OReb/g) vs ~22–25% in the NBA; (4) with the default balanced possessions, blowout rate (20+) is ~31.6% and mean margin ~15.6 (`analyze:balance`), higher than the NBA. None of these were part of this style pass. (§83 fixes items 1–3 and analyzes item 4; the verify ZeroRotMPG threshold is now ≤ 6.0.)
-- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run verify:engine` 5-season pass (PPG 115.3–117.1, FG% 44.6–45.4%, StarterMPG 29.3–29.7, ZeroRotMPG 0.00, FarBelowFloor 2–4/30, MeanOVR 73.84–75.03), `npm run analyze:styles` completed all four sections, `npm run analyze:engine` completed.
-
-### §83 · Fix engine findings: foul accounting, garbage-time bench, OReb rate, scoring recalibration
-
-- **Shooting-foul accounting (`simulateGame.ts`):** moved the tactical matchup and `makeProb` calculation ahead of the foul check. A shooting foul now either is an and-1 (`madeAndOne = Math.random() < clamp(makeProb * 0.22, 0.03, 0.18)` — records FGA/FGM and 2 or 3 points, plus 1 FT) or is a non-counted shot (no FGA; 2 FTs, or 3 on a 3-point attempt). Removed the old path that recorded a missed FGA on every shooting foul and the 35% bonus-FT "and-1". PBP text updated for and-1 and foul-out. FGA now reflects only counted field-goal attempts.
-- **Garbage-time deep bench:** `selectActiveLineup` now uses the full available roster when `garbageTime` is true (was `rotationPool`, so 0-minute players never entered). Deep-bench players now average 4.27–4.71 MPG over a season. `scripts/verifyEngine.ts` assertion updated from 0-min bench MPG ≤ 2.0 to ≤ 6.0 (with comment) so it still catches a broken rotation while allowing intentional garbage-time minutes.
-- **Offensive rebounds:** `resolveRebound` offense weight factor 0.55 → 0.40. `analyze:engine` OReb/g is now 12.8–13.1 (was 15.1), about 25–26% of missed FGA, in the NBA 22–25% range.
-- **Scoring recalibration for the new foul accounting:** `baseMakeProbability` baselines 0.63 / 0.51 / 0.44 / 0.37 → 0.592 / 0.479 / 0.414 / 0.348 (×0.94); `foulProb` inside/close 0.14 → 0.19 and other 0.05 → 0.07 (FTA/g now 23.6–24.5, NBA ~23); `rollGamePossessions` base 98 → 102, clamp 96–110. Result: verify FG% 46.6–47.2% and PPG 114.3–115.3 (in-season average team points ~113.6).
-- **Style retune after recalibration:** After the scoring change, `analyze:engine` showed zone and heliocentric overperforming and the first full sweep showed switch rosters losing to drop (−0.99 margin) and pnr rosters losing to pace-space (−0.54). Final adjustments: motion `iqBoost` baseline 1.025 → 1.017; switch-versatility inside makeModAdj slope 0.24 → 0.40; drop inside makeModAdj base −0.038 → −0.030. A trial pnrBoost 1.02 → 1.03 was reverted: the fixed PnR opponent in the diagnostic arms made the generic PnR boost damage every other style's margin (and pnr self-matchups cancel it), so it distorted rather than fixed the fit. `suggestedStrategy` weights were left as set in §82.
-- **Final `analyze:engine` (30 rosters, 40 games/venue/cell):** offense margins pace-space −0.23, motion −0.80, pnr +0.03, heliocentric −0.03; 3P% 36.6–37.6, 2P% 48.0–48.9, FTA/g 23.6–24.4, TOV/g 13.1–16.6, OReb/g 12.8–13.6. Defense margins switch −0.37, drop −0.41, blitz +0.28, zone +0.35; opponent 3PA% 18.5 / 28.3 / 16.0 / 26.8; opponent TOV/g 14.1 / 13.8 / 15.6 / 14.0; opponent OReb/g 12.7 / 12.9 / 11.4 / 13.6.
-- **Final full `analyze:styles`:** counters hold — Blitz vs Heliocentric takes −3.93 margin and +5.06 TOV/g (PnR vs Blitz +0.81 margin / +1.91 TOV/g); Switch vs Motion is −2.20 margin (PnR vs Switch +0.87). Same-roster review: offense pace-space +0.67, motion −0.08, pnr −0.16, heliocentric −0.25; defense switch +0.13, drop +0.31, blitz −0.52, zone +0.28. Paired test (60 rosters, 150 games/roster/cell): offense ALL means pace-space +0.84, motion +0.35, pnr +0.56, heliocentric +0.49; ALL best-other +0.43 (SE 0.42), beats-all 53%. By suggested offense (best-other adv, beats-all, paired gaps): pace-space 10 rosters +0.28 (1.15), 60% (beats motion +1.58, pnr +2.43, helio +4.28); motion 16 rosters +0.62 (0.97), 56% (+1.74/+1.99/+2.28); pnr 20 rosters −1.06 (0.43), 30% (ties pace-space −0.20 SE 0.56; beats motion +0.52, helio +1.20); heliocentric 14 rosters +2.43 (0.72), 79% (+4.19/+6.10/+3.07). Defense ALL means switch +1.58, drop +1.29, blitz +1.52, zone +1.56; ALL best-other −0.81 (0.24), 33% (max-over-cells bias, as noted in §82). By suggested defense: switch 10 rosters −0.93 (0.46), 30% (ties drop −0.10 SE 0.52; beats blitz +0.97, zone +0.99); drop 15 rosters −0.78 (0.49), 40% (ties switch +0.08; beats blitz +0.84, zone +0.28); blitz 14 rosters −0.55 (0.57), 36% (+1.02/+1.42/+0.49); zone 21 rosters −0.94 (0.42), 29% (ties blitz +0.07 SE 0.47; beats switch +0.20, drop +0.87).
-- **Blowout finding (item 4, analyzed only):** `npm run analyze:balance` after the fixes reports balanced-possession blowouts 31.7%, close 20.7%, mean margin 15.8, average team points 113.6, mean possession gap 3.0 (unbalanced diagnostic 44.3% / 15.3% / 20.2). This is essentially unchanged from §82 (31.6% / 15.6). Near-equal same-strategy pairs are ~22–25% blowouts, so the excess comes from roster-strength spread plus normal shot variance rather than one engine bug. No variance-damping change was made because it would alter style/score calibration; treat it as a separate design choice (e.g. tuning league strength spread or intentionally damping game variance).
-- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run verify:engine` 5-season pass (PPG 114.3–115.3, FG% 46.6–47.2%, StarterMPG 28.4–29.0, ZeroRotMPG 4.27–4.71, MeanOVR 73.44–74.50, FarBelowFloor 1–7/30), `npm run analyze:styles` completed all four sections, `npm run analyze:engine` completed, `npm run analyze:balance` completed.
+### §83 · 2026-12-19 — Fix engine findings: foul accounting, garbage-time bench, OReb rate, scoring recalibration
+- Correctness fixes from engine review.
 
 ### §84 · 2026-12-19 — Deep blowout-rate analysis (analysis only)
+- `analyzeBlowouts.ts` all-sections run; findings fed §85.
 
-- **New diagnostic (`scripts/analyzeBlowouts.ts`):** repeatable four-section blowout analysis. Default runs all sections; `--section=overview|coeff|paired|season` runs one. Not added to `package.json` scripts. Run with `npx tsx scripts/analyzeBlowouts.ts`.
-- **Fresh-league overview (§83 build, 15-player rosters, seeds 20261218/19/20, 2,610 games):** blowouts (20+) 33.1%, 15+ 47.2%, 25+ 22.0%, 30+ 13.6%; close (≤5) 20.2%, ≤3 11.9%; OT 1.6%; mean margin 16.1, median 14, SD 11.7; average team points 113.0; home wins 50.4%; stronger team wins 68.8%. The §83 figure of 31.7% did not reproduce on this build: two deterministic runs both gave 33.1% blowouts, 20.2% close, mean margin 16.1. Treat the older 31.6–31.7% numbers as stale.
-- **Strength-gap table (fresh leagues):** blowout rate by best-8 rating gap: 0–0.5 → 25.1%; 0.5–1 → 23.7%; 1–1.5 → 30.0%; 1.5–2 → 29.8%; 2–3 → 36.3%; 3–4 → 52.6%; 4+ → 69.2%.
-- **Paired decomposition (seed 20261218, 870 venue cells × 30 repeats, 26,100 games):** true cell-mean SD 13.22, within-game SD 16.47, total signed SD 21.12. True edge explains 39.2% of margin variance. Strength slope 5.35 points per +1.0 best-8 rating; strength R² 0.818; leftover true-mean SD 5.64. Counterfactuals: current fitted model 35.2% blowouts / 18.3% close / margin 17.1; equal matchup 21.9% / 24.5% / 13.0; zero roster-strength edge with styles kept 24.7% / 23.0% / 13.8; no game randomness 14.1% / 23.7% / 11.3. Edge scale 0.50 + noise scale 0.90 gives 21.6% / 24.4% / 12.9, near the NBA benchmark.
-- **Shot-coefficient sensitivity (balanced possessions):** coefficient 0.0035 → 29.7% blowouts; 0.0045 → 33.1%; 0.0055 → 33.7%.
-- **In-season simulation (§83 build, 3 seeds × 3 seasons, 14-player rosters, 11,070 games):** 37.4% blowouts, 19.2% close, mean margin 17.6. Per-season blowouts 35.2–39.7%. Mean best-8 gap 1.9–2.6 and 4+ gap share 10–24%, versus fresh leagues at mean 1.6 and 4.0%. Margin correlations: strength gap 0.61, available strength gap 0.61, win% gap 0.55, fatigue −0.13, rest 0.01. Splits: both rested 37.3%, one back-to-back 39.5%; neither missing top-8 37.1%, one missing 40.4%. Style similarity groups: same offense + defense 30.3%, same offense 36.1%, same defense 31.9%, different both 32.7% (strength gaps differ across groups).
-- **Box-score sources in fresh blowouts:** margin of 14.4 points from 2PM, 12.1 from 3PM, 3.3 from FT. Winner 3P% 41.3 vs loser 28.6; FG% 51.9 vs 41.3. Possession difference 1.08; offensive-rebound difference −0.21.
-- **Benchmark and levers:** 2025-26 NBA regular season has 22.8% blowouts, 24.6% close games, mean margin 13.3 (mr-bridge.com study of NBA.com game logs). Main controllable driver is roster-strength spread; normal single-game variance still gives ~22% blowouts for equal teams. Candidate levers: halve matchup edge spread, cut single-game margin SD by ~10%, or narrow league strength targets (`gaussianRandom(74.5, 5.2)` in `generateLeague.ts`) and in-season roster spread. No engine or tuning changes were made.
-- **Verification:** `npx tsx scripts/analyzeBlowouts.ts` completed all four sections, `npm run analyze:balance` and seeded `scripts/sim10Seasons.ts` completed, `npx tsc --noEmit` clean, `npx expo lint` clean.
+### §85 · 2026-12-20 — Talent-adjusted style fit (blowout reduction), initial Heliocentric identity fix
+- Style-fit scaled by talent gap; blowouts ~28.7% → ~26.5% fresh-league; Heliocentric identity fix; team-strength spread kept at 5.2.
+
+### §86 · 2026-12-20 — AGENTS.md sync, mobile responsiveness, Pace & Space tuning, GM loop depth (FA competition, CPU exceptions, season goals, Play-In)
+
+- **`AGENTS.md` updated** to match the app: no Expo Router (custom 4-tab bar in `App.tsx`, screens in `src/screens/`); documents engine/storage/scripts layout, npm commands, `verify:engine` and style-loop checks, the snapshot-migration rule, and the busy-overlay yield pattern.
+- **Mobile responsiveness (`App.tsx`, `draft.ts`, `offseason.ts`, item 3):** new engine step helpers `simulateDraftStep` (`simulateDraft` now loops it) and the `autoCompleteOffseasonSteps` generator (`autoCompleteOffseason` runs it). `App.tsx` yields and updates the busy label between draft picks, free-agency days, auto-offseason steps, and unplayed playoff days before `beginOffseason`; `catchUpServerDays` takes `onProgress` and reports days simulated. Still single calls behind the overlay: `beginOffseason` (awards/progression), `advanceToDraft` (CPU re-sign + lottery), `startNextSeason` (CPU roster management + trades), each 5-day `checkAndAdvanceServerDays` batch. Not tested on a device.
+- **Pace & Space turnover tuning (`simulateGame.ts` `buildTeamPlan`, item 4):** `paceRisk` extra for Pace & Space 0.075 → 0.035; `paceBonus` multiplier 0.032 → 0.018; transition-defense cost 0.017 → 0.043 (offsets the lost turnover cost). `analyze:engine` seed 20261218: Pace & Space TOV/g 16.6 → 15.5, margin −0.35 → −0.64 (motion −0.48, pnr −0.11, heliocentric −0.89; defense unchanged: switch +0.13, drop −0.28, blitz −0.21, zone −0.22). Seed 20270101: TOV 16.7 → 15.7, margin +0.37 → +0.44 (motion −0.05, pnr +0.22, helio −0.35). Full `analyze:styles`: counters hold (Blitz vs Heliocentric −4.71 margin / +4.85 TOV/g; Switch vs Motion −2.38, PnR control +0.14); 50-game review Pace & Space TOV 16.51 → 15.44, margin +0.13 (motion −0.18, pnr −0.44, helio −0.25). Paired (full run): ALL means pace-space +0.20, motion +0.56, pnr +0.52, heliocentric +0.39 (best-other +0.64 SE 0.27, 62%); every suggested offense has its own style as its best mean (pace-space 4.92; motion 0.60, best-other +2.09 SE 0.35, 94%; pnr 1.23; heliocentric 3.70, +1.03 SE 0.51, 73%). Defense as §85 (ALL switch +1.52, drop +1.24, blitz +1.28, zone +1.36). `--paired-only` (default seeds): ALL pace-space +0.36, motion +0.29, pnr +0.56, heliocentric +0.07; all four suggested groups own-best. Fresh-league `analyzeBlowouts --section=overview`: blowouts 26.5% (was 28.7%), close 23.4%, mean margin 14.2, avg team points 114.5, stronger-team wins 60.1%.
+- **Free-agency competition (`freeAgency.ts`, `gmActions.ts`, `App.tsx`, `OffseasonScreen.tsx`, item 5):** added `bestRivalOffer(snapshot, playerId)` — deterministic per snapshot; FAs with OVR ≥ 73 can draw a bid (5–15% over the contract ask) from a CPU team with an open roster spot and cap room, TPE or MLE. `signFreeAgent` takes an optional `offerSalary` override. `handleSignFreeAgent` checks the rival offer: if the normal salary is lower, an Alert shows the rival team and offer and offers to sign at rival salary × 1.05 (counts against cap/MLE/TPE like any signing). Offseason FA rows show a "Rival: $XM" tag and the intro text explains the rule.
+- **CPU cap exceptions (`freeAgency.ts`, `cpuAI.ts`):** CPU FA-day signings and `runCpuRosterManagement` roster fill / +5 OVR upgrades now fall back to the traded-player exception, then the mid-level exception (one per season, marked on the team), matching `signFreeAgent`'s rules; news shows `(MLE)` / `(TPE)`. `sim10Seasons.ts` reports 2 MLE team-seasons (was 0) and 146 TPE team-seasons held at year end.
+- **Season goals (`seasonGoals.ts`, `types.ts`, `offseason.ts`, `DashboardScreen.tsx`, `App.tsx`):** new optional `LeagueSnapshot.seasonGoals` (`SeasonGoal[]`), generated from top-8 OVR rank (5 tiers: wins target plus playoffs / play-in / playoff-round / championship goals), added on team pick, old-save load (`ensureSeasonGoals`) and each `startNextSeason`. `beginOffseason` grades them, adds "Goal met/missed" news lines, and stores `goalResults` on the history entry. Dashboard shows a SEASON GOALS card (✓/✗ with result, or wins progress).
+- **Play-In tournament (`playoffs.ts`, `types.ts`, `PlayoffsScreen.tsx`):** with 10+ teams per conference, playoffs start at round 0: A) 7 vs 8 (winner is the 7 seed), B) 9 vs 10 (loser out), next day C) the 7/8 loser hosts the 9/10 winner for the 8 seed — all single-game. Round 1 is then built from resolved seeds 1–8 (Round-1 bracket placeholders no longer read play-in feeders). Smaller leagues keep the old top-8 bracket. `roundName(0)` = 'Play-In'; status/season-result text handles it; the Playoffs screen shows a Play-In column and the picture uses a seed-10 cutline with updated text; season goals treat play-in games as separate from making the playoffs.
+- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean; `npm run verify:engine` 5-season pass after all changes (PPG 114.2–114.9, FG% 46.2–47.4%, StarterMPG 28.9–29.3, ZeroRotMPG 4.13–4.41, MeanOVR 73.87–75.28, FarBelowFloor 0–4/30; an earlier run right after the play-in/goals/FA changes: PPG 113.9–115.2, FarBelowFloor 1–7/30); ad hoc `.tmp-test/checkAll.ts` passed 21 checks (play-in: 4 openers → 6 single games → 8 Round-1 series with seeds 1–8 per conference, champion wins 4 rounds; goals graded and new-season goals generated; rival offer deterministic and override signing succeeds; CPU MLE usage); `scripts/sim10Seasons.ts` completed (blowouts 28.7%, close 21.9%, OT 2.2%, unique champions 7/30; run before the final Pace & Space offset); full `analyze:styles`, `analyze:engine` ×2 seeds, `--paired-only`, `analyzeBlowouts --section=overview` completed. UI changes (Dashboard goals card, Playoffs Play-In column, FA rival tag/Alert) were not viewed on a device.
+
+### §87 · 2026-12-20 — Over-cap salary-matched trades allowed again
+
+- **Bug:** the §61 post-trade payroll ceiling (`payrollAfter > salaryCap * 1.1 && payrollAfter > payrollBefore`) also blocked trades where BOTH sides sent players and the 125% + $100K match passed. Two teams already above 110% of the cap could not trade at all if either payroll rose, even slightly (e.g. ING $157.1M sends $14.3M for DET $169.2M's $14.0M → DET +$0.3M blocked).
+- **Fix (`gmActions.ts` `validateTrade`):** the cap × 1.1 ceiling now applies only to a team that takes back salary without sending a player (pick-only return, the "star for picks" leak it was added for). When both sides send players, the 125% + $100K match is the only salary rule, so over-cap teams can make salary-matched trades. Pick-only absorption by a team over 110% is still blocked (unless it was already deeper and isn't getting deeper).
+- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean; `npm run verify:engine` 5-season pass (PPG 114.5–116.6, FarBelowFloor 0–4/30); ad hoc `.tmp-test/checkTradeCap.ts` passed 5 checks: mirrored scenario (rosters 14, payrolls $157.1M / $169.2M, 3-for-2 at $14.3M / $14.0M) now valid; over-cap 125% mismatch still blocked; pick-only absorption still blocked. Trade screen not viewed on a device.
+
+### §88 · 2026-12-20 — Trade absorption rule: cap room + TPE replace the 110% ceiling
+
+- **Change (`gmActions.ts` `validateTrade`, `executeTrade`):** removed the app-only cap × 1.1 post-trade payroll ceiling for salary absorption. A team that takes back salary without sending a player (pick-only return) can now cover it only with its cap room (`salaryCap − payroll`) and/or its traded player exception — the NBA-limited case. If incoming salary exceeds cap room, the excess is paid from the TPE; `executeTrade` reduces `tradeExceptionAmount` by that amount (a team that sends players back earns a TPE as before). Teams that send players are limited only by the 125% + $100K match when their post-trade payroll is over the cap, so over-cap teams can make salary-matched trades. Messages: "Team A/B cannot absorb the incoming salary — no cap room or trade exception covers it."
+- **Note:** the cap × 1.1 line still exists for free-agent signings (`freeAgency.ts`, `cpuAI.ts`, `gmActions.ts` `signFreeAgent`), not for trades. Apron tiers remain unmodeled.
+- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean; `npm run verify:engine` 5-season pass (PPG 114.0–115.2, FarBelowFloor 1–7/30); ad hoc `.tmp-test/checkTradeCap.ts` checks passed (over-cap matched trade allowed; over-cap 125% mismatch blocked; absorption with no room and no TPE blocked; TPE-covered absorption allowed and TPE reduced $8.0M → $1.0M; TPE too small blocked; $10M room + $3M TPE cannot absorb $14.3M; $30.8M room absorbs $14.3M with TPE untouched). Trade screen not viewed on a device.
+
+### §89 · 2026-12-20 — #1 seed wrongly showed "Missed the playoffs" during the Play-In
+
+- **Bug (`playoffs.ts` `getTeamPlayoffStatus`):** with the §86 Play-In, seeds 1–6 have no series until Round 1 is built at the end of round 0. While the Play-In was live, `mine.length === 0` returned `{ state: 'missed', label: 'Missed the playoffs' }`, so the Dashboard/Playoffs screen told the #1 seed it had missed the playoffs (seen on a screenshot: ING West #1, "2026 PLAYOFFS • PLAY-IN", "ING: Missed the playoffs").
+- **Fix:** when a team has no series, round is 0 and the team has a seed ≤ 6, return `{ state: 'alive', label: \"#N seed - waiting on the Play-In\" }`. Unseeded teams (seeds 11+) still get "Missed the playoffs". `describeSeasonResult` is unchanged (only called after a champion exists).
+- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean; `npm run verify:engine` 5-season pass (PPG 114.0–114.5, FarBelowFloor 0–2/30); ad hoc `.tmp-test/checkStatus.ts` checks passed: seed 1 → alive "#1 seed - waiting on the Play-In", seed 6 → alive, seed 7 → "Play-In vs CLE - series starts", unseeded team → missed, after the Play-In seed 1 → "First Round vs CLE - series starts". Screens not viewed on a device.
+
+### §90 · 2026-12-20 — Whole-codebase deep audit (analysis only, no code changes)
+
+- **Method:** five parallel read-only audits covering (a) sim engine (`simulateGame.ts`, `types.ts`, `gmActions.ts`, `teamStyle.ts`), (b) season flow (`generateLeague`, `schedule`, `leagueDay`, `playoffs`, `draft`, `freeAgency`, `waivers`, `offseason`, `milestones`, `seasonGoals`), (c) CPU AI (`cpuAI`, `scouting`, `archetype`), (d) all screens + `App.tsx` + components, (e) storage/sync/config (`hybridStore`, `supabaseClient`, `app.json`, `supabase/`). Every "critical" claim was re-verified against source before inclusion; several subagent findings were **false positives and were discarded** (see below).
+- **Baseline:** `npx tsc --noEmit` clean at audit time.
+
+**Verified bugs (fix candidates, roughly priority order):**
+
+1. **CPU free agency bypasses the salary cap** — `freeAgency.ts:83,142`: `fitsCap = sal <= MIN_VETERAN_SALARY || teamPayroll + sal <= cap * 1.1` lets CPU teams sign FAs up to 110% of cap consuming no exception, while the user's `signFreeAgent` path is stricter. CPU teams accumulate talent illegally every offseason; also skews `analyze:balance`/`sim10Seasons` results. Fix: require true cap room (`payroll + sal <= cap`) or route over-cap signings through TPE/MLE only.
+2. **Scouting ignores `secondaryPosition`** — `scouting.ts:122-124` (logjam), `151-153` (weakest position), `197` (trade targets) filter on `p.position` only, while `cpuAI.ts`'s lineup optimizer does consider `secondaryPosition`. AI misjudges positional needs and misses trade targets.
+3. **Schedule generator can silently produce short/unbalanced schedules** — `schedule.ts:86-126`: the while-loop skips pairings where either team hit `gamesPerTeam`, so opponents lose games too; the `cycle > gamesPerTeam * 2` break can exit with teams below target and no error. Passes today for 30 teams/82 games (verify:engine) but fragile for any config change. Fix: assert all teams reached target; fail loudly or top up.
+4. **Whole-snapshot JSON on every save + silent quota failure** — `hybridStore.ts`: every `persist()` serializes the entire league to one AsyncStorage entry (Android ~2MB/entry limit) and `catch { /* quota */ }` swallows failures — long saves can silently stop persisting. Fix: log storage errors, size-estimate warning, split history/box scores into per-season keys.
+5. **Sync conflict discards local change with no recourse** — `App.tsx:160-177`: on CAS conflict the app pulls cloud state and drops the local change (one alert only). Offer keep-mine/keep-theirs or retry the rejected action.
+6. **No `schemaVersion` on `LeagueSnapshot`** — `types.ts`: `migrateSnapshot` probes for missing fields; no ordering, no rollback, no per-save gating. Add `schemaVersion` + ordered migration steps before the next engine-shape change.
+7. **Missing `ios.bundleIdentifier`** — `app.json` has `android.package` but `ios` only `supportsTablet`; EAS iOS builds/App Store submission will fail. Also review `ios.buildNumber`/`android.versionCode` strategy.
+
+**Medium-confidence items worth a dedicated look:**
+
+- Stepien rule (`gmActions.ts:296-323`) — flagged by two audits; may not correctly handle trading the current year's pick or pick-swaps. Needs a test against NBA rules.
+- `selectActiveLineup` (`simulateGame.ts:125-188`) can return <5 players if a roster itself has <5 available; `MIN_ROSTER_SIZE` isn't enforced at sim time — add a forfeit path.
+- Waiver priority treats 0-0 teams as .500 (`waivers.ts:24-25`) — wrong early-season order.
+- Playoff tiebreakers minimal (win% → wins → team id; no H2H/conference/point-diff) and forfeit score hardcoded 20-0 (`playoffs.ts:296`) — fix together since point-diff would otherwise be distorted.
+- Offseason edge cases: HOF `peakOverall` uses pre-progression rating (`offseason.ts:448`); progression ignores games played; young-player progression can jump ~10 OVR in one offseason; minimum contracts get the 3% escalator; HOF thresholds lenient (80 GP / 12k pts).
+- UI: `NewsScreen` index-in-key collisions; `DashboardScreen:129` unguarded `Date.parse`; `RosterScreen` uncleared timeout + broad `filteredPlayers` deps; `OffseasonScreen` calls `bestRivalOffer` inside a per-player `.map()` every render.
+- Low: `cpuAI` star-trade filler empty-roster guard; `drawName` duplicate names after 50 retries + duplicate surnames in `LAST_NAMES`; magic numbers in `simulateGame`; `DRAFT_CLASS_SIZE = 45` fixed; `FREE_AGENCY_DAYS = 10` / `WAIVER_WINDOW_DAYS = 2` short; silent catches throughout `hybridStore`.
+
+**False positives checked and discarded** (so future agents don't re-chase them): retirement check already uses `nextRatings.overall` (`offseason.ts:435`); `persist` takes the snapshot as a parameter — no stale closure (`App.tsx:149-189`); Play-In Game C loser logic is correct (`playoffs.ts:384`); draft Round 2 `[...nonPlayoff, ...playoffTeams]` matches NBA order (lottery teams pick at standings position in R2) (`draft.ts:189`); `evaluateDraftPickTradeValue`'s `origTeam!` is safe because `gp > 0` implies non-null (`gmActions.ts:276`); `toggleCompare` uses functional setState correctly.
+
+**Feature backlog captured (not yet scheduled):** new — playoff race/magic numbers, trade-deadline AI activity spike, morale/chemistry modifier, two-way contracts, contract-year "prove it" bonuses, injury-history badges in trade valuation, records book, pick-by-pick draft-night reveal, optional hard-cap ruleset, expanded achievements. Updates — real playoff tiebreakers + series scores, league-scaled draft class + pick-ownership UI, FA reasoning in news + longer FA period + user buyout decisions, live Stepien/apron warnings in TradeScreen + pick-value preview, roster-screen virtualization/filter presets, typed news cards, balance re-run after FA cap fix.
+
+**Suggested fix order:** (1) FA cap bypass, (2) scouting `secondaryPosition`, (3) schedule assertion + waiver 0-0, (4) storage hardening + `schemaVersion`, (5) `ios.bundleIdentifier`, then re-run `analyze:balance`/`sim10Seasons` since fix #1 weakens CPU teams.
+
+### §91 · 2026-12-20 — §90 audit bugs 1–6 fixed
+
+- **CPU free agency cap bypass (`freeAgency.ts` `bestRivalOffer`/`simulateFreeAgencyDay`, `cpuAI.ts` `runCpuRosterManagement`):** `fitsCap`/`fitsCapRoom` now require true cap room (`payroll + sal <= salaryCap`) or the vet minimum, replacing the `salaryCap * 1.1` allowance that consumed no exception. Over-cap CPU signings must go through the TPE or MLE (same rule as the user's `signFreeAgent`), so rival offers, FA-day signings and roster-management signings only come from teams that can legally pay. The user's own `signFreeAgent` 115% apron rule is unchanged.
+- **Scouting `secondaryPosition` (`scouting.ts`):** logjam detection now flags teammates sharing any primary/secondary position; weakest-position calculation and trade targets count players at both `position` and `secondaryPosition` (matches `cpuAI`'s lineup optimizer).
+- **Schedule assertion + waiver 0-0 (`schedule.ts`, `waivers.ts`):** `generateSeasonSchedule` throws a clear "incomplete schedule" error if any team ends below `gamesPerTeam` instead of silently returning a short schedule (30-team/82-game output unchanged: 1230 games, 82 per team). `getWaiverPriorityOrder` ranks 0-0 teams as the worst record (before 0-2 and .500 teams) instead of .500.
+- **Storage hardening (`hybridStore.ts`, `App.tsx`):** season history is stored one entry per season (`dynastyhoopsgm:history:<year>` + index); the main snapshot excludes history and old inline history still loads. `saveLocalSnapshot` returns `{ ok, error, bytes, warning }`, logs failures instead of swallowing them, and warns above `SNAPSHOT_SIZE_WARN_BYTES` (1.5MB); `persist` shows a one-time Alert on save failure or near-limit warning. Box-score save errors are logged too. Measured size (seed data): 0.52MB fresh → 0.83MB at season 10 (players 616KB, schedule 117KB, history 27KB).
+- **Sync-conflict choice (`App.tsx`, `hybridStore.ts`):** on a cloud CAS conflict the app now shows **Keep Mine** / **Load Latest** instead of silently discarding the local change. New `forcePushSnapshotToCloud` reads the remote rev and overwrites it (CAS at remote rev + 1, or insert if missing); Load Latest pulls and replaces as before; a failed keep-mine sets the offline badge and alerts.
+- **`schemaVersion` (`types.ts`, `hybridStore.ts`):** optional `LeagueSnapshot.schemaVersion`; `CURRENT_SCHEMA_VERSION = 1`; `migrateSnapshot` runs ordered `MIGRATION_STEPS` newer than the save's version (v0→v1 = all previous backfills) and stamps the version. New snapshots start at v1. Cloud `state_json` push/pull now carries `schemaVersion` and `seasonGoals` (the latter had been missing since §86).
+- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean; `npm run verify:engine` 5-season pass (PPG 114.4–115.8, FG% 45.7–47.2%, StarterMPG 28.7–29.3, ZeroRotMPG 4.11–4.43, MeanOVR 73.76–74.97, FarBelowFloor 2–5/30); ad hoc `.tmp-test/checkBugs.ts` passed 20 checks (over-cap CPU cannot bid/sign without exception; TPE signing consumes TPE; MLE signing marks MLE used; cpuAI respects true cap room; scouting logjam/weakest/targets use secondaryPosition; 30/82 schedule complete and impossible 3-team/5-game config throws; waiver order 0-0 → 0-2 → 1-1 → 2-0). `scripts/sim10Seasons.ts` seed 20261218 completed (blowouts 30.5%, close 21.0%, OT 2.3%, unique champions 5/30, MLE 16 team-seasons, TPE held 160, belowFloor 0/30 each season, avg payroll $125M→$149M). `npm run analyze:balance` completed (balanced-possessions baseline unchanged: blowouts 26.5%, close 23.4%, mean margin 14.2, avg team points 114.5). Storage, cloud sync and the conflict/save Alerts were not exercised on a device.
+
+### §92 · 2026-12-20 — §90 medium-confidence items re-verified (no code changes)
+
+- **False alarms / already handled:**
+  1. **Stepien rule (`gmActions.ts`):** matches the NBA coverage rule within this app's model. Verified with an ad hoc `.tmp-test/checkMedium.ts` script: sending 2027 + 2028 firsts is blocked; 2027 + 2029 is allowed; sending 2028 after the 2027 first was already traded is blocked; owning another team's 2028 first lets the team send its own 2027 + 2028 firsts (NBA allows acquired picks to satisfy coverage — CBA Guide / CBS Sports); the upcoming draft pick is in `futurePicks` (`seasonYear + 1 … + 7`, i.e. 2027–2033 in 2026) and is checked, and a 2033 first is tradable. Picks are unconditional in this model and pick swaps/protections do not exist, so there is nothing further to enforce today.
+  2. **`selectActiveLineup` / forfeit path (`simulateGame.ts`, `schedule.ts`, `playoffs.ts`):** a forfeit path already exists. Both `simulateCurrentGameDay` and `playoffSim` check `roster.length < MIN_PLAYABLE_ROSTER` (5) before simulating: 20–0 forfeit (regular season 0–0 no-decision if both teams are short; playoffs advance the higher seed). `selectActiveLineup` always fields 5 when the roster has ≥ 5 players because it falls back to the full roster when fewer than 5 are healthy/foul-free (injured or fouled-out players keep playing rather than the team forfeiting). Only direct `simulateGame` calls from analysis scripts with a <5-man roster would produce a short lineup.
+  3. **"Young-player progression can jump ~10 OVR in one offseason" (`offseason.ts`):** false. Each of the 21 skills rises by at most `min(3, ceil(gap * 0.28))` ≤ 3, and `overall` is recomputed as the rounded mean of the 21 skills (`recalculateOverall`), so the maximum overall gain per offseason is ~3 (also capped at `potential` for age ≤ 24).
+  4. **`NewsScreen` "index-in-key collisions":** keys are `${seasonYear}-${gameDay}-${i}`; the index makes them unique within a render, so there are no collisions. The real (minor) issue is unstable keys: news is prepended, so index-based keys shift and remount rows on change (rows are stateless Views/Text, so impact is small). A stable `newsItemKey()` helper already exists in `utils/news.ts`.
+  5. **`RosterScreen` "broad `filteredPlayers` deps":** `filteredPlayers` lists every filter input; `shownPlayers` depends only on `[filteredPlayers, visibleCount]`; RosterScreen has no `useEffect`. The only real item is the `syncTimeout` ref: it is never cleared on unmount, but the timeout only sets a ref (no setState), so it is harmless.
+  6. **Waiver 0-0:** already fixed in §91.
+- **Confirmed real (not fixed in this pass):**
+  - Playoff tiebreakers: `sortStandings` is win% → wins → team id only (no head-to-head, conference record, or point differential; points-for/against are not tracked anywhere). Forfeit scores are hard-coded 20–0 in both `playoffs.ts` and `schedule.ts`.
+  - Offseason edge cases: Hall of Fame `peakOverall` stores `p.ratings.overall` at retirement (the final-season rating, shown as "Peak" in History — not the career high); `progressPlayerRatings` ignores games played/minutes (only age, potential gap and major-injury flag matter); `startNextSeason` applies the 3% escalator to every contract with `annualSalary > 0`, including $2.1M minimums while `MIN_VETERAN_SALARY` stays flat; HOF thresholds are lenient (`isHallOfFameWorthy`: 80 GP minimum, any MVP/Finals MVP, 5 All-NBA, 2 titles + 6k points, 12k career points, or 82+ overall with 8k points — 14 HOF members by season 10 in `sim10Seasons`).
+  - UI: `DashboardScreen` `Date.parse(league.nextSimTimestamp)` is unguarded — a malformed timestamp makes `formatCountdown` render `NaNh NaNm NaNs` (valid saves always hold ISO timestamps); `RosterScreen` scroll-sync timeout has no unmount cleanup (harmless); `OffseasonScreen` calls `bestRivalOffer(snapshot, p.id)` inside `freeAgents.map` on every render (up to 50 FAs × 30 CPU teams × full `players.filter`, though FAs below 73 OVR return early) — worth memoizing per snapshot/day.
+- **Verification:** source read-through plus ad hoc `.tmp-test/checkMedium.ts` (Stepien scenarios matched NBA rules). No source changes; typecheck/lint status unchanged from §91.
+
+### §93 · 2026-12-20 — §92 confirmed items fixed (tiebreakers, forfeit scores, offseason, UI)
+
+- **Standings tiebreakers (`playoffs.ts` `sortStandings`, `createPlayoffState`):** `sortStandings(teams, schedule?)` now orders by win% → wins → head-to-head → conference record → point differential → team id. Tiebreak detail is derived from played regular-season schedule games (no new snapshot fields): 0-0 no-decision games are skipped; forfeits count with their awarded scores. All call sites pass the schedule (`maybeStartPlayoffs`, `beginOffseason` champion fallback, `StandingsScreen` via `LeagueScreen`, `PlayoffsScreen` picture, `DashboardScreen` conf rank); without a schedule it falls back to record + id.
+- **Strength-scaled forfeit scores (`schedule.ts` `forfeitWinScore`, used by `schedule.ts` + `playoffs.ts`):** the winning team's awarded score is `clamp(20 + (winner top-8 OVR − loser top-8 OVR) × 1.5, 10, 45)` (even rosters stay 20); the short team still scores 0. Regular-season double-short stays a 0–0 no-decision; playoff double-short keeps 20–0 for the higher seed.
+- **HOF career peak (`types.ts` `Player.peakOverall`, `offseason.ts`, `hybridStore.ts`):** players carry a career-high overall updated each offseason; HOF entries use it for `peakOverall` (shown as "Peak" in History) and for the qualifying check instead of the final-season rating. `CURRENT_SCHEMA_VERSION` bumped to 2 with migration v1→v2 backfilling `peakOverall` from the current rating for old saves.
+- **Games-played-gated development (`offseason.ts` `progressPlayerRatings`):** young-player growth probability scales with `participation = clamp(0.4 + 0.6 × min(1, gamesPlayed / 60), 0.4, 1)` — players who barely played grow slower (minimum 40% rate); veteran aging/decline is unchanged.
+- **Stricter Hall of Fame (`offseason.ts` `isHallOfFameWorthy`):** 400-game minimum (~5 seasons); then MVP/Finals MVP, 5 All-NBA, 3 DPOY, 2 titles + 8k points, 15k career points, or peak 86+ with 10k points. `sim10Seasons` HOF members by season 10: 14 → 6 (first induction in season 6).
+- **Minimum contracts stay flat (`offseason.ts` `startNextSeason`):** the 3% escalator now applies only to contracts above `MIN_VETERAN_SALARY`; minimum deals stay at $2.1M like the fixed vet minimum.
+- **UI fixes:** `DashboardScreen` guards `Date.parse(nextSimTimestamp)` and `formatCountdown` renders `—` instead of `NaNh NaNm NaNs`; `RosterScreen` clears the horizontal-scroll sync timeout on unmount; `OffseasonScreen` memoizes rival offers per snapshot/FA list (and payroll), and `bestRivalOffer` precomputes per-team roster counts/payroll once instead of filtering all players per team per call.
+- **Verification:** `npx tsc --noEmit` clean, `npx expo lint` clean; `npm run verify:engine` 5-season pass (PPG 113.8–114.6, FG% 46.2–46.5%, StarterMPG 28.8–29.3, ZeroRotMPG 4.16–4.48, MeanOVR 73.82–74.86, FarBelowFloor 2–6/30); ad hoc `.tmp-test/checkFixMedium.ts` passed 14 checks (forfeit score scaling, H2H/conference/point-diff tiebreakers + no-schedule fallback, HOF peak + threshold rejection/acceptance, minimum-contract flat vs 3% escalation); `scripts/testHof.ts` passed (legend inducted, entry peak 94). `scripts/sim10Seasons.ts` seed 20261218 completed (blowouts 30.3%, close 21.6%, OT 2.3%, unique champions 9/30, MLE 26 team-seasons, TPE held 158, HOF 6, belowFloor 0/30 each season). Screen/UI changes and the v1→v2 migration were not run on a device.

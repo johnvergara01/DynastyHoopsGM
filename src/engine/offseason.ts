@@ -6,7 +6,7 @@ import {
   generateDraftClass,
   simulateDraft,
 } from './draft';
-import { FREE_AGENCY_DAYS, simulateFreeAgencyDays } from './freeAgency';
+import { FREE_AGENCY_DAYS, simulateFreeAgencyDay, simulateFreeAgencyDays } from './freeAgency';
 import { emptyStats, recalculateOverall } from './generateLeague';
 import {
   ActionResult,
@@ -14,11 +14,13 @@ import {
   getContractAsk,
   MAX_ROSTER_SIZE,
   MIN_ROSTER_SIZE,
+  MIN_VETERAN_SALARY,
   signFreeAgent,
 } from './gmActions';
 import { autoCompletePlayoffs } from './leagueDay';
 import { describeSeasonResult, sortStandings } from './playoffs';
 import { generateSeasonSchedule } from './schedule';
+import { evaluateSeasonGoals, generateSeasonGoals } from './seasonGoals';
 import {
   HallOfFameEntry,
   LeagueSnapshot,
@@ -73,13 +75,16 @@ function addSeasonToCareer(
 function isHallOfFameWorthy(
   career: SeasonStats,
   awards: PlayerAwards,
-  overall: number
+  peakOverall: number
 ): boolean {
-  if (career.gamesPlayed < 80) return false;
+  // Full-career body of work: at least ~5 seasons played.
+  if (career.gamesPlayed < 400) return false;
   if (awards.mvps > 0 || awards.finalsMvps > 0) return true;
   if ((awards.allNba ?? 0) >= 5) return true;
-  if (awards.championships >= 2 && career.points >= 6_000) return true;
-  if (career.points >= 12_000 || (overall >= 82 && career.points >= 8_000)) return true;
+  if ((awards.dpoy ?? 0) >= 3) return true;
+  if (awards.championships >= 2 && career.points >= 8_000) return true;
+  if (career.points >= 15_000) return true;
+  if (peakOverall >= 86 && career.points >= 10_000) return true;
   return false;
 }
 
@@ -229,7 +234,8 @@ function pickAllNbaAndAllStar(
 function progressPlayerRatings(
   ratings: PlayerRatings,
   age: number,
-  majorInjury = false
+  majorInjury = false,
+  gamesPlayed = 0
 ): PlayerRatings {
   const next = { ...ratings };
   const skillKeys: (keyof Omit<PlayerRatings, 'overall' | 'potential'>)[] = [
@@ -243,11 +249,14 @@ function progressPlayerRatings(
     'speed', 'vertical', 'stamina', 'durability', 'finishing', 'perimeterDefense',
   ];
 
+  // Development depends on playing time: players who barely played (injured or
+  // parked on the bench) grow less than full-season regulars.
+  const participation = clamp(0.4 + 0.6 * Math.min(1, Math.max(0, gamesPlayed) / 60), 0.4, 1);
   if (age <= 24) {
     const gap = Math.max(0, ratings.potential - ratings.overall);
     if (gap > 0) {
       const maxStep = Math.min(3, Math.ceil(gap * 0.28));
-      const prob = Math.min(0.65, 0.25 + gap * 0.04);
+      const prob = Math.min(0.65, 0.25 + gap * 0.04) * participation;
       for (const key of skillKeys) {
         if (Math.random() < prob) {
           next[key] = clamp(next[key] + Math.ceil(Math.random() * maxStep), 40, 99);
@@ -329,7 +338,8 @@ export function beginOffseason(input: LeagueSnapshot): {
   const { league, teams, players, userTeamId } = snapshot;
   const playoffs = snapshot.playoffs ?? null;
 
-  const champion = teams.find((t) => t.id === playoffs?.championId) ?? sortStandings(teams)[0];
+  const champion =
+    teams.find((t) => t.id === playoffs?.championId) ?? sortStandings(teams, snapshot.schedule)[0];
   const finals = playoffs?.series.find((s) => s.round === 4);
   const runnerUpId =
     finals && finals.winnerId
@@ -347,6 +357,7 @@ export function beginOffseason(input: LeagueSnapshot): {
 
   const mvp = pickSeasonMvp(teams, players);
   const userTeam = teams.find((t) => t.id === userTeamId) ?? teams[0];
+  const goalResults = evaluateSeasonGoals(snapshot);
 
   // Expanded season awards
   const teamWins = new Map(teams.map((t) => [t.id, t.wins]));
@@ -383,6 +394,7 @@ export function beginOffseason(input: LeagueSnapshot): {
     allStarEast: allStarEast.map(honoreeName),
     allStarWest: allStarWest.map(honoreeName),
     userPlayoffResult: describeSeasonResult(playoffs, userTeam.id),
+    goalResults: goalResults.length > 0 ? goalResults : undefined,
   };
 
   const progression: OffseasonProgressionEntry[] = [];
@@ -427,7 +439,14 @@ export function beginOffseason(input: LeagueSnapshot): {
     const majorInjury = (p.injuryHistory ?? []).some(
       (h) => h.seasonYear === league.seasonYear && h.daysOut >= 21
     );
-    const nextRatings = progressPlayerRatings(p.ratings, nextAge, majorInjury);
+    const nextRatings = progressPlayerRatings(
+      p.ratings,
+      nextAge,
+      majorInjury,
+      p.seasonStats.gamesPlayed
+    );
+    // Career peak rating (includes this season's rating before progression).
+    const peakOverall = Math.max(p.peakOverall ?? p.ratings.overall, p.ratings.overall);
 
     if (nextAge >= 38 || (nextAge >= 35 && nextRatings.overall < 70)) {
       retired.push({
@@ -436,13 +455,13 @@ export function beginOffseason(input: LeagueSnapshot): {
         overall: p.ratings.overall,
         teamId: p.teamId,
       });
-      if (isHallOfFameWorthy(updatedCareer, updatedAwards, p.ratings.overall)) {
+      if (isHallOfFameWorthy(updatedCareer, updatedAwards, peakOverall)) {
         newHofEntries.push({
           playerId: p.id,
           name: `${p.firstName} ${p.lastName}`,
           position: p.position,
           retiredYear: league.seasonYear,
-          peakOverall: p.ratings.overall,
+          peakOverall,
           careerGames: updatedCareer.gamesPlayed,
           careerPoints: updatedCareer.points,
           careerRebounds: updatedCareer.rebounds,
@@ -512,6 +531,7 @@ export function beginOffseason(input: LeagueSnapshot): {
       // Waivers are a regular-season mechanism; everyone unsigned hits the open market
       onWaivers: false,
       ratings: nextRatings,
+      peakOverall,
       contract: {
         ...p.contract,
         yearsRemaining: Math.max(0, yearsLeft),
@@ -555,6 +575,9 @@ export function beginOffseason(input: LeagueSnapshot): {
       `${summary.mvpName} wins MVP${roy ? `; ${playerName(roy.player)} wins ROY` : ''}${dpoy ? `; ${playerName(dpoy.player)} wins DPOY` : ''}`,
       `${allNba.size} All-NBA and ${allStar.size} All-Star selections announced`,
       `${retired.length} player${retired.length === 1 ? '' : 's'} retired; ${expiringPlayerIds.length} contracts expired league-wide`,
+      ...goalResults.map(
+        (g) => `${g.met ? 'Goal met' : 'Goal missed'}: ${g.text}${g.resultText ? ` (${g.resultText})` : ''}`
+      ),
       ...(playerOptionIds.length > 0
         ? [`${playerOptionIds.length} player option${playerOptionIds.length === 1 ? '' : 's'} on your roster need a decision`]
         : []),
@@ -576,6 +599,7 @@ export function beginOffseason(input: LeagueSnapshot): {
         };
       }),
       players: finalPlayers,
+      seasonGoals: goalResults.length > 0 ? goalResults : snapshot.seasonGoals,
       history: [summary, ...(snapshot.history ?? [])],
       hallOfFame: [...newHofEntries, ...(snapshot.hallOfFame ?? [])],
       news: [
@@ -953,47 +977,50 @@ export function startNextSeason(input: LeagueSnapshot): ActionResult<LeagueSnaps
     3
   );
 
+  const nextSnapshot: LeagueSnapshot = {
+    ...snapshot,
+    league: {
+      ...league,
+      seasonYear: nextSeasonYear,
+      currentGameDay: 1,
+      salaryCap: Math.round(league.salaryCap * 1.03),
+      nextSimTimestamp: new Date(
+        Date.now() + league.simIntervalHours * 60 * 60 * 1000
+      ).toISOString(),
+    },
+    teams: cpuDeals.teams,
+    // Standard-contract escalators (~3%/yr) keep payroll roughly in step with the
+    // rising cap; minimum deals stay flat (MIN_VETERAN_SALARY is not cap-indexed).
+    players: cpuDeals.players.map((p) => ({
+      ...p,
+      fatigue: 0,
+      contract:
+        p.contract.annualSalary > MIN_VETERAN_SALARY
+          ? {
+              ...p.contract,
+              annualSalary:
+                Math.round((p.contract.annualSalary * 1.03) / 10_000) * 10_000,
+            }
+          : p.contract,
+    })),
+    schedule,
+    futurePicks: cpuDeals.futurePicks,
+    playoffs: null,
+    offseason: null,
+    pendingTradeOffer: null,
+    waivers: [],
+    // Offseason transactions become the newest ticker items
+    news: [
+      ...cpuDeals.trades.map((text) => ({ text, seasonYear: nextSeasonYear })),
+      ...off0.news.map((text) => ({ text, seasonYear: off0.seasonYear })),
+      ...(snapshot.news ?? []),
+    ].slice(0, 100),
+    lastSyncedAt: new Date().toISOString(),
+  };
+
   return {
     ok: true,
-    data: {
-      ...snapshot,
-      league: {
-        ...league,
-        seasonYear: nextSeasonYear,
-        currentGameDay: 1,
-        salaryCap: Math.round(league.salaryCap * 1.03),
-        nextSimTimestamp: new Date(
-          Date.now() + league.simIntervalHours * 60 * 60 * 1000
-        ).toISOString(),
-      },
-      teams: cpuDeals.teams,
-      // Standard-contract escalators (~3%/yr) keep payroll roughly in step with the rising cap
-      players: cpuDeals.players.map((p) => ({
-        ...p,
-        fatigue: 0,
-        contract:
-          p.contract.annualSalary > 0
-            ? {
-                ...p.contract,
-                annualSalary:
-                  Math.round((p.contract.annualSalary * 1.03) / 10_000) * 10_000,
-              }
-            : p.contract,
-      })),
-      schedule,
-      futurePicks: cpuDeals.futurePicks,
-      playoffs: null,
-      offseason: null,
-      pendingTradeOffer: null,
-      waivers: [],
-      // Offseason transactions become the newest ticker items
-      news: [
-        ...cpuDeals.trades.map((text) => ({ text, seasonYear: nextSeasonYear })),
-        ...off0.news.map((text) => ({ text, seasonYear: off0.seasonYear })),
-        ...(snapshot.news ?? []),
-      ].slice(0, 100),
-      lastSyncedAt: new Date().toISOString(),
-    },
+    data: { ...nextSnapshot, seasonGoals: generateSeasonGoals(nextSnapshot) },
   };
 }
 
@@ -1039,12 +1066,28 @@ function autoFixUserRoster(snapshot: LeagueSnapshot): LeagueSnapshot {
   return { ...snapshot, players };
 }
 
-/** Plays through whatever is left of the offseason with sensible automatic choices. */
-export function autoCompleteOffseason(input: LeagueSnapshot): LeagueSnapshot {
+export interface OffseasonStep {
+  /** Shown on the busy overlay before the work for this step runs. */
+  label: string;
+  snapshot: LeagueSnapshot;
+}
+
+/**
+ * Step-wise version of autoCompleteOffseason: each yield hands the caller a
+ * label for the work it is about to do, so the UI can paint progress and
+ * yield to the thread between heavy steps. The return value is the final snapshot.
+ */
+export function* autoCompleteOffseasonSteps(
+  input: LeagueSnapshot
+): Generator<OffseasonStep, LeagueSnapshot, void> {
   let snap = input;
-  if (!snap.offseason) snap = beginOffseason(snap).snapshot;
+  if (!snap.offseason) {
+    yield { label: 'Offseason: awards and progression...', snapshot: snap };
+    snap = beginOffseason(snap).snapshot;
+  }
 
   if (snap.offseason?.phase === 'resign') {
+    yield { label: 'Offseason: re-sign decisions...', snapshot: snap };
     // Keep useful players, let the rest go
     for (const p of getUserExpiringPlayers(snap)) {
       const keep = p.ratings.overall >= 68;
@@ -1053,23 +1096,40 @@ export function autoCompleteOffseason(input: LeagueSnapshot): LeagueSnapshot {
         : releaseExpiringPlayer(snap, p.id);
       if (res.ok && res.data) snap = res.data;
     }
+    yield { label: 'Offseason: draft lottery...', snapshot: snap };
     const res = advanceToDraft(snap);
     if (res.ok && res.data) snap = res.data;
   }
 
   if (snap.offseason?.phase === 'draft') {
+    yield { label: 'Offseason: running the draft...', snapshot: snap };
     const res = advanceToFreeAgency(snap);
     if (res.ok && res.data) snap = res.data;
   }
 
   if (snap.offseason?.phase === 'freeAgency') {
-    const off = snap.offseason;
-    snap = simulateFreeAgencyDays(snap, off.freeAgencyDays - off.freeAgencyDay);
+    const totalDays = snap.offseason.freeAgencyDays;
+    for (let day = snap.offseason.freeAgencyDay; day < totalDays; day++) {
+      yield { label: `Free agency: day ${day + 1} of ${totalDays}...`, snapshot: snap };
+      snap = simulateFreeAgencyDay(snap);
+      if (!snap.offseason || snap.offseason.phase !== 'freeAgency') break;
+    }
+    yield { label: 'Setting your roster...', snapshot: snap };
     snap = autoFixUserRoster(snap);
+    yield { label: 'Starting the new season...', snapshot: snap };
     const res = startNextSeason(snap);
     if (res.ok && res.data) snap = res.data;
   }
   return snap;
+}
+
+/** Plays through whatever is left of the offseason with sensible automatic choices. */
+export function autoCompleteOffseason(input: LeagueSnapshot): LeagueSnapshot {
+  const gen = autoCompleteOffseasonSteps(input);
+  for (;;) {
+    const next = gen.next();
+    if (next.done) return next.value;
+  }
 }
 
 /** One-call version of the whole offseason with automatic decisions (kept for scripts/tests). */

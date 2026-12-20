@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal,
   NativeScrollEvent,
@@ -369,6 +369,14 @@ export function RosterScreen({
   // scrollTo can run per-event with no added frame of latency.
   const syncingView = useRef<'header' | 'body' | null>(null);
   const syncTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Clear the scroll-sync timer if the screen unmounts mid-scroll
+  useEffect(
+    () => () => {
+      if (syncTimeout.current) clearTimeout(syncTimeout.current);
+    },
+    []
+  );
 
   const scheduleHSync = (target: 'header' | 'body', x: number) => {
     syncingView.current = target;

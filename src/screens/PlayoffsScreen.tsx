@@ -215,7 +215,7 @@ export function PlayoffsScreen({
   // -------------------------------------------------------------------------
   if (!playoffs) {
     const conf: Conf = tab === 'West' ? 'West' : 'East';
-    const ranked = sortStandings(teams.filter((t) => t.conference === conf));
+    const ranked = sortStandings(teams.filter((t) => t.conference === conf), schedule);
     return (
       <View style={styles.screen}>
         <View style={styles.tabRow}>
@@ -232,7 +232,9 @@ export function PlayoffsScreen({
         <ScrollView contentContainerStyle={styles.scrollContent}>
           <Text style={styles.pictureTitle}>PLAYOFF PICTURE</Text>
           <Text style={styles.pictureSub}>
-            Top 8 in each conference make the playoffs.{' '}
+            {ranked.length >= 10
+              ? 'Top 6 in each conference clinch; seeds 7-10 play the Play-In for the last two spots.'
+              : 'Top 8 in each conference make the playoffs.'}{' '}
             {remainingDays > 0
               ? `${remainingDays} game day${remainingDays === 1 ? '' : 's'} left in the regular season.`
               : 'The regular season is complete.'}
@@ -242,14 +244,16 @@ export function PlayoffsScreen({
               const isUser = t.id === userTeamId;
               const gp = t.wins + t.losses;
               const pct = gp > 0 ? (t.wins / gp).toFixed(3).replace(/^0/, '') : '.000';
+              // With a Play-In, the cutline is after seed 10 (seeds 7-10 stay alive).
+              const cutline = ranked.length >= 10 ? 9 : 7;
               return (
                 <View
                   key={t.id}
                   style={[
                     styles.pictureRow,
                     isUser && styles.userRow,
-                    i === 7 && styles.cutlineRow,
-                    i >= 8 && styles.dim,
+                    i === cutline && styles.cutlineRow,
+                    i > cutline && styles.dim,
                   ]}
                 >
                   <Text style={styles.pictureRank}>{i + 1}</Text>
@@ -282,6 +286,34 @@ export function PlayoffsScreen({
   const renderConferenceBracket = (conf: Conf) => (
     <ScrollView horizontal showsHorizontalScrollIndicator={false}>
       <View style={styles.bracketRow}>
+        {(() => {
+          // Play-In games (seeds 7-10) sit before the bracket when the league uses one.
+          const playIn = playoffs.series
+            .filter((s) => s.round === 0 && s.conference === conf)
+            .sort((a, b) => a.slot - b.slot);
+          if (playIn.length === 0) return null;
+          return (
+            <View style={styles.roundCol}>
+              <Text
+                style={[styles.roundTitle, playoffs.round === 0 && styles.roundTitleActive]}
+              >
+                Play-In
+              </Text>
+              <View style={styles.roundSeries}>
+                {playIn.map((s) => (
+                  <SeriesCard
+                    key={s.id}
+                    series={s}
+                    teamMap={teamMap}
+                    statusText={statusFor(s)}
+                    userTeamId={userTeamId}
+                    onPress={() => openSeries(s)}
+                  />
+                ))}
+              </View>
+            </View>
+          );
+        })()}
         {[1, 2, 3].map((round) => {
           const slots = 4 / Math.pow(2, round - 1);
           return (
@@ -306,9 +338,10 @@ export function PlayoffsScreen({
                       />
                     );
                   }
-                  // Not created yet: show teams that have already won the feeder series
-                  const feederA = findSeries(round - 1, conf, i * 2)?.winnerId;
-                  const feederB = findSeries(round - 1, conf, i * 2 + 1)?.winnerId;
+                  // Not created yet: show teams that have already won the feeder series.
+                  // (Round 1 placeholders skip this: with a Play-In its feeders are not bracket series.)
+                  const feederA = round > 1 ? findSeries(round - 1, conf, i * 2)?.winnerId : undefined;
+                  const feederB = round > 1 ? findSeries(round - 1, conf, i * 2 + 1)?.winnerId : undefined;
                   return (
                     <PlaceholderCard
                       key={`${conf}-${round}-${i}`}

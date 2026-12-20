@@ -1,5 +1,9 @@
 import { GameInjuryEvent, GameSimulationResult, simulateGame } from './simulateGame';
-import { isRegularSeasonComplete, MIN_PLAYABLE_ROSTER } from './schedule';
+import {
+  forfeitWinScore,
+  isRegularSeasonComplete,
+  MIN_PLAYABLE_ROSTER,
+} from './schedule';
 import {
   LeagueSnapshot,
   LeagueState,
@@ -8,11 +12,14 @@ import {
   PlayoffSeries,
   PlayoffState,
   PlayoffStatLine,
+  ScheduledGame,
   Team,
 } from './types';
 
 export const SERIES_WINS_NEEDED = 4;
 const PLAYOFF_TEAMS_PER_CONFERENCE = 8;
+/** Play-in tournament (seeds 7-10) needs this many teams per conference. */
+const PLAY_IN_TEAMS_PER_CONFERENCE = 10;
 
 /** Home-court pattern for the higher seed across games 1-7 (2-2-1-1-1) */
 const HOME_PATTERN = [true, true, false, false, true, false, true];
@@ -26,6 +33,7 @@ const R1_MATCHUPS: [number, number][] = [
 ];
 
 const ROUND_NAMES: Record<number, string> = {
+  0: 'Play-In',
   1: 'First Round',
   2: 'Conference Semifinals',
   3: 'Conference Finals',
@@ -54,9 +62,87 @@ export function getSeasonPhase(
 const winPct = (t: Team): number =>
   t.wins + t.losses > 0 ? t.wins / (t.wins + t.losses) : 0;
 
-export function sortStandings(teams: Team[]): Team[] {
+interface TiebreakDetail {
+  conferenceWins: number;
+  conferenceLosses: number;
+  pointsFor: number;
+  pointsAgainst: number;
+}
+
+/**
+ * Regular-season tiebreak detail derived from played schedule games: conference
+ * record, point differential and head-to-head wins. No-decision games (0-0 when
+ * both teams are short) are skipped; forfeits count with their awarded scores.
+ */
+function buildTiebreakData(teams: Team[], schedule?: ScheduledGame[]) {
+  const detail = new Map<string, TiebreakDetail>();
+  const headToHead = new Map<string, Map<string, number>>();
+  if (!schedule || schedule.length === 0) return { detail, headToHead };
+  const conferenceById = new Map(teams.map((t) => [t.id, t.conference]));
+  for (const game of schedule) {
+    if (!game.played || game.homeScore === undefined || game.awayScore === undefined) continue;
+    if (game.homeScore === game.awayScore) continue; // no-decision — no winner/point diff
+    const homeWon = game.homeScore > game.awayScore;
+    const winnerId = homeWon ? game.homeTeamId : game.awayTeamId;
+    const loserId = homeWon ? game.awayTeamId : game.homeTeamId;
+    for (const [teamId, pf, pa] of [
+      [game.homeTeamId, game.homeScore, game.awayScore],
+      [game.awayTeamId, game.awayScore, game.homeScore],
+    ] as const) {
+      const row =
+        detail.get(teamId) ?? {
+          conferenceWins: 0,
+          conferenceLosses: 0,
+          pointsFor: 0,
+          pointsAgainst: 0,
+        };
+      row.pointsFor += pf;
+      row.pointsAgainst += pa;
+      detail.set(teamId, row);
+    }
+    const homeConf = conferenceById.get(game.homeTeamId);
+    if (homeConf !== undefined && homeConf === conferenceById.get(game.awayTeamId)) {
+      detail.get(winnerId)!.conferenceWins += 1;
+      detail.get(loserId)!.conferenceLosses += 1;
+    }
+    const perWinner = headToHead.get(winnerId) ?? new Map<string, number>();
+    perWinner.set(loserId, (perWinner.get(loserId) ?? 0) + 1);
+    headToHead.set(winnerId, perWinner);
+  }
+  return { detail, headToHead };
+}
+
+/**
+ * Sorts teams best-record-first. Tiebreakers: win% → wins → head-to-head →
+ * conference record → point differential → team id. Pass `schedule` to enable
+ * the tiebreakers (without it only record and id are used).
+ */
+export function sortStandings(teams: Team[], schedule?: ScheduledGame[]): Team[] {
+  const { detail, headToHead } = buildTiebreakData(teams, schedule);
+  const h2hPct = (a: Team, b: Team): number => {
+    const aWins = headToHead.get(a.id)?.get(b.id) ?? 0;
+    const bWins = headToHead.get(b.id)?.get(a.id) ?? 0;
+    const meetings = aWins + bWins;
+    return meetings > 0 ? aWins / meetings : 0.5;
+  };
+  const confPct = (t: Team): number => {
+    const row = detail.get(t.id);
+    if (!row) return 0;
+    const games = row.conferenceWins + row.conferenceLosses;
+    return games > 0 ? row.conferenceWins / games : 0;
+  };
+  const pointDiff = (t: Team): number => {
+    const row = detail.get(t.id);
+    return row ? row.pointsFor - row.pointsAgainst : 0;
+  };
   return [...teams].sort(
-    (a, b) => winPct(b) - winPct(a) || b.wins - a.wins || a.id.localeCompare(b.id)
+    (a, b) =>
+      winPct(b) - winPct(a) ||
+      b.wins - a.wins ||
+      h2hPct(b, a) - h2hPct(a, b) ||
+      confPct(b) - confPct(a) ||
+      pointDiff(b) - pointDiff(a) ||
+      a.id.localeCompare(b.id)
   );
 }
 
@@ -86,35 +172,55 @@ function newSeries(
   };
 }
 
-/** Builds the 16-team bracket (top 8 per conference, best-of-7 throughout). */
-export function createPlayoffState(teams: Team[], seasonYear: number): PlayoffState {
-  const east = sortStandings(teams.filter((t) => t.conference === 'East'));
-  const west = sortStandings(teams.filter((t) => t.conference === 'West'));
+/**
+ * Builds the postseason. With 10+ teams per conference the top 6 seeds go
+ * straight to Round 1 and seeds 7-10 play the Play-In: 7 vs 8 (winner is the
+ * 7 seed) and 9 vs 10 (loser is out); the 7/8 loser then hosts the 9/10 winner
+ * for the 8 seed. Smaller leagues use the old top-8 bracket directly.
+ */
+export function createPlayoffState(
+  teams: Team[],
+  seasonYear: number,
+  schedule?: ScheduledGame[]
+): PlayoffState {
+  const east = sortStandings(teams.filter((t) => t.conference === 'East'), schedule);
+  const west = sortStandings(teams.filter((t) => t.conference === 'West'), schedule);
 
   // Tiny custom leagues can't fill a bracket: best record takes the title
   if (east.length < PLAYOFF_TEAMS_PER_CONFERENCE || west.length < PLAYOFF_TEAMS_PER_CONFERENCE) {
-    const best = sortStandings(teams)[0];
+    const best = sortStandings(teams, schedule)[0];
     return { seasonYear, round: 4, seeds: {}, series: [], championId: best?.id ?? null };
   }
 
   const seeds: Record<string, number> = {};
   const series: PlayoffSeries[] = [];
+  const usePlayIn =
+    east.length >= PLAY_IN_TEAMS_PER_CONFERENCE && west.length >= PLAY_IN_TEAMS_PER_CONFERENCE;
+  const seededCount = usePlayIn ? PLAY_IN_TEAMS_PER_CONFERENCE : PLAYOFF_TEAMS_PER_CONFERENCE;
 
   for (const [conf, ranked] of [
     ['East', east],
     ['West', west],
   ] as const) {
-    ranked.slice(0, PLAYOFF_TEAMS_PER_CONFERENCE).forEach((t, i) => {
+    ranked.slice(0, seededCount).forEach((t, i) => {
       seeds[t.id] = i + 1;
     });
-    R1_MATCHUPS.forEach(([hi, lo], slot) => {
+    if (usePlayIn) {
+      // Game A: 7 hosts 8. Game B: 9 hosts 10.
       series.push(
-        newSeries(`${conf[0]}-R1-${slot + 1}`, 1, conf, slot, ranked[hi - 1].id, ranked[lo - 1].id, seeds)
+        newSeries(`${conf[0]}-PI-A`, 0, conf, 0, ranked[6].id, ranked[7].id, seeds),
+        newSeries(`${conf[0]}-PI-B`, 0, conf, 1, ranked[8].id, ranked[9].id, seeds)
       );
-    });
+    } else {
+      R1_MATCHUPS.forEach(([hi, lo], slot) => {
+        series.push(
+          newSeries(`${conf[0]}-R1-${slot + 1}`, 1, conf, slot, ranked[hi - 1].id, ranked[lo - 1].id, seeds)
+        );
+      });
+    }
   }
 
-  return { seasonYear, round: 1, seeds, series, championId: null };
+  return { seasonYear, round: usePlayIn ? 0 : 1, seeds, series, championId: null };
 }
 
 /** Opens the playoffs as soon as the last regular-season game has been played. */
@@ -123,7 +229,7 @@ export function maybeStartPlayoffs(snapshot: LeagueSnapshot): LeagueSnapshot {
   if (!isRegularSeasonComplete(snapshot.schedule)) return snapshot;
   return {
     ...snapshot,
-    playoffs: createPlayoffState(snapshot.teams, snapshot.league.seasonYear),
+    playoffs: createPlayoffState(snapshot.teams, snapshot.league.seasonYear, snapshot.schedule),
   };
 }
 
@@ -262,6 +368,8 @@ export function simulatePlayoffDay(
 
   const updatedSeries = playoffs.series.map((series): PlayoffSeries => {
     if (series.round !== playoffs.round || series.winnerId) return series;
+    // Play-In games are single elimination; playoff series are best-of-7.
+    const winsNeeded = series.round === 0 ? 1 : SERIES_WINS_NEEDED;
 
     const gameNumber = series.games.length + 1;
     const homeId = homeTeamForGame(series, gameNumber);
@@ -271,7 +379,7 @@ export function simulatePlayoffDay(
 
     // Corrupt data guard: the higher seed advances
     if (!homeTeam || !awayTeam) {
-      return { ...series, highWins: SERIES_WINS_NEEDED, winnerId: series.highSeedId };
+      return { ...series, highWins: winsNeeded, winnerId: series.highSeedId };
     }
 
     const homeRoster = rosterByTeam.get(homeId) ?? [];
@@ -287,11 +395,19 @@ export function simulatePlayoffDay(
     const homeShort = homeRoster.length < MIN_PLAYABLE_ROSTER;
     const awayShort = awayRoster.length < MIN_PLAYABLE_ROSTER;
     if (homeShort || awayShort) {
-      // A team that can't field a lineup forfeits (if both can't, the higher seed wins)
+      // A team that can't field a lineup forfeits (if both can't, the higher seed wins).
+      // The awarded score scales with roster strength instead of a fixed 20-0.
       forfeit = true;
-      const homeWins = homeShort && awayShort ? homeId === series.highSeedId : awayShort;
-      homeScore = homeWins ? 20 : 0;
-      awayScore = homeWins ? 0 : 20;
+      const bothShort = homeShort && awayShort;
+      const homeWins = bothShort ? homeId === series.highSeedId : awayShort;
+      const winScore = bothShort
+        ? 20
+        : forfeitWinScore(
+            homeWins ? homeRoster : awayRoster,
+            homeWins ? awayRoster : homeRoster
+          );
+      homeScore = homeWins ? winScore : 0;
+      awayScore = homeWins ? 0 : winScore;
     } else {
       const sim = simulateGame(homeTeam, awayTeam, homeRoster, awayRoster);
       results[gameId] = sim;
@@ -319,9 +435,9 @@ export function simulatePlayoffDay(
     const highWins = series.highWins + (gameWinnerId === series.highSeedId ? 1 : 0);
     const lowWins = series.lowWins + (gameWinnerId === series.lowSeedId ? 1 : 0);
     const winnerId =
-      highWins >= SERIES_WINS_NEEDED
+      highWins >= winsNeeded
         ? series.highSeedId
-        : lowWins >= SERIES_WINS_NEEDED
+        : lowWins >= winsNeeded
           ? series.lowSeedId
           : null;
 
@@ -342,7 +458,62 @@ export function simulatePlayoffDay(
     currentRoundSeries.length > 0 && currentRoundSeries.every((s) => s.winnerId);
 
   if (roundComplete) {
-    if (playoffs.round === 4) {
+    if (playoffs.round === 0) {
+      const confs = ['East', 'West'] as const;
+      const findPi = (roundZero: PlayoffSeries[], conf: PlayoffSeries['conference'], suffix: string) =>
+        roundZero.find((s) => s.id === `${conf[0]}-PI-${suffix}`);
+      const needsGameC = confs.some(
+        (conf) =>
+          !findPi(currentRoundSeries, conf, 'C') &&
+          Boolean(findPi(currentRoundSeries, conf, 'A')?.winnerId) &&
+          Boolean(findPi(currentRoundSeries, conf, 'B')?.winnerId)
+      );
+      if (needsGameC) {
+        // Game C: the 7/8 loser hosts the 9/10 winner; the winner takes the 8 seed.
+        const cSeries: PlayoffSeries[] = [];
+        for (const conf of confs) {
+          if (findPi(currentRoundSeries, conf, 'C')) continue;
+          const a = findPi(currentRoundSeries, conf, 'A');
+          const b = findPi(currentRoundSeries, conf, 'B');
+          if (!a?.winnerId || !b?.winnerId) continue;
+          const aLoser = a.winnerId === a.highSeedId ? a.lowSeedId : a.highSeedId;
+          cSeries.push(newSeries(`${conf[0]}-PI-C`, 0, conf, 2, aLoser, b.winnerId, playoffs.seeds));
+        }
+        next = { ...next, series: [...updatedSeries, ...cSeries] };
+      } else {
+        // Play-In complete: set seeds 7 and 8, then build the Round 1 bracket.
+        const resolvedSeeds = { ...playoffs.seeds };
+        const seedByConf: Record<'East' | 'West', Record<number, string>> = { East: {}, West: {} };
+        for (const conf of confs) {
+          const a = findPi(currentRoundSeries, conf, 'A');
+          const b = findPi(currentRoundSeries, conf, 'B');
+          const c = findPi(currentRoundSeries, conf, 'C');
+          if (!a?.winnerId || !b?.winnerId || !c?.winnerId) continue;
+          const loserOf = (s: PlayoffSeries) =>
+            s.winnerId === s.highSeedId ? s.lowSeedId : s.highSeedId;
+          for (const id of [loserOf(a), loserOf(b), loserOf(c)]) delete resolvedSeeds[id];
+          resolvedSeeds[a.winnerId] = 7;
+          resolvedSeeds[c.winnerId] = 8;
+        }
+        for (const [teamId, seed] of Object.entries(resolvedSeeds)) {
+          const t = teams.find((x) => x.id === teamId);
+          if (t && (t.conference === 'East' || t.conference === 'West')) {
+            seedByConf[t.conference][seed] = teamId;
+          }
+        }
+        const r1: PlayoffSeries[] = [];
+        for (const conf of confs) {
+          R1_MATCHUPS.forEach(([hi, lo], slot) => {
+            const h = seedByConf[conf][hi];
+            const l = seedByConf[conf][lo];
+            if (h && l) {
+              r1.push(newSeries(`${conf[0]}-R1-${slot + 1}`, 1, conf, slot, h, l, resolvedSeeds));
+            }
+          });
+        }
+        next = { ...next, seeds: resolvedSeeds, round: 1, series: [...updatedSeries, ...r1] };
+      }
+    } else if (playoffs.round === 4) {
       const finals = currentRoundSeries[0];
       next = {
         ...next,
@@ -456,7 +627,14 @@ export function getTeamPlayoffStatus(
   const mine = playoffs.series
     .filter((s) => s.highSeedId === teamId || s.lowSeedId === teamId)
     .sort((a, b) => a.round - b.round);
-  if (mine.length === 0) return { state: 'missed', label: 'Missed the playoffs' };
+  if (mine.length === 0) {
+    // Seeds 1-6 sit out the Play-In (round 0), so they have no series yet.
+    const seed = playoffs.seeds[teamId];
+    if (playoffs.round === 0 && seed !== undefined && seed <= 6) {
+      return { state: 'alive', label: `#${seed} seed - waiting on the Play-In` };
+    }
+    return { state: 'missed', label: 'Missed the playoffs' };
+  }
 
   const last = mine[mine.length - 1];
   if (last.winnerId === teamId) {

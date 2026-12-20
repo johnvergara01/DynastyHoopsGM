@@ -81,7 +81,9 @@ export function signFreeAgent(
   teams: Team[],
   salaryCap: number,
   years = 2,
-  useMidLevelException = false
+  useMidLevelException = false,
+  /** Optional salary override (e.g. to beat a rival free-agency offer). */
+  offerSalary?: number
 ): ActionResult<{ players: Player[]; teams: Team[] }> {
   const target = players.find((p) => p.id === playerId);
   if (!target) return { ok: false, error: 'Player not found.' };
@@ -100,7 +102,10 @@ export function signFreeAgent(
     };
   }
 
-  const contractSalary = estimateFreeAgentSalary(target, capScaleFor(salaryCap));
+  const contractSalary =
+    offerSalary !== undefined && offerSalary > 0
+      ? Math.round(offerSalary)
+      : estimateFreeAgentSalary(target, capScaleFor(salaryCap));
   const currentPayroll = getTeamPayroll(teamId, players);
   const canUseVetMin = contractSalary <= MIN_VETERAN_SALARY;
   const fitsUnderApron =
@@ -522,16 +527,31 @@ export function validateTrade(
       return 'Salaries do not match within the 125% + $100K trade rule — team B would be over the cap.';
     }
   }
-  // Post-trade payroll ceiling: a team may not end the trade above 110% of
-  // the cap (the same ceiling CPU free-agent signings respect) unless it was
-  // already deeper than that and isn't getting deeper. This is what makes
-  // pick-only "star for picks" packages expensive — the buyer must have real
-  // cap room or send matching salary back.
-  if (
-    (payrollAfterA > salaryCap * 1.1 && payrollAfterA > payrollBeforeA) ||
-    (payrollAfterB > salaryCap * 1.1 && payrollAfterB > payrollBeforeB)
-  ) {
-    return 'Trade would push a team over the salary cap — match more salary or free up cap space.';
+  // Salary absorption (NBA-style): a team that takes back salary without
+  // sending a player (pick-only return) can cover it only with its cap room
+  // and/or its traded player exception. There is no other payroll ceiling on
+  // trades — a team that sends players back is limited only by the
+  // 125% + $100K match above, so over-cap teams can make salary-matched trades
+  // and under-cap teams can absorb contracts outright.
+  const absorption = (
+    teamId: string,
+    sentPlayerCount: number,
+    incoming: number,
+    payrollBefore: number
+  ): { ok: boolean; tpeUsed: number } => {
+    if (sentPlayerCount > 0 || incoming <= 0) return { ok: true, tpeUsed: 0 };
+    const capRoom = Math.max(0, salaryCap - payrollBefore);
+    const tpe = teams.find((t) => t.id === teamId)?.tradeExceptionAmount ?? 0;
+    const tpeUsed = Math.min(tpe, Math.max(0, incoming - capRoom));
+    return { ok: incoming <= capRoom + tpe, tpeUsed };
+  };
+  const absorbA = absorption(teamAId, outgoingFromAIds.length, outBSalary, payrollBeforeA);
+  const absorbB = absorption(teamBId, outgoingFromBIds.length, outASalary, payrollBeforeB);
+  if (!absorbA.ok) {
+    return 'Team A cannot absorb the incoming salary — no cap room or trade exception covers it.';
+  }
+  if (!absorbB.ok) {
+    return 'Team B cannot absorb the incoming salary — no cap room or trade exception covers it.';
   }
 
   const outPickASet = new Set(outgoingPicksFromAIds);
@@ -642,19 +662,33 @@ export function executeTrade(
 
   // Traded player exceptions: a team that sends out more salary than it takes
   // back (and receives a player) earns an exception up to the mid-level amount.
+  // An absorbing team (no players sent) spends the part of its exception that
+  // covers salary above its cap room.
   const tpeCap = midLevelExceptionAmount(salaryCap);
   const tpeFor = (sent: number, received: number, gotPlayer: boolean) =>
     gotPlayer && sent > received ? Math.min(sent - received, tpeCap) : 0;
   const tpeA = tpeFor(outASalary, outBSalary, outgoingFromBIds.length > 0);
   const tpeB = tpeFor(outBSalary, outASalary, outgoingFromAIds.length > 0);
+  const tpeUsedBy = (teamId: string, sentPlayerCount: number, incoming: number) => {
+    if (sentPlayerCount > 0 || incoming <= 0) return 0;
+    const capRoom = Math.max(0, salaryCap - getTeamPayroll(teamId, players));
+    const tpe = teams.find((t) => t.id === teamId)?.tradeExceptionAmount ?? 0;
+    return Math.min(tpe, Math.max(0, incoming - capRoom));
+  };
+  const tpeUsedA = tpeUsedBy(teamAId, outgoingFromAIds.length, outBSalary);
+  const tpeUsedB = tpeUsedBy(teamBId, outgoingFromBIds.length, outASalary);
+  const nextTpe = (current: number | undefined, grant: number, used: number) => {
+    const remaining = Math.max(0, (current ?? 0) - used);
+    return grant > 0 ? Math.max(remaining, grant) : remaining;
+  };
 
   // Ensure both teams still have valid starters
   const updatedTeams = teams.map((t) => {
-    if (t.id === teamAId && tpeA > 0) {
-      t = { ...t, tradeExceptionAmount: Math.max(t.tradeExceptionAmount ?? 0, tpeA) };
+    if (t.id === teamAId && (tpeA > 0 || tpeUsedA > 0)) {
+      t = { ...t, tradeExceptionAmount: nextTpe(t.tradeExceptionAmount, tpeA, tpeUsedA) };
     }
-    if (t.id === teamBId && tpeB > 0) {
-      t = { ...t, tradeExceptionAmount: Math.max(t.tradeExceptionAmount ?? 0, tpeB) };
+    if (t.id === teamBId && (tpeB > 0 || tpeUsedB > 0)) {
+      t = { ...t, tradeExceptionAmount: nextTpe(t.tradeExceptionAmount, tpeB, tpeUsedB) };
     }
     if (t.id !== teamAId && t.id !== teamBId) return t;
     const teamRoster = updatedPlayers
