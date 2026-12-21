@@ -101,8 +101,8 @@ export function DashboardScreen({
   );
 
   const payroll = useMemo(
-    () => getTeamPayroll(userTeam.id, players),
-    [userTeam.id, players]
+    () => getTeamPayroll(userTeam.id, players, teams),
+    [userTeam.id, players, teams]
   );
 
   const milestones = useMemo(() => computeMilestones(snapshot), [snapshot]);

@@ -119,7 +119,7 @@ function main() {
     agg.playerOptions += (snap.offseason?.playerOptionIds ?? []).length;
     agg.payrollsEnd.push(
       Math.round(
-        snap.teams.reduce((sum, t) => sum + getTeamPayroll(t.id, snap.players), 0) / snap.teams.length / 1e6
+        snap.teams.reduce((sum, t) => sum + getTeamPayroll(t.id, snap.players, snap.teams), 0) / snap.teams.length / 1e6
       )
     );
 
@@ -133,7 +133,7 @@ function main() {
 
     const cap = snap.league.salaryCap / 1e6;
     const floor = getSalaryFloor(snap.league.salaryCap) / 1e6;
-    const below = snap.teams.filter((t) => getTeamPayroll(t.id, snap.players) < floor * 0.85).length;
+    const below = snap.teams.filter((t) => getTeamPayroll(t.id, snap.players, snap.teams) < floor * 0.85).length;
     console.log(
       `[S${snap.league.seasonYear - 1}] cap=$${cap.toFixed(0)}M games=${games} OT=${ot} close=${close} blow=${blow} ` +
         `news=${seasonNews.length} belowFloor=${below}/30 hof=${agg.hofTotal}`

@@ -32,6 +32,7 @@ npm run ios        # local iOS development build
 ```bash
 npx tsc --noEmit              # typecheck
 npx expo lint                 # lint
+npm test                      # unit tests (158 tests across engine + storage)
 npm run verify:engine         # 5-season headless simulation check
 npm run analyze:strategy      # team-style matchup analysis
 npm run analyze:balance       # seeded balance analysis

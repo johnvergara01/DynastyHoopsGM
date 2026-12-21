@@ -177,7 +177,9 @@ export function computeDraftOrder(
 
   const pool = nonPlayoff.map((t, i) => ({ team: t, weight: LOTTERY_WEIGHTS[i] ?? 0.25 }));
   const winners: Team[] = [];
-  for (let n = 0; n < Math.min(LOTTERY_PICKS, pool.length); n++) {
+  // Fix the draw count up front: the pool shrinks by one after each winner.
+  const drawCount = Math.min(LOTTERY_PICKS, pool.length);
+  for (let n = 0; n < drawCount; n++) {
     const total = pool.reduce((s, e) => s + e.weight, 0);
     let roll = Math.random() * total;
     let idx = pool.length - 1;

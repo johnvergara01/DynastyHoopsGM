@@ -1,10 +1,13 @@
 import {
   ActionResult,
   acceptsContractOffer,
+  buildContract,
   capScaleFor,
   estimateFreeAgentSalary,
+  firstYearCapHit,
   getAcceptableSalary,
   getContractAsk,
+  getContractCapHit,
   getContractLengthPreference,
   getSalaryFloor,
   MAX_ROSTER_SIZE,
@@ -75,7 +78,7 @@ export function bestRivalOffer(snapshot: LeagueSnapshot, playerId: string): Riva
   for (const p of snapshot.players) {
     if (!p.teamId) continue;
     rosterCountByTeam.set(p.teamId, (rosterCountByTeam.get(p.teamId) ?? 0) + 1);
-    payrollByTeam.set(p.teamId, (payrollByTeam.get(p.teamId) ?? 0) + p.contract.annualSalary);
+    payrollByTeam.set(p.teamId, (payrollByTeam.get(p.teamId) ?? 0) + getContractCapHit(p.contract));
   }
 
   let best: RivalOffer | null = null;
@@ -100,9 +103,10 @@ export function bestRivalOffer(snapshot: LeagueSnapshot, playerId: string): Riva
     const salary =
       ask <= MIN_VETERAN_SALARY ? ask : Math.round((ask * premium) / 100_000) * 100_000;
     // True cap room only (or the vet minimum) — over-cap signings must use an exception.
-    const fitsCap = salary <= MIN_VETERAN_SALARY || payroll + salary <= cap;
-    const usesTpe = !fitsCap && (team.tradeExceptionAmount ?? 0) >= salary;
-    const usesMle = !fitsCap && !usesTpe && !team.usedMidLevelException && salary <= mle;
+    const charge = firstYearCapHit(player.age, salary, years);
+    const fitsCap = charge <= MIN_VETERAN_SALARY || payroll + charge <= cap;
+    const usesTpe = !fitsCap && (team.tradeExceptionAmount ?? 0) >= charge;
+    const usesMle = !fitsCap && !usesTpe && !team.usedMidLevelException && charge <= mle;
     if (!fitsCap && !usesTpe && !usesMle) continue;
 
     if (!best || salary > best.salary) {
@@ -292,13 +296,14 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       const rosterCount = players.filter((p) => p.teamId === rivalTeam.id).length;
       const teamPayroll = players
         .filter((p) => p.teamId === rivalTeam.id)
-        .reduce((sum, p) => sum + p.contract.annualSalary, 0);
+        .reduce((sum, p) => sum + getContractCapHit(p.contract), 0);
       const sal = rival.salary;
-      const fitsCap = sal <= MIN_VETERAN_SALARY || teamPayroll + sal <= cap;
+      const charge = firstYearCapHit(player.age, sal, rival.years);
+      const fitsCap = charge <= MIN_VETERAN_SALARY || teamPayroll + charge <= cap;
       let usedException: 'tpe' | 'mle' | null = null;
       if (!fitsCap) {
-        if ((rivalTeam.tradeExceptionAmount ?? 0) >= sal) usedException = 'tpe';
-        else if (!rivalTeam.usedMidLevelException && sal <= mle) usedException = 'mle';
+        if ((rivalTeam.tradeExceptionAmount ?? 0) >= charge) usedException = 'tpe';
+        else if (!rivalTeam.usedMidLevelException && charge <= mle) usedException = 'mle';
       }
       if (rosterCount >= MAX_ROSTER_SIZE || (!fitsCap && !usedException)) {
         news.unshift(`FA Day ${day} - ${name} stays a free agent`);
@@ -311,7 +316,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
               ...p,
               teamId: rivalTeam.id,
               rotationMinutes: 8,
-              contract: { annualSalary: sal, yearsRemaining: rival.years, playerOption: false },
+              contract: buildContract(player.age, sal, rival.years),
             }
           : p
       );
@@ -354,7 +359,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     indexById.set(p.id, i);
     if (p.teamId) {
       rosterCount.set(p.teamId, (rosterCount.get(p.teamId) ?? 0) + 1);
-      payroll.set(p.teamId, (payroll.get(p.teamId) ?? 0) + p.contract.annualSalary);
+      payroll.set(p.teamId, (payroll.get(p.teamId) ?? 0) + getContractCapHit(p.contract));
     }
   });
 
@@ -375,7 +380,8 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     if (Math.random() > chance) continue;
 
     // True cap room only (or the vet minimum) — over-cap signings must use an exception.
-    const fitsCap = (sal: number) => sal <= MIN_VETERAN_SALARY || teamPayroll + sal <= cap;
+    const fitsCap = (charge: number) =>
+      charge <= MIN_VETERAN_SALARY || teamPayroll + charge <= cap;
     // CPU teams sometimes offer fewer years than the player prefers; the player
     // accepts the offer only if it meets what he will take on this day.
     const yearsFor = (fa: Player) => {
@@ -385,20 +391,23 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     };
     const target = pool.find((fa) => {
       const sal = estimateFreeAgentSalary(fa, capScale);
+      const charge = firstYearCapHit(fa.age, sal, yearsFor(fa));
       const fits =
-        fitsCap(sal) ||
-        (baseTeam.tradeExceptionAmount ?? 0) >= sal ||
-        (!baseTeam.usedMidLevelException && sal <= mle);
+        fitsCap(charge) ||
+        (baseTeam.tradeExceptionAmount ?? 0) >= charge ||
+        (!baseTeam.usedMidLevelException && charge <= mle);
       if (!fits) return false;
       return acceptsContractOffer(fa, sal, yearsFor(fa), capScale, off.freeAgencyDay);
     });
     if (!target) continue;
 
     const sal = estimateFreeAgentSalary(target, capScale);
+    const years = yearsFor(target);
+    const charge = firstYearCapHit(target.age, sal, years);
     let usedException: 'tpe' | 'mle' | null = null;
-    if (!fitsCap(sal)) {
-      if ((baseTeam.tradeExceptionAmount ?? 0) >= sal) usedException = 'tpe';
-      else if (!baseTeam.usedMidLevelException && sal <= mle) usedException = 'mle';
+    if (!fitsCap(charge)) {
+      if ((baseTeam.tradeExceptionAmount ?? 0) >= charge) usedException = 'tpe';
+      else if (!baseTeam.usedMidLevelException && charge <= mle) usedException = 'mle';
       else continue;
     }
     let team = baseTeam;
@@ -409,16 +418,15 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       if (teamIdx >= 0) teams[teamIdx] = team;
     }
 
-    const years = yearsFor(target);
     const idx = indexById.get(target.id) as number;
     players[idx] = {
       ...target,
       teamId: team.id,
       rotationMinutes: 8,
-      contract: { annualSalary: sal, yearsRemaining: years, playerOption: false },
+      contract: buildContract(target.age, sal, years),
     };
     rosterCount.set(team.id, count + 1);
-    payroll.set(team.id, teamPayroll + sal);
+    payroll.set(team.id, teamPayroll + charge);
     pool = pool.filter((p) => p.id !== target.id);
 
     if (target.ratings.overall >= 72) {

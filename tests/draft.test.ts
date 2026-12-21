@@ -1,0 +1,424 @@
+/// <reference types="node" />
+/**
+ * Engine tests for the draft model:
+ *  - computeDraftOrder: lottery draw count for every non-playoff pool size,
+ *    winner slots, non-winner and playoff ordering, round-2 inverse order,
+ *    pick ownership via futurePicks, determinism and purity
+ *  - future picks: generateFutureDraftPicks / ensureFutureDraftPicks
+ *  - rookie scale: rookieSalary / rookieContractYears
+ *  - draft class: draftClassSizeFor / generateDraftClass
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  computeDraftOrder,
+  draftClassSizeFor,
+  ensureFutureDraftPicks,
+  FUTURE_DRAFT_YEARS,
+  generateDraftClass,
+  generateFutureDraftPicks,
+  rookieContractYears,
+  rookieSalary,
+} from '../src/engine/draft';
+import type { FutureDraftPick, PlayoffSeries, PlayoffState, Team } from '../src/engine/types';
+import { makeTeam, withSeededRandom } from './helpers';
+
+const SEED = 20261221;
+const DRAFT_YEAR = 2027;
+
+/** 30 teams, T01 worst (5 wins) to T30 best (63 wins). */
+function league30(): Team[] {
+  return Array.from({ length: 30 }, (_, i) => {
+    const wins = 5 + i * 2;
+    return makeTeam(`T${String(i + 1).padStart(2, '0')}`, { wins, losses: 82 - wins });
+  });
+}
+
+const byWorst = (a: Team, b: Team) =>
+  (a.wins + a.losses > 0 ? a.wins / (a.wins + a.losses) : 0) -
+    (b.wins + b.losses > 0 ? b.wins / (b.wins + b.losses) : 0) || a.id.localeCompare(b.id);
+
+function makeSeries(high: string, low: string): PlayoffSeries {
+  return {
+    id: `S-${high}-${low}`,
+    round: 1,
+    conference: 'East',
+    slot: 0,
+    highSeedId: high,
+    lowSeedId: low,
+    highWins: 0,
+    lowWins: 0,
+    games: [],
+    playerStats: {},
+    winnerId: null,
+  };
+}
+
+/**
+ * Minimal playoff state: every team in `playoffTeamIds` appears in a round-1
+ * series, so only the teams left out count as non-playoff teams for the draft.
+ */
+function playoffsFor(playoffTeamIds: string[], championId?: string): PlayoffState {
+  const series: PlayoffSeries[] = [];
+  for (let i = 0; i < playoffTeamIds.length; i += 2) {
+    series.push(makeSeries(playoffTeamIds[i], playoffTeamIds[i + 1] ?? playoffTeamIds[0]));
+  }
+  return {
+    seasonYear: 2026,
+    round: 4,
+    seeds: {},
+    series,
+    championId: championId ?? null,
+  };
+}
+
+const idsOf = (teams: Team[]) => teams.map((t) => t.id);
+
+// ---------------------------------------------------------------------------
+// Lottery draw count (the small-pool regression)
+// ---------------------------------------------------------------------------
+
+test('computeDraftOrder: lottery draws min(4, non-playoff teams) winners', () => {
+  const teams = league30();
+  const allIds = idsOf(teams);
+
+  // Fewer than 4 non-playoff teams: every one of them is a lottery winner.
+  for (const poolSize of [1, 2, 3, 4]) {
+    const nonPlayoff = teams.slice(0, poolSize).sort(byWorst);
+    const playoffs = playoffsFor(allIds.slice(poolSize));
+    const { order, lottery } = withSeededRandom(SEED + poolSize, () =>
+      computeDraftOrder(teams, playoffs)
+    );
+
+    assert.equal(lottery.length, poolSize, `pool of ${poolSize}`);
+    assert.deepEqual(
+      lottery.map((l) => l.pick),
+      Array.from({ length: poolSize }, (_, i) => i + 1),
+      `pool of ${poolSize} fills picks 1..${poolSize}`
+    );
+    const winnerIds = lottery.map((l) => l.teamId);
+    assert.equal(new Set(winnerIds).size, poolSize, 'each team wins at most once');
+    for (const id of winnerIds) assert.ok(nonPlayoff.some((t) => t.id === id));
+    assert.deepEqual(
+      order.filter((p) => p.round === 1).slice(0, poolSize).map((p) => p.teamId),
+      winnerIds,
+      'lottery winners own picks 1..poolSize in draw order'
+    );
+    const worstFirst = nonPlayoff.map((t) => t.id);
+    for (const l of lottery) {
+      assert.equal(l.seedBefore, worstFirst.indexOf(l.teamId) + 1, 'seedBefore is the record rank');
+    }
+  }
+
+  // 10 non-playoff teams: 4 winners, then the 6 non-winners by record.
+  const pool = teams.slice(0, 10);
+  const playoffs = playoffsFor(allIds.slice(10));
+  const { order, lottery } = withSeededRandom(SEED + 10, () =>
+    computeDraftOrder(teams, playoffs)
+  );
+  assert.equal(lottery.length, 4);
+  assert.deepEqual(
+    lottery.map((l) => l.pick),
+    [1, 2, 3, 4]
+  );
+  const winners = lottery.map((l) => l.teamId);
+  assert.equal(new Set(winners).size, 4);
+  for (const id of winners) assert.ok(pool.some((t) => t.id === id), `${id} missed the playoffs`);
+  const r1 = order.filter((p) => p.round === 1);
+  assert.deepEqual(
+    r1.slice(0, 4).map((p) => p.teamId),
+    winners,
+    'lottery winners own picks 1-4'
+  );
+  const nonWinners = pool
+    .filter((t) => !winners.includes(t.id))
+    .sort(byWorst)
+    .map((t) => t.id);
+  assert.deepEqual(
+    r1.slice(4, 10).map((p) => p.teamId),
+    nonWinners,
+    'non-winners pick 5-10 by inverse record'
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Order rules
+// ---------------------------------------------------------------------------
+
+test('computeDraftOrder: non-playoff order, playoff exit order and round-2 inverse order', () => {
+  const teams = league30();
+  const poolSize = 6;
+  const playoffs = playoffsFor(idsOf(teams).slice(poolSize), 'T30');
+  const { order, lottery } = withSeededRandom(SEED, () => computeDraftOrder(teams, playoffs));
+
+  assert.equal(order.length, 60);
+  assert.deepEqual(
+    order.map((p) => p.pick),
+    Array.from({ length: 60 }, (_, i) => i + 1)
+  );
+  assert.ok(order.every((p) => p.playerId === null));
+  const r1 = order.filter((p) => p.round === 1);
+  const r2 = order.filter((p) => p.round === 2);
+  assert.equal(r1.length, 30);
+  assert.equal(r2.length, 30);
+  // Every team owns one slot per round (no traded picks in this check).
+  assert.equal(new Set(r1.map((p) => p.teamId)).size, 30);
+  assert.equal(new Set(r2.map((p) => p.teamId)).size, 30);
+
+  // Round 2: pure inverse standings / playoff exit order, no lottery jump.
+  const expectedR2 = [
+    ...teams.slice(0, poolSize).sort(byWorst),
+    ...teams.slice(poolSize).sort(
+      (a, b) =>
+        (a.id === 'T30' ? 5 : 1) - (b.id === 'T30' ? 5 : 1) || byWorst(a, b)
+    ),
+  ].map((t) => t.id);
+  assert.deepEqual(
+    r2.map((p) => p.teamId),
+    expectedR2,
+    'round 2 is non-playoff by record, then playoff teams by exit (champion last)'
+  );
+  assert.deepEqual(
+    r2.map((p) => p.originalTeamId),
+    expectedR2
+  );
+  assert.equal(r2[r2.length - 1].teamId, 'T30', 'the champion picks last');
+
+  // Round 1: lottery winners, then the remaining non-playoff teams by record, then playoff teams.
+  const winners = lottery.map((l) => l.teamId);
+  const nonWinners = teams
+    .slice(0, poolSize)
+    .filter((t) => !winners.includes(t.id))
+    .sort(byWorst)
+    .map((t) => t.id);
+  assert.deepEqual(
+    r1.map((p) => p.teamId),
+    [...winners, ...nonWinners, ...expectedR2.slice(poolSize)]
+  );
+});
+
+test('computeDraftOrder: equal records break ties by team id', () => {
+  const teams = [
+    makeTeam('ZZ', { wins: 10, losses: 72 }),
+    makeTeam('AA', { wins: 10, losses: 72 }),
+    makeTeam('MM', { wins: 10, losses: 72 }),
+  ];
+  const { order, lottery } = withSeededRandom(SEED, () => computeDraftOrder(teams, null));
+  assert.equal(lottery.length, 3, 'with no playoffs every team is in the lottery pool');
+  assert.deepEqual(
+    order.filter((p) => p.round === 2).map((p) => p.teamId),
+    ['AA', 'MM', 'ZZ']
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Pick ownership
+// ---------------------------------------------------------------------------
+
+test('computeDraftOrder: futurePicks owner and original team are applied to both rounds', () => {
+  const teams = league30();
+  const picks = generateFutureDraftPicks(teams, 2026);
+
+  // T01's 2027 first-round pick traded to T30; T02's 2027 second-round pick traded to T05.
+  const traded: FutureDraftPick[] = picks.map((fp) => {
+    if (fp.id === 'pick-2027-r1-T01') return { ...fp, ownerTeamId: 'T30' };
+    if (fp.id === 'pick-2027-r2-T02') return { ...fp, ownerTeamId: 'T05' };
+    return fp;
+  });
+  const tradedBefore = JSON.stringify(traded);
+
+  // 4 non-playoff teams: T01 is always a lottery winner.
+  const smallPool = withSeededRandom(SEED, () =>
+    computeDraftOrder(teams, playoffsFor(idsOf(teams).slice(4)), traded, DRAFT_YEAR)
+  );
+  const t01WinnerSlot = smallPool.order.find(
+    (p) => p.round === 1 && p.originalTeamId === 'T01'
+  );
+  assert.ok(t01WinnerSlot && t01WinnerSlot.pick <= 4);
+  assert.equal(t01WinnerSlot.teamId, 'T30', 'the pick goes to its owner');
+  const winEntry = smallPool.lottery.find((l) => l.teamId === 'T30');
+  assert.ok(winEntry, 'the lottery result names the pick owner');
+  assert.equal(winEntry.pick, t01WinnerSlot.pick);
+  assert.equal(winEntry.seedBefore, 1, 'lottery odds stay with the original team record');
+
+  // 10 non-playoff teams: T01 may or may not win the lottery; the owner is applied either way.
+  const bigPool = withSeededRandom(SEED + 7, () =>
+    computeDraftOrder(teams, playoffsFor(idsOf(teams).slice(10)), traded, DRAFT_YEAR)
+  );
+  const t01Slot = bigPool.order.find((p) => p.round === 1 && p.originalTeamId === 'T01');
+  assert.ok(t01Slot);
+  assert.equal(t01Slot.teamId, 'T30');
+  if (t01Slot.pick <= 4) {
+    const entry = bigPool.lottery.find((l) => l.seedBefore === 1);
+    assert.ok(entry);
+    assert.equal(entry.teamId, 'T30');
+    assert.equal(entry.pick, t01Slot.pick);
+  } else {
+    assert.equal(bigPool.lottery.find((l) => l.teamId === 'T30'), undefined);
+    assert.equal(bigPool.lottery.find((l) => l.seedBefore === 1), undefined);
+  }
+
+  // Second round: T02's pick is now pick 32 (T01's is 31) and belongs to T05.
+  const t02r2 = bigPool.order.find((p) => p.round === 2 && p.originalTeamId === 'T02');
+  assert.ok(t02r2);
+  assert.equal(t02r2.pick, 32);
+  assert.equal(t02r2.teamId, 'T05');
+  assert.equal(t02r2.originalTeamId, 'T02');
+
+  // Untraded picks stay with their original team.
+  for (const p of bigPool.order) {
+    if (p.originalTeamId === 'T01' && p.round === 1) continue;
+    if (p.originalTeamId === 'T02' && p.round === 2) continue;
+    assert.equal(p.teamId, p.originalTeamId, `${p.round} ${p.originalTeamId}`);
+  }
+
+  // Picks from other draft years, and calls without a draft year, do not change owners.
+  const nextYear = generateFutureDraftPicks(teams, DRAFT_YEAR).map((fp) =>
+    fp.id === 'pick-2028-r1-T01' ? { ...fp, ownerTeamId: 'T30' } : fp
+  );
+  const otherYear = withSeededRandom(SEED, () =>
+    computeDraftOrder(teams, playoffsFor(idsOf(teams).slice(10)), nextYear, DRAFT_YEAR)
+  );
+  assert.equal(
+    otherYear.order.find((p) => p.round === 1 && p.originalTeamId === 'T01')?.teamId,
+    'T01'
+  );
+  const noYear = withSeededRandom(SEED, () =>
+    computeDraftOrder(teams, playoffsFor(idsOf(teams).slice(10)), traded)
+  );
+  assert.equal(
+    noYear.order.find((p) => p.round === 1 && p.originalTeamId === 'T01')?.teamId,
+    'T01'
+  );
+
+  // Inputs were not mutated.
+  assert.equal(JSON.stringify(traded), tradedBefore);
+});
+
+test('computeDraftOrder: same seed gives the same order and the input is not mutated', () => {
+  const teams = league30();
+  const teamsBefore = JSON.stringify(teams);
+  const playoffs = playoffsFor(idsOf(teams).slice(10), 'T30');
+  const a = withSeededRandom(SEED, () => computeDraftOrder(teams, playoffs));
+  const b = withSeededRandom(SEED, () => computeDraftOrder(teams, playoffs));
+  assert.deepEqual(a, b);
+  assert.equal(JSON.stringify(teams), teamsBefore);
+});
+
+// ---------------------------------------------------------------------------
+// Future picks
+// ---------------------------------------------------------------------------
+
+test('generateFutureDraftPicks: 7 years x 2 rounds per team with stable ids', () => {
+  const teams = league30();
+  const picks = generateFutureDraftPicks(teams, 2026);
+  assert.equal(FUTURE_DRAFT_YEARS, 7);
+  assert.equal(picks.length, 30 * 2 * FUTURE_DRAFT_YEARS);
+  assert.deepEqual(
+    [...new Set(picks.map((p) => p.seasonYear))].sort((a, b) => a - b),
+    [2027, 2028, 2029, 2030, 2031, 2032, 2033]
+  );
+  for (const p of picks) {
+    assert.equal(p.id, `pick-${p.seasonYear}-r${p.round}-${p.originalTeamId}`);
+    assert.equal(p.ownerTeamId, p.originalTeamId);
+    assert.ok(p.round === 1 || p.round === 2);
+  }
+  assert.equal(new Set(picks.map((p) => p.id)).size, picks.length);
+  for (const t of teams) {
+    assert.equal(picks.filter((p) => p.originalTeamId === t.id).length, 14);
+  }
+});
+
+test('ensureFutureDraftPicks: adds missing picks, keeps ownership and drops expired years', () => {
+  const teams = league30();
+  const sortPicks = (a: FutureDraftPick, b: FutureDraftPick) =>
+    a.seasonYear - b.seasonYear ||
+    a.round - b.round ||
+    a.originalTeamId.localeCompare(b.originalTeamId);
+
+  // Existing set: one traded pick, one missing pick, one expired pick.
+  const existing: FutureDraftPick[] = generateFutureDraftPicks(teams, 2026)
+    .filter((p) => p.id !== 'pick-2029-r1-T30')
+    .map((p) => (p.id === 'pick-2027-r1-T01' ? { ...p, ownerTeamId: 'T20' } : p));
+  existing.push({
+    id: 'pick-2026-r1-T01',
+    seasonYear: 2026,
+    round: 1,
+    originalTeamId: 'T01',
+    ownerTeamId: 'T01',
+  });
+  const existingBefore = JSON.stringify(existing);
+
+  const ensured = ensureFutureDraftPicks(existing, teams, 2026);
+  assert.equal(ensured.length, 30 * 2 * FUTURE_DRAFT_YEARS);
+  assert.equal(
+    ensured.find((p) => p.id === 'pick-2027-r1-T01')?.ownerTeamId,
+    'T20',
+    'custom ownership is preserved'
+  );
+  assert.equal(
+    ensured.find((p) => p.id === 'pick-2029-r1-T30')?.ownerTeamId,
+    'T30',
+    'missing pick is restored'
+  );
+  assert.ok(!ensured.some((p) => p.seasonYear <= 2026), 'expired picks are dropped');
+  assert.deepEqual([...ensured].sort(sortPicks), ensured, 'sorted by year, round, original team');
+
+  // A new team gets its full set of picks added.
+  const expanded = ensureFutureDraftPicks(existing, [...teams, makeTeam('T31')], 2026);
+  assert.equal(expanded.length, 31 * 2 * FUTURE_DRAFT_YEARS);
+  assert.equal(expanded.filter((p) => p.originalTeamId === 'T31').length, 14);
+
+  // No existing picks behaves like a clean generated set (sorted).
+  const clean = [...generateFutureDraftPicks(teams, 2026)].sort(sortPicks);
+  assert.deepEqual(ensureFutureDraftPicks(undefined, teams, 2026), clean);
+  assert.equal(JSON.stringify(existing), existingBefore);
+});
+
+// ---------------------------------------------------------------------------
+// Rookie scale and draft class
+// ---------------------------------------------------------------------------
+
+test('rookieSalary and rookieContractYears: tier boundaries at picks 1, 14, 15, 30, 31', () => {
+  assert.equal(rookieSalary(1), 12_500_000);
+  assert.equal(rookieSalary(14), 4_600_000);
+  assert.equal(rookieSalary(15), 4_300_000);
+  assert.equal(rookieSalary(30), 2_500_000);
+  assert.equal(rookieSalary(31), 2_100_000);
+  assert.equal(rookieSalary(60), 2_100_000);
+
+  // Never rises with pick number, and every value is rounded to $100K.
+  for (let pick = 2; pick <= 60; pick++) {
+    assert.ok(rookieSalary(pick) <= rookieSalary(pick - 1), `pick ${pick}`);
+    assert.equal(rookieSalary(pick) % 100_000, 0, `pick ${pick} rounded`);
+  }
+  for (let pick = 1; pick <= 30; pick++) assert.equal(rookieContractYears(pick), 4);
+  for (let pick = 31; pick <= 60; pick++) assert.equal(rookieContractYears(pick), 2);
+});
+
+test('draftClassSizeFor and generateDraftClass: sizes, ids and unique names', () => {
+  assert.equal(draftClassSizeFor(30), 100);
+  assert.equal(draftClassSizeFor(18), 60);
+  assert.equal(draftClassSizeFor(3), 10, 'minimum class size');
+
+  const cls = withSeededRandom(SEED, () => generateDraftClass(2027, 30));
+  assert.equal(cls.length, 30);
+  const ids = cls.map((p) => p.id);
+  assert.equal(new Set(ids).size, 30);
+  ids.forEach((id, i) => assert.equal(id, `r-2027-${String(i + 1).padStart(2, '0')}`));
+  const names = cls.map((p) => `${p.firstName} ${p.lastName}`);
+  assert.equal(new Set(names).size, 30, 'all prospect names are unique');
+  for (const p of cls) {
+    assert.equal(p.teamId, null);
+    assert.equal(p.contract.annualSalary, 0);
+    assert.equal(p.contract.yearsRemaining, 0);
+    assert.ok(p.age >= 19 && p.age <= 22, `age ${p.age}`);
+    assert.ok(p.ratings.overall >= 45 && p.ratings.overall <= 95, `overall ${p.ratings.overall}`);
+    assert.ok(p.ratings.potential >= p.ratings.overall && p.ratings.potential <= 99);
+  }
+
+  // Default class size.
+  const big = withSeededRandom(SEED, () => generateDraftClass(2027));
+  assert.equal(big.length, 100);
+});

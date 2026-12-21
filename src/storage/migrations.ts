@@ -1,0 +1,148 @@
+/**
+ * Pure snapshot migrations (no AsyncStorage / Supabase imports, so unit tests
+ * can run them under Node). hybridStore.ts re-exports CURRENT_SCHEMA_VERSION
+ * and calls migrateSnapshot on local load and cloud pull.
+ */
+import {
+  ensureFutureDraftPicks,
+  FUTURE_DRAFT_YEARS,
+} from '../engine/draft';
+import { secondaryPositionFor } from '../engine/generateLeague';
+import { maybeStartPlayoffs } from '../engine/playoffs';
+import { newsItemKey } from '../utils/news';
+import type { LeagueSnapshot, Team, TeamStrategy } from '../engine/types';
+
+/**
+ * Current storage schema version for `LeagueSnapshot`. Bump this and add a new
+ * step to MIGRATION_STEPS whenever the snapshot shape changes. Saves without
+ * a `schemaVersion` are version 0.
+ */
+export const CURRENT_SCHEMA_VERSION = 4;
+
+/**
+ * v0 -> v1: all backfills that existed before schemaVersion was introduced
+ * (ownerUserId cleanup, secondary positions, strategy rename, future picks,
+ * news watermark, day-by-day playoff bracket for finished seasons).
+ */
+export function migrateV0ToV1(snapshot: LeagueSnapshot): LeagueSnapshot {
+  let next = snapshot;
+  if (next.teams.some((t) => t.ownerUserId === 'local-user-1')) {
+    next = {
+      ...next,
+      teams: next.teams.map((t) =>
+        t.ownerUserId === 'local-user-1' ? { ...t, ownerUserId: null } : t
+      ),
+    };
+  }
+  // Backfill secondary positions for players generated before the feature.
+  // null marks "rolled, no secondary" so this only runs once per save.
+  if (next.players.some((p) => p.secondaryPosition === undefined)) {
+    next = {
+      ...next,
+      players: next.players.map((p) =>
+        p.secondaryPosition === undefined
+          ? {
+              ...p,
+              secondaryPosition: secondaryPositionFor(p.position, p.ratings) ?? null,
+            }
+          : p
+      ),
+    };
+  }
+  // Rename defensivePressure -> defensiveScheme (semantics changed to paint/perimeter)
+  if (
+    next.teams.some(
+      (t) =>
+        t.strategy &&
+        (t.strategy as { defensivePressure?: number }).defensivePressure !== undefined &&
+        t.strategy.defensiveScheme === undefined
+    )
+  ) {
+    next = {
+      ...next,
+      teams: next.teams.map((t) => {
+        const s = t.strategy as
+          | ({ defensivePressure?: number } & Team['strategy'])
+          | undefined;
+        if (!s || s.defensiveScheme !== undefined || s.defensivePressure === undefined) {
+          return t;
+        }
+        const { defensivePressure, ...rest } = s as { defensivePressure: number } & TeamStrategy;
+        return { ...t, strategy: { ...rest, defensiveScheme: defensivePressure } };
+      }),
+    };
+  }
+  // Ensure future draft picks exist for 3 years out (Rounds 1 & 2)
+  next = {
+    ...next,
+    futurePicks: ensureFutureDraftPicks(
+      next.futurePicks,
+      next.teams,
+      next.league.seasonYear,
+      FUTURE_DRAFT_YEARS
+    ),
+  };
+  // Backfill the news-read watermark so pre-existing saves don't badge
+  // their entire backlog as unread.
+  if (next.newsSeenKey === undefined && next.news && next.news.length > 0) {
+    next = { ...next, newsSeenKey: newsItemKey(next.news[0]) };
+  }
+  // Saves from before day-by-day playoffs that finished the regular season get a bracket
+  return maybeStartPlayoffs(next);
+}
+
+/** v1 -> v2: career peak rating for Hall of Fame entries (best effort: current rating). */
+export function migrateV1ToV2(snapshot: LeagueSnapshot): LeagueSnapshot {
+  if (snapshot.players.every((p) => p.peakOverall !== undefined)) return snapshot;
+  return {
+    ...snapshot,
+    players: snapshot.players.map((p) =>
+      p.peakOverall === undefined ? { ...p, peakOverall: p.ratings.overall } : p
+    ),
+  };
+}
+
+/** v2 -> v3: dead-money ledger on teams (waived salary still counts against the cap). */
+export function migrateV2ToV3(snapshot: LeagueSnapshot): LeagueSnapshot {
+  if (snapshot.teams.every((t) => t.deadMoney !== undefined)) return snapshot;
+  return {
+    ...snapshot,
+    teams: snapshot.teams.map((t) =>
+      t.deadMoney === undefined ? { ...t, deadMoney: [] } : t
+    ),
+  };
+}
+
+/**
+ * v3 -> v4: `PlayerContract.over36` (optional over-36 cap-hit terms) was added.
+ * Contracts already signed under the old rules keep their flat cap hit, so old
+ * saves need no field backfill; only the schema version moves.
+ */
+export function migrateV3ToV4(snapshot: LeagueSnapshot): LeagueSnapshot {
+  return snapshot;
+}
+
+export type SnapshotMigration = (snapshot: LeagueSnapshot) => LeagueSnapshot;
+
+/** Ordered migrations: MIGRATION_STEPS[i] upgrades version i to i + 1. */
+export const MIGRATION_STEPS: SnapshotMigration[] = [
+  migrateV0ToV1,
+  migrateV1ToV2,
+  migrateV2ToV3,
+  migrateV3ToV4,
+];
+
+/**
+ * Migrates older saves to the current schema. Runs only the steps newer than
+ * the save's version (missing = 0) and stamps the result with
+ * CURRENT_SCHEMA_VERSION.
+ */
+export function migrateSnapshot(snapshot: LeagueSnapshot): LeagueSnapshot {
+  let next = snapshot;
+  const from = typeof next.schemaVersion === 'number' ? next.schemaVersion : 0;
+  if (from >= CURRENT_SCHEMA_VERSION) return next;
+  for (let version = from; version < MIGRATION_STEPS.length; version++) {
+    next = MIGRATION_STEPS[version](next);
+  }
+  return { ...next, schemaVersion: CURRENT_SCHEMA_VERSION };
+}

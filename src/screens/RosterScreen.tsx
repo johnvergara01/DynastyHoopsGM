@@ -15,8 +15,10 @@ import { getPlayerArchetype } from '../engine/archetype';
 import {
   capScaleFor,
   estimateFreeAgentSalary,
+  getCareerHorizonYears,
   getExtensionOffer,
   getSalaryFloor,
+  getTeamPayroll,
 } from '../engine/gmActions';
 import { isFreeAgent } from '../engine/generateLeague';
 import { getWaiverPriorityOrder } from '../engine/waivers';
@@ -342,10 +344,8 @@ export function RosterScreen({
       selectedScope === 'WATCHLIST'
     )
       return 0;
-    return players
-      .filter((p) => p.teamId === selectedScope)
-      .reduce((sum, p) => sum + p.contract.annualSalary, 0);
-  }, [players, selectedScope]);
+    return getTeamPayroll(selectedScope, players, teams);
+  }, [players, selectedScope, teams]);
 
   const [renderWindow, setRenderWindow] = useState({ key: '', count: ROW_BATCH });
   const visibleCount = renderWindow.key === filterKey ? renderWindow.count : ROW_BATCH;
@@ -1214,6 +1214,12 @@ export function RosterScreen({
                   ? `$${(inspectedPlayer.contract.annualSalary / 1_000_000).toFixed(1)}M / yr • ${inspectedPlayer.contract.yearsRemaining} yr(s) left`
                   : `Unsigned Free Agent (Est. $${(estimateFreeAgentSalary(inspectedPlayer, capScaleFor(salaryCap)) / 1_000_000).toFixed(1)}M/yr)`}
               </Text>
+              <Text style={styles.contractText}>
+                Plans to play about {getCareerHorizonYears(inspectedPlayer)} more season(s)
+                {inspectedPlayer.contract.over36
+                  ? ` • Over-36 deal: $${(inspectedPlayer.contract.over36.capHit / 1_000_000).toFixed(1)}M cap hit this season`
+                  : ''}
+              </Text>
 
               {inspectedPlayer.teamId === userTeamId && (
                 <View style={styles.gmActions}>
@@ -1250,6 +1256,13 @@ export function RosterScreen({
                   {inspectedPlayer.contract.yearsRemaining <= 2 && onExtendPlayer && (
                     (() => {
                       const offer = getExtensionOffer(inspectedPlayer, capScaleFor(salaryCap));
+                      if (offer.yearsToAdd <= 0) {
+                        return (
+                          <Text style={styles.contractText}>
+                            Not eligible for an extension: he does not plan to play beyond this contract.
+                          </Text>
+                        );
+                      }
                       return (
                         <TouchableOpacity
                           style={styles.signBtn}

@@ -1,6 +1,6 @@
 import { Player, PlayerContract, PlayerRatings, Position, SeasonStats, Team, DefensiveSchemeStyle } from './types';
 import { offStyleOf, OffStyle, profileForRoster, strategyForStyles, suggestedStrategy } from './teamStyle';
-import { maxAgeForOverall } from './gmActions';
+import { buildContract, maxAgeForOverall } from './gmActions';
 
 const POSITIONS: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
 
@@ -369,7 +369,7 @@ function buildContractForOverall(
   const yearsRemaining = unassigned ? 0 : overall >= 82 ? randInt(2, 4) : randInt(1, 3);
   const playerOption = !unassigned && overall >= 80 && age >= 26 && Math.random() < 0.35;
 
-  return { annualSalary, yearsRemaining, playerOption };
+  return buildContract(age, annualSalary, yearsRemaining, playerOption);
 }
 
 /** Adjacent positions a player can plausibly slide to. */
@@ -521,6 +521,7 @@ export function generateBellCurvePlayers(
     // A player must meet the league's retirement criteria for his age, so a
     // low-rated player cannot be old (no 30-year-old 63 OVR). Old low-rated
     // rolls become younger players instead.
+    const id = `p-${String(i + 1).padStart(3, '0')}`;
     const age = Math.min(rawAge, maxAgeForOverall(ratings.overall));
     if (age !== rawAge) {
       const growthRoom = age <= 25 ? randInt(1, 9) : age <= 28 ? randInt(0, 4) : 0;
@@ -529,7 +530,7 @@ export function generateBellCurvePlayers(
     const { firstName, lastName } = drawName(usedNames);
 
     pool.push({
-      id: `p-${String(i + 1).padStart(3, '0')}`,
+      id,
       teamId: null,
       firstName,
       lastName,

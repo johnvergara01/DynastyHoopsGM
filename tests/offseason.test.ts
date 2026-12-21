@@ -1,0 +1,1315 @@
+/// <reference types="node" />
+/**
+ * Engine tests for the offseason flow and free agency:
+ *  - phase guards (season vs offseason vs wrong offseason phase)
+ *  - beginOffseason: progression, aging, retirement, expiring contracts, options, goals, history
+ *  - re-sign phase: re-sign / release / exercise / decline player options
+ *  - advanceToDraft + draft: class size, order, user pick, full simulated draft
+ *  - advanceToFreeAgency + offers: submit / withdraw / resolve, patience discount, rival outbids
+ *  - startNextSeason: roster validation, new season reset, schedule, picks, goals
+ *  - autoCompleteOffseason and its step generator (busy-overlay labels)
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { runCpuRosterManagement } from '../src/engine/cpuAI';
+import {
+  bestAvailableProspect,
+  draftClassSizeFor,
+  draftProspect,
+  generateFutureDraftPicks,
+  getOnTheClock,
+  rookieContractYears,
+  rookieSalary,
+  simulateDraft,
+  simulateDraftStep,
+} from '../src/engine/draft';
+import {
+  bestRivalOffer,
+  FREE_AGENCY_DAYS,
+  simulateFreeAgencyDay,
+  submitFreeAgentOffer,
+  withdrawFreeAgentOffer,
+} from '../src/engine/freeAgency';
+import { generateBellCurveLeague } from '../src/engine/generateLeague';
+import {
+  acceptsContractOffer,
+  capScaleFor,
+  getAcceptableSalary,
+  getContractAsk,
+  getContractLengthPreference,
+  MIN_VETERAN_SALARY,
+  shouldPlayerRetire,
+  shouldRetire,
+} from '../src/engine/gmActions';
+import {
+  advanceToDraft,
+  advanceToFreeAgency,
+  autoCompleteOffseason,
+  autoCompleteOffseasonSteps,
+  beginOffseason,
+  declinePlayerOption,
+  exercisePlayerOption,
+  getUserExpiringPlayers,
+  getUserPlayerOptionPlayers,
+  releaseExpiringPlayer,
+  resignPlayer,
+  startNextSeason,
+  validateUserRosterForSeason,
+} from '../src/engine/offseason';
+import {
+  createPlayoffState,
+  describeSeasonResult,
+  getSeasonPhase,
+  simulatePlayoffDay,
+} from '../src/engine/playoffs';
+import { generateSeasonGoals } from '../src/engine/seasonGoals';
+import type {
+  LeagueSnapshot,
+  PlayoffState,
+  Player,
+  SeasonHistoryEntry,
+} from '../src/engine/types';
+import { makePlayer, makeSnapshotShell, makeTeam, withSeededRandom } from './helpers';
+
+const SEED = 20261220;
+const CAP = 140_000_000;
+const TEAM_COUNT = 18;
+const NO_CONTRACT = { annualSalary: 0, yearsRemaining: 0, playerOption: false };
+const POSITIONS_FOR_TEST: ('PG' | 'SG' | 'SF' | 'PF' | 'C')[] = ['PG', 'SG', 'SF', 'PF', 'C'];
+
+/** Runs action with Math.random fixed to one value (for testing a roll outcome). */
+function withFixedRandom<T>(value: number, action: () => T): T {
+  const original = Math.random;
+  Math.random = () => value;
+  try {
+    return action();
+  } finally {
+    Math.random = original;
+  }
+}
+
+interface Fixture {
+  season: LeagueSnapshot;
+  userTeamId: string;
+  ids: { reSign: string; release: string; option: string };
+  initialReSignStats: { gamesPlayed: number; points: number };
+  userWins: number;
+  begun: LeagueSnapshot;
+  summary: SeasonHistoryEntry;
+  resigned: LeagueSnapshot;
+  advanced: LeagueSnapshot;
+  postFa: LeagueSnapshot;
+}
+
+function playerById(snap: LeagueSnapshot, id: string): Player {
+  const p = snap.players.find((x) => x.id === id);
+  assert.ok(p, `player ${id} not found`);
+  return p;
+}
+
+/** Deterministic 18-team league (8 East, 10 West) with a real simulated bracket. */
+function buildFixture(): Fixture {
+  const gen = generateBellCurveLeague(TEAM_COUNT, 9, 24);
+  const ai = runCpuRosterManagement(
+    gen.teams.map((t) => ({ ...t, ownerUserId: null })),
+    gen.players,
+    CAP,
+    '__none__'
+  );
+  const userTeamId = ai.teams[0].id;
+
+  // Clear standings with distinct wins inside each conference: East 58..23 wins
+  // (8 teams, all qualify), West 64..28 wins (10 teams, the bottom two miss the
+  // playoffs and enter the lottery). The user team is the West #1 seed.
+  const rankInConf = new Map<string, number>();
+  const teams = ai.teams.map((t) => {
+    const rank = rankInConf.get(t.conference) ?? 0;
+    rankInConf.set(t.conference, rank + 1);
+    const wins = t.conference === 'West' ? 64 - rank * 4 : 58 - rank * 5;
+    return { ...t, wins, losses: 82 - wins };
+  });
+  const userWins = teams[0].wins;
+
+  const userRoster = ai.players.filter((p) => p.teamId === userTeamId);
+  const score = (p: Player) =>
+    p.age <= 30 && p.ratings.overall >= 72 ? 0 : p.age <= 31 ? 1 : 2;
+  const pool = [...userRoster].sort((a, b) => score(a) - score(b) || b.ratings.overall - a.ratings.overall);
+  assert.ok(pool.length >= 3, 'user roster has at least 3 players');
+  const [pReSign, pRelease, pOption] = pool;
+
+  const stats = { gamesPlayed: 70, points: 1400 };
+  const players = ai.players.map((p) => {
+    if (p.id === pReSign.id) {
+      return {
+        ...p,
+        peakOverall: 99,
+        contract: { ...p.contract, yearsRemaining: 1, playerOption: false },
+        seasonStats: { ...p.seasonStats, gamesPlayed: stats.gamesPlayed, points: stats.points },
+      };
+    }
+    if (p.id === pRelease.id) {
+      return { ...p, contract: { ...p.contract, yearsRemaining: 1, playerOption: false } };
+    }
+    if (p.id === pOption.id) {
+      return { ...p, contract: { ...p.contract, yearsRemaining: 2, playerOption: true } };
+    }
+    if (p.teamId === userTeamId) {
+      return { ...p, contract: { ...p.contract, yearsRemaining: 2, playerOption: false } };
+    }
+    return p;
+  });
+
+  // Real postseason with the generated rosters: Play-In is skipped (East has only
+  // 8 teams), and the top 8 of each conference play a 4-round bracket to a champion.
+  let league = {
+    id: 'offseason-test',
+    name: 'Offseason Test',
+    seasonYear: 2026,
+    currentGameDay: 95,
+    nextSimTimestamp: new Date(0).toISOString(),
+    simIntervalHours: 24,
+    salaryCap: CAP,
+  };
+  let playoffs = createPlayoffState(teams, 2026);
+  let guard = 0;
+  while (!playoffs.championId && guard < 100) {
+    const out = simulatePlayoffDay(league, teams, players, playoffs);
+    league = out.league;
+    playoffs = out.playoffs;
+    guard += 1;
+  }
+  assert.ok(playoffs.championId, 'the simulated bracket produced a champion');
+
+  const base: LeagueSnapshot = {
+    league,
+    teams,
+    players,
+    schedule: [],
+    futurePicks: generateFutureDraftPicks(teams, 2026),
+    userTeamId,
+    lastSyncedAt: new Date(0).toISOString(),
+    history: [],
+    playoffs,
+  };
+  const season: LeagueSnapshot = { ...base, seasonGoals: generateSeasonGoals(base) };
+
+  // --- Offseason start (awards, progression, retirements, expiring deals).
+  const begunRes = beginOffseason(season);
+  const begun = begunRes.snapshot;
+  const summary = begunRes.summary;
+
+  // --- Re-sign phase: re-sign one, release one, exercise the team option.
+  const reSignPlayer = playerById(begun, pReSign.id);
+  const pref = getContractLengthPreference(reSignPlayer);
+  const altYears = pref.preferredYears === 1 ? 3 : 1;
+  const resignRes = resignPlayer(begun, pReSign.id, altYears);
+  assert.ok(resignRes.ok && resignRes.data);
+  const releaseRes = releaseExpiringPlayer(resignRes.data, pRelease.id);
+  assert.ok(releaseRes.ok && releaseRes.data);
+  const optionRes = exercisePlayerOption(releaseRes.data, pOption.id);
+  assert.ok(optionRes.ok && optionRes.data);
+  const resigned = optionRes.data;
+
+  // --- Draft opens (CPU re-signs / walks, lottery, draft class).
+  const advRes = advanceToDraft(resigned);
+  assert.ok(advRes.ok && advRes.data);
+  const advanced = advRes.data;
+
+  // --- Draft completes (auto-picked) and free agency opens.
+  const faRes = advanceToFreeAgency(advanced);
+  assert.ok(faRes.ok && faRes.data);
+  const postFa = faRes.data;
+
+  return {
+    season,
+    userTeamId,
+    ids: { reSign: pReSign.id, release: pRelease.id, option: pOption.id },
+    initialReSignStats: stats,
+    userWins,
+    begun,
+    summary,
+    resigned,
+    advanced,
+    postFa,
+  };
+}
+
+let cached: Fixture | null = null;
+function getFixture(): Fixture {
+  if (!cached) cached = withSeededRandom(SEED, buildFixture);
+  return cached;
+}
+
+function withExtraFas(snap: LeagueSnapshot, extras: Player[]): LeagueSnapshot {
+  return { ...snap, players: [...snap.players, ...extras] };
+}
+
+/**
+ * Caps the user roster at 13 players on veteran-minimum contracts (as a GM would
+ * after waiving extras) so free-agent offers fit under the cap and the 15-man limit.
+ */
+function makeUserRoom(snap: LeagueSnapshot): LeagueSnapshot {
+  const userPlayers = snap.players.filter((p) => p.teamId === snap.userTeamId);
+  const keep = new Set(userPlayers.slice(0, 13).map((p) => p.id));
+  return {
+    ...snap,
+    players: snap.players.map((p) => {
+      if (p.teamId !== snap.userTeamId) return p;
+      if (!keep.has(p.id)) {
+        return { ...p, teamId: null, rotationMinutes: 0, contract: { ...NO_CONTRACT } };
+      }
+      return { ...p, contract: { ...p.contract, annualSalary: MIN_VETERAN_SALARY } };
+    }),
+  };
+}
+
+/** Fills every CPU roster to 15 so no rival offer or CPU signing can happen. */
+function fullCpuSnapshot(snap: LeagueSnapshot): LeagueSnapshot {
+  const fillers: Player[] = [];
+  for (const t of snap.teams) {
+    if (t.id === snap.userTeamId) continue;
+    const count = snap.players.filter((p) => p.teamId === t.id).length;
+    for (let i = count; i < 15; i++) {
+      fillers.push(
+        makePlayer({
+          id: `filler-${t.id}-${i}`,
+          teamId: t.id,
+          pos: 'SG',
+          ovr: 65,
+          age: 24,
+          salaryM: 2.1,
+          years: 1,
+        })
+      );
+    }
+  }
+  return withExtraFas(snap, fillers);
+}
+
+// ---------------------------------------------------------------------------
+// Phase derivation and guards
+// ---------------------------------------------------------------------------
+
+test('getSeasonPhase derives regular / playoffs / finished / offseason', () => {
+  const w = getFixture();
+  assert.equal(getSeasonPhase({ playoffs: null, offseason: null }), 'regular');
+  assert.equal(getSeasonPhase({ playoffs: w.season.playoffs }), 'finished');
+  assert.equal(
+    getSeasonPhase({ playoffs: { ...(w.season.playoffs as PlayoffState), championId: null } }),
+    'playoffs'
+  );
+  assert.equal(getSeasonPhase({ playoffs: w.season.playoffs, offseason: w.begun.offseason }), 'offseason');
+});
+
+test('offseason actions reject snapshots in the wrong phase', () => {
+  const w = getFixture();
+  const wrong = 'That step is not available in the current offseason phase.';
+
+  // Regular-season / finished-phase snapshot has no offseason.
+  assert.equal(resignPlayer(w.season, w.ids.reSign, 2).error, 'The offseason has not started.');
+  assert.equal(releaseExpiringPlayer(w.season, w.ids.release).error, 'The offseason has not started.');
+  assert.equal(exercisePlayerOption(w.season, w.ids.option).error, 'The offseason has not started.');
+  assert.equal(advanceToDraft(w.season).error, 'The offseason has not started.');
+  assert.equal(advanceToFreeAgency(w.season).error, 'The offseason has not started.');
+  assert.equal(startNextSeason(w.season).error, 'The offseason has not started.');
+  assert.equal(
+    submitFreeAgentOffer(w.season, w.ids.reSign, 5_000_000, 2).error,
+    'Offers can only be made during offseason free agency.'
+  );
+
+  // Re-sign phase (advanceToDraft is the valid action that closes this phase).
+  assert.equal(advanceToFreeAgency(w.begun).error, wrong);
+  assert.equal(startNextSeason(w.begun).error, wrong);
+  assert.equal(draftProspect(w.begun, 'x').error, 'The draft is not in progress.');
+
+  // Draft phase.
+  assert.equal(advanceToDraft(w.advanced).error, wrong);
+  assert.equal(startNextSeason(w.advanced).error, wrong);
+  assert.equal(resignPlayer(w.advanced, w.ids.reSign, 2).error, wrong);
+  assert.equal(draftProspect(w.resigned, 'x').error, 'The draft is not in progress.');
+
+  // Free-agency phase.
+  assert.equal(draftProspect(w.postFa, 'x').error, 'The draft is not in progress.');
+  assert.equal(resignPlayer(w.postFa, w.ids.reSign, 2).error, wrong);
+  assert.equal(advanceToDraft(w.postFa).error, wrong);
+});
+
+// ---------------------------------------------------------------------------
+// beginOffseason
+// ---------------------------------------------------------------------------
+
+test('beginOffseason: progresses and ages players, retires by rule, grades goals, records history', () => {
+  const w = getFixture();
+  const { season, begun, summary } = w;
+  const off = begun.offseason;
+  assert.ok(off);
+  assert.equal(off.phase, 'resign');
+  assert.equal(off.seasonYear, 2026);
+  assert.equal(off.freeAgencyDay, 0);
+  assert.equal(off.freeAgencyDays, FREE_AGENCY_DAYS);
+  assert.equal(off.prospects.length, 0);
+  assert.equal(off.draftOrder.length, 0);
+  assert.equal(off.userOffers, undefined);
+
+  // Summary + history.
+  const champ = season.teams.find((t) => t.id === (season.playoffs as PlayoffState).championId);
+  assert.ok(champ);
+  assert.equal(summary.seasonYear, 2026);
+  assert.equal(summary.championTeamId, champ.id);
+  assert.equal(summary.championName, `${champ.city} ${champ.name}`);
+  const po = season.playoffs as PlayoffState;
+  const finals = po.series.find((s) => s.round === 4);
+  assert.ok(finals && finals.winnerId, 'the finals series is complete');
+  const winnerId = finals.winnerId;
+  const loserId = winnerId === finals.highSeedId ? finals.lowSeedId : finals.highSeedId;
+  const runnerUp = season.teams.find((t) => t.id === loserId);
+  assert.ok(runnerUp);
+  assert.equal(summary.runnerUpName, `${runnerUp.city} ${runnerUp.name}`);
+  const champHigh = winnerId === finals.highSeedId;
+  assert.equal(
+    summary.finalsScore,
+    `${champHigh ? finals.highWins : finals.lowWins}-${champHigh ? finals.lowWins : finals.highWins}`
+  );
+  assert.ok(po.finalsMvp, 'the finals MVP is recorded');
+  assert.equal(summary.finalsMvpName, po.finalsMvp.name);
+  assert.equal(summary.finalsMvpStatsLine, po.finalsMvp.statsLine);
+  assert.equal(summary.userPlayoffResult, describeSeasonResult(po, w.userTeamId));
+  assert.notEqual(summary.userPlayoffResult, 'Missed the playoffs');
+  assert.equal(summary.userRecord, `${w.userWins}-${82 - w.userWins}`);
+  assert.equal(begun.history?.[0], summary);
+  assert.equal(begun.history?.length, 1);
+  assert.equal(begun.hallOfFame?.length ?? 0, 0);
+  assert.ok(off.news[0].includes(`won the 2026 championship`));
+
+  // Season goals are graded against the real bracket: wins / seed / playoffs /
+  // play-in / round / title each follow the documented rule.
+  assert.ok(season.seasonGoals && season.seasonGoals.length > 0);
+  const goalResults = summary.goalResults ?? [];
+  assert.equal(goalResults.length, season.seasonGoals.length);
+  assert.equal(po.seeds[w.userTeamId], 1, 'user team finished as the West #1 seed');
+  const userSeries = po.series.filter(
+    (s) => s.highSeedId === w.userTeamId || s.lowSeedId === w.userTeamId
+  );
+  const bracketSeries = userSeries.filter((s) => s.round >= 1);
+  const deepestRound = bracketSeries.reduce((m, s) => Math.max(m, s.round), 0);
+  const userSeed = po.seeds[w.userTeamId];
+  for (const goal of goalResults) {
+    const expected =
+      goal.kind === 'wins'
+        ? w.userWins >= (goal.target ?? 0)
+        : goal.kind === 'playoffs'
+          ? bracketSeries.length > 0
+          : goal.kind === 'playin'
+            ? userSeries.length > 0
+            : goal.kind === 'round'
+              ? deepestRound >= (goal.target ?? 1)
+              : goal.kind === 'title'
+                ? po.championId === w.userTeamId
+                : userSeed !== undefined && userSeed <= (goal.target ?? 4);
+    assert.equal(goal.met, expected, `${goal.kind} goal: ${goal.text}`);
+    if (goal.kind === 'wins') assert.equal(goal.resultText, `${w.userWins} wins`);
+    else if (goal.kind === 'seed') {
+      assert.equal(goal.resultText, `#${userSeed} seed, ${w.userWins} wins`);
+    } else assert.equal(goal.resultText, `${w.userWins} wins, ${summary.userPlayoffResult}`);
+  }
+  // A 64-win #1 seed always meets its wins, seed and playoffs goals.
+  for (const goal of goalResults) {
+    if (goal.kind === 'wins' || goal.kind === 'seed' || goal.kind === 'playoffs') {
+      assert.equal(goal.met, true, `${goal.kind} goal must be met by the #1 seed with ${w.userWins} wins`);
+    }
+  }
+  assert.deepEqual(begun.seasonGoals, goalResults);
+
+  // Every survivor aged one year, season stats reset, career stats accumulated,
+  // peak stored, and nobody below the retirement line remains.
+  const beforeById = new Map(season.players.map((p) => [p.id, p]));
+  for (const p of begun.players) {
+    const before = beforeById.get(p.id);
+    assert.ok(before, `${p.id} existed before`);
+    assert.equal(p.age, before.age + 1);
+    assert.equal(p.seasonStats.gamesPlayed, 0);
+    assert.equal(p.seasonStats.points, 0);
+    assert.equal((p.careerStats?.gamesPlayed ?? 0), before.seasonStats.gamesPlayed);
+    assert.equal((p.careerStats?.points ?? 0), before.seasonStats.points);
+    assert.equal(p.peakOverall, Math.max(before.peakOverall ?? before.ratings.overall, before.ratings.overall));
+    assert.equal(shouldRetire(p.age, p.ratings.overall), false, `${p.id} should not be retired`);
+    assert.equal(
+      shouldPlayerRetire(p.age, p.ratings.overall, 1),
+      false,
+      `${p.id} should be above the hard retirement floor`
+    );
+  }
+  const afterReSign = playerById(begun, w.ids.reSign);
+  assert.equal(afterReSign.careerStats?.gamesPlayed, w.initialReSignStats.gamesPlayed);
+  assert.equal(afterReSign.careerStats?.points, w.initialReSignStats.points);
+  assert.equal(afterReSign.peakOverall, 99, 'career-high peak is preserved');
+
+  // Expiring contracts and the player option are flagged for the user.
+  assert.ok(off.expiringPlayerIds.includes(w.ids.reSign));
+  assert.ok(off.expiringPlayerIds.includes(w.ids.release));
+  assert.ok(!off.expiringPlayerIds.includes(w.ids.option));
+  assert.ok(off.playerOptionIds?.includes(w.ids.option));
+
+  // Retirees are removed from the league, counted in the report, and listed top-first.
+  const afterIds = new Set(begun.players.map((p) => p.id));
+  const retiredIds = season.players.filter((p) => !afterIds.has(p.id)).map((p) => p.id);
+  assert.ok(retiredIds.length > 0, 'the fixture retires at least one player');
+  assert.equal(off.report.retiredCount, retiredIds.length);
+  assert.equal(begun.players.length, season.players.length - retiredIds.length);
+  assert.equal(off.report.retired.length, Math.min(10, retiredIds.length));
+  const retiredNames = new Set(
+    season.players
+      .filter((p) => retiredIds.includes(p.id))
+      .map((p) => `${p.firstName} ${p.lastName}`)
+  );
+  for (const r of off.report.retired) assert.ok(retiredNames.has(r.name), `${r.name} is a retiree`);
+  for (let i = 1; i < off.report.retired.length; i++) {
+    assert.ok(off.report.retired[i - 1].overall >= off.report.retired[i].overall);
+  }
+  assert.ok(
+    off.news.some((line) => line.includes(`${retiredIds.length} player`) && line.includes('retired'))
+  );
+  assert.ok(off.news.some((line) => line.includes('contracts expired')));
+
+  // The input snapshot was not mutated.
+  const origReSign = season.players.find((p) => p.id === w.ids.reSign);
+  assert.ok(origReSign);
+  assert.equal(origReSign.age, afterReSign.age - 1);
+  assert.equal(origReSign.contract.annualSalary, beforeById.get(w.ids.reSign)?.contract.annualSalary);
+  assert.equal(origReSign.seasonStats.gamesPlayed, w.initialReSignStats.gamesPlayed);
+  assert.equal(season.playoffs?.championId, champ.id);
+});
+
+test('beginOffseason: CPU player options auto-resolve (cheap star opts out, expensive veteran stays)', () => {
+  const w = getFixture();
+  const cpuPlayers = w.season.players
+    .filter((p) => p.teamId !== null && p.teamId !== w.userTeamId)
+    .sort((a, b) => b.ratings.overall - a.ratings.overall);
+  // Cheap star (OVR >= 82 on a minimum deal): the open market pays far more.
+  const optOut = cpuPlayers.find((p) => p.age <= 29 && p.ratings.overall >= 82);
+  assert.ok(optOut);
+  // Mid-tier veteran (OVR 75-79) paid $25M: his ask is well below the option salary.
+  const exercise = cpuPlayers.find(
+    (p) =>
+      p.id !== optOut.id &&
+      p.teamId !== optOut.teamId &&
+      p.age <= 30 &&
+      p.ratings.overall >= 75 &&
+      p.ratings.overall <= 79
+  );
+  assert.ok(exercise);
+
+  const edited: LeagueSnapshot = {
+    ...w.season,
+    players: w.season.players.map((p) => {
+      if (p.id === optOut.id) {
+        return { ...p, contract: { annualSalary: MIN_VETERAN_SALARY, yearsRemaining: 2, playerOption: true } };
+      }
+      if (p.id === exercise.id) {
+        return { ...p, contract: { annualSalary: 25_000_000, yearsRemaining: 2, playerOption: true } };
+      }
+      return p;
+    }),
+  };
+  const begun = withSeededRandom(SEED + 9, () => beginOffseason(edited).snapshot);
+  const off = begun.offseason;
+  assert.ok(off);
+
+  // A star on a minimum salary asks for far more than his option salary and opts out.
+  const outPlayer = playerById(begun, optOut.id);
+  assert.equal(outPlayer.teamId, null);
+  assert.deepEqual(outPlayer.contract, NO_CONTRACT);
+  assert.ok(
+    off.news.some((line) =>
+      line.includes(`${optOut.firstName} ${optOut.lastName} declines his player option and hits free agency`)
+    )
+  );
+
+  // A veteran paid far above his ask exercises the option for the final year.
+  const stayPlayer = playerById(begun, exercise.id);
+  assert.equal(stayPlayer.teamId, exercise.teamId);
+  assert.equal(stayPlayer.contract.annualSalary, 25_000_000);
+  assert.equal(stayPlayer.contract.yearsRemaining, 1);
+  assert.equal(stayPlayer.contract.playerOption, false);
+  assert.ok(
+    off.news.some((line) => line.includes(`${exercise.firstName} ${exercise.lastName} exercises his player option`))
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Re-sign phase
+// ---------------------------------------------------------------------------
+
+test('re-sign phase: re-sign at the length-adjusted ask, release, and player options', () => {
+  const w = getFixture();
+  const begun = w.begun;
+  const off = begun.offseason;
+  assert.ok(off);
+
+  // Only the user's expiring players / options are listed for decisions.
+  const expiring = getUserExpiringPlayers(begun);
+  assert.deepEqual(
+    expiring.map((p) => p.id).sort(),
+    [w.ids.reSign, w.ids.release].sort()
+  );
+  assert.ok(expiring.every((p) => p.teamId === w.userTeamId));
+  assert.deepEqual(getUserPlayerOptionPlayers(begun).map((p) => p.id), [w.ids.option]);
+
+  // Re-sign player: the contract is the asking price for the chosen length.
+  const reSignBefore = playerById(begun, w.ids.reSign);
+  const pref = getContractLengthPreference(reSignBefore);
+  const altYears = pref.preferredYears === 1 ? 3 : 1;
+  const reSigned = playerById(w.resigned, w.ids.reSign);
+  assert.equal(reSigned.teamId, w.userTeamId);
+  assert.equal(reSigned.contract.yearsRemaining, altYears);
+  assert.equal(reSigned.contract.playerOption, false);
+  assert.equal(
+    reSigned.contract.annualSalary,
+    getContractAsk(reSignBefore, capScaleFor(begun.league.salaryCap), altYears)
+  );
+  assert.equal(begun.offseason?.expiringPlayerIds.includes(w.ids.reSign), true);
+  assert.equal(w.resigned.offseason?.expiringPlayerIds.includes(w.ids.reSign), false);
+  assert.ok(w.resigned.offseason?.news.some((line) => line.startsWith('You re-signed')));
+
+  // Released player joins free agency with no contract.
+  const released = playerById(w.resigned, w.ids.release);
+  assert.equal(released.teamId, null);
+  assert.equal(released.rotationMinutes, 0);
+  assert.deepEqual(released.contract, NO_CONTRACT);
+  assert.equal(w.resigned.offseason?.expiringPlayerIds.includes(w.ids.release), false);
+
+  // Exercised player option: stays on the roster for the final year, option cleared.
+  const optionPlayer = playerById(w.resigned, w.ids.option);
+  assert.equal(optionPlayer.teamId, w.userTeamId);
+  assert.equal(optionPlayer.contract.yearsRemaining, 1);
+  assert.equal(optionPlayer.contract.playerOption, false);
+  assert.deepEqual(w.resigned.offseason?.playerOptionIds ?? [], []);
+
+  // Errors: not awaiting a decision / no pending option.
+  assert.equal(
+    resignPlayer(begun, w.ids.option, 2).error,
+    'That player is not awaiting a contract decision.'
+  );
+  assert.equal(
+    resignPlayer(w.resigned, w.ids.reSign, 2).error,
+    'That player is not awaiting a contract decision.'
+  );
+  // A CPU player (not on the user roster) is rejected too.
+  const cpuPlayer = begun.players.find(
+    (p) => p.teamId !== null && p.teamId !== w.userTeamId && p.id !== w.ids.reSign
+  );
+  assert.ok(cpuPlayer);
+  assert.equal(
+    resignPlayer(begun, cpuPlayer.id, 2).error,
+    'That player is not awaiting a contract decision.'
+  );
+  // Releasing the expiring player on a copy works and leaves the other snapshot intact.
+  const releasedCopy = releaseExpiringPlayer(begun, w.ids.reSign);
+  assert.equal(releasedCopy.ok, true);
+  assert.equal(exercisePlayerOption(begun, w.ids.reSign).error, 'That player has no pending player option.');
+  assert.equal(declinePlayerOption(begun, w.ids.reSign).error, 'That player has no pending player option.');
+
+  // Declining the option releases the player to free agency (on a copy of begun).
+  const declined = declinePlayerOption(begun, w.ids.option);
+  assert.ok(declined.ok && declined.data);
+  const optOut = playerById(declined.data, w.ids.option);
+  assert.equal(optOut.teamId, null);
+  assert.deepEqual(optOut.contract, NO_CONTRACT);
+  assert.deepEqual(declined.data.offseason?.playerOptionIds ?? [], []);
+  assert.ok(declined.data.offseason?.news.some((line) => line.includes('declines his player option')));
+  // Immutability: the exercised copy keeps the player.
+  assert.equal(playerById(w.resigned, w.ids.option).teamId, w.userTeamId);
+});
+
+// ---------------------------------------------------------------------------
+// advanceToDraft + draft
+// ---------------------------------------------------------------------------
+
+test('advanceToDraft: opens the draft with a full class and a two-round order', () => {
+  const w = getFixture();
+  const off = w.advanced.offseason;
+  assert.ok(off);
+  assert.equal(off.phase, 'draft');
+  assert.equal(off.expiringPlayerIds.length, 0);
+  assert.deepEqual(off.playerOptionIds ?? [], []);
+
+  const classSize = draftClassSizeFor(TEAM_COUNT);
+  assert.equal(classSize, 60);
+  assert.equal(off.prospects.length, classSize);
+
+  // Two full rounds: 18 first-round + 18 second-round picks, numbered 1..36.
+  assert.equal(off.draftOrder.length, TEAM_COUNT * 2);
+  assert.equal(off.draftOrder.filter((p) => p.round === 1).length, TEAM_COUNT);
+  assert.equal(off.draftOrder.filter((p) => p.round === 2).length, TEAM_COUNT);
+  assert.deepEqual(
+    off.draftOrder.map((p) => p.pick),
+    Array.from({ length: TEAM_COUNT * 2 }, (_, i) => i + 1)
+  );
+  assert.ok(off.draftOrder.every((p) => p.playerId === null));
+  const po = w.season.playoffs as PlayoffState;
+  const missed = w.season.teams.filter(
+    (t) => !po.series.some((s) => s.highSeedId === t.id || s.lowSeedId === t.id)
+  );
+  assert.equal(missed.length, 2, 'the West 9th and 10th seeds missed the playoffs');
+  assert.equal(off.lottery.length, missed.length);
+  assert.deepEqual(off.lottery.map((l) => l.pick), [1, 2]);
+  // One first-round pick per team; the user owns one pick in each round.
+  const userPicks = off.draftOrder.filter((p) => p.teamId === w.userTeamId);
+  assert.equal(userPicks.length, 2);
+  assert.deepEqual(userPicks.map((p) => p.round).sort(), [1, 2]);
+  assert.equal(off.draftOrder.filter((p) => p.round === 1 && p.originalTeamId === w.userTeamId).length, 1);
+  assert.equal(off.draftOrder.filter((p) => p.round === 2 && p.originalTeamId === w.userTeamId).length, 1);
+
+  // CPU expiring players were either re-signed or released to free agency.
+  const resolvedIds = w.resigned.offseason?.expiringPlayerIds ?? [];
+  assert.ok(resolvedIds.length > 0, 'CPU teams had expiring contracts to resolve');
+  for (const id of resolvedIds) {
+    const p = playerById(w.advanced, id);
+    if (p.teamId !== null) {
+      assert.ok(p.contract.yearsRemaining >= 1 && p.contract.annualSalary > 0, `${id} re-signed legally`);
+    } else {
+      assert.deepEqual(p.contract, NO_CONTRACT);
+    }
+  }
+});
+
+test('advanceToDraft: undecided user expiring players walk; user option auto-resolves', () => {
+  const w = getFixture();
+  const adv = withSeededRandom(SEED + 10, () => advanceToDraft(w.begun));
+  assert.ok(adv.ok && adv.data);
+  const snap = adv.data;
+  const off = snap.offseason;
+  assert.ok(off);
+  assert.equal(off.phase, 'draft');
+  assert.deepEqual(off.expiringPlayerIds, []);
+
+  // Left undecided, both expiring user players walk into free agency.
+  for (const id of [w.ids.reSign, w.ids.release]) {
+    const before = playerById(w.begun, id);
+    const after = playerById(snap, id);
+    assert.equal(after.teamId, null);
+    assert.deepEqual(after.contract, NO_CONTRACT);
+    assert.ok(
+      off.news.some((line) =>
+        line.includes(`You let ${before.firstName} ${before.lastName} walk into free agency`)
+      )
+    );
+  }
+
+  // The undecided player option is resolved automatically (opt out or exercise).
+  const optionBefore = playerById(w.begun, w.ids.option);
+  const optionAfter = playerById(snap, w.ids.option);
+  const optionName = `${optionBefore.firstName} ${optionBefore.lastName}`;
+  if (optionAfter.teamId === null) {
+    assert.deepEqual(optionAfter.contract, NO_CONTRACT);
+    assert.ok(
+      off.news.some((line) => line.includes(`${optionName} declines his player option and hits free agency`))
+    );
+  } else {
+    assert.equal(optionAfter.teamId, w.userTeamId);
+    assert.equal(optionAfter.contract.yearsRemaining, 1);
+    assert.equal(optionAfter.contract.playerOption, false);
+    assert.ok(off.news.some((line) => line.includes(`${optionName} exercises his player option`)));
+  }
+});
+
+test('draft: user pick on the clock, validation, rookie contracts, and full completion', () => {
+  const w = getFixture();
+  withSeededRandom(SEED + 1, () => {
+    // simulateDraft(snap, true) stops when the user is on the clock.
+    const stopped = simulateDraft(w.advanced, true);
+    const stoppedOff = stopped.offseason;
+    assert.ok(stoppedOff);
+    const clock = getOnTheClock(stoppedOff);
+    assert.ok(clock, 'draft is not complete');
+    assert.equal(clock.teamId, w.userTeamId);
+    assert.equal(clock.playerId, null);
+    assert.ok(stoppedOff.draftOrder.some((p) => p.playerId !== null));
+
+    // On the user's clock a CPU-style step does nothing.
+    const step = simulateDraftStep(stopped, true);
+    assert.equal(step.progress, false);
+    assert.equal(step.snapshot, stopped);
+
+    // A prospect that is not in the class is rejected.
+    const bad = draftProspect(stopped, 'not-a-prospect');
+    assert.equal(bad.ok, false);
+    assert.equal(bad.error, 'That prospect is no longer available.');
+
+    // Make the user's pick.
+    const best = bestAvailableProspect(stoppedOff.prospects);
+    assert.ok(best);
+    const picked = draftProspect(stopped, best.id);
+    assert.ok(picked.ok && picked.data);
+    const afterPick = picked.data;
+    const slot = afterPick.offseason?.draftOrder.find((p) => p.pick === clock.pick);
+    assert.ok(slot);
+    assert.equal(slot.playerId, best.id);
+    assert.ok(!afterPick.offseason?.prospects.some((p) => p.id === best.id));
+    assert.equal(afterPick.players.length, stopped.players.length + 1);
+    const rookie = playerById(afterPick, best.id);
+    assert.equal(rookie.teamId, w.userTeamId);
+    assert.equal(rookie.rotationMinutes, clock.pick <= 14 ? 14 : 6);
+    assert.equal(rookie.contract.annualSalary, rookieSalary(clock.pick));
+    assert.equal(rookie.contract.yearsRemaining, rookieContractYears(clock.pick));
+    assert.equal(rookie.contract.playerOption, false);
+
+    // Making a pick when another team is on the clock is rejected (unless the
+    // user's pick was the final pick of the draft).
+    const nextClock = getOnTheClock(afterPick.offseason);
+    if (nextClock) {
+      assert.notEqual(nextClock.teamId, w.userTeamId, 'the user has no back-to-back picks');
+      const nextProspect = afterPick.offseason?.prospects[0];
+      assert.ok(nextProspect);
+      const early = draftProspect(afterPick, nextProspect.id);
+      assert.equal(early.ok, false);
+      assert.equal(early.error, 'You are not on the clock. Sim to your pick first.');
+    }
+
+    // Complete the draft: every pick is made, the rest stay undrafted prospects.
+    const done = simulateDraft(afterPick, false);
+    const doneOff = done.offseason;
+    assert.ok(doneOff);
+    assert.ok(doneOff.draftOrder.every((p) => p.playerId !== null));
+    assert.equal(doneOff.prospects.length, draftClassSizeFor(TEAM_COUNT) - TEAM_COUNT * 2);
+    for (const pick of doneOff.draftOrder) {
+      const p = playerById(done, pick.playerId as string);
+      assert.equal(p.teamId, pick.teamId);
+      assert.equal(p.contract.annualSalary, rookieSalary(pick.pick));
+      assert.equal(p.contract.yearsRemaining, rookieContractYears(pick.pick));
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Free agency
+// ---------------------------------------------------------------------------
+
+test('advanceToFreeAgency: undrafted prospects become free agents and offers are open', () => {
+  const w = getFixture();
+  const off = w.postFa.offseason;
+  assert.ok(off);
+  assert.equal(off.phase, 'freeAgency');
+  assert.equal(off.freeAgencyDay, 0);
+  assert.equal(off.freeAgencyDays, FREE_AGENCY_DAYS);
+  assert.equal(off.prospects.length, 0);
+  assert.deepEqual(off.userOffers, []);
+
+  // The draft completed automatically and the undrafted prospects joined the pool.
+  assert.ok(off.draftOrder.every((p) => p.playerId !== null));
+  const draftedCount = off.draftOrder.length;
+  const draftedIds = new Set(off.draftOrder.map((p) => p.playerId as string));
+  const classIds = new Set(w.advanced.offseason?.prospects.map((p) => p.id));
+  assert.equal(classIds.size, draftClassSizeFor(TEAM_COUNT));
+
+  // Every drafted player is on a roster (with a rookie contract); the rest signed
+  // as undrafted free agents with no contract.
+  const draftedPlayers = w.postFa.players.filter((p) => draftedIds.has(p.id));
+  assert.equal(draftedPlayers.length, draftedCount);
+  for (const p of draftedPlayers) {
+    assert.ok(p.teamId !== null, `${p.id} is on a roster`);
+    assert.ok(p.contract.annualSalary > 0);
+  }
+  const undraftedOnPool = w.postFa.players.filter(
+    (p) => classIds.has(p.id) && !draftedIds.has(p.id)
+  );
+  assert.equal(undraftedOnPool.length, draftClassSizeFor(TEAM_COUNT) - draftedCount);
+  for (const p of undraftedOnPool) {
+    assert.equal(p.teamId, null);
+    assert.deepEqual(p.contract, NO_CONTRACT);
+    assert.equal(p.rotationMinutes, 0);
+  }
+  assert.ok(off.news.some((line) => line.startsWith('Free agency opens:')));
+});
+
+test('submitFreeAgentOffer: validation, pending state, replace and withdraw', () => {
+  const w = getFixture();
+  const room = withExtraFas(makeUserRoom(w.postFa), [
+    makePlayer({ id: 'syn-cheap', teamId: null, ovr: 68, age: 27, salaryM: 0, years: 0 }),
+  ]);
+  const fa = playerById(room, 'syn-cheap');
+  const pref = getContractLengthPreference(fa);
+  const ask = getContractAsk(fa, capScaleFor(room.league.salaryCap), pref.preferredYears);
+  const rosterPlayer = room.players.find((p) => p.teamId === room.userTeamId);
+  assert.ok(rosterPlayer);
+
+  assert.equal(submitFreeAgentOffer(room, 'missing', ask, 2).error, 'Player not found.');
+  assert.equal(
+    submitFreeAgentOffer(room, rosterPlayer.id, ask, 2).error,
+    'Player is already on a roster.'
+  );
+  const belowMin = submitFreeAgentOffer(room, fa.id, 1_000_000, 2);
+  assert.equal(belowMin.ok, false);
+  assert.match(belowMin.error ?? '', /veteran minimum/);
+  const waivers = submitFreeAgentOffer(
+    { ...room, players: room.players.map((p) => (p.id === fa.id ? { ...p, onWaivers: true } : p)) },
+    fa.id,
+    ask,
+    pref.preferredYears
+  );
+  assert.equal(waivers.ok, false);
+  assert.match(waivers.error ?? '', /waivers/);
+  const ended = submitFreeAgentOffer(
+    { ...room, offseason: { ...(room.offseason as NonNullable<LeagueSnapshot['offseason']>), freeAgencyDay: FREE_AGENCY_DAYS } },
+    fa.id,
+    ask,
+    pref.preferredYears
+  );
+  assert.equal(ended.ok, false);
+  assert.equal(ended.error, 'Free agency is over.');
+
+  // A valid offer is only pending: the player does not sign yet.
+  const sub = submitFreeAgentOffer(room, fa.id, ask, pref.preferredYears);
+  assert.ok(sub.ok && sub.data);
+  const pending = sub.data;
+  assert.deepEqual(pending.offseason?.userOffers, [
+    { playerId: fa.id, salary: ask, years: pref.preferredYears },
+  ]);
+  assert.equal(playerById(pending, fa.id).teamId, null);
+  assert.equal(playerById(room, fa.id).teamId, null);
+
+  // Re-submitting replaces the earlier offer for the same player.
+  const otherYears = pref.preferredYears === 4 ? 3 : pref.preferredYears + 1;
+  const higher = getContractAsk(fa, capScaleFor(room.league.salaryCap), otherYears);
+  const replaced = submitFreeAgentOffer(pending, fa.id, higher, otherYears);
+  assert.ok(replaced.ok && replaced.data);
+  const offers = replaced.data.offseason?.userOffers ?? [];
+  assert.equal(offers.length, 1);
+  assert.deepEqual(offers[0], { playerId: fa.id, salary: higher, years: otherYears });
+
+  // Withdraw clears it.
+  const withdrawn = withdrawFreeAgentOffer(replaced.data, fa.id);
+  assert.deepEqual(withdrawn.offseason?.userOffers, []);
+  assert.equal(withdrawFreeAgentOffer(withdrawn, fa.id), withdrawn);
+});
+
+test('submitFreeAgentOffer: roster, cap and exception dry-runs reject offers that could not sign', () => {
+  const w = getFixture();
+  const base = withExtraFas(makeUserRoom(w.postFa), [
+    makePlayer({ id: 'syn-mid', teamId: null, ovr: 73, age: 27, pot: 73, salaryM: 0, years: 0 }),
+    makePlayer({ id: 'syn-max', teamId: null, ovr: 85, age: 27, pot: 85, salaryM: 0, years: 0 }),
+  ]);
+  const mid = playerById(base, 'syn-mid');
+  const max = playerById(base, 'syn-max');
+  const midPref = getContractLengthPreference(mid);
+  const maxPref = getContractLengthPreference(max);
+  const capScale = capScaleFor(base.league.salaryCap);
+  const midAsk = getContractAsk(mid, capScale, midPref.preferredYears);
+  const maxAsk = getContractAsk(max, capScale, maxPref.preferredYears);
+  const mle = Math.round(base.league.salaryCap * 0.09);
+  assert.ok(midAsk <= mle && maxAsk > mle, `asks ${midAsk} / ${maxAsk} vs MLE ${mle}`);
+
+  const topUpUser = (snap: LeagueSnapshot, target: number): LeagueSnapshot => {
+    const have = snap.players.filter((p) => p.teamId === snap.userTeamId).length;
+    if (have >= target) return snap;
+    return withExtraFas(
+      snap,
+      Array.from({ length: target - have }, (_, i) =>
+        makePlayer({ id: `topup-${i}`, teamId: snap.userTeamId, ovr: 65, age: 24, salaryM: 2.1, years: 1 })
+      )
+    );
+  };
+
+  // Roster full (15): rejected before any cap check.
+  const full = topUpUser(base, 15);
+  assert.equal(full.players.filter((p) => p.teamId === w.userTeamId).length, 15);
+  const fullRes = submitFreeAgentOffer(full, mid.id, midAsk, midPref.preferredYears);
+  assert.equal(fullRes.ok, false);
+  assert.equal(fullRes.error, 'Roster full (15 max). Waive a player first.');
+  assert.equal(fullRes.data, undefined);
+
+  // 13 players at $12.5M = $162.5M payroll: over 115% of the $140M cap, no TPE, MLE unused.
+  const crowded = topUpUser(base, 13);
+  const overApron: LeagueSnapshot = {
+    ...crowded,
+    teams: crowded.teams.map((t) =>
+      t.id === w.userTeamId ? { ...t, tradeExceptionAmount: 0, usedMidLevelException: false } : t
+    ),
+    players: crowded.players.map((p) =>
+      p.teamId === w.userTeamId ? { ...p, contract: { ...p.contract, annualSalary: 12_500_000 } } : p
+    ),
+  };
+  assert.ok(13 * 12_500_000 > Math.round(base.league.salaryCap * 1.15));
+
+  // A salary above the mid-level exception cannot be signed with no cap room.
+  const tooBig = submitFreeAgentOffer(overApron, max.id, maxAsk, maxPref.preferredYears);
+  assert.equal(tooBig.ok, false);
+  assert.match(tooBig.error ?? '', /exceeds the mid-level exception/);
+  assert.equal(tooBig.data, undefined);
+
+  // A salary inside the MLE passes the dry-run through the MLE...
+  const viaMle = submitFreeAgentOffer(overApron, mid.id, midAsk, midPref.preferredYears);
+  assert.ok(viaMle.ok && viaMle.data);
+  assert.deepEqual(viaMle.data.offseason?.userOffers, [
+    { playerId: mid.id, salary: midAsk, years: midPref.preferredYears },
+  ]);
+
+  // ...unless the MLE is already used this season (and no TPE covers the salary).
+  const mleUsed: LeagueSnapshot = {
+    ...overApron,
+    teams: overApron.teams.map((t) =>
+      t.id === w.userTeamId ? { ...t, usedMidLevelException: true } : t
+    ),
+  };
+  const noMle = submitFreeAgentOffer(mleUsed, mid.id, midAsk, midPref.preferredYears);
+  assert.equal(noMle.ok, false);
+  assert.equal(noMle.error, 'Mid-level exception already used this season.');
+
+  // A traded-player exception that covers the salary makes the offer valid again.
+  const withTpe: LeagueSnapshot = {
+    ...mleUsed,
+    teams: mleUsed.teams.map((t) =>
+      t.id === w.userTeamId ? { ...t, tradeExceptionAmount: midAsk } : t
+    ),
+  };
+  const viaTpe = submitFreeAgentOffer(withTpe, mid.id, midAsk, midPref.preferredYears);
+  assert.ok(viaTpe.ok && viaTpe.data);
+});
+
+test('free agency day: a beating offer signs with the user at the offered terms', () => {
+  const w = getFixture();
+  const room = withExtraFas(makeUserRoom(w.postFa), [
+    makePlayer({ id: 'syn-sign', teamId: null, ovr: 68, age: 27, salaryM: 0, years: 0 }),
+  ]);
+  const fa = playerById(room, 'syn-sign');
+  const pref = getContractLengthPreference(fa);
+  const ask = getContractAsk(fa, capScaleFor(room.league.salaryCap), pref.preferredYears);
+  assert.equal(bestRivalOffer(room, fa.id), null, 'below the rival-interest threshold');
+
+  const sub = submitFreeAgentOffer(room, fa.id, ask, pref.preferredYears);
+  assert.ok(sub.ok && sub.data);
+  const pending = sub.data;
+  const signed = withSeededRandom(SEED + 2, () => simulateFreeAgencyDay(pending));
+  const off = signed.offseason;
+  assert.ok(off);
+  assert.equal(off.freeAgencyDay, 1);
+  assert.deepEqual(off.userOffers, []);
+  const after = playerById(signed, fa.id);
+  assert.equal(after.teamId, room.userTeamId);
+  assert.equal(after.contract.annualSalary, ask);
+  assert.equal(after.contract.yearsRemaining, pref.preferredYears);
+  assert.equal(after.contract.playerOption, false);
+  assert.ok(off.news.some((line) => line.includes(`FA Day 1 - You sign`) && line.includes(fa.id)));
+});
+
+test('free agency day: patience lowers the ask over time; a lowball is rejected then accepted', () => {
+  const w = getFixture();
+  const full = fullCpuSnapshot(makeUserRoom(w.postFa));
+  const snap = withExtraFas(full, [
+    makePlayer({ id: 'syn-patient', teamId: null, ovr: 75, age: 27, pot: 75, salaryM: 0, years: 0 }),
+  ]);
+  const fa = playerById(snap, 'syn-patient');
+  const pref = getContractLengthPreference(fa);
+  const ask = getContractAsk(fa, capScaleFor(snap.league.salaryCap), pref.preferredYears);
+  assert.ok(ask > MIN_VETERAN_SALARY + 100_000, `ask ${ask}`);
+
+  // Patience: acceptable salary starts at the ask and drops 1.5% per day, capped at 20%.
+  assert.equal(getAcceptableSalary(fa, 1, pref.preferredYears, 0), ask);
+  assert.equal(acceptsContractOffer(fa, ask, pref.preferredYears, 1, 0), true);
+  const day1 = getAcceptableSalary(fa, 1, pref.preferredYears, 1);
+  assert.equal(day1, Math.round((ask * 0.985) / 100_000) * 100_000);
+  assert.ok(day1 < ask);
+  assert.equal(
+    getAcceptableSalary(fa, 1, pref.preferredYears, 100),
+    Math.max(MIN_VETERAN_SALARY, Math.round((ask * 0.8) / 100_000) * 100_000)
+  );
+
+  // All CPU rosters are full: no rival offer and no CPU signing on the day.
+  assert.equal(bestRivalOffer(snap, fa.id), null);
+
+  const lowSalary = ask - 100_000;
+  assert.equal(acceptsContractOffer(fa, lowSalary, pref.preferredYears, 1, 0), false);
+
+  // Day 0: below the ask -> the player rejects and waits.
+  const sub0 = submitFreeAgentOffer(snap, fa.id, lowSalary, pref.preferredYears);
+  assert.ok(sub0.ok && sub0.data);
+  const day0 = simulateFreeAgencyDay(sub0.data);
+  assert.equal(day0.offseason?.freeAgencyDay, 1);
+  assert.equal(playerById(day0, fa.id).teamId, null);
+  assert.deepEqual(day0.offseason?.userOffers, []);
+  assert.ok(
+    day0.offseason?.news.some(
+      (line) => line.includes('rejected your offer') && line.includes(fa.id)
+    )
+  );
+
+  // Later (day 8, 12% patience discount): the same offer is accepted.
+  const day8Input: LeagueSnapshot = {
+    ...snap,
+    offseason: { ...(snap.offseason as NonNullable<LeagueSnapshot['offseason']>), freeAgencyDay: 8 },
+  };
+  assert.equal(acceptsContractOffer(fa, lowSalary, pref.preferredYears, 1, 8), true);
+  const sub8 = submitFreeAgentOffer(day8Input, fa.id, lowSalary, pref.preferredYears);
+  assert.ok(sub8.ok && sub8.data);
+  const day8 = simulateFreeAgencyDay(sub8.data);
+  assert.equal(day8.offseason?.freeAgencyDay, 9);
+  const signed = playerById(day8, fa.id);
+  assert.equal(signed.teamId, snap.userTeamId);
+  assert.equal(signed.contract.annualSalary, lowSalary);
+  assert.equal(signed.contract.yearsRemaining, pref.preferredYears);
+  assert.ok(day8.offseason?.news.some((line) => line.includes('FA Day 9 - You sign')));
+});
+
+test('free agency day: a higher rival bid takes the player at the rival terms', () => {
+  const w = getFixture();
+  const room = makeUserRoom(w.postFa);
+  const extras: Player[] = [];
+  for (let i = 0; i < 8; i++) {
+    extras.push(
+      makePlayer({ id: `syn-rival-${i}`, teamId: null, ovr: 75, age: 27, pot: 75, salaryM: 0, years: 0 })
+    );
+  }
+  const snap = withExtraFas(room, extras);
+
+  let found: { fa: Player; rival: { teamId: string; salary: number; years: number }; salary: number; pending: LeagueSnapshot } | null = null;
+  for (const fa of snap.players.filter((p) => p.id.startsWith('syn-rival-'))) {
+    const rival = bestRivalOffer(snap, fa.id);
+    if (!rival) continue;
+    const capScale = capScaleFor(snap.league.salaryCap);
+    const salary = Math.max(MIN_VETERAN_SALARY, getAcceptableSalary(fa, capScale, rival.years, 0));
+    if (salary >= rival.salary) continue;
+    const sub = submitFreeAgentOffer(snap, fa.id, salary, rival.years);
+    if (!sub.ok || !sub.data) continue;
+    found = { fa, rival, salary, pending: sub.data };
+    break;
+  }
+  assert.ok(found, 'expected a synthetic free agent with a rival offer the user can outbid');
+
+  const out = simulateFreeAgencyDay(found.pending);
+  const signed = playerById(out, found.fa.id);
+  assert.notEqual(signed.teamId, snap.userTeamId);
+  assert.equal(signed.teamId, found.rival.teamId);
+  assert.equal(signed.contract.annualSalary, found.rival.salary);
+  assert.equal(signed.contract.yearsRemaining, found.rival.years);
+  assert.deepEqual(out.offseason?.userOffers, []);
+  assert.ok(
+    out.offseason?.news.some(
+      (line) => line.includes('outbids you') && line.includes(found.fa.id)
+    )
+  );
+});
+
+// ---------------------------------------------------------------------------
+// startNextSeason
+// ---------------------------------------------------------------------------
+
+test('validateUserRosterForSeason: blocks rosters over 15 or under 8', () => {
+  const w = getFixture();
+  const room = makeUserRoom(w.postFa);
+  const count = room.players.filter((p) => p.teamId === w.userTeamId).length;
+  assert.equal(validateUserRosterForSeason(room), null);
+
+  const over: LeagueSnapshot = {
+    ...room,
+    players: [
+      ...room.players,
+      ...Array.from({ length: 16 - count }, (_, i) =>
+        makePlayer({ id: `over-${i}`, teamId: w.userTeamId, ovr: 65, age: 24, salaryM: 2.1, years: 1 })
+      ),
+    ],
+  };
+  assert.equal(
+    validateUserRosterForSeason(over),
+    'Your roster has 16 players (max 15). Waive 1 before starting the season.'
+  );
+
+  const releasedIds = new Set(
+    room.players.filter((p) => p.teamId === w.userTeamId).slice(7).map((p) => p.id)
+  );
+  const under: LeagueSnapshot = {
+    ...room,
+    players: room.players.map((p) =>
+      releasedIds.has(p.id) ? { ...p, teamId: null } : p
+    ),
+  };
+  assert.equal(
+    validateUserRosterForSeason(under),
+    'Your roster has 7 players (min 8). Sign 1 more before starting the season.'
+  );
+});
+
+test('startNextSeason: simulates the remaining FA days and resets for the new season', () => {
+  const w = getFixture();
+  const room = makeUserRoom(w.postFa);
+  assert.ok(room.players.filter((p) => p.teamId === w.userTeamId).length >= 8);
+  const res = withSeededRandom(SEED + 3, () => startNextSeason(room));
+  assert.ok(res.ok && res.data);
+  const next = res.data;
+
+  assert.equal(next.league.seasonYear, 2027);
+  assert.equal(next.league.currentGameDay, 1);
+  assert.equal(next.league.salaryCap, Math.round(CAP * 1.03));
+  assert.equal(next.offseason, null);
+  assert.equal(next.playoffs, null);
+  assert.equal(getSeasonPhase(next), 'regular');
+  assert.equal(next.userTeamId, w.userTeamId);
+  assert.deepEqual(next.history, room.history);
+
+  // Teams reset records and exception flags; every team fields a valid starting five.
+  assert.equal(next.teams.length, TEAM_COUNT);
+  for (const t of next.teams) {
+    assert.equal(t.wins, 0);
+    assert.equal(t.losses, 0);
+    assert.equal(t.usedMidLevelException, false);
+    assert.equal(t.tradeExceptionAmount ?? 0, 0);
+    const rosterIds = new Set(next.players.filter((p) => p.teamId === t.id).map((p) => p.id));
+    assert.ok(t.startingLineupIds.length >= 5, `${t.id} has 5 starters`);
+    for (const id of t.startingLineupIds) assert.ok(rosterIds.has(id), `${id} is on ${t.id}`);
+  }
+
+  // New 82-game schedule for 2027.
+  assert.ok(next.schedule.length > 0);
+  const gamesByTeam = new Map<string, number>();
+  for (const g of next.schedule) {
+    assert.ok(g.id.startsWith('g-2027-'));
+    assert.equal(g.played, false);
+    gamesByTeam.set(g.homeTeamId, (gamesByTeam.get(g.homeTeamId) ?? 0) + 1);
+    gamesByTeam.set(g.awayTeamId, (gamesByTeam.get(g.awayTeamId) ?? 0) + 1);
+  }
+  for (const t of next.teams) assert.equal(gamesByTeam.get(t.id), 82, `${t.id} plays 82 games`);
+
+  // Future picks roll forward: 2027 picks are gone, 2028-2034 are present.
+  const picks = next.futurePicks ?? [];
+  assert.equal(picks.length, TEAM_COUNT * 2 * 7);
+  for (const fp of picks) assert.ok(fp.seasonYear >= 2028 && fp.seasonYear <= 2034);
+  for (const t of next.teams) {
+    assert.ok(picks.some((fp) => fp.id === `pick-2034-r1-${t.id}`));
+    assert.ok(picks.some((fp) => fp.id === `pick-2034-r2-${t.id}`));
+  }
+
+  // Fresh season goals for the new year.
+  assert.ok(next.seasonGoals && next.seasonGoals.length > 0);
+  for (const goal of next.seasonGoals) {
+    assert.ok(goal.id.startsWith('2027-'));
+    assert.ok(goal.text.length > 0);
+    assert.equal(goal.met, undefined);
+  }
+
+  // Offseason transaction news carried into the ticker; inputs not mutated.
+  assert.ok((next.news ?? []).length > 0);
+  assert.ok(next.news?.some((n) => n.seasonYear === 2026));
+  assert.ok(room.offseason);
+  assert.equal(room.offseason.phase, 'freeAgency');
+  assert.equal(playerById(room, w.ids.release).teamId, null);
+});
+
+// ---------------------------------------------------------------------------
+// Auto-pilot
+// ---------------------------------------------------------------------------
+
+test('autoCompleteOffseason: plays the whole offseason on auto-pilot', () => {
+  const w = getFixture();
+  const auto = withSeededRandom(SEED + 4, () => autoCompleteOffseason(w.season));
+  assert.equal(auto.offseason, null);
+  assert.equal(auto.playoffs, null);
+  assert.equal(auto.league.seasonYear, 2027);
+  assert.equal(getSeasonPhase(auto), 'regular');
+  // A champion was recorded for 2026.
+  const history = auto.history ?? [];
+  assert.ok(history.some((h) => h.seasonYear === 2026 && h.championTeamId === (w.season.playoffs as PlayoffState).championId));
+});
+
+test('autoCompleteOffseasonSteps: yields a label for each step and returns the new season', () => {
+  const w = getFixture();
+  const labels: string[] = [];
+  const final = withSeededRandom(SEED + 5, () => {
+    const gen = autoCompleteOffseasonSteps(w.season);
+    let step = gen.next();
+    while (!step.done) {
+      labels.push(step.value.label);
+      assert.ok(step.value.snapshot.league.seasonYear === 2026 || step.value.snapshot.league.seasonYear === 2027);
+      step = gen.next();
+    }
+    return step.value;
+  });
+
+  assert.equal(final.offseason, null);
+  assert.equal(final.league.seasonYear, 2027);
+  assert.ok(labels[0].includes('awards and progression'), labels[0]);
+  assert.ok(labels.some((l) => l.includes('re-sign decisions')));
+  assert.ok(labels.some((l) => l.includes('draft lottery')));
+  assert.ok(labels.some((l) => l.includes('running the draft')));
+  assert.equal(labels.filter((l) => l.startsWith('Free agency: day ')).length, FREE_AGENCY_DAYS);
+  assert.ok(labels.includes(`Free agency: day 1 of ${FREE_AGENCY_DAYS}...`));
+  assert.ok(labels.includes(`Free agency: day ${FREE_AGENCY_DAYS} of ${FREE_AGENCY_DAYS}...`));
+  assert.ok(labels.some((l) => l.includes('Setting your roster')));
+  assert.ok(labels.some((l) => l.includes('Starting the new season')));
+  assert.equal(labels.length, 1 + 2 + 1 + FREE_AGENCY_DAYS + 2);
+});
+
+test('beginOffseason: dead money ticks down one year and expires', () => {
+  const w = getFixture();
+  const deadTeamId = w.season.teams[0].id;
+  const edited: LeagueSnapshot = {
+    ...w.season,
+    teams: w.season.teams.map((t) =>
+      t.id === deadTeamId
+        ? {
+            ...t,
+            deadMoney: [
+              { playerId: 'dead-2', annualSalary: 5_000_000, yearsRemaining: 2 },
+              { playerId: 'dead-1', annualSalary: 3_000_000, yearsRemaining: 1 },
+            ],
+          }
+        : t
+    ),
+  };
+  const begun = withSeededRandom(SEED + 11, () => beginOffseason(edited).snapshot);
+  const team = begun.teams.find((t) => t.id === deadTeamId);
+  assert.deepEqual(team?.deadMoney, [
+    { playerId: 'dead-2', annualSalary: 5_000_000, yearsRemaining: 1 },
+  ]);
+  // Teams without dead money do not gain the field; inputs stay untouched.
+  assert.equal(begun.teams[1].deadMoney, undefined);
+  assert.equal(w.season.teams[0].deadMoney, undefined);
+});
+
+test('beginOffseason: healthy veterans retire only on the yearly roll, not at a fixed age', () => {
+  const vetAId = 'vet-roll-a';
+  const vetBId = 'vet-roll-b';
+  const hardId = 'vet-hard-floor';
+  const vetA = makePlayer({ id: vetAId, teamId: 'EA', ovr: 90, age: 40, salaryM: 20, years: 1 });
+  const vetB = makePlayer({ id: vetBId, teamId: 'WE', ovr: 90, age: 40, salaryM: 20, years: 1 });
+  // Age 38 with 70 OVR is below the hard rating floor (78 for age 38+).
+  const hardFloor = makePlayer({ id: hardId, teamId: 'WE', pos: 'SF', ovr: 70, age: 38, salaryM: 2, years: 1 });
+  const fillers: Player[] = [];
+  for (let i = 0; i < 5; i++) {
+    fillers.push(makePlayer({ id: `ea-fill-${i}`, teamId: 'EA', pos: POSITIONS_FOR_TEST[i % 5], ovr: 75, age: 27, salaryM: 8, years: 2 }));
+    fillers.push(makePlayer({ id: `we-fill-${i}`, teamId: 'WE', pos: POSITIONS_FOR_TEST[i % 5], ovr: 75, age: 27, salaryM: 8, years: 2 }));
+  }
+  const teams = [
+    makeTeam('EA', { conference: 'East', wins: 1, losses: 0 }),
+    makeTeam('WE', { conference: 'West', wins: 0, losses: 1 }),
+  ];
+  const snap = makeSnapshotShell(teams, [vetA, vetB, hardFloor, ...fillers], {
+    schedule: [
+      {
+        id: 'g-1',
+        gameDay: 1,
+        homeTeamId: 'EA',
+        awayTeamId: 'WE',
+        played: true,
+        homeScore: 100,
+        awayScore: 90,
+      },
+    ],
+    hallOfFame: [],
+  });
+
+  // A high roll: healthy 40-year-olds stay; the hard-floor player still retires.
+  const staySnap = withFixedRandom(0.999999, () => beginOffseason(snap).snapshot);
+  const stayIds = new Set(staySnap.players.map((p) => p.id));
+  assert.ok(stayIds.has(vetAId) && stayIds.has(vetBId), 'healthy 40-year-olds stay when the roll fails');
+  assert.equal(stayIds.has(hardId), false, 'the hard rating floor retires regardless of the roll');
+
+  // A low roll: the same healthy 40-year-olds retire this offseason.
+  const retireSnap = withFixedRandom(0, () => beginOffseason(snap).snapshot);
+  const retireIds = new Set(retireSnap.players.map((p) => p.id));
+  assert.equal(retireIds.has(vetAId), false, 'a healthy 40-year-old can retire on a low roll');
+  assert.equal(retireIds.has(vetBId), false, 'the same age can retire differently across saves');
+  assert.ok(
+    retireSnap.offseason?.report.retired.some((r) => r.name === `${vetAId} Tester`),
+    'the voluntary retiree is in the retirement report'
+  );
+});

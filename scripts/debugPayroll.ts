@@ -42,7 +42,7 @@ function createTestSnapshot(): LeagueSnapshot {
 function report(snap: LeagueSnapshot, label: string) {
   const cap = snap.league.salaryCap;
   const floor = getSalaryFloor(cap);
-  const pay = snap.teams.map((t) => getTeamPayroll(t.id, snap.players));
+  const pay = snap.teams.map((t) => getTeamPayroll(t.id, snap.players, snap.teams));
   pay.sort((a, b) => a - b);
   const below = pay.filter((p) => p < floor * 0.85).length;
   const median = pay[Math.floor(pay.length / 2)];

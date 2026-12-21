@@ -15,6 +15,7 @@ import { GameInjuryEvent, GameSimulationResult } from './simulateGame';
 import {
   capScaleFor,
   estimateFreeAgentSalary,
+  getContractCapHit,
   MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
   MIN_VETERAN_SALARY,
@@ -117,7 +118,7 @@ function signPlayoffInjuryReplacements(
     if (roster.length >= MAX_ROSTER_SIZE) continue;
     if (!roster.some((p) => p.injury && p.injury.daysRemaining > 0)) continue;
 
-    const payroll = roster.reduce((sum, p) => sum + p.contract.annualSalary, 0);
+    const payroll = roster.reduce((sum, p) => sum + getContractCapHit(p.contract), 0);
     const team = nextTeams.find((t) => t.id === baseTeam.id) ?? baseTeam;
     const fitsCap = (sal: number) => sal <= MIN_VETERAN_SALARY || payroll + sal <= salaryCap;
     const exceptionFor = (sal: number): 'tpe' | 'mle' | null => {

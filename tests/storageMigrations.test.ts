@@ -1,0 +1,393 @@
+/// <reference types="node" />
+/**
+ * Storage tests (pure modules, no AsyncStorage/Supabase):
+ *  - migrateSnapshot: v0 -> current chain and v3 -> v4 step, current saves untouched
+ *  - cloud state_json push/pull mapping (round trip, defaults, field list)
+ *  - pulled old cloud saves run through the same migration
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  buildCloudStateJson,
+  snapshotFromCloudRow,
+  type CloudLeagueRow,
+} from '../src/storage/cloudState';
+import {
+  CURRENT_SCHEMA_VERSION,
+  migrateSnapshot,
+} from '../src/storage/migrations';
+import type {
+  LeagueSnapshot,
+  Player,
+  Position,
+  ScheduledGame,
+  Team,
+} from '../src/engine/types';
+import { newsItemKey } from '../src/utils/news';
+import { makePlayer, makeSnapshotShell, makeTeam } from './helpers';
+
+const POSITIONS: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
+
+/** 16 teams (8 East, 8 West), 6 players each, distinct records in each conference. */
+function league16(): { teams: Team[]; players: Player[] } {
+  const teams: Team[] = [];
+  const players: Player[] = [];
+  for (let i = 0; i < 16; i++) {
+    const conference = i < 8 ? 'East' : 'West';
+    const id = `${conference === 'East' ? 'E' : 'W'}${(i % 8) + 1}`;
+    const wins = 60 - (i % 8) * 5;
+    const team = makeTeam(id, { conference, wins, losses: 82 - wins });
+    teams.push(team);
+    for (let j = 0; j < 6; j++) {
+      players.push(
+        makePlayer({
+          id: `${id}-p${j + 1}`,
+          teamId: id,
+          pos: POSITIONS[j % POSITIONS.length],
+          ovr: 75,
+          age: 26,
+          salaryM: 5,
+          years: 2,
+          jersey: j + 1,
+        })
+      );
+    }
+    team.startingLineupIds = players
+      .filter((p) => p.teamId === id)
+      .slice(0, 5)
+      .map((p) => p.id);
+  }
+  return { teams, players };
+}
+
+/** An old (pre-schemaVersion) save: legacy owner id, missing fields, season complete. */
+function legacyV0(): LeagueSnapshot {
+  const { teams, players } = league16();
+  const schedule: ScheduledGame[] = [
+    {
+      id: 'g-2026-1-1',
+      gameDay: 1,
+      homeTeamId: teams[0].id,
+      awayTeamId: teams[1].id,
+      played: true,
+      homeScore: 100,
+      awayScore: 90,
+    },
+  ];
+  const base = makeSnapshotShell(teams, players, {
+    schedule,
+    futurePicks: [],
+    news: [{ text: 'Season opener', seasonYear: 2026 }],
+  });
+  return {
+    ...base,
+    teams: base.teams.map((t, i) =>
+      i === 0
+        ? {
+            ...t,
+            ownerUserId: 'local-user-1',
+            strategy: {
+              pace: 50,
+              threePointRate: 50,
+              defensivePressure: 75,
+            } as unknown as Team['strategy'],
+          }
+        : t
+    ),
+    players: base.players.map((p, i) => {
+      const legacy = { ...p, peakOverall: undefined } as Player;
+      if (i === 0) legacy.secondaryPosition = undefined;
+      return legacy;
+    }),
+  };
+}
+
+function syncedSnapshot(): LeagueSnapshot {
+  const { teams, players } = league16();
+  const pick = {
+    id: 'pick-2027-r1-E1',
+    seasonYear: 2027,
+    round: 1 as const,
+    originalTeamId: 'E1',
+    ownerTeamId: 'E1',
+  };
+  return makeSnapshotShell(teams, players, {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    news: [{ text: 'Hello league', seasonYear: 2026, gameDay: 1 }],
+    newsSeenKey: '2026|1|Hello league',
+    watchlistIds: ['E1-p1'],
+    futurePicks: [pick],
+    history: [],
+    hallOfFame: [],
+    playoffs: null,
+    offseason: null,
+    pendingTradeOffer: null,
+    waivers: [
+      { playerId: 'E1-p6', formerTeamId: 'E1', waivedGameDay: 3, expiresGameDay: 6 },
+    ],
+    seasonGoals: [
+      { id: '2026-wins', kind: 'wins', target: 41, text: 'Win 41 games' },
+    ],
+  });
+}
+
+// ---------------------------------------------------------------------------
+// migrateSnapshot
+// ---------------------------------------------------------------------------
+
+test('migrateSnapshot: a legacy v0 save gets every backfill and the current schemaVersion', () => {
+  const before = legacyV0();
+  const snapshot = JSON.stringify(before);
+
+  const migrated = migrateSnapshot(before);
+
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal(CURRENT_SCHEMA_VERSION, 4);
+  // v2 -> v3: every team gets a dead-money ledger.
+  for (const t of migrated.teams) assert.deepEqual(t.deadMoney, []);
+  // v3 -> v4: old contracts keep flat cap hits (no over-36 terms backfilled).
+  for (const p of migrated.players) assert.equal(p.contract.over36, undefined);
+
+  // v0 step: legacy owner id cleared; strategy field renamed; secondary positions rolled.
+  assert.equal(migrated.teams[0].ownerUserId, null);
+  const strategy = migrated.teams[0].strategy as unknown as Record<string, unknown>;
+  assert.equal(strategy.defensiveScheme, 75);
+  assert.equal(strategy.defensivePressure, undefined);
+  for (const p of migrated.players) {
+    assert.notEqual(p.secondaryPosition, undefined, `${p.id} has a rolled secondary position`);
+  }
+
+  // v0 step: future picks backfilled for 7 drafts x 2 rounds per team.
+  const picks = migrated.futurePicks ?? [];
+  assert.equal(picks.length, 16 * 2 * 7);
+  const years = new Set(picks.map((p) => p.seasonYear));
+  assert.deepEqual([...years].sort(), [2027, 2028, 2029, 2030, 2031, 2032, 2033]);
+
+  // v0 step: news watermark backfilled to the newest item.
+  assert.equal(migrated.newsSeenKey, newsItemKey(before.news![0]));
+
+  // v0 step: a finished regular season with no bracket gets one.
+  assert.ok(migrated.playoffs, 'bracket created for the finished season');
+  assert.equal(migrated.playoffs?.round, 1);
+  assert.equal(migrated.playoffs?.series.length, 8);
+
+  // v1 -> v2: peak overall backfilled from the current rating.
+  for (const p of migrated.players) {
+    assert.equal(p.peakOverall, p.ratings.overall, `${p.id} peak backfilled`);
+  }
+
+  // Pure: the input snapshot was not changed, and migrating again is a no-op.
+  assert.equal(JSON.stringify(before), snapshot);
+  assert.deepEqual(migrateSnapshot(migrated), migrated);
+});
+
+test('migrateSnapshot: a v1 save runs only the newer steps (v1 -> v2 -> v3 -> v4)', () => {
+  const legacy = legacyV0();
+  const v1: LeagueSnapshot = { ...legacy, schemaVersion: 1 };
+
+  const migrated = migrateSnapshot(v1);
+
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  // v0 backfills did not run again: legacy fields stay as they were.
+  assert.equal(migrated.teams[0].ownerUserId, 'local-user-1');
+  assert.equal(migrated.newsSeenKey, undefined);
+  assert.deepEqual(migrated.futurePicks, []);
+  assert.equal(migrated.playoffs, undefined);
+  // v1 -> v2 ran: peak overall backfilled.
+  for (const p of migrated.players) assert.equal(p.peakOverall, p.ratings.overall);
+  // v2 -> v3 ran: teams gain an empty dead-money ledger.
+  for (const t of migrated.teams) assert.deepEqual(t.deadMoney, []);
+});
+
+test('migrateSnapshot: a v2 save gains an empty dead-money ledger and the current schemaVersion', () => {
+  const { teams, players } = league16();
+  const v2: LeagueSnapshot = {
+    ...makeSnapshotShell(teams, players),
+    schemaVersion: 2,
+  };
+  const before = JSON.stringify(v2);
+
+  const migrated = migrateSnapshot(v2);
+
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  for (const t of migrated.teams) assert.deepEqual(t.deadMoney, []);
+  assert.equal(JSON.stringify(v2), before, 'input snapshot is not mutated');
+});
+
+test('migrateSnapshot: a v3 save bumps to schemaVersion 4 and keeps existing contracts unchanged', () => {
+  const { teams, players } = league16();
+  const v3: LeagueSnapshot = {
+    ...makeSnapshotShell(
+      teams.map((t) => ({ ...t, deadMoney: [] })),
+      players
+    ),
+    schemaVersion: 3,
+  };
+  const before = JSON.stringify(v3);
+
+  const migrated = migrateSnapshot(v3);
+
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal(migrated.schemaVersion, 4);
+  for (const p of migrated.players) assert.equal(p.contract.over36, undefined);
+  assert.equal(JSON.stringify(v3), before, 'input snapshot is not mutated');
+});
+
+test('migrateSnapshot: current and future versions are returned unchanged', () => {
+  const snap = syncedSnapshot();
+  assert.equal(migrateSnapshot(snap), snap);
+
+  const future: LeagueSnapshot = { ...snap, schemaVersion: CURRENT_SCHEMA_VERSION + 1 };
+  assert.equal(migrateSnapshot(future), future);
+});
+
+// ---------------------------------------------------------------------------
+// Cloud state_json mapping
+// ---------------------------------------------------------------------------
+
+test('buildCloudStateJson: includes every snapshot field in the cloud payload', () => {
+  const snap = syncedSnapshot();
+  const stateJson = buildCloudStateJson(snap);
+
+  // Adding a LeagueSnapshot field means adding it to this list and to
+  // buildCloudStateJson / snapshotFromCloudRow (HANDOFF §2.4).
+  assert.deepEqual(Object.keys(stateJson).sort(), [
+    'futurePicks',
+    'hallOfFame',
+    'history',
+    'news',
+    'newsSeenKey',
+    'offseason',
+    'pendingTradeOffer',
+    'players',
+    'playoffs',
+    'schedule',
+    'schemaVersion',
+    'seasonGoals',
+    'teams',
+    'waivers',
+    'watchlistIds',
+  ]);
+
+  assert.equal(stateJson.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal(stateJson.teams, snap.teams);
+  assert.equal(stateJson.players, snap.players);
+  assert.equal(stateJson.schedule, snap.schedule);
+  assert.deepEqual(stateJson.news, snap.news);
+  assert.equal(stateJson.newsSeenKey, '2026|1|Hello league');
+  assert.deepEqual(stateJson.watchlistIds, ['E1-p1']);
+  assert.deepEqual(stateJson.futurePicks, snap.futurePicks);
+  assert.deepEqual(stateJson.waivers, snap.waivers);
+  assert.deepEqual(stateJson.seasonGoals, snap.seasonGoals);
+  assert.equal(stateJson.playoffs, null);
+  assert.equal(stateJson.offseason, null);
+  assert.equal(stateJson.pendingTradeOffer, null);
+});
+
+test('buildCloudStateJson: a minimal snapshot fills defaults for optional fields', () => {
+  const { teams, players } = league16();
+  const snap = makeSnapshotShell(teams, players);
+
+  const stateJson = buildCloudStateJson(snap);
+
+  assert.equal(stateJson.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.deepEqual(stateJson.news, []);
+  assert.equal(stateJson.newsSeenKey, null);
+  assert.deepEqual(stateJson.watchlistIds, []);
+  assert.deepEqual(stateJson.futurePicks, []);
+  assert.deepEqual(stateJson.history, []);
+  assert.deepEqual(stateJson.hallOfFame, []);
+  assert.equal(stateJson.playoffs, null);
+  assert.equal(stateJson.offseason, null);
+  assert.equal(stateJson.pendingTradeOffer, null);
+  assert.deepEqual(stateJson.waivers, []);
+  assert.deepEqual(stateJson.seasonGoals, []);
+});
+
+test('cloud push then pull round-trips every field', () => {
+  const snap = syncedSnapshot();
+  const row: CloudLeagueRow = {
+    id: 'league-1',
+    name: 'Test League',
+    season_year: 2026,
+    current_game_day: 42,
+    next_sim_timestamp: '2026-12-22T00:00:00.000Z',
+    sim_interval_hours: 24,
+    salary_cap: 140_000_000,
+    rev: 7,
+    state_json: buildCloudStateJson(snap),
+  };
+  const syncedAt = '2026-12-21T12:00:00.000Z';
+
+  const pulled = snapshotFromCloudRow(row, 'W1', syncedAt);
+
+  assert.deepEqual(pulled.league, {
+    id: 'league-1',
+    name: 'Test League',
+    seasonYear: 2026,
+    currentGameDay: 42,
+    nextSimTimestamp: '2026-12-22T00:00:00.000Z',
+    simIntervalHours: 24,
+    salaryCap: 140_000_000,
+  });
+  assert.equal(pulled.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.deepEqual(pulled.teams, snap.teams);
+  assert.deepEqual(pulled.players, snap.players);
+  assert.deepEqual(pulled.schedule, snap.schedule);
+  assert.deepEqual(pulled.news, snap.news);
+  assert.equal(pulled.newsSeenKey, snap.newsSeenKey);
+  assert.deepEqual(pulled.watchlistIds, snap.watchlistIds);
+  assert.deepEqual(pulled.futurePicks, snap.futurePicks);
+  assert.deepEqual(pulled.history, snap.history);
+  assert.deepEqual(pulled.hallOfFame, snap.hallOfFame);
+  assert.equal(pulled.playoffs, null);
+  assert.equal(pulled.offseason, null);
+  assert.equal(pulled.pendingTradeOffer, null);
+  assert.deepEqual(pulled.waivers, snap.waivers);
+  assert.deepEqual(pulled.seasonGoals, snap.seasonGoals);
+  assert.equal(pulled.userTeamId, 'W1');
+  assert.equal(pulled.lastSyncedAt, syncedAt);
+  assert.equal(pulled.cloudRev, 7);
+});
+
+test('snapshotFromCloudRow: missing optional fields get safe defaults', () => {
+  const { teams, players } = league16();
+  const row: CloudLeagueRow = {
+    id: 'league-2',
+    name: 'Old Cloud League',
+    season_year: 2025,
+    current_game_day: 10,
+    next_sim_timestamp: '2026-01-01T00:00:00.000Z',
+    sim_interval_hours: 24,
+    salary_cap: 140_000_000,
+    state_json: { teams, players, schedule: [] },
+  };
+
+  const pulled = snapshotFromCloudRow(row, 'E1', '2026-12-21T00:00:00.000Z');
+
+  // No schemaVersion in the payload -> treated as v0 by migrateSnapshot.
+  assert.equal(pulled.schemaVersion, undefined);
+  assert.deepEqual(pulled.news, []);
+  assert.equal(pulled.newsSeenKey, undefined);
+  assert.deepEqual(pulled.watchlistIds, []);
+  assert.deepEqual(pulled.history, []);
+  assert.deepEqual(pulled.hallOfFame, []);
+  assert.equal(pulled.playoffs, null);
+  assert.equal(pulled.offseason, null);
+  assert.equal(pulled.pendingTradeOffer, null);
+  assert.deepEqual(pulled.waivers, []);
+  assert.equal(pulled.futurePicks, undefined);
+  assert.equal(pulled.seasonGoals, undefined);
+  assert.equal(pulled.cloudRev, 0);
+
+  // Pulled old cloud saves go through the same migration as local saves.
+  const migrated = migrateSnapshot(pulled);
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal((migrated.futurePicks ?? []).length, 16 * 2 * 7);
+  for (const t of migrated.teams) assert.deepEqual(t.deadMoney, []);
+  for (const p of migrated.players) {
+    assert.equal(typeof p.secondaryPosition, 'object');
+    assert.equal(p.peakOverall, p.ratings.overall);
+  }
+});

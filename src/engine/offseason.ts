@@ -11,13 +11,14 @@ import { FREE_AGENCY_DAYS, simulateFreeAgencyDay, simulateFreeAgencyDays } from 
 import { emptyStats, recalculateOverall } from './generateLeague';
 import {
   ActionResult,
+  buildContract,
   capScaleFor,
   getContractAsk,
   getContractLengthPreference,
   MAX_ROSTER_SIZE,
   MIN_ROSTER_SIZE,
   MIN_VETERAN_SALARY,
-  shouldRetire,
+  shouldPlayerRetire,
   signFreeAgent,
 } from './gmActions';
 import { autoCompletePlayoffs } from './leagueDay';
@@ -607,7 +608,7 @@ export function beginOffseason(input: LeagueSnapshot): {
     // Career peak rating (includes this season's rating before progression).
     const peakOverall = Math.max(p.peakOverall ?? p.ratings.overall, p.ratings.overall);
 
-    if (shouldRetire(nextAge, nextRatings.overall)) {
+    if (shouldPlayerRetire(nextAge, nextRatings.overall)) {
       retired.push({
         name: `${p.firstName} ${p.lastName}`,
         age: nextAge,
@@ -750,12 +751,23 @@ export function beginOffseason(input: LeagueSnapshot): {
       ...snapshot,
       teams: snapshot.teams.map((t) => {
         const nums = retiredNumbersByTeam.get(t.id);
-        if (!nums) return t;
+        // Dead money (waived contracts) ticks down one year like active deals.
+        const deadMoney = t.deadMoney
+          ? t.deadMoney
+              .map((d) => ({ ...d, yearsRemaining: d.yearsRemaining - 1 }))
+              .filter((d) => d.yearsRemaining > 0 && d.annualSalary > 0)
+          : undefined;
+        if (!nums && !t.deadMoney) return t;
         return {
           ...t,
-          retiredNumbers: [...new Set([...(t.retiredNumbers ?? []), ...nums])].sort(
-            (a, b) => a - b
-          ),
+          ...(nums
+            ? {
+                retiredNumbers: [...new Set([...(t.retiredNumbers ?? []), ...nums])].sort(
+                  (a, b) => a - b
+                ),
+              }
+            : {}),
+          ...(t.deadMoney ? { deadMoney } : {}),
         };
       }),
       players: finalPlayers,
@@ -822,7 +834,7 @@ export function resignPlayer(
       ...snapshot,
       players: snapshot.players.map((p) =>
         p.id === playerId
-          ? { ...p, contract: { annualSalary: ask, yearsRemaining: length, playerOption: false } }
+          ? { ...p, contract: buildContract(player.age, ask, length) }
           : p
       ),
       offseason: withNews(
@@ -986,7 +998,7 @@ export function advanceToDraft(snapshot: LeagueSnapshot): ActionResult<LeagueSna
       if (p.ratings.overall >= 75) {
         news.push(`${abbrOf(snapshot.teams, p.teamId)} re-signs ${name} (${p.ratings.overall} OVR): ${years}y, ${fmtM(ask)}`);
       }
-      return { ...p, contract: { annualSalary: ask, yearsRemaining: years, playerOption: false } };
+      return { ...p, contract: buildContract(p.age, ask, years) };
     }
 
     if (p.ratings.overall >= 75) {
@@ -1144,7 +1156,7 @@ export function startNextSeason(input: LeagueSnapshot): ActionResult<LeagueSnaps
   // Bad leftover free agents retire instead of piling up in the free-agent pool
   // (mainly undrafted rookies who are not good enough to stick in the league).
   const keptPlayers = cpuDeals.players.filter(
-    (p) => p.teamId !== null || !shouldRetire(p.age, p.ratings.overall)
+    (p) => p.teamId !== null || !shouldPlayerRetire(p.age, p.ratings.overall)
   );
   const retiredFreeAgents = cpuDeals.players.length - keptPlayers.length;
 
@@ -1171,6 +1183,15 @@ export function startNextSeason(input: LeagueSnapshot): ActionResult<LeagueSnaps
               ...p.contract,
               annualSalary:
                 Math.round((p.contract.annualSalary * 1.03) / 10_000) * 10_000,
+              ...(p.contract.over36
+                ? {
+                    over36: {
+                      ...p.contract.over36,
+                      capHit:
+                        Math.round((p.contract.over36.capHit * 1.03) / 10_000) * 10_000,
+                    },
+                  }
+                : {}),
             }
           : p.contract,
     })),

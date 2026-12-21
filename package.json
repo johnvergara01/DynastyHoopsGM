@@ -13,6 +13,7 @@
     "react-native-safe-area-context": "~5.11.1"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "@types/react": "~19.3.0",
     "eslint": "^9.0.0",
     "eslint-config-expo": "~58.0.4",
@@ -30,7 +31,8 @@
     "analyze:balance": "tsx scripts/analyzeBalance.ts",
     "analyze:engine": "tsx scripts/analyzeEngine.ts",
     "analyze:trades": "tsx scripts/analyzeTrades.ts",
-    "analyze:styles": "tsx scripts/analyzeStyleSweep.ts"
+    "analyze:styles": "tsx scripts/analyzeStyleSweep.ts",
+    "test": "tsx --test tests/*.test.ts"
   },
   "private": true
 }

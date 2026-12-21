@@ -46,6 +46,148 @@ export function isPastTradeDeadline(
   return league.currentGameDay > tradeDeadlineDay(schedule);
 }
 
+interface PairSeries {
+  a: string;
+  b: string;
+  games: number[];
+  /** For a pair that meets an odd number of times: the team hosting the extra game. */
+  extraHolder: string | null;
+}
+
+/**
+ * Assigns home/away to an already-built schedule so that:
+ *  - every team's home count is floor(gamesPerTeam / 2) or ceil(gamesPerTeam / 2)
+ *  - every pair of teams splits its meetings as evenly as possible
+ *    (2 meetings -> 1-1, 3 meetings -> 2-1, never all at one venue unless they meet once)
+ * Deterministic: no randomness, no dependence on team strength.
+ */
+function orientHomeAway(schedule: ScheduledGame[], teamIds: string[], gamesPerTeam: number): void {
+  if (schedule.length === 0) return;
+
+  // Group games by unordered pair, keeping each pair's meetings in date order.
+  const seriesByKey = new Map<string, PairSeries>();
+  schedule.forEach((g, idx) => {
+    const a = g.homeTeamId;
+    const b = g.awayTeamId;
+    const lo = a < b ? a : b;
+    const hi = a < b ? b : a;
+    const key = `${lo}|${hi}`;
+    let series = seriesByKey.get(key);
+    if (!series) {
+      series = { a: lo, b: hi, games: [], extraHolder: null };
+      seriesByKey.set(key, series);
+    }
+    series.games.push(idx);
+  });
+
+  // Even-meeting pairs are fixed at half home each. Odd-meeting pairs have one
+  // extra home game that can go to either team; treat each as an orientable edge.
+  const fixedHome = new Map<string, number>();
+  teamIds.forEach((id) => fixedHome.set(id, 0));
+  const oddSeries: PairSeries[] = [];
+  for (const series of seriesByKey.values()) {
+    const half = Math.floor(series.games.length / 2);
+    fixedHome.set(series.a, (fixedHome.get(series.a) ?? 0) + half);
+    fixedHome.set(series.b, (fixedHome.get(series.b) ?? 0) + half);
+    if (series.games.length % 2 === 1) {
+      series.extraHolder = series.a;
+      oddSeries.push(series);
+    }
+  }
+
+  const extra = new Map<string, number>();
+  teamIds.forEach((id) => extra.set(id, 0));
+  for (const s of oddSeries) {
+    const holder = s.extraHolder as string;
+    extra.set(holder, (extra.get(holder) ?? 0) + 1);
+  }
+
+  const maxHome = Math.ceil(gamesPerTeam / 2);
+  const minHome = Math.floor(gamesPerTeam / 2);
+  const low = new Map<string, number>();
+  const high = new Map<string, number>();
+  for (const id of teamIds) {
+    low.set(id, Math.max(0, minHome - (fixedHome.get(id) ?? 0)));
+    high.set(id, maxHome - (fixedHome.get(id) ?? 0));
+  }
+
+  const edgesByTeam = new Map<string, PairSeries[]>();
+  for (const s of oddSeries) {
+    for (const id of [s.a, s.b]) {
+      const list = edgesByTeam.get(id) ?? [];
+      list.push(s);
+      edgesByTeam.set(id, list);
+    }
+  }
+
+  // Flip an odd-meeting pair's extra home game from `from` to its opponent.
+  const flip = (s: PairSeries, from: string) => {
+    const to = s.a === from ? s.b : s.a;
+    s.extraHolder = to;
+    extra.set(from, (extra.get(from) ?? 0) - 1);
+    extra.set(to, (extra.get(to) ?? 0) + 1);
+  };
+
+  // Move extra home games along a chain of odd-meeting pairs: each flip hands
+  // one extra home game to the next team, keeping every intermediate team's
+  // total unchanged. This is a breadth-first augmenting path.
+  const augment = (sources: string[], targets: Set<string>): boolean => {
+    if (sources.length === 0 || targets.size === 0) return false;
+    const queue = [...sources];
+    const seen = new Set(sources);
+    const prev = new Map<string, { from: string; series: PairSeries }>();
+    while (queue.length > 0) {
+      const v = queue.shift() as string;
+      for (const s of edgesByTeam.get(v) ?? []) {
+        if (s.extraHolder !== v) continue;
+        const w = s.a === v ? s.b : s.a;
+        if (seen.has(w)) continue;
+        seen.add(w);
+        prev.set(w, { from: v, series: s });
+        if (targets.has(w)) {
+          let cur = w;
+          while (prev.has(cur)) {
+            const step = prev.get(cur)!;
+            flip(step.series, step.from);
+            cur = step.from;
+          }
+          return true;
+        }
+        queue.push(w);
+      }
+    }
+    return false;
+  };
+
+  // Upper bounds: no team above ceil(gamesPerTeam / 2) home games.
+  while (true) {
+    const sources = teamIds.filter((id) => (extra.get(id) ?? 0) > (high.get(id) ?? 0));
+    if (sources.length === 0) break;
+    const targets = new Set(teamIds.filter((id) => (extra.get(id) ?? 0) < (high.get(id) ?? 0)));
+    if (!augment(sources, targets)) break;
+  }
+  // Lower bounds: no team below floor(gamesPerTeam / 2) home games.
+  while (true) {
+    const targets = new Set(teamIds.filter((id) => (extra.get(id) ?? 0) < (low.get(id) ?? 0)));
+    if (targets.size === 0) break;
+    const sources = teamIds.filter((id) => (extra.get(id) ?? 0) > (low.get(id) ?? 0));
+    if (sources.length === 0 || !augment(sources, targets)) break;
+  }
+
+  // Write the final orientations: alternate within each pair; for an odd-meeting
+  // pair the extra holder hosts ceil(m/2) of the meetings.
+  for (const series of seriesByKey.values()) {
+    const m = series.games.length;
+    const first = m % 2 === 1 ? (series.extraHolder ?? series.a) : series.a;
+    const second = first === series.a ? series.b : series.a;
+    series.games.forEach((idx, k) => {
+      const homeTeamId = k % 2 === 0 ? first : second;
+      const awayTeamId = homeTeamId === series.a ? series.b : series.a;
+      schedule[idx] = { ...schedule[idx], homeTeamId, awayTeamId };
+    });
+  }
+}
+
 /**
  * Generates a balanced regular-season schedule using a circle-method round-robin
  * repeated until each team reaches `gamesPerTeam` (default 82) games.
@@ -105,7 +247,6 @@ export function generateSeasonSchedule(
     teamIds.every((id) => gamesPlayedCount[id] >= gamesPerTeam);
   while (!allTeamsReachedTarget()) {
     const roundIdx = cycle % singleRoundPairs.length;
-    const reverseHome = Math.floor(cycle / singleRoundPairs.length) % 2 === 1;
     const roundGames = singleRoundPairs[roundIdx];
 
     // Split round into two consecutive game days for realistic slate sizes
@@ -121,8 +262,9 @@ export function generateSeasonSchedule(
         ) {
           continue;
         }
-        const homeTeamId = reverseHome ? pair.awayId : pair.homeId;
-        const awayTeamId = reverseHome ? pair.homeId : pair.awayId;
+        // Home/away is assigned by orientHomeAway after the full schedule is built.
+        const homeTeamId = pair.homeId;
+        const awayTeamId = pair.awayId;
         schedule.push({
           id: seasonYear > 0 ? `g-${seasonYear}-${gameDay}-${gameCounter++}` : `g-${gameDay}-${gameCounter++}`,
           gameDay,
@@ -160,6 +302,7 @@ export function generateSeasonSchedule(
     );
   }
 
+  orientHomeAway(schedule, teamIds, gamesPerTeam);
   return schedule;
 }
 

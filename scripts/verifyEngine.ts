@@ -53,35 +53,46 @@ function main() {
   snap.teams = snap.teams.map((t) => ({ ...t, ownerUserId: null }));
 
   // 1. Test Future Draft Pick Trading + Lottery Resolution
+  // Pick value is team-relative (roster strength, team direction), so the
+  // pick-only swap uses the first partner team that accepts it.
   const teamA = snap.teams[0];
-  const teamB = snap.teams[1];
   const firstPickYear = Math.min(...(snap.futurePicks ?? []).map((p) => p.seasonYear));
   const pickA = (snap.futurePicks ?? []).find(
     (p) => p.originalTeamId === teamA.id && p.seasonYear === firstPickYear && p.round === 1
   );
-  const pickB = (snap.futurePicks ?? []).find(
-    (p) => p.originalTeamId === teamB.id && p.seasonYear === firstPickYear && p.round === 1
-  );
-  assert(Boolean(pickA) && Boolean(pickB), `Expected ${firstPickYear} Round 1 picks for teamA and teamB`);
+  assert(Boolean(pickA), `Expected ${firstPickYear} Round 1 pick for teamA`);
 
-  const tradeRes = executeTrade(
-    teamA.id,
-    teamB.id,
-    [],
-    [],
-    snap.players,
-    snap.teams,
-    snap.futurePicks ?? [],
-    [pickA!.id],
-    [pickB!.id],
-    snap.league.seasonYear
-  );
-  assert(tradeRes.ok && Boolean(tradeRes.data), `Pick-only trade failed: ${tradeRes.error}`);
+  let tradeData: NonNullable<ReturnType<typeof executeTrade>['data']> | null = null;
+  let lastTradeError = '';
+  for (const partner of snap.teams.slice(1)) {
+    const pickB = (snap.futurePicks ?? []).find(
+      (p) => p.originalTeamId === partner.id && p.seasonYear === firstPickYear && p.round === 1
+    );
+    if (!pickB) continue;
+    const res = executeTrade(
+      teamA.id,
+      partner.id,
+      [],
+      [],
+      snap.players,
+      snap.teams,
+      snap.futurePicks ?? [],
+      [pickA!.id],
+      [pickB.id],
+      snap.league.seasonYear
+    );
+    if (res.ok && res.data) {
+      tradeData = res.data;
+      break;
+    }
+    lastTradeError = res.error ?? lastTradeError;
+  }
+  assert(Boolean(tradeData), `Pick-only trade rejected by every partner team: ${lastTradeError}`);
   snap = {
     ...snap,
-    players: tradeRes.data!.players,
-    teams: tradeRes.data!.teams,
-    futurePicks: tradeRes.data!.futurePicks,
+    players: tradeData!.players,
+    teams: tradeData!.teams,
+    futurePicks: tradeData!.futurePicks,
   };
 
   const SEASONS = 5;
@@ -157,7 +168,7 @@ function main() {
 
     const floor = getSalaryFloor(snap.league.salaryCap);
     const teamsBelowFloor = snap.teams.filter(
-      (t) => getTeamPayroll(t.id, snap.players) < floor * 0.85
+      (t) => getTeamPayroll(t.id, snap.players, snap.teams) < floor * 0.85
     ).length;
 
     console.log(
@@ -170,8 +181,18 @@ function main() {
     assert(zeroMinAvgMpg <= 6.0, `0-min bench MPG too high: ${zeroMinAvgMpg.toFixed(2)}`);
     assert(meanOvr >= 68 && meanOvr <= 79, `Mean OVR drifted: ${meanOvr.toFixed(2)}`);
 
-    // Verify traded pick resolution in Season 1 draft order (draftYear = 2027)
+    // Verify traded pick resolution in Season 1 draft order (draftYear = 2027).
+    // CPU trades during the season can move the pick again, so the pick must
+    // resolve to whoever owns it at draft time (and no longer to teamA).
     if (s === 1) {
+      const ownerRecord = (snap.futurePicks ?? []).find(
+        (p) => p.seasonYear === firstPickYear && p.round === 1 && p.originalTeamId === teamA.id
+      );
+      assert(ownerRecord !== undefined, `Missing ownership record for teamA's ${firstPickYear} 1st`);
+      assert(
+        ownerRecord!.ownerTeamId !== teamA.id,
+        `teamA's traded ${firstPickYear} 1st is still owned by teamA`
+      );
       const { order } = computeDraftOrder(
         snap.teams,
         snap.playoffs,
@@ -182,8 +203,8 @@ function main() {
         (o) => o.round === 1 && o.originalTeamId === teamA.id
       );
       assert(
-        resolvedPick?.teamId === teamB.id,
-        `Traded pick did not resolve to teamB (${resolvedPick?.teamId})`
+        resolvedPick?.teamId === ownerRecord!.ownerTeamId,
+        `Traded pick did not resolve to its owner (${resolvedPick?.teamId} vs ${ownerRecord!.ownerTeamId})`
       );
     }
 

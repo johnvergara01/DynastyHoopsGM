@@ -24,11 +24,12 @@ npm run verify:engine       # 5-season headless sim + assertions (scripts/verify
 npm run analyze:engine      # same-roster scheme diagnostics (scripts/analyzeEngine.ts)
 npm run analyze:styles      # style sweep: counters, reviews, paired fit test
 npm run analyze:balance     # seeded balance diagnostics (scripts/analyzeBalance.ts)
+npm test                    # unit tests: 158 tests across engine + storage (tests/*.test.ts)
 npx tsx scripts/analyzeBlowouts.ts   # blowout-rate diagnostics (all sections; --section=overview|coeff|paired|season|levers)
 npx tsx scripts/sim10Seasons.ts      # 10-season analytics harness
 ```
 
-Run `npx expo lint` and `npx tsc --noEmit` before declaring any task done. For engine changes also run `npm run verify:engine`. For style/sim tuning, run `npm run analyze:engine` and `npm run analyze:styles --paired-only` in the loop; after the change settles, re-run the full `npm run analyze:styles` and `scripts/analyzeBlowouts.ts`.
+Run `npx expo lint` and `npx tsc --noEmit` before declaring any task done. Run `npm test` for changes to trade, offseason, playoff, day-advance, waiver, draft, CPU AI, scouting, or storage/migration logic. For engine changes also run `npm run verify:engine`. For style/sim tuning, run `npm run analyze:engine` and `npm run analyze:styles --paired-only` in the loop; after the change settles, re-run the full `npm run analyze:styles` and `scripts/analyzeBlowouts.ts`.
 
 ## Navigation & structure
 
@@ -38,9 +39,10 @@ This app does **not** use Expo Router or any navigation library. Do not migrate 
 - Screens live in `src/screens/` (`DashboardScreen`, `OffseasonScreen`, `RosterScreen`, `TradeScreen`, `LeagueScreen` and its sub-screens). `LeagueScreen` is a segmented host for News / History / Standings / Playoffs / Schedule.
 - Shared UI lives in `src/components/`, helpers in `src/utils/`, theme in `src/theme.ts` (`useTheme()`, `buildTheme`, light/dark).
 - Engine code lives in `src/engine/` as pure functions: snapshot in → snapshot out. Validated user actions return `ActionResult<T>` and check `{ ok, error?, data? }`.
-- Storage lives in `src/storage/` (`hybridStore.ts` for AsyncStorage snapshot + per-game box scores; `supabaseClient.ts` is optional cloud sync and is inert when env vars are unset).
+- Storage lives in `src/storage/` (`hybridStore.ts` for AsyncStorage snapshot + per-game box scores; `migrations.ts` for pure schema migrations; `cloudState.ts` for the pure cloud `state_json` mapping; `supabaseClient.ts` is optional cloud sync and is inert when env vars are unset).
 - Diagnostics live in `scripts/` (run with `tsx`). `scripts/seededRandom.ts` gives reproducible seeds.
-- `HANDOFF.md` is the project log and source of truth for known issues and next steps; update it when you finish a meaningful change. Its Appendix A session log is condensed (§3–§85 are one-line summaries; §86–§90 are full). Full history lives in git; `HANDOFF.previous.md` covers the pre-§86 restructure.
+- Unit tests live in `tests/` (Node built-in test runner via `tsx`, run with `npm test`; 16 files, 158 tests). Each test file has `/// <reference types="node" />` at the top for Node type definitions. Use the builders and `withSeededRandom` from `tests/helpers.ts`; keep tests deterministic and prefer `assert.match` on stable text fragments over exact error copy.
+- `HANDOFF.md` is the project log and source of truth for known issues and next steps; update it when you finish a meaningful change. Its Appendix A session log is condensed (§3–§85 are one-line summaries; §86–§110 are full). Full history lives in git; `HANDOFF.previous.md` covers the pre-§86 restructure.
 
 ## Expo / build rules
 
@@ -53,6 +55,6 @@ This app does **not** use Expo Router or any navigation library. Do not migrate 
 
 - Read `HANDOFF.md` sections 1–6 before engine work. Section 5 points to the §90 audit, which lists verified open bugs (fix these before building on the affected systems) and false positives already checked — do not re-investigate them. The session log in Appendix A records why things are the way they are; do not re-try approaches marked reverted without new evidence.
 - Keep long loops of work behind the busy overlay in `App.tsx`, and yield to the UI thread between steps (the existing step/generator helpers are the pattern to follow).
-- When you add a `LeagueSnapshot` field, make it optional, bump `CURRENT_SCHEMA_VERSION`, and add the next migration step in `src/storage/hybridStore.ts` so old saves keep loading (see HANDOFF §2.4). Also add the field to the cloud `state_json` push/pull mapping.
-- Also update the cloud `state_json` push/pull mapping in `hybridStore.ts` for new snapshot fields, or they silently disappear for cloud leagues (HANDOFF §57).
+- When you add a `LeagueSnapshot` field, make it optional, bump `CURRENT_SCHEMA_VERSION`, and add the next migration step in `src/storage/migrations.ts` so old saves keep loading (see HANDOFF §2.4). Also add the field to the cloud `state_json` push/pull mapping in `src/storage/cloudState.ts` (update the key-list test in `tests/storageMigrations.test.ts`).
+- Also update the cloud `state_json` push/pull mapping in `src/storage/cloudState.ts` for new snapshot fields, or they silently disappear for cloud leagues (HANDOFF §57, §107).
 - Snapshots are immutable in the engine (spread returns new objects); never mutate engine state in place.

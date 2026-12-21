@@ -1,51 +1,38 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
-  ensureFutureDraftPicks,
   FUTURE_DRAFT_YEARS,
   generateFutureDraftPicks,
 } from '../engine/draft';
 import {
   dealLeaguePlayers,
   generateLeagueTeams,
-  secondaryPositionFor,
   TeamQualityPreference,
 } from '../engine/generateLeague';
 import { capScaleFor } from '../engine/gmActions';
 import { simulateLeagueDay } from '../engine/leagueDay';
-import { maybeStartPlayoffs } from '../engine/playoffs';
 import { generateSeasonSchedule } from '../engine/schedule';
 import { GameSimulationResult } from '../engine/simulateGame';
-import { newsItemKey } from '../utils/news';
 import {
-  FutureDraftPick,
-  HallOfFameEntry,
-  LeagueNewsItem,
   LeagueSnapshot,
   LeagueState,
-  OffseasonState,
-  PendingTradeOffer,
-  Player,
-  PlayoffState,
-  ScheduledGame,
-  SeasonGoal,
   SeasonHistoryEntry,
-  Team,
-  TeamStrategy,
-  WaiverEntry,
 } from '../engine/types';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
+import {
+  buildCloudStateJson,
+  snapshotFromCloudRow,
+  type CloudLeagueRow,
+  type CloudStateJson,
+} from './cloudState';
+import { CURRENT_SCHEMA_VERSION, migrateSnapshot } from './migrations';
+
+export { CURRENT_SCHEMA_VERSION };
 
 const SNAPSHOT_KEY = 'dynastyhoopsgm:snapshot:v1';
 const HISTORY_PREFIX = 'dynastyhoopsgm:history:';
 const HISTORY_INDEX_KEY = 'dynastyhoopsgm:history:index';
 /** Android AsyncStorage rows have a ~2MB CursorWindow limit; warn before we get there. */
 export const SNAPSHOT_SIZE_WARN_BYTES = 1_500_000;
-/**
- * Current storage schema version for `LeagueSnapshot`. Bump this and add a new
- * step to MIGRATION_STEPS whenever the snapshot shape changes. Saves without
- * a `schemaVersion` are version 0.
- */
-export const CURRENT_SCHEMA_VERSION = 2;
 const BOXSCORES_KEY = 'dynastyhoopsgm:boxscores:v1'; // legacy single-blob key (migration only)
 const BOXSCORE_PREFIX = 'dynastyhoopsgm:box:';
 const BOXSCORE_INDEX_KEY = 'dynastyhoopsgm:box:index';
@@ -165,109 +152,6 @@ export function createFreshLeagueSnapshot(
     createLeagueShellSnapshot(leagueName, simIntervalHours),
     preferredTeam
   );
-}
-
-/**
- * v0 -> v1: all backfills that existed before schemaVersion was introduced
- * (ownerUserId cleanup, secondary positions, strategy rename, future picks,
- * news watermark, day-by-day playoff bracket for finished seasons).
- */
-function migrateV0ToV1(snapshot: LeagueSnapshot): LeagueSnapshot {
-  let next = snapshot;
-  if (next.teams.some((t) => t.ownerUserId === 'local-user-1')) {
-    next = {
-      ...next,
-      teams: next.teams.map((t) =>
-        t.ownerUserId === 'local-user-1' ? { ...t, ownerUserId: null } : t
-      ),
-    };
-  }
-  // Backfill secondary positions for players generated before the feature.
-  // null marks "rolled, no secondary" so this only runs once per save.
-  if (next.players.some((p) => p.secondaryPosition === undefined)) {
-    next = {
-      ...next,
-      players: next.players.map((p) =>
-        p.secondaryPosition === undefined
-          ? {
-              ...p,
-              secondaryPosition: secondaryPositionFor(p.position, p.ratings) ?? null,
-            }
-          : p
-      ),
-    };
-  }
-  // Rename defensivePressure -> defensiveScheme (semantics changed to paint/perimeter)
-  if (
-    next.teams.some(
-      (t) =>
-        t.strategy &&
-        (t.strategy as { defensivePressure?: number }).defensivePressure !== undefined &&
-        t.strategy.defensiveScheme === undefined
-    )
-  ) {
-    next = {
-      ...next,
-      teams: next.teams.map((t) => {
-        const s = t.strategy as
-          | ({ defensivePressure?: number } & Team['strategy'])
-          | undefined;
-        if (!s || s.defensiveScheme !== undefined || s.defensivePressure === undefined) {
-          return t;
-        }
-        const { defensivePressure, ...rest } = s as { defensivePressure: number } & TeamStrategy;
-        return { ...t, strategy: { ...rest, defensiveScheme: defensivePressure } };
-      }),
-    };
-  }
-  // Ensure future draft picks exist for 3 years out (Rounds 1 & 2)
-  next = {
-    ...next,
-    futurePicks: ensureFutureDraftPicks(
-      next.futurePicks,
-      next.teams,
-      next.league.seasonYear,
-      FUTURE_DRAFT_YEARS
-    ),
-  };
-  // Backfill the news-read watermark so pre-existing saves don't badge
-  // their entire backlog as unread.
-  if (next.newsSeenKey === undefined && next.news && next.news.length > 0) {
-    next = { ...next, newsSeenKey: newsItemKey(next.news[0]) };
-  }
-  // Saves from before day-by-day playoffs that finished the regular season get a bracket
-  return maybeStartPlayoffs(next);
-}
-
-/** v1 -> v2: career peak rating for Hall of Fame entries (best effort: current rating). */
-function migrateV1ToV2(snapshot: LeagueSnapshot): LeagueSnapshot {
-  if (snapshot.players.every((p) => p.peakOverall !== undefined)) return snapshot;
-  return {
-    ...snapshot,
-    players: snapshot.players.map((p) =>
-      p.peakOverall === undefined ? { ...p, peakOverall: p.ratings.overall } : p
-    ),
-  };
-}
-
-type SnapshotMigration = (snapshot: LeagueSnapshot) => LeagueSnapshot;
-
-/** Ordered migrations: MIGRATION_STEPS[i] upgrades version i to i + 1. */
-const MIGRATION_STEPS: SnapshotMigration[] = [migrateV0ToV1, migrateV1ToV2];
-
-/**
- * Migrates older saves to the current schema. Runs only the steps newer than
- * the save's version (missing = 0) and stamps the result with
- * CURRENT_SCHEMA_VERSION.
- */
-function migrateSnapshot(snapshot: LeagueSnapshot): LeagueSnapshot {
-  let next = snapshot;
-  const from = typeof next.schemaVersion === 'number' ? next.schemaVersion : 0;
-  if (from >= CURRENT_SCHEMA_VERSION) return next;
-  for (let version = from; version < MIGRATION_STEPS.length; version++) {
-    next = MIGRATION_STEPS[version](next);
-  }
-  return { ...next, schemaVersion: CURRENT_SCHEMA_VERSION };
 }
 
 /** Estimates UTF-8 byte length of a string (Android AsyncStorage limits are in bytes). */
@@ -529,29 +413,6 @@ export async function clearLocalData(): Promise<void> {
   await AsyncStorage.removeItem(SNAPSHOT_KEY);
 }
 
-/** Full snapshot payload stored in `leagues.state_json` (keep in sync with LeagueSnapshot). */
-function buildCloudStateJson(snapshot: LeagueSnapshot) {
-  return {
-    schemaVersion: snapshot.schemaVersion ?? CURRENT_SCHEMA_VERSION,
-    teams: snapshot.teams,
-    players: snapshot.players,
-    schedule: snapshot.schedule,
-    news: snapshot.news ?? [],
-    newsSeenKey: snapshot.newsSeenKey ?? null,
-    watchlistIds: snapshot.watchlistIds ?? [],
-    futurePicks: snapshot.futurePicks ?? [],
-    history: snapshot.history ?? [],
-    hallOfFame: snapshot.hallOfFame ?? [],
-    playoffs: snapshot.playoffs ?? null,
-    offseason: snapshot.offseason ?? null,
-    pendingTradeOffer: snapshot.pendingTradeOffer ?? null,
-    waivers: snapshot.waivers ?? [],
-    seasonGoals: snapshot.seasonGoals ?? [],
-  };
-}
-
-type CloudStateJson = ReturnType<typeof buildCloudStateJson>;
-
 function buildCloudMeta(snapshot: LeagueSnapshot, stateJson: CloudStateJson) {
   return {
     name: snapshot.league.name,
@@ -710,53 +571,11 @@ export async function pullLeagueFromCloud(
       return { error: error?.message ?? 'League not found.' };
     }
 
-    const stateJson = data.state_json as {
-      schemaVersion?: number;
-      teams: Team[];
-      players: Player[];
-      schedule: ScheduledGame[];
-      news?: LeagueNewsItem[];
-      newsSeenKey?: string | null;
-      watchlistIds?: string[];
-      futurePicks?: FutureDraftPick[];
-      history?: SeasonHistoryEntry[];
-      hallOfFame?: HallOfFameEntry[];
-      playoffs?: PlayoffState | null;
-      offseason?: OffseasonState | null;
-      pendingTradeOffer?: PendingTradeOffer | null;
-      waivers?: WaiverEntry[];
-      seasonGoals?: SeasonGoal[];
-    };
-
-    const snapshot: LeagueSnapshot = {
-      schemaVersion: stateJson.schemaVersion,
-      league: {
-        id: data.id,
-        name: data.name,
-        seasonYear: data.season_year,
-        currentGameDay: data.current_game_day,
-        nextSimTimestamp: data.next_sim_timestamp,
-        simIntervalHours: data.sim_interval_hours,
-        salaryCap: data.salary_cap,
-      },
-      teams: stateJson.teams,
-      players: stateJson.players,
-      schedule: stateJson.schedule,
-      news: stateJson.news ?? [],
-      newsSeenKey: stateJson.newsSeenKey ?? undefined,
-      watchlistIds: stateJson.watchlistIds ?? [],
-      futurePicks: stateJson.futurePicks,
-      history: stateJson.history ?? [],
-      hallOfFame: stateJson.hallOfFame ?? [],
-      playoffs: stateJson.playoffs ?? null,
-      offseason: stateJson.offseason ?? null,
-      pendingTradeOffer: stateJson.pendingTradeOffer ?? null,
-      waivers: stateJson.waivers ?? [],
-      seasonGoals: stateJson.seasonGoals,
+    const snapshot = snapshotFromCloudRow(
+      data as unknown as CloudLeagueRow,
       userTeamId,
-      lastSyncedAt: new Date().toISOString(),
-      cloudRev: (data.rev as number | undefined) ?? 0,
-    };
+      new Date().toISOString()
+    );
 
     const migrated = migrateSnapshot(snapshot);
     await saveLocalSnapshot(migrated);

@@ -338,6 +338,13 @@ export interface TeamStrategy {
   defStyle?: DefensiveSchemeStyle;
 }
 
+/** Salary still owed to a waived player; counts against the cap until it runs out. */
+export interface DeadMoneyEntry {
+  playerId: string;
+  annualSalary: number;
+  yearsRemaining: number;
+}
+
 export interface Team {
   id: string;
   ownerUserId: string | null;
@@ -356,6 +363,8 @@ export interface Team {
   usedMidLevelException?: boolean;
   /** Traded player exception: salary room earned by taking back less than sent (one signing) */
   tradeExceptionAmount?: number;
+  /** Waived contracts still paid against the cap (dropped when they expire or a claim is made) */
+  deadMoney?: DeadMoneyEntry[];
 }
 
 export interface PlayerRatings {
@@ -390,10 +399,23 @@ export interface PlayerRatings {
   durability: number;
 }
 
+export interface Over36Terms {
+  /** Cap hit charged in each season up to and including the age-36 season */
+  capHit: number;
+  /** Trailing contract years after age 36 (no cap hit in those seasons) */
+  zeroYears: number;
+}
+
 export interface PlayerContract {
   annualSalary: number;
   yearsRemaining: number;
   playerOption: boolean;
+  /**
+   * Over-36 rule terms (absent for normal contracts): when a 4+ year deal
+   * includes seasons at age 37+, the salary for those late seasons is charged
+   * against the cap in the earlier seasons instead (NBA deferred-compensation rule).
+   */
+  over36?: Over36Terms;
 }
 
 export interface SeasonStats {

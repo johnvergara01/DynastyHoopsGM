@@ -1,4 +1,4 @@
-import { FutureDraftPick, Player, Position, Team } from './types';
+import { FutureDraftPick, Player, PlayerContract, Position, Team } from './types';
 
 /**
  * Minimum overall a player needs at each age to keep his career going. Bad
@@ -16,7 +16,7 @@ export const RETIREMENT_MIN_OVERALL: { minAge: number; minOverall: number }[] = 
   { minAge: 21, minOverall: 60 },
 ];
 
-/** True when age and rating say the player should retire / leave the league. */
+/** Hard retirement floor: true when the player's rating is below the league minimum for his age. */
 export function shouldRetire(age: number, overall: number): boolean {
   return overall < minOverallForAge(age);
 }
@@ -38,10 +38,80 @@ export function maxAgeForOverall(overall: number): number {
   return 99;
 }
 
+/**
+ * Voluntary retirement chance by age, before the rating adjustment. Applies
+ * each offseason: players are not given a fixed retirement age.
+ */
+export const RETIREMENT_CHANCE_BY_AGE: { minAge: number; chance: number }[] = [
+  { minAge: 44, chance: 0.9 },
+  { minAge: 42, chance: 0.65 },
+  { minAge: 40, chance: 0.42 },
+  { minAge: 38, chance: 0.25 },
+  { minAge: 36, chance: 0.14 },
+  { minAge: 34, chance: 0.07 },
+  { minAge: 32, chance: 0.03 },
+  { minAge: 30, chance: 0.01 },
+];
+
+/**
+ * Chance (0..1) that a player retires this offseason. 1 when he is below the
+ * hard rating floor for his age. Above the floor the chance rises with age and
+ * with how close his overall is to the age floor: stars far above the floor
+ * keep playing longer, role players near it leave sooner.
+ */
+export function retirementChance(age: number, overall: number): number {
+  if (shouldRetire(age, overall)) return 1;
+  const rule = RETIREMENT_CHANCE_BY_AGE.find((r) => age >= r.minAge);
+  if (!rule) return 0;
+  const headroom = overall - minOverallForAge(age);
+  const factor = Math.max(0.4, Math.min(1.75, 1.35 - headroom * 0.06));
+  return Math.min(0.95, rule.chance * factor);
+}
+
+/**
+ * The full retirement decision for one offseason: the hard rating floor, or
+ * the yearly voluntary-retirement roll (pass `roll` for deterministic tests;
+ * default is Math.random()).
+ */
+export function shouldPlayerRetire(
+  age: number,
+  overall: number,
+  roll = Math.random()
+): boolean {
+  return shouldRetire(age, overall) || roll < retirementChance(age, overall);
+}
+
+/**
+ * How many seasons a player currently intends to keep playing, including this
+ * one. Not a fixed retirement age: it is recalculated each time from his age,
+ * how far his overall sits above the age floor, durability and a stable
+ * per-player roll. Young players intend the full contract horizon; a veteran
+ * far above the floor may still want 3-4 more years (into his 40s), while a
+ * borderline player near the floor intends only 1. Drives contract-length
+ * preferences and the extension cap.
+ */
+export function getCareerHorizonYears(player: Player): number {
+  const { age, ratings } = player;
+  const headroom = Math.max(0, ratings.overall - minOverallForAge(age));
+  const ageBase =
+    age <= 25 ? 10 : age <= 29 ? 6 : age <= 32 ? 4 : age <= 35 ? 3 : age <= 38 ? 2 : 1;
+  const headroomBonus = headroom >= 12 ? 2 : headroom >= 6 ? 1 : headroom <= 2 ? -1 : 0;
+  const durabilityBonus = ratings.durability >= 80 ? 1 : ratings.durability <= 45 ? -1 : 0;
+  const roll = stableHash01(`horizon:${player.id}`);
+  const variance = roll < 0.25 ? -1 : roll > 0.75 ? 1 : 0;
+  return Math.max(1, Math.min(8, ageBase + headroomBonus + durabilityBonus + variance));
+}
+
 export const MAX_ROSTER_SIZE = 15;
 export const MIN_ROSTER_SIZE = 8;
 export const MIN_VETERAN_SALARY = 2_100_000;
 export const SALARY_FLOOR_RATIO = 0.9;
+/** First contract season that is after the player's age-36 season (over-36 rule). */
+export const OVER_36_MIN_AGE = 37;
+/** Only contracts covering at least this many seasons can be over-36 contracts. */
+export const OVER_36_MIN_YEARS = 4;
+/** Longest total contract a team can reach with an extension. */
+export const MAX_EXTENSION_TOTAL_YEARS = 5;
 /** ~9% of the cap — the mid-level exception amount for over-cap teams. */
 export const MID_LEVEL_EXCEPTION_RATIO = 0.09;
 export const midLevelExceptionAmount = (salaryCap: number) =>
@@ -54,16 +124,76 @@ export function getSalaryFloor(salaryCap: number): number {
   return Math.round(salaryCap * SALARY_FLOOR_RATIO);
 }
 
+/**
+ * Builds a contract and, when the over-36 rule applies, its cap-hit terms.
+ * The rule (like the NBA's deferred-compensation rule) applies to deals of
+ * 4+ seasons that include at least one season at age 37 or older (the seasons
+ * after the season in which the player turns 36). The salary for those late
+ * seasons is charged up front, split evenly across the earlier seasons; the
+ * late seasons then carry no cap hit. The player still earns his full salary.
+ */
+export function buildContract(
+  playerAge: number,
+  annualSalary: number,
+  yearsRemaining: number,
+  playerOption = false
+): PlayerContract {
+  const base: PlayerContract = { annualSalary, yearsRemaining, playerOption };
+  if (yearsRemaining < OVER_36_MIN_YEARS || annualSalary <= 0) return base;
+  const lastAge = playerAge + yearsRemaining - 1;
+  if (lastAge < OVER_36_MIN_AGE) return base;
+  const earlySeasons = Math.max(0, OVER_36_MIN_AGE - playerAge);
+  const zeroYears = yearsRemaining - earlySeasons;
+  const chargedSeasons = yearsRemaining - zeroYears;
+  if (chargedSeasons <= 0) {
+    // Every season is after age 36: the whole contract counts in season one.
+    return {
+      ...base,
+      over36: {
+        capHit: Math.round(annualSalary * yearsRemaining),
+        zeroYears: yearsRemaining - 1,
+      },
+    };
+  }
+  return {
+    ...base,
+    over36: {
+      capHit: Math.round((annualSalary * yearsRemaining) / chargedSeasons),
+      zeroYears,
+    },
+  };
+}
+
+/** Cap hit a contract carries in the current season (over-36 aware). */
+export function getContractCapHit(contract: PlayerContract): number {
+  if (!contract.over36) return contract.annualSalary;
+  return contract.yearsRemaining > contract.over36.zeroYears ? contract.over36.capHit : 0;
+}
+
+/** First-season cap charge of a new deal of `years` years at `annualSalary`. */
+export function firstYearCapHit(
+  playerAge: number,
+  annualSalary: number,
+  years: number
+): number {
+  return getContractCapHit(buildContract(playerAge, annualSalary, years));
+}
+
 export interface ActionResult<T> {
   ok: boolean;
   error?: string;
   data?: T;
 }
 
-export function getTeamPayroll(teamId: string, players: Player[]): number {
-  return players
+export function getTeamPayroll(teamId: string, players: Player[], teams?: Team[]): number {
+  const active = players
     .filter((p) => p.teamId === teamId)
-    .reduce((sum, p) => sum + p.contract.annualSalary, 0);
+    .reduce((sum, p) => sum + getContractCapHit(p.contract), 0);
+  const dead = (teams?.find((t) => t.id === teamId)?.deadMoney ?? []).reduce(
+    (sum, d) => sum + d.annualSalary,
+    0
+  );
+  return active + dead;
 }
 
 /**
@@ -130,8 +260,11 @@ function stableHash01(key: string): number {
  * - Prime stars (25-30, 86+ OVR) often take a shorter max deal (2-3 years) to
  *   reach the higher 10-year veteran max sooner.
  * - Other prime players want long-term security (3-4 years).
- * - Ages 31-33 take one more long deal (2-3 years); 34-35 want a short deal
- *   (1-2 years); 36+ are year-to-year (1 year, 2 max).
+ * - From age 31 on, the deal follows the player's current career horizon
+ *   (`getCareerHorizonYears`: age, rating above the age floor, durability and
+ *   a per-player roll) instead of a fixed age bracket: a player who intends to
+ *   keep playing into his 40s signs 3-4 years, a borderline player signs a
+ *   short deal. No deal is longer than the seasons he currently intends to play.
  * `minYears`/`maxYears` bound what the player accepts at any price.
  */
 export function getContractLengthPreference(player: Player): ContractLengthPreference {
@@ -139,56 +272,59 @@ export function getContractLengthPreference(player: Player): ContractLengthPrefe
   const ovr = ratings.overall;
   const upside = Math.max(0, ratings.potential - ovr);
   const roll = stableHash01(`len:${player.id}`);
+  const seasonsLeft = getCareerHorizonYears(player);
+  const cap = Math.max(1, Math.min(4, seasonsLeft));
+
+  const capped = (
+    preferred: number,
+    min: number,
+    label: string
+  ): ContractLengthPreference => {
+    const preferredYears = Math.max(1, Math.min(cap, preferred));
+    return {
+      preferredYears,
+      minYears: Math.min(preferredYears, Math.max(1, min)),
+      maxYears: cap,
+      label,
+    };
+  };
 
   if (age <= 24) {
     if (ovr >= 80 && upside >= 6) {
-      return {
-        preferredYears: roll < 0.5 ? 2 : 3,
-        minYears: 2,
-        maxYears: 4,
-        label: 'Betting on himself',
-      };
+      return capped(roll < 0.5 ? 2 : 3, 2, 'Betting on himself');
     }
-    return {
-      preferredYears: roll < 0.5 ? 4 : 3,
-      minYears: 2,
-      maxYears: 4,
-      label: 'Long-term security',
-    };
+    return capped(roll < 0.5 ? 4 : 3, 2, 'Long-term security');
   }
   if (age <= 30) {
     if (ovr >= 86) {
-      return {
-        preferredYears: roll < 0.55 ? 2 : 3,
-        minYears: 2,
-        maxYears: 4,
-        label: 'Short max deal',
-      };
+      return capped(roll < 0.55 ? 2 : 3, 2, 'Short max deal');
     }
-    return {
-      preferredYears: roll < 0.6 ? 4 : 3,
-      minYears: 3,
-      maxYears: 4,
-      label: 'Long-term security',
-    };
+    return capped(roll < 0.6 ? 4 : 3, 3, 'Long-term security');
   }
-  if (age <= 33) {
-    return {
-      preferredYears: roll < 0.55 ? 3 : 2,
-      minYears: 2,
-      maxYears: 4,
-      label: 'One more long deal',
-    };
-  }
-  if (age <= 35) {
+  // 31+: the player's own plan decides how long a deal he signs.
+  if (cap <= 1) return { preferredYears: 1, minYears: 1, maxYears: 1, label: 'Year-to-year' };
+  if (cap === 2) {
     return {
       preferredYears: roll < 0.6 ? 2 : 1,
       minYears: 1,
-      maxYears: 3,
+      maxYears: 2,
       label: 'Short-term deal',
     };
   }
-  return { preferredYears: 1, minYears: 1, maxYears: 2, label: 'Year-to-year' };
+  if (cap === 3) {
+    return {
+      preferredYears: roll < 0.6 ? 3 : 2,
+      minYears: 1,
+      maxYears: 3,
+      label: 'One more long deal',
+    };
+  }
+  return {
+    preferredYears: roll < 0.6 ? 4 : 3,
+    minYears: 1,
+    maxYears: 4,
+    label: 'One more long deal',
+  };
 }
 
 /** How much of his asking price a player gives up per free-agency day. */
@@ -278,47 +414,50 @@ export function signFreeAgent(
     };
   }
 
+  const contractYears = Math.max(1, Math.min(4, Math.round(years)));
   const contractSalary =
     offerSalary !== undefined && offerSalary > 0
       ? Math.round(offerSalary)
       : estimateFreeAgentSalary(target, capScaleFor(salaryCap));
-  const currentPayroll = getTeamPayroll(teamId, players);
-  const canUseVetMin = contractSalary <= MIN_VETERAN_SALARY;
+  // Over-36 deals count part of the salary up front; the cap checks use the
+  // first-season charge, not the flat annual salary.
+  const capCharge = firstYearCapHit(target.age, contractSalary, contractYears);
+  const currentPayroll = getTeamPayroll(teamId, players, teams);
+  const canUseVetMin = capCharge <= MIN_VETERAN_SALARY;
   const fitsUnderApron =
-    canUseVetMin || currentPayroll + contractSalary <= salaryCap * 1.15;
+    canUseVetMin || currentPayroll + capCharge <= salaryCap * 1.15;
 
   const signingTeam = teams.find((t) => t.id === teamId);
   let usedException: 'mle' | 'tpe' | null = null;
   if (!fitsUnderApron) {
-    // Traded player exception: usable when the deal fits inside the exception
     const tpe = signingTeam?.tradeExceptionAmount ?? 0;
-    if (tpe > 0 && contractSalary <= tpe) {
+    const mle = midLevelExceptionAmount(salaryCap);
+    // A requested mid-level exception is honoured first; otherwise a traded
+    // player exception that covers the cap charge is used.
+    if (
+      useMidLevelException &&
+      signingTeam &&
+      !signingTeam.usedMidLevelException &&
+      capCharge <= mle
+    ) {
+      usedException = 'mle';
+    } else if (tpe > 0 && capCharge <= tpe) {
       usedException = 'tpe';
+    } else if (useMidLevelException && signingTeam?.usedMidLevelException) {
+      return {
+        ok: false,
+        error: 'Mid-level exception already used this season.',
+      };
+    } else if (useMidLevelException && capCharge > mle) {
+      return {
+        ok: false,
+        error: `Player salary exceeds the mid-level exception (~$${(mle / 1e6).toFixed(1)}M).`,
+      };
     } else {
-      const mle = midLevelExceptionAmount(salaryCap);
-      if (
-        useMidLevelException &&
-        signingTeam &&
-        !signingTeam.usedMidLevelException &&
-        contractSalary <= mle
-      ) {
-        usedException = 'mle';
-      } else if (useMidLevelException && signingTeam?.usedMidLevelException) {
-        return {
-          ok: false,
-          error: 'Mid-level exception already used this season.',
-        };
-      } else if (useMidLevelException && contractSalary > mle) {
-        return {
-          ok: false,
-          error: `Player salary exceeds the mid-level exception (~$${(mle / 1e6).toFixed(1)}M).`,
-        };
-      } else {
-        return {
-          ok: false,
-          error: 'Insufficient cap space for this signing.',
-        };
-      }
+      return {
+        ok: false,
+        error: 'Insufficient cap space for this signing.',
+      };
     }
   }
 
@@ -328,11 +467,7 @@ export function signFreeAgent(
           ...p,
           teamId,
           rotationMinutes: 8,
-          contract: {
-            annualSalary: contractSalary,
-            yearsRemaining: Math.max(1, Math.min(4, Math.round(years))),
-            playerOption: false,
-          },
+          contract: buildContract(target.age, contractSalary, contractYears),
         }
       : p
   );
@@ -344,7 +479,15 @@ export function signFreeAgent(
         )
       : usedException === 'tpe'
         ? teams.map((t) =>
-            t.id === teamId ? { ...t, tradeExceptionAmount: 0 } : t
+            t.id === teamId
+              ? {
+                  ...t,
+                  tradeExceptionAmount: Math.max(
+                    0,
+                    (t.tradeExceptionAmount ?? capCharge) - capCharge
+                  ),
+                }
+              : t
           )
         : teams;
 
@@ -370,6 +513,8 @@ export function waivePlayer(
     return { ok: false, error: 'Player is not on your roster.' };
   }
 
+  // The waived contract stays on the team's cap as dead money until it expires
+  // or another team claims the player off waivers (see waivers.ts).
   const updatedPlayers = players.map((p) =>
     p.id === playerId
       ? {
@@ -377,11 +522,6 @@ export function waivePlayer(
           teamId: null,
           rotationMinutes: 0,
           onWaivers: true,
-          contract: {
-            annualSalary: 0,
-            yearsRemaining: 0,
-            playerOption: false,
-          },
         }
       : p
   );
@@ -395,7 +535,30 @@ export function waivePlayer(
         .sort((a, b) => b.ratings.overall - a.ratings.overall)[0];
       if (replacement) filteredStarters.push(replacement.id);
     }
-    return { ...t, startingLineupIds: filteredStarters };
+    const deadMoney = (t.deadMoney ?? []).filter((d) => d.playerId !== playerId);
+    const contract = target.contract;
+    if (contract.over36) {
+      // Only the seasons that still carry a cap hit become dead money.
+      const chargedYears = Math.max(0, contract.yearsRemaining - contract.over36.zeroYears);
+      if (chargedYears > 0 && contract.over36.capHit > 0) {
+        deadMoney.push({
+          playerId: target.id,
+          annualSalary: contract.over36.capHit,
+          yearsRemaining: chargedYears,
+        });
+      }
+    } else if (contract.annualSalary > 0 && contract.yearsRemaining > 0) {
+      deadMoney.push({
+        playerId: target.id,
+        annualSalary: contract.annualSalary,
+        yearsRemaining: contract.yearsRemaining,
+      });
+    }
+    return {
+      ...t,
+      startingLineupIds: filteredStarters,
+      ...(deadMoney.length > 0 || t.deadMoney ? { deadMoney } : {}),
+    };
   });
 
   return { ok: true, data: { players: updatedPlayers, teams: updatedTeams } };
@@ -1185,14 +1348,14 @@ export function validateTrade(
   const payrollAfter = (teamId: string, sentIds: string[], recvIds: string[]) => {
     const sent = players
       .filter((p) => sentIds.includes(p.id))
-      .reduce((s, p) => s + p.contract.annualSalary, 0);
+      .reduce((s, p) => s + getContractCapHit(p.contract), 0);
     const recv = players
       .filter((p) => recvIds.includes(p.id))
-      .reduce((s, p) => s + p.contract.annualSalary, 0);
-    return getTeamPayroll(teamId, players) - sent + recv;
+      .reduce((s, p) => s + getContractCapHit(p.contract), 0);
+    return getTeamPayroll(teamId, players, teams) - sent + recv;
   };
-  const payrollBeforeA = getTeamPayroll(teamAId, players);
-  const payrollBeforeB = getTeamPayroll(teamBId, players);
+  const payrollBeforeA = getTeamPayroll(teamAId, players, teams);
+  const payrollBeforeB = getTeamPayroll(teamBId, players, teams);
   const payrollAfterA = payrollAfter(teamAId, outgoingFromAIds, outgoingFromBIds);
   const payrollAfterB = payrollAfter(teamBId, outgoingFromBIds, outgoingFromAIds);
 
@@ -1359,7 +1522,7 @@ export function executeTrade(
   const tpeB = tpeFor(outBSalary, outASalary, outgoingFromAIds.length > 0);
   const tpeUsedBy = (teamId: string, sentPlayerCount: number, incoming: number) => {
     if (sentPlayerCount > 0 || incoming <= 0) return 0;
-    const capRoom = Math.max(0, salaryCap - getTeamPayroll(teamId, players));
+    const capRoom = Math.max(0, salaryCap - getTeamPayroll(teamId, players, teams));
     const tpe = teams.find((t) => t.id === teamId)?.tradeExceptionAmount ?? 0;
     return Math.min(tpe, Math.max(0, incoming - capRoom));
   };
@@ -1403,16 +1566,29 @@ export function getExtensionOffer(player: Player, capScale = 1): {
   yearsToAdd: number;
   newTotalYears: number;
 } {
-  // The extension adds the player's preferred number of years at his preferred ask.
   const pref = getContractLengthPreference(player);
-  const ask = getContractAsk(player, capScale, pref.preferredYears);
+  // An extension adds the player's preferred years, never runs past his current
+  // career horizon, and tops out at the 5-year extension limit. No fixed age
+  // cutoff applies: a 37-year-old who intends to keep playing into his 40s can
+  // extend for several years; a player who intends to stop when this deal ends
+  // cannot.
+  const seasonsLeft = getCareerHorizonYears(player);
+  const maxTotalYears = Math.min(MAX_EXTENSION_TOTAL_YEARS, seasonsLeft);
+  const newTotalYears = Math.min(
+    Math.max(player.contract.yearsRemaining, maxTotalYears),
+    player.contract.yearsRemaining + pref.preferredYears
+  );
+  const yearsToAdd = Math.max(0, newTotalYears - player.contract.yearsRemaining);
+  const ask = getContractAsk(
+    player,
+    capScale,
+    yearsToAdd > 0 ? yearsToAdd : pref.preferredYears
+  );
   // Slight 5% hometown extension discount, floored at veteran minimum
   const annualSalary = Math.max(
     MIN_VETERAN_SALARY,
     Math.round((ask * 0.95) / 100_000) * 100_000
   );
-  const yearsToAdd = pref.preferredYears;
-  const newTotalYears = Math.min(5, player.contract.yearsRemaining + yearsToAdd);
   return { annualSalary, yearsToAdd, newTotalYears };
 }
 
@@ -1423,7 +1599,8 @@ export function extendPlayerContract(
   playerId: string,
   teamId: string,
   players: Player[],
-  salaryCap: number
+  salaryCap: number,
+  teams?: Team[]
 ): ActionResult<Player[]> {
   const target = players.find((p) => p.id === playerId && p.teamId === teamId);
   if (!target) {
@@ -1437,9 +1614,21 @@ export function extendPlayerContract(
   }
 
   const offer = getExtensionOffer(target, capScaleFor(salaryCap));
-  const currentPayroll = getTeamPayroll(teamId, players);
+  if (offer.yearsToAdd <= 0) {
+    return {
+      ok: false,
+      error: 'Player does not plan to play beyond his current contract.',
+    };
+  }
+  const newContract = buildContract(
+    target.age,
+    offer.annualSalary,
+    offer.newTotalYears,
+    target.contract.playerOption
+  );
+  const currentPayroll = getTeamPayroll(teamId, players, teams);
   const projectedPayroll =
-    currentPayroll - target.contract.annualSalary + offer.annualSalary;
+    currentPayroll - getContractCapHit(target.contract) + getContractCapHit(newContract);
 
   // Bird-rights style extension allows up to 130% of cap (or min salary)
   if (offer.annualSalary > MIN_VETERAN_SALARY && projectedPayroll > salaryCap * 1.3) {
@@ -1450,16 +1639,7 @@ export function extendPlayerContract(
   }
 
   const updated = players.map((p) =>
-    p.id === playerId
-      ? {
-          ...p,
-          contract: {
-            ...p.contract,
-            annualSalary: offer.annualSalary,
-            yearsRemaining: offer.newTotalYears,
-          },
-        }
-      : p
+    p.id === playerId ? { ...p, contract: newContract } : p
   );
 
   return { ok: true, data: updated };

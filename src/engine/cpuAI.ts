@@ -1,4 +1,5 @@
 import {
+  buildContract,
   buildTradeContext,
   capScaleFor,
   draftPickTradeValueForTeam,
@@ -6,6 +7,8 @@ import {
   evaluateDraftPickTradeValue,
   evaluateTradeAcceptance,
   executeTrade,
+  firstYearCapHit,
+  getContractCapHit,
   getContractLengthPreference,
   getSalaryFloor,
   getTeamPayroll,
@@ -129,12 +132,13 @@ export function runCpuRosterManagement(
     const mle = midLevelExceptionAmount(salaryCap);
     let teamState = team;
     // True cap room only (or the vet minimum) — over-cap signings must use an exception.
-    const fitsCapRoom = (sal: number, payroll: number) =>
-      sal <= MIN_VETERAN_SALARY || payroll + sal <= salaryCap;
-    // Exception a team can use for a salary it cannot fit under the apron (mirrors signFreeAgent).
-    const exceptionFor = (sal: number): 'tpe' | 'mle' | null => {
-      if ((teamState.tradeExceptionAmount ?? 0) >= sal) return 'tpe';
-      if (!teamState.usedMidLevelException && sal <= mle) return 'mle';
+    // `charge` is the first-season cap charge (over-36 deals charge early years more).
+    const fitsCapRoom = (charge: number, payroll: number) =>
+      charge <= MIN_VETERAN_SALARY || payroll + charge <= salaryCap;
+    // Exception a team can use for a charge it cannot fit under the apron (mirrors signFreeAgent).
+    const exceptionFor = (charge: number): 'tpe' | 'mle' | null => {
+      if ((teamState.tradeExceptionAmount ?? 0) >= charge) return 'tpe';
+      if (!teamState.usedMidLevelException && charge <= mle) return 'mle';
       return null;
     };
     const consumeException = (ex: 'tpe' | 'mle' | null) => {
@@ -148,40 +152,51 @@ export function runCpuRosterManagement(
     const targetCount = underFloor ? MAX_ROSTER_SIZE : 13;
     while (roster.length < targetCount && freeAgents.length > 0) {
       const payroll = getTeamPayroll(team.id, currentPlayers);
-      let affordable = freeAgents.find((fa) =>
-        fitsCapRoom(estimateFreeAgentSalary(fa, capScale), payroll)
-      );
+      let affordable: Player | undefined;
+      let affordableYears = 1;
       let usedException: 'tpe' | 'mle' | null = null;
+      for (const fa of freeAgents) {
+        const sal = estimateFreeAgentSalary(fa, capScale);
+        const years = cpuOfferYears(fa);
+        if (fitsCapRoom(firstYearCapHit(fa.age, sal, years), payroll)) {
+          affordable = fa;
+          affordableYears = years;
+          break;
+        }
+      }
       if (!affordable) {
         // No cap room: fall back to the traded-player exception or the mid-level exception
-        affordable = freeAgents.find((fa) =>
-          exceptionFor(estimateFreeAgentSalary(fa, capScale)) !== null
-        );
-        if (affordable) {
-          usedException = exceptionFor(estimateFreeAgentSalary(affordable, capScale));
+        for (const fa of freeAgents) {
+          const sal = estimateFreeAgentSalary(fa, capScale);
+          const years = cpuOfferYears(fa);
+          const ex = exceptionFor(firstYearCapHit(fa.age, sal, years));
+          if (ex !== null) {
+            affordable = fa;
+            affordableYears = years;
+            usedException = ex;
+            break;
+          }
         }
       }
       if (!affordable) break;
 
-      const sal = estimateFreeAgentSalary(affordable, capScale);
+      const picked = affordable;
+      const pickedYears = affordableYears;
+      const sal = estimateFreeAgentSalary(picked, capScale);
       consumeException(usedException);
       currentPlayers = currentPlayers.map((p) =>
-        p.id === affordable.id
+        p.id === picked.id
           ? {
               ...p,
               teamId: team.id,
-              contract: {
-                annualSalary: sal,
-                yearsRemaining: cpuOfferYears(affordable),
-                playerOption: false,
-              },
+              contract: buildContract(picked.age, sal, pickedYears),
             }
           : p
       );
       roster = currentPlayers
         .filter((p) => p.teamId === team.id)
         .sort((a, b) => b.ratings.overall - a.ratings.overall);
-      freeAgents = freeAgents.filter((fa) => fa.id !== affordable.id);
+      freeAgents = freeAgents.filter((fa) => fa.id !== picked.id);
     }
 
     // 2. Opportunistic upgrade if an affordable FA is +5 OVR better than worst bench player
@@ -190,24 +205,30 @@ export function runCpuRosterManagement(
       const payroll = getTeamPayroll(team.id, currentPlayers);
       let upgrade: Player | undefined;
       let upgradeException: 'tpe' | 'mle' | null = null;
+      let upgradeYears = 1;
       for (const fa of freeAgents) {
         if (fa.ratings.overall < worstPlayer.ratings.overall + 5) continue;
         const sal = estimateFreeAgentSalary(fa, capScale);
-        const projected = payroll - worstPlayer.contract.annualSalary + sal;
-        if (fitsCapRoom(sal, projected)) {
+        const years = cpuOfferYears(fa);
+        const charge = firstYearCapHit(fa.age, sal, years);
+        const projected = payroll - getContractCapHit(worstPlayer.contract) + charge;
+        if (fitsCapRoom(charge, projected)) {
           upgrade = fa;
+          upgradeYears = years;
           break;
         }
-        const ex = exceptionFor(sal);
+        const ex = exceptionFor(charge);
         if (ex) {
           upgrade = fa;
           upgradeException = ex;
+          upgradeYears = years;
           break;
         }
       }
 
       if (upgrade && roster.length <= MAX_ROSTER_SIZE) {
         const sal = estimateFreeAgentSalary(upgrade, capScale);
+        const years = upgradeYears;
         consumeException(upgradeException);
         currentPlayers = currentPlayers.map((p) => {
           if (p.id === worstPlayer.id) {
@@ -222,11 +243,7 @@ export function runCpuRosterManagement(
             return {
               ...p,
               teamId: team.id,
-              contract: {
-                annualSalary: sal,
-                yearsRemaining: cpuOfferYears(upgrade!),
-                playerOption: false,
-              },
+              contract: buildContract(upgrade!.age, sal, years),
             };
           }
           return p;

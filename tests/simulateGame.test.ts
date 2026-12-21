@@ -1,0 +1,362 @@
+/// <reference types="node" />
+/**
+ * Invariant tests for the possession game sim (src/engine/simulateGame.ts).
+ * The sim is tuned often, so these tests check structural rules only:
+ *  - box-score points sum to the team scores; lines are internally coherent
+ *  - player minutes total 480 in regulation (+ about 50 per overtime)
+ *  - every box-score player is on the correct roster; inputs are not mutated
+ *  - the same seed gives an identical result
+ *  - fatigue stays in bounds; injury events reference real players
+ *  - play-by-play is non-empty and carries the quarter markers
+ *  - every named offense/defense style produces a complete game
+ *  - a roster under five players forfeits in schedule.ts
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  simulateGame,
+  type GameSimulationResult,
+} from '../src/engine/simulateGame';
+import { MIN_PLAYABLE_ROSTER, simulateCurrentGameDay } from '../src/engine/schedule';
+import type {
+  DefensiveSchemeStyle,
+  OffensiveSchemeStyle,
+  Player,
+  Position,
+  ScheduledGame,
+  Team,
+} from '../src/engine/types';
+import { makePlayer, makeSnapshotShell, makeTeam, withSeededRandom } from './helpers';
+
+const POSITIONS: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
+
+interface RosterOpts {
+  size?: number;
+  baseOvr?: number;
+  durability?: number;
+  fatigue?: number;
+}
+
+function buildRoster(teamId: string, opts: RosterOpts = {}): Player[] {
+  const size = opts.size ?? 8;
+  const base = opts.baseOvr ?? 75;
+  const out: Player[] = [];
+  for (let i = 0; i < size; i++) {
+    const minutes = i < 5 ? 36 - i * 2 : Math.max(4, 18 - (i - 5) * 3);
+    const p = makePlayer({
+      id: `${teamId.toLowerCase()}-p${i + 1}`,
+      teamId,
+      pos: POSITIONS[i % POSITIONS.length],
+      ovr: base + ((i % 3) - 1) * 4 - (i >= 5 ? 3 : 0),
+      age: 24 + (i % 5),
+      durability: opts.durability ?? 70,
+      jersey: i + 1,
+    });
+    out.push({ ...p, rotationMinutes: minutes, fatigue: opts.fatigue ?? 0 });
+  }
+  return out;
+}
+
+function startingFive(roster: Player[]): string[] {
+  return [...roster]
+    .sort((a, b) => b.rotationMinutes - a.rotationMinutes)
+    .slice(0, 5)
+    .map((p) => p.id);
+}
+
+interface Matchup {
+  homeTeam: Team;
+  awayTeam: Team;
+  homeRoster: Player[];
+  awayRoster: Player[];
+}
+
+function makeMatchup(homeOpts: RosterOpts = {}, awayOpts: RosterOpts = {}): Matchup {
+  const homeTeam = makeTeam('HOM', { city: 'Home', name: 'Town' });
+  const awayTeam = makeTeam('AWY', { city: 'Away', name: 'Town' });
+  const homeRoster = buildRoster('HOM', homeOpts);
+  const awayRoster = buildRoster('AWY', awayOpts);
+  homeTeam.startingLineupIds = startingFive(homeRoster);
+  awayTeam.startingLineupIds = startingFive(awayRoster);
+  return { homeTeam, awayTeam, homeRoster, awayRoster };
+}
+
+/** Checks every structural rule on one game result. */
+function checkGame(
+  sim: GameSimulationResult,
+  m: Matchup
+): { homeMinutes: number; awayMinutes: number } {
+  assert.equal(sim.homeTeamId, m.homeTeam.id);
+  assert.equal(sim.awayTeamId, m.awayTeam.id);
+  assert.ok(sim.homeScore > 0 && sim.awayScore > 0, `scores ${sim.homeScore}-${sim.awayScore}`);
+  assert.notEqual(sim.homeScore, sim.awayScore, 'a finished game cannot be tied');
+  assert.ok(sim.possessions > 0);
+
+  const all = [...m.homeRoster, ...m.awayRoster];
+  const rosterIds = new Set(all.map((p) => p.id));
+  assert.deepEqual(
+    Object.keys(sim.boxScores).sort(),
+    [...rosterIds].sort(),
+    'one box-score line per rostered player'
+  );
+
+  let homePoints = 0;
+  let awayPoints = 0;
+  let homeMinutes = 0;
+  let awayMinutes = 0;
+
+  for (const box of Object.values(sim.boxScores)) {
+    const p = all.find((x) => x.id === box.playerId);
+    assert.ok(p, `box-score player ${box.playerId} is on a roster`);
+    assert.equal(box.teamId, p.teamId, `${box.playerId} team`);
+
+    const numbers = [
+      box.minutes,
+      box.points,
+      box.rebounds,
+      box.offensiveRebounds,
+      box.defensiveRebounds,
+      box.assists,
+      box.steals,
+      box.blocks,
+      box.turnovers,
+      box.fgMade,
+      box.fgAttempted,
+      box.threePtMade,
+      box.threePtAttempted,
+      box.ftMade,
+      box.ftAttempted,
+      box.fouls ?? 0,
+      box.fatigueEnd,
+    ];
+    for (const n of numbers) {
+      assert.ok(Number.isFinite(n) && n >= 0, `${box.playerId}: bad stat value ${n}`);
+    }
+    assert.ok(box.fgMade <= box.fgAttempted, `${box.playerId}: FG made > attempts`);
+    assert.ok(box.threePtAttempted <= box.fgAttempted, `${box.playerId}: 3PA > FGA`);
+    assert.ok(box.threePtMade <= box.threePtAttempted, `${box.playerId}: 3PM > 3PA`);
+    assert.ok(box.threePtMade <= box.fgMade, `${box.playerId}: 3PM > FGM`);
+    assert.ok(box.ftMade <= box.ftAttempted, `${box.playerId}: FTM > FTA`);
+    assert.equal(
+      box.rebounds,
+      box.offensiveRebounds + box.defensiveRebounds,
+      `${box.playerId}: rebounds split`
+    );
+    // points = 2 per two, 3 per three, 1 per free throw
+    assert.equal(
+      box.points,
+      2 * (box.fgMade - box.threePtMade) + 3 * box.threePtMade + box.ftMade,
+      `${box.playerId}: points match shooting line`
+    );
+    assert.ok(box.fatigueEnd <= 100, `${box.playerId}: fatigue over 100`);
+
+    if (box.teamId === m.homeTeam.id) {
+      homePoints += box.points;
+      homeMinutes += box.minutes;
+    } else {
+      awayPoints += box.points;
+      awayMinutes += box.minutes;
+    }
+  }
+
+  assert.equal(homePoints, sim.homeScore, 'home box-score points sum to the team score');
+  assert.equal(awayPoints, sim.awayScore, 'away box-score points sum to the team score');
+
+  // 48 minutes x 5 players = 240 player-minutes per team (480 both sides);
+  // each 5-minute overtime adds 25 per team (50 both sides). Small rounding slack.
+  const ot = sim.overtimes ?? 0;
+  const totalMinutes = homeMinutes + awayMinutes;
+  const expectedMinutes = 480 + ot * 50;
+  const slack = ot > 0 ? 6 * ot : 1.5;
+  assert.ok(
+    Math.abs(totalMinutes - expectedMinutes) <= slack,
+    `total minutes ${totalMinutes.toFixed(1)} vs expected ${expectedMinutes} (OT ${ot})`
+  );
+  assert.ok(homeMinutes > 0 && awayMinutes > 0, 'both teams log minutes');
+
+  assert.ok(sim.playByPlay.length > 0, 'play-by-play is not empty');
+  for (const line of sim.playByPlay) {
+    assert.equal(typeof line, 'string');
+    assert.ok(line.length > 0, 'no empty play-by-play lines');
+  }
+  for (const label of ['2nd Quarter', '3rd Quarter', '4th Quarter']) {
+    assert.ok(
+      sim.playByPlay.some((line) => line.includes(label)),
+      `play-by-play has the ${label} marker`
+    );
+  }
+
+  return { homeMinutes, awayMinutes };
+}
+
+test('box-score totals match the team scores and every line is coherent', () => {
+  for (const seed of [1, 2, 3, 2026]) {
+    const m = makeMatchup({ baseOvr: 78 }, { baseOvr: 72 });
+    const sim = withSeededRandom(seed, () =>
+      simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster)
+    );
+    checkGame(sim, m);
+  }
+});
+
+test('a five-player roster still completes a game', () => {
+  const m = makeMatchup({ size: 5 }, { size: 5 });
+  const sim = withSeededRandom(5, () =>
+    simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster)
+  );
+  checkGame(sim, m);
+});
+
+test('totalPossessions is honored and the sim does not mutate its inputs', () => {
+  const m = makeMatchup();
+  const before = JSON.stringify({ m });
+  const sim = withSeededRandom(9, () =>
+    simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster, 120, undefined, false)
+  );
+  checkGame(sim, m);
+  assert.ok(sim.possessions >= 120, `possessions ${sim.possessions}`);
+  if (!(sim.overtimes ?? 0)) assert.equal(sim.possessions, 120);
+  assert.equal(JSON.stringify({ m }), before, 'simulateGame leaves teams and players untouched');
+});
+
+test('the same seed gives an identical result; another seed differs', () => {
+  const run = (seed: number) => {
+    const m = makeMatchup();
+    return withSeededRandom(seed, () =>
+      simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster)
+    );
+  };
+  assert.deepEqual(run(11), run(11));
+  assert.notDeepEqual(run(11), run(12));
+});
+
+test('fatigue starts from the player value, rises for heavy minutes and stays in bounds', () => {
+  const m = makeMatchup({ fatigue: 15 }, { fatigue: 15 });
+  const sim = withSeededRandom(21, () =>
+    simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster)
+  );
+  const boxes = Object.values(sim.boxScores);
+  assert.ok(boxes.every((b) => b.fatigueEnd >= 0 && b.fatigueEnd <= 100));
+  const heavy = boxes.filter((b) => b.minutes >= 20);
+  assert.ok(heavy.length >= 4, 'several players log 20+ minutes');
+  assert.ok(
+    heavy.some((b) => b.fatigueEnd > 15),
+    'at least one heavy-minute player ends more tired than he started'
+  );
+  assert.ok(
+    heavy.some((b) => b.minutes >= 30),
+    'starters carry a heavy minute load'
+  );
+  // Input players keep their pre-game fatigue value.
+  const all = [...m.homeRoster, ...m.awayRoster];
+  assert.ok(all.every((p) => p.fatigue === 15));
+});
+
+const OFF_STYLES: OffensiveSchemeStyle[] = ['pace-space', 'motion', 'pnr', 'heliocentric'];
+const DEF_STYLES: DefensiveSchemeStyle[] = ['switch', 'drop', 'blitz', 'zone'];
+
+test('every named offense and defense style produces a complete, coherent game', () => {
+  for (const offStyle of OFF_STYLES) {
+    for (const defStyle of DEF_STYLES) {
+      const m = makeMatchup();
+      m.homeTeam = {
+        ...m.homeTeam,
+        strategy: { pace: 65, threePointRate: 60, defensiveScheme: 55, offStyle, defStyle },
+      };
+      m.awayTeam = {
+        ...m.awayTeam,
+        strategy: {
+          pace: 50,
+          threePointRate: 50,
+          defensiveScheme: 50,
+          offStyle: 'motion',
+          defStyle: 'drop',
+        },
+      };
+      const sim = withSeededRandom(100 + OFF_STYLES.indexOf(offStyle) * 10 + DEF_STYLES.indexOf(defStyle), () =>
+        simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster)
+      );
+      checkGame(sim, m);
+    }
+  }
+});
+
+test('injury events reference roster players and carry a positive days-out value', () => {
+  let found: { sim: GameSimulationResult; m: Matchup } | null = null;
+  for (let seed = 1; seed <= 50 && !found; seed++) {
+    const m = makeMatchup({ size: 15, durability: 0 }, { size: 15, durability: 0 });
+    const sim = withSeededRandom(seed, () =>
+      simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster)
+    );
+    checkGame(sim, m);
+    for (const inj of sim.injuries ?? []) {
+      const rosterIds = new Set([...m.homeRoster, ...m.awayRoster].map((p) => p.id));
+      assert.ok(rosterIds.has(inj.playerId), `injury for unknown player ${inj.playerId}`);
+      assert.ok(inj.daysRemaining > 0, 'injury has a positive days-out value');
+      assert.ok(inj.description.length > 0, 'injury has a description');
+      const box = sim.boxScores[inj.playerId];
+      assert.ok(box, 'injured player has a box-score line');
+      assert.ok(box.minutes > 0, 'only players who logged minutes can be injured');
+    }
+    if ((sim.injuries ?? []).length > 0) found = { sim, m };
+  }
+  assert.ok(found, 'injuries occur within 50 low-durability seeded games');
+  // The injury is also announced in the play-by-play.
+  const p = found.m.homeRoster.concat(found.m.awayRoster).find((x) => x.id === found!.sim.injuries![0].playerId);
+  assert.ok(p);
+  assert.ok(
+    found.sim.playByPlay.some((line) => line.includes(`${p.firstName} ${p.lastName}`)),
+    'injury line names the player'
+  );
+});
+
+test('a team with fewer than five players forfeits in simulateCurrentGameDay', () => {
+  const build = (homeSize: number, awaySize: number) => {
+    const homeTeam = makeTeam('HOM', { city: 'Home', name: 'Town' });
+    const awayTeam = makeTeam('AWY', { city: 'Away', name: 'Town' });
+    const homeRoster = buildRoster('HOM', { size: homeSize });
+    const awayRoster = buildRoster('AWY', { size: awaySize });
+    homeTeam.startingLineupIds = startingFive(homeRoster);
+    awayTeam.startingLineupIds = startingFive(awayRoster);
+    const shell = makeSnapshotShell([homeTeam, awayTeam], [...homeRoster, ...awayRoster]);
+    return { shell, homeTeam, awayTeam };
+  };
+
+  // Away is short: home gets the forfeit win, no box score is recorded.
+  const one = build(MIN_PLAYABLE_ROSTER, MIN_PLAYABLE_ROSTER - 1);
+  const game: ScheduledGame = {
+    id: 'g-forfeit-1',
+    gameDay: 1,
+    homeTeamId: 'HOM',
+    awayTeamId: 'AWY',
+    played: false,
+  };
+  const out = withSeededRandom(3, () =>
+    simulateCurrentGameDay(one.shell.league, one.shell.teams, one.shell.players, [game])
+  );
+  assert.equal(out.results[game.id], undefined, 'no box score for a forfeit');
+  assert.equal(out.schedule[0].played, true);
+  assert.equal(out.schedule[0].forfeit, true);
+  assert.ok((out.schedule[0].homeScore ?? 0) > 0, 'winner gets a forfeit score');
+  assert.equal(out.schedule[0].awayScore, 0);
+  const records = Object.fromEntries(out.teams.map((t) => [t.id, [t.wins, t.losses]]));
+  assert.deepEqual(records.HOM, [1, 0]);
+  assert.deepEqual(records.AWY, [0, 1]);
+
+  // Both short: 0-0 no-decision, no W/L change.
+  const two = build(MIN_PLAYABLE_ROSTER - 1, MIN_PLAYABLE_ROSTER - 1);
+  const game2: ScheduledGame = { ...game, id: 'g-forfeit-2' };
+  const out2 = withSeededRandom(4, () =>
+    simulateCurrentGameDay(two.shell.league, two.shell.teams, two.shell.players, [game2])
+  );
+  assert.equal(out2.results[game2.id], undefined);
+  assert.equal(out2.schedule[0].played, true);
+  assert.equal(out2.schedule[0].forfeit, true);
+  assert.equal(out2.schedule[0].homeScore, 0);
+  assert.equal(out2.schedule[0].awayScore, 0);
+  for (const t of out2.teams) {
+    assert.equal(t.wins, 0);
+    assert.equal(t.losses, 0);
+  }
+});

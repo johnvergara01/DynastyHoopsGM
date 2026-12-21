@@ -22,7 +22,6 @@ import {
   signFreeAgent,
   toggleStarter,
   updatePlayerMinutes,
-  waivePlayer,
 } from './src/engine/gmActions';
 import { optimizeTeamLineupAndRotation } from './src/engine/cpuAI';
 import { draftProspect, simulateDraftStep } from './src/engine/draft';
@@ -48,7 +47,7 @@ import { getSeasonPhase, PlayoffSimMode } from './src/engine/playoffs';
 import { isPastTradeDeadline } from './src/engine/schedule';
 import { ensureSeasonGoals } from './src/engine/seasonGoals';
 import { GameSimulationResult } from './src/engine/simulateGame';
-import { claimWaiverPlayer, WAIVER_WINDOW_DAYS } from './src/engine/waivers';
+import { claimWaiverPlayer, waivePlayerToWire } from './src/engine/waivers';
 import { LeagueNewsItem, LeagueSnapshot, TeamStrategy } from './src/engine/types';
 import { DashboardScreen } from './src/screens/DashboardScreen';
 import { OffseasonScreen } from './src/screens/OffseasonScreen';
@@ -802,32 +801,12 @@ export default function App() {
   const handleWaivePlayer = useCallback(
     (playerId: string) => {
       if (!snapshot) return { ok: false, error: 'League not loaded.' };
-      const res = waivePlayer(
-        playerId,
-        snapshot.userTeamId,
-        snapshot.players,
-        snapshot.teams
-      );
+      const res = waivePlayerToWire(snapshot, playerId);
       if (res.ok && res.data) {
-        const day = snapshot.league.currentGameDay;
         persist(
-          withNews(
-            {
-              ...snapshot,
-              players: res.data.players,
-              teams: res.data.teams,
-              waivers: [
-                ...(snapshot.waivers ?? []),
-                {
-                  playerId,
-                  formerTeamId: snapshot.userTeamId,
-                  waivedGameDay: day,
-                  expiresGameDay: day + WAIVER_WINDOW_DAYS,
-                },
-              ],
-            },
-            [`You waive ${playerName(snapshot.players, playerId)} (waivers)`]
-          )
+          withNews(res.data, [
+            `You waive ${playerName(snapshot.players, playerId)} (waivers)`,
+          ])
         );
       }
       return { ok: res.ok, error: res.error };
@@ -923,7 +902,8 @@ export default function App() {
         playerId,
         snapshot.userTeamId,
         snapshot.players,
-        snapshot.league.salaryCap
+        snapshot.league.salaryCap,
+        snapshot.teams
       );
       if (res.ok && res.data) {
         persist(

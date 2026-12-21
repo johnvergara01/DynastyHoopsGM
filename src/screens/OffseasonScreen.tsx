@@ -13,6 +13,7 @@ import { bestAvailableProspect, getOnTheClock, prospectValue } from '../engine/d
 import {
   capScaleFor,
   getContractAsk,
+  getContractCapHit,
   getContractLengthPreference,
   getTeamPayroll,
   MAX_ROSTER_SIZE,
@@ -157,12 +158,12 @@ export function OffseasonScreen({
     () =>
       userRoster
         .filter((p) => !expiringIds.has(p.id))
-        .reduce((s, p) => s + p.contract.annualSalary, 0),
+        .reduce((s, p) => s + getContractCapHit(p.contract), 0),
     [userRoster, expiringIds]
   );
   const payroll = useMemo(
-    () => getTeamPayroll(userTeamId, players),
-    [userTeamId, players]
+    () => getTeamPayroll(userTeamId, players, snapshot.teams),
+    [userTeamId, players, snapshot.teams]
   );
 
   // One-line ask at the player's preferred length: "$21.7M/yr for 3 years".

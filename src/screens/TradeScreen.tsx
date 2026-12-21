@@ -211,8 +211,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     }
   };
 
-  const userPayroll = getTeamPayroll(userTeamId, players);
-  const partnerPayroll = getTeamPayroll(activePartnerId, players);
+  const userPayroll = getTeamPayroll(userTeamId, players, teams);
+  const partnerPayroll = getTeamPayroll(activePartnerId, players, teams);
 
   // Estimated package values using the same math as the CPU acceptance check
   const pickValue = (fp: FutureDraftPick) =>
