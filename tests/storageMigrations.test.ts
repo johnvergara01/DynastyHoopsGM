@@ -1,7 +1,7 @@
 /// <reference types="node" />
 /**
  * Storage tests (pure modules, no AsyncStorage/Supabase):
- *  - migrateSnapshot: v0 -> current chain and v3 -> v4 step, current saves untouched
+ *  - migrateSnapshot: v0 -> current chain and v3 -> v4 -> v5 steps, current saves untouched
  *  - cloud state_json push/pull mapping (round trip, defaults, field list)
  *  - pulled old cloud saves run through the same migration
  */
@@ -143,11 +143,14 @@ test('migrateSnapshot: a legacy v0 save gets every backfill and the current sche
   const migrated = migrateSnapshot(before);
 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(CURRENT_SCHEMA_VERSION, 4);
+  assert.equal(CURRENT_SCHEMA_VERSION, 5);
   // v2 -> v3: every team gets a dead-money ledger.
   for (const t of migrated.teams) assert.deepEqual(t.deadMoney, []);
-  // v3 -> v4: old contracts keep flat cap hits (no over-36 terms backfilled).
-  for (const p of migrated.players) assert.equal(p.contract.over36, undefined);
+  // v3 -> v4 -> v5: old contracts keep flat cap hits and gain no team options.
+  for (const p of migrated.players) {
+    assert.equal(p.contract.over36, undefined);
+    assert.equal(p.contract.teamOption, undefined);
+  }
 
   // v0 step: legacy owner id cleared; strategy field renamed; secondary positions rolled.
   assert.equal(migrated.teams[0].ownerUserId, null);
@@ -215,7 +218,7 @@ test('migrateSnapshot: a v2 save gains an empty dead-money ledger and the curren
   assert.equal(JSON.stringify(v2), before, 'input snapshot is not mutated');
 });
 
-test('migrateSnapshot: a v3 save bumps to schemaVersion 4 and keeps existing contracts unchanged', () => {
+test('migrateSnapshot: a v3 save bumps to the current schemaVersion and keeps existing contracts unchanged', () => {
   const { teams, players } = league16();
   const v3: LeagueSnapshot = {
     ...makeSnapshotShell(
@@ -229,9 +232,30 @@ test('migrateSnapshot: a v3 save bumps to schemaVersion 4 and keeps existing con
   const migrated = migrateSnapshot(v3);
 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(migrated.schemaVersion, 4);
-  for (const p of migrated.players) assert.equal(p.contract.over36, undefined);
+  for (const p of migrated.players) {
+    assert.equal(p.contract.over36, undefined);
+    assert.equal(p.contract.teamOption, undefined);
+  }
   assert.equal(JSON.stringify(v3), before, 'input snapshot is not mutated');
+});
+
+test('migrateSnapshot: a v4 save bumps to schemaVersion 5 with no team options backfilled', () => {
+  const { teams, players } = league16();
+  const v4: LeagueSnapshot = {
+    ...makeSnapshotShell(
+      teams.map((t) => ({ ...t, deadMoney: [] })),
+      players
+    ),
+    schemaVersion: 4,
+  };
+  const before = JSON.stringify(v4);
+
+  const migrated = migrateSnapshot(v4);
+
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal(migrated.schemaVersion, 5);
+  for (const p of migrated.players) assert.equal(p.contract.teamOption, undefined);
+  assert.equal(JSON.stringify(v4), before, 'input snapshot is not mutated');
 });
 
 test('migrateSnapshot: current and future versions are returned unchanged', () => {

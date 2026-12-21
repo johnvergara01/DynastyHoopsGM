@@ -136,9 +136,16 @@ export function buildContract(
   playerAge: number,
   annualSalary: number,
   yearsRemaining: number,
-  playerOption = false
+  playerOption = false,
+  teamOption = false
 ): PlayerContract {
-  const base: PlayerContract = { annualSalary, yearsRemaining, playerOption };
+  // Player and team options are mutually exclusive; a team option wins.
+  const base: PlayerContract = {
+    annualSalary,
+    yearsRemaining,
+    playerOption: teamOption ? false : playerOption,
+  };
+  if (teamOption) base.teamOption = true;
   if (yearsRemaining < OVER_36_MIN_YEARS || annualSalary <= 0) return base;
   const lastAge = playerAge + yearsRemaining - 1;
   if (lastAge < OVER_36_MIN_AGE) return base;
@@ -977,7 +984,8 @@ function ownTeamFit(p: Player, team: Team, dir: TeamDirection, roster: Player[])
  * `now` (current-season quality + this year's contract net) and `future`
  * (years of team control, discounted for age). `total` weights them by the
  * team's win-now weight. Contracts are symmetric: bargains add value for each
- * guaranteed year, overpays subtract; a player option counts as half a year.
+ * guaranteed year, overpays subtract; a player option counts as half a year
+ * (a team option is fully guaranteed for the team).
  */
 function playerAssetValues(p: Player, teamId: string, ctx: TradeContext): PlayerAssetValues {
   const cacheKey = `${teamId}:${p.id}`;
@@ -1561,46 +1569,72 @@ export function executeTrade(
   };
 }
 
+/**
+ * Most years an extension can add to the player's current contract: the 5-year
+ * extension limit or his current career horizon, whichever is smaller, minus
+ * the years already on the deal. No fixed age cutoff applies: a 37-year-old
+ * who intends to keep playing into his 40s can extend; a player who intends to
+ * stop when this deal ends gets 0.
+ */
+export function getExtensionMaxYearsToAdd(player: Player): number {
+  const seasonsLeft = getCareerHorizonYears(player);
+  const maxTotalYears = Math.min(MAX_EXTENSION_TOTAL_YEARS, seasonsLeft);
+  return Math.max(0, maxTotalYears - player.contract.yearsRemaining);
+}
+
+/**
+ * Annual salary a player wants for an extension that adds `yearsToAdd` years:
+ * the asking price for that length (higher away from his preferred length)
+ * with the 5% hometown extension discount, floored at the veteran minimum.
+ */
+export function getExtensionAsk(player: Player, capScale = 1, yearsToAdd?: number): number {
+  const pref = getContractLengthPreference(player);
+  const added =
+    yearsToAdd === undefined
+      ? Math.max(1, Math.min(pref.preferredYears, Math.max(1, getExtensionMaxYearsToAdd(player))))
+      : Math.max(1, Math.round(yearsToAdd));
+  const ask = getContractAsk(player, capScale, added);
+  return Math.max(MIN_VETERAN_SALARY, Math.round((ask * 0.95) / 100_000) * 100_000);
+}
+
+/** The default extension: his preferred years added, at the discounted asking price. */
 export function getExtensionOffer(player: Player, capScale = 1): {
   annualSalary: number;
   yearsToAdd: number;
   newTotalYears: number;
 } {
   const pref = getContractLengthPreference(player);
-  // An extension adds the player's preferred years, never runs past his current
-  // career horizon, and tops out at the 5-year extension limit. No fixed age
-  // cutoff applies: a 37-year-old who intends to keep playing into his 40s can
-  // extend for several years; a player who intends to stop when this deal ends
-  // cannot.
-  const seasonsLeft = getCareerHorizonYears(player);
-  const maxTotalYears = Math.min(MAX_EXTENSION_TOTAL_YEARS, seasonsLeft);
-  const newTotalYears = Math.min(
-    Math.max(player.contract.yearsRemaining, maxTotalYears),
-    player.contract.yearsRemaining + pref.preferredYears
-  );
-  const yearsToAdd = Math.max(0, newTotalYears - player.contract.yearsRemaining);
-  const ask = getContractAsk(
+  const maxAdded = getExtensionMaxYearsToAdd(player);
+  const yearsToAdd = Math.min(pref.preferredYears, maxAdded);
+  const newTotalYears = player.contract.yearsRemaining + yearsToAdd;
+  const annualSalary = getExtensionAsk(
     player,
     capScale,
     yearsToAdd > 0 ? yearsToAdd : pref.preferredYears
   );
-  // Slight 5% hometown extension discount, floored at veteran minimum
-  const annualSalary = Math.max(
-    MIN_VETERAN_SALARY,
-    Math.round((ask * 0.95) / 100_000) * 100_000
-  );
   return { annualSalary, yearsToAdd, newTotalYears };
+}
+
+export interface ExtensionTerms {
+  /** Years added to the current contract (1 .. getExtensionMaxYearsToAdd(player)) */
+  years: number;
+  /** Offered annual salary for the new contract */
+  salary: number;
 }
 
 /**
  * Extends a player's contract on the user's roster (eligible when yearsRemaining <= 2).
+ * Pass `terms` to negotiate the added years and salary: the player accepts when
+ * the offered salary is at least his extension ask for those years. Without
+ * `terms` he signs his preferred extension at the asking price.
  */
 export function extendPlayerContract(
   playerId: string,
   teamId: string,
   players: Player[],
   salaryCap: number,
-  teams?: Team[]
+  teams?: Team[],
+  terms?: ExtensionTerms
 ): ActionResult<Player[]> {
   const target = players.find((p) => p.id === playerId && p.teamId === teamId);
   if (!target) {
@@ -1613,25 +1647,54 @@ export function extendPlayerContract(
     };
   }
 
-  const offer = getExtensionOffer(target, capScaleFor(salaryCap));
-  if (offer.yearsToAdd <= 0) {
+  const capScale = capScaleFor(salaryCap);
+  const maxAdded = getExtensionMaxYearsToAdd(target);
+  if (maxAdded <= 0) {
     return {
       ok: false,
       error: 'Player does not plan to play beyond his current contract.',
     };
   }
+  const pref = getContractLengthPreference(target);
+  const added = terms ? Math.round(terms.years) : Math.min(pref.preferredYears, maxAdded);
+  if (!Number.isFinite(added) || added < 1 || added > maxAdded) {
+    return {
+      ok: false,
+      error: `Extensions can add 1 to ${maxAdded} year${maxAdded === 1 ? '' : 's'}.`,
+    };
+  }
+  const requiredSalary = getExtensionAsk(target, capScale, added);
+  let annualSalary = requiredSalary;
+  if (terms) {
+    const offered = Math.round(terms.salary / 100_000) * 100_000;
+    if (!Number.isFinite(offered) || offered < MIN_VETERAN_SALARY) {
+      return {
+        ok: false,
+        error: `Offers must be at least the veteran minimum ($${(MIN_VETERAN_SALARY / 1e6).toFixed(1)}M/yr).`,
+      };
+    }
+    if (offered < requiredSalary) {
+      return {
+        ok: false,
+        error: `Offer rejected. He wants at least $${(requiredSalary / 1_000_000).toFixed(1)}M/yr for ${added} more year${added === 1 ? '' : 's'}.`,
+      };
+    }
+    annualSalary = offered;
+  }
+  const newTotalYears = target.contract.yearsRemaining + added;
   const newContract = buildContract(
     target.age,
-    offer.annualSalary,
-    offer.newTotalYears,
-    target.contract.playerOption
+    annualSalary,
+    newTotalYears,
+    target.contract.playerOption,
+    Boolean(target.contract.teamOption)
   );
   const currentPayroll = getTeamPayroll(teamId, players, teams);
   const projectedPayroll =
     currentPayroll - getContractCapHit(target.contract) + getContractCapHit(newContract);
 
   // Bird-rights style extension allows up to 130% of cap (or min salary)
-  if (offer.annualSalary > MIN_VETERAN_SALARY && projectedPayroll > salaryCap * 1.3) {
+  if (annualSalary > MIN_VETERAN_SALARY && projectedPayroll > salaryCap * 1.3) {
     return {
       ok: false,
       error: 'Extension exceeds luxury apron (130% of salary cap).',

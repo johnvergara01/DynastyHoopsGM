@@ -368,8 +368,18 @@ function buildContractForOverall(
   ) * 100_000;
   const yearsRemaining = unassigned ? 0 : overall >= 82 ? randInt(2, 4) : randInt(1, 3);
   const playerOption = !unassigned && overall >= 80 && age >= 26 && Math.random() < 0.35;
+  // Some young rotation players sign team-friendly deals with a team option on
+  // the final season (mutually exclusive with a player option). This roll is
+  // deterministic so it does not shift the seeded generator's random stream.
+  const teamOption =
+    !unassigned &&
+    !playerOption &&
+    yearsRemaining >= 2 &&
+    age <= 30 &&
+    overall >= 68 &&
+    (overall * 7 + age * 13 + yearsRemaining * 31) % 4 === 0;
 
-  return buildContract(age, annualSalary, yearsRemaining, playerOption);
+  return buildContract(age, annualSalary, yearsRemaining, playerOption, teamOption);
 }
 
 /** Adjacent positions a player can plausibly slide to. */

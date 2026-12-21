@@ -29,6 +29,8 @@ import {
   getContractAsk,
   getContractCapHit,
   getContractLengthPreference,
+  getExtensionAsk,
+  getExtensionMaxYearsToAdd,
   getExtensionOffer,
   getSalaryFloor,
   getTeamPayroll,
@@ -528,6 +530,70 @@ test('extendPlayerContract: only 2-or-fewer-year deals are eligible and the apro
   const overContract = overOk.data.find((p) => p.id === oldOver.id)?.contract;
   assert.ok(overContract?.over36, 'over-36 terms are stored');
   assert.ok((overContract?.over36?.capHit ?? 0) > (overContract?.annualSalary ?? 0));
+});
+
+test('extendPlayerContract: negotiated offers are rejected below the ask and accepted at or above it', () => {
+  const target = makePlayer({ id: 'ext', teamId: 'AA', pos: 'SG', ovr: 82, age: 27, salaryM: 2, years: 2 });
+  const filler = makeRoster('AA', 10, { salaryM: 8 });
+  const players = [...filler, target];
+  const capScale = capScaleFor(CAP);
+  const maxAdded = getExtensionMaxYearsToAdd(target);
+  assert.ok(maxAdded >= 1, `maxAdded ${maxAdded}`);
+
+  const ask1 = getExtensionAsk(target, capScale, 1);
+  assert.ok(ask1 > MIN_VETERAN_SALARY, `ask ${ask1}`);
+  assert.ok(ask1 <= getContractAsk(target, capScale, 1), 'extension ask is discounted');
+
+  // Below the extension ask: rejected, roster unchanged.
+  const low = extendPlayerContract('ext', 'AA', players, CAP, undefined, {
+    years: 1,
+    salary: ask1 - 100_000,
+  });
+  assert.equal(low.ok, false);
+  assert.match(low.error ?? '', /rejected/i);
+
+  // At or above the ask: accepted with the offered salary and added years.
+  const offer = ask1 + 1_000_000;
+  const ok = extendPlayerContract('ext', 'AA', players, CAP, undefined, {
+    years: 1,
+    salary: offer,
+  });
+  assert.ok(ok.ok && ok.data, ok.error);
+  const signed = ok.data.find((p) => p.id === 'ext');
+  assert.equal(signed?.contract.annualSalary, offer);
+  assert.equal(signed?.contract.yearsRemaining, target.contract.yearsRemaining + 1);
+
+  // The ask depends on the added length; the max added length signs at its ask.
+  const askMax = getExtensionAsk(target, capScale, maxAdded);
+  const maxDeal = extendPlayerContract('ext', 'AA', players, CAP, undefined, {
+    years: maxAdded,
+    salary: askMax,
+  });
+  assert.ok(maxDeal.ok && maxDeal.data, maxDeal.error);
+  assert.equal(
+    maxDeal.data.find((p) => p.id === 'ext')?.contract.yearsRemaining,
+    target.contract.yearsRemaining + maxAdded
+  );
+
+  // Out-of-range length is rejected.
+  const tooMany = extendPlayerContract('ext', 'AA', players, CAP, undefined, {
+    years: maxAdded + 1,
+    salary: offer,
+  });
+  assert.equal(tooMany.ok, false);
+  assert.match(tooMany.error ?? '', /can add/i);
+  const zero = extendPlayerContract('ext', 'AA', players, CAP, undefined, {
+    years: 0,
+    salary: offer,
+  });
+  assert.equal(zero.ok, false);
+
+  // Player and team options are mutually exclusive in buildContract.
+  const opt = buildContract(27, 5_000_000, 3, true, true);
+  assert.equal(opt.playerOption, false);
+  assert.equal(opt.teamOption, true);
+  const plain = buildContract(27, 5_000_000, 3);
+  assert.equal(plain.teamOption, undefined);
 });
 
 // ---------------------------------------------------------------------------

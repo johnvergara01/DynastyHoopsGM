@@ -37,8 +37,8 @@ import {
   advanceToFreeAgency,
   autoCompleteOffseasonSteps,
   beginOffseason,
-  declinePlayerOption,
-  exercisePlayerOption,
+  declineTeamOption,
+  exerciseTeamOption,
   releaseExpiringPlayer,
   resignPlayer,
   startNextSeason,
@@ -896,20 +896,23 @@ export default function App() {
   );
 
   const handleExtendPlayer = useCallback(
-    (playerId: string) => {
+    (playerId: string, years: number, salary: number) => {
       if (!snapshot) return { ok: false, error: 'League not loaded.' };
       const res = extendPlayerContract(
         playerId,
         snapshot.userTeamId,
         snapshot.players,
         snapshot.league.salaryCap,
-        snapshot.teams
+        snapshot.teams,
+        { years, salary }
       );
       if (res.ok && res.data) {
         persist(
           withNews(
             { ...snapshot, players: res.data },
-            [`You extend ${playerName(snapshot.players, playerId)}`]
+            [
+              `You extend ${playerName(snapshot.players, playerId)} (+${years}y, $${(salary / 1_000_000).toFixed(1)}M/yr)`,
+            ]
           )
         );
       }
@@ -1083,25 +1086,29 @@ export default function App() {
             <OffseasonScreen
               snapshot={snapshot}
               isBusy={simulating}
-              onResign={(playerId, years) => {
-                const res = resignPlayer(snapshot, playerId, years);
-                if (res.ok && res.data) persist(res.data);
-                else if (res.error) Alert.alert('Re-sign', res.error);
+              onResign={(playerId, years, salary) => {
+                const res = resignPlayer(snapshot, playerId, years, salary);
+                if (res.ok && res.data) {
+                  persist(res.data);
+                  return true;
+                }
+                if (res.error) Alert.alert('Re-sign', res.error);
+                return false;
               }}
               onLetGo={(playerId) => {
                 const res = releaseExpiringPlayer(snapshot, playerId);
                 if (res.ok && res.data) persist(res.data);
                 else if (res.error) Alert.alert('Offseason', res.error);
               }}
-              onExerciseOption={(playerId) => {
-                const res = exercisePlayerOption(snapshot, playerId);
+              onExerciseTeamOption={(playerId) => {
+                const res = exerciseTeamOption(snapshot, playerId);
                 if (res.ok && res.data) persist(res.data);
-                else if (res.error) Alert.alert('Offseason', res.error);
+                else if (res.error) Alert.alert('Team option', res.error);
               }}
-              onDeclineOption={(playerId) => {
-                const res = declinePlayerOption(snapshot, playerId);
+              onDeclineTeamOption={(playerId) => {
+                const res = declineTeamOption(snapshot, playerId);
                 if (res.ok && res.data) persist(res.data);
-                else if (res.error) Alert.alert('Offseason', res.error);
+                else if (res.error) Alert.alert('Team option', res.error);
               }}
               onAdvanceToDraft={() => {
                 const res = advanceToDraft(snapshot);

@@ -17,7 +17,7 @@ import type { LeagueSnapshot, Team, TeamStrategy } from '../engine/types';
  * step to MIGRATION_STEPS whenever the snapshot shape changes. Saves without
  * a `schemaVersion` are version 0.
  */
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
 
 /**
  * v0 -> v1: all backfills that existed before schemaVersion was introduced
@@ -122,6 +122,15 @@ export function migrateV3ToV4(snapshot: LeagueSnapshot): LeagueSnapshot {
   return snapshot;
 }
 
+/**
+ * v4 -> v5: optional `PlayerContract.teamOption` and `OffseasonState.teamOptionIds`
+ * were added. Old saves have no team options and every field is optional, so
+ * only the schema version moves.
+ */
+export function migrateV4ToV5(snapshot: LeagueSnapshot): LeagueSnapshot {
+  return snapshot;
+}
+
 export type SnapshotMigration = (snapshot: LeagueSnapshot) => LeagueSnapshot;
 
 /** Ordered migrations: MIGRATION_STEPS[i] upgrades version i to i + 1. */
@@ -130,6 +139,7 @@ export const MIGRATION_STEPS: SnapshotMigration[] = [
   migrateV1ToV2,
   migrateV2ToV3,
   migrateV3ToV4,
+  migrateV4ToV5,
 ];
 
 /**

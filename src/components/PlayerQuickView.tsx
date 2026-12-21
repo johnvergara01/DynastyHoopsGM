@@ -113,6 +113,7 @@ export function PlayerQuickView({
                       ? `${fmtMoney(p.contract.annualSalary)}/yr · ${p.contract.yearsRemaining}y`
                       : 'Unsigned'}
                     {p.contract.playerOption ? ' · player option' : ''}
+                    {p.contract.teamOption ? ' · team option' : ''}
                     {p.injury ? ` · INJURED: ${p.injury.description} (${p.injury.daysRemaining}d)` : ''}
                   </Text>
                   {gp > 0 && (

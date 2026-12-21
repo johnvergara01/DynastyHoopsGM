@@ -231,8 +231,13 @@ export interface OffseasonState {
   report: OffseasonReport;
   /** Players (any team) whose contracts ended and who are awaiting a decision */
   expiringPlayerIds: string[];
-  /** User-team players with a final-year player option awaiting a decision */
+  /**
+   * Legacy saves only: pending player-option decisions from before player
+   * options resolved automatically in beginOffseason. Cleared in advanceToDraft.
+   */
   playerOptionIds?: string[];
+  /** User-team players whose final-year team option awaits a decision */
+  teamOptionIds?: string[];
   /** Undrafted prospects (kept out of the free-agent pool until the draft ends) */
   prospects: Player[];
   draftOrder: DraftPick[];
@@ -410,6 +415,8 @@ export interface PlayerContract {
   annualSalary: number;
   yearsRemaining: number;
   playerOption: boolean;
+  /** Final season is a team option (the team decides whether to exercise it) */
+  teamOption?: boolean;
   /**
    * Over-36 rule terms (absent for normal contracts): when a 4+ year deal
    * includes seasons at age 37+, the salary for those late seasons is charged

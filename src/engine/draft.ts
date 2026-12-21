@@ -1,5 +1,5 @@
 import { createRookiePlayer, gaussianRandom } from './generateLeague';
-import { ActionResult } from './gmActions';
+import { ActionResult, buildContract } from './gmActions';
 import {
   DraftPick,
   FutureDraftPick,
@@ -283,11 +283,14 @@ function makePick(ctx: DraftContext, slot: DraftPick, prospect: Player): void {
     ...prospect,
     teamId: slot.teamId,
     rotationMinutes: slot.pick <= 14 ? 14 : 6,
-    contract: {
-      annualSalary: rookieSalary(slot.pick),
-      yearsRemaining: rookieContractYears(slot.pick),
-      playerOption: false,
-    },
+    // First-round picks sign rookie deals with a team option on the final season.
+    contract: buildContract(
+      prospect.age,
+      rookieSalary(slot.pick),
+      rookieContractYears(slot.pick),
+      false,
+      slot.round === 1
+    ),
   });
   const abbr = ctx.teams.find((t) => t.id === slot.teamId)?.abbreviation ?? '???';
   const origAbbr =

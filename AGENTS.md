@@ -24,7 +24,7 @@ npm run verify:engine       # 5-season headless sim + assertions (scripts/verify
 npm run analyze:engine      # same-roster scheme diagnostics (scripts/analyzeEngine.ts)
 npm run analyze:styles      # style sweep: counters, reviews, paired fit test
 npm run analyze:balance     # seeded balance diagnostics (scripts/analyzeBalance.ts)
-npm test                    # unit tests: 158 tests across engine + storage (tests/*.test.ts)
+npm test                    # unit tests: 163 tests across engine + storage (tests/*.test.ts)
 npx tsx scripts/analyzeBlowouts.ts   # blowout-rate diagnostics (all sections; --section=overview|coeff|paired|season|levers)
 npx tsx scripts/sim10Seasons.ts      # 10-season analytics harness
 ```
@@ -41,8 +41,8 @@ This app does **not** use Expo Router or any navigation library. Do not migrate 
 - Engine code lives in `src/engine/` as pure functions: snapshot in → snapshot out. Validated user actions return `ActionResult<T>` and check `{ ok, error?, data? }`.
 - Storage lives in `src/storage/` (`hybridStore.ts` for AsyncStorage snapshot + per-game box scores; `migrations.ts` for pure schema migrations; `cloudState.ts` for the pure cloud `state_json` mapping; `supabaseClient.ts` is optional cloud sync and is inert when env vars are unset).
 - Diagnostics live in `scripts/` (run with `tsx`). `scripts/seededRandom.ts` gives reproducible seeds.
-- Unit tests live in `tests/` (Node built-in test runner via `tsx`, run with `npm test`; 16 files, 158 tests). Each test file has `/// <reference types="node" />` at the top for Node type definitions. Use the builders and `withSeededRandom` from `tests/helpers.ts`; keep tests deterministic and prefer `assert.match` on stable text fragments over exact error copy.
-- `HANDOFF.md` is the project log and source of truth for known issues and next steps; update it when you finish a meaningful change. Its Appendix A session log is condensed (§3–§85 are one-line summaries; §86–§110 are full). Full history lives in git; `HANDOFF.previous.md` covers the pre-§86 restructure.
+- Unit tests live in `tests/` (Node built-in test runner via `tsx`, run with `npm test`; 16 files, 163 tests). Each test file has `/// <reference types="node" />` at the top for Node type definitions. Use the builders and `withSeededRandom` from `tests/helpers.ts`; keep tests deterministic and prefer `assert.match` on stable text fragments over exact error copy.
+- `HANDOFF.md` is the project log and source of truth for known issues and next steps; update it when you finish a meaningful change. Its Appendix A session log is condensed (§3–§85 are one-line summaries; §86–§112 are full). Full history lives in git; `HANDOFF.previous.md` covers the pre-§86 restructure.
 
 ## Expo / build rules
 

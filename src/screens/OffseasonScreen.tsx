@@ -20,7 +20,7 @@ import {
   MIN_ROSTER_SIZE,
   MIN_VETERAN_SALARY,
 } from '../engine/gmActions';
-import { getUserExpiringPlayers, getUserPlayerOptionPlayers } from '../engine/offseason';
+import { getUserExpiringPlayers, getUserTeamOptionPlayers } from '../engine/offseason';
 import {
   LeagueSnapshot,
   OffseasonPhase,
@@ -33,10 +33,10 @@ import { Theme, useTheme } from '../theme';
 interface OffseasonScreenProps {
   snapshot: LeagueSnapshot;
   isBusy: boolean;
-  onResign: (playerId: string, years: number) => void;
+  onResign: (playerId: string, years: number, salary: number) => boolean;
   onLetGo: (playerId: string) => void;
-  onExerciseOption: (playerId: string) => void;
-  onDeclineOption: (playerId: string) => void;
+  onExerciseTeamOption: (playerId: string) => void;
+  onDeclineTeamOption: (playerId: string) => void;
   onAdvanceToDraft: () => void;
   onDraftPlayer: (playerId: string) => void;
   onSimDraft: (mode: 'to-user' | 'all') => void;
@@ -111,8 +111,8 @@ export function OffseasonScreen({
   isBusy,
   onResign,
   onLetGo,
-  onExerciseOption,
-  onDeclineOption,
+  onExerciseTeamOption,
+  onDeclineTeamOption,
   onAdvanceToDraft,
   onDraftPlayer,
   onSimDraft,
@@ -128,7 +128,9 @@ export function OffseasonScreen({
   const off = snapshot.offseason;
   const { teams, players, userTeamId, league } = snapshot;
 
-  const [years, setYears] = useState(3);
+  const [resignFor, setResignFor] = useState<string | null>(null);
+  const [resignSalary, setResignSalary] = useState(0);
+  const [resignYears, setResignYears] = useState(2);
   const [draftView, setDraftView] = useState<'prospects' | 'board'>('prospects');
   const [selectedProspectId, setSelectedProspectId] = useState<string | null>(null);
   const [posFilter, setPosFilter] = useState<Position | 'ALL'>('ALL');
@@ -147,7 +149,7 @@ export function OffseasonScreen({
   const userTeam = teams.find((t) => t.id === userTeamId) ?? teams[0];
 
   const expiring = useMemo(() => getUserExpiringPlayers(snapshot), [snapshot]);
-  const playerOptions = useMemo(() => getUserPlayerOptionPlayers(snapshot), [snapshot]);
+  const teamOptions = useMemo(() => getUserTeamOptionPlayers(snapshot), [snapshot]);
 
   const userRoster = useMemo(
     () => players.filter((p) => p.teamId === userTeamId),
@@ -261,14 +263,14 @@ export function OffseasonScreen({
     <>
       {renderReport()}
 
-      {playerOptions.length > 0 && (
+      {teamOptions.length > 0 && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>PLAYER OPTIONS ({playerOptions.length})</Text>
+          <Text style={styles.cardTitle}>TEAM OPTIONS ({teamOptions.length})</Text>
           <Text style={styles.mutedText}>
-            These players control their final season. Exercise keeps them at their current
-            salary; declining sends them to free agency.
+            These players&apos; final season is a team option. Pick it up to keep them at their
+            current salary; decline it and they become free agents.
           </Text>
-          {playerOptions.map((p) => (
+          {teamOptions.map((p) => (
             <View key={p.id} style={styles.playerRow}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.pName} numberOfLines={1}>
@@ -279,7 +281,7 @@ export function OffseasonScreen({
                   <Text style={{ color: ratingColor(p.ratings.overall, theme) }}>
                     {p.ratings.overall}
                   </Text>
-                  /{p.ratings.potential} • {fmtM(p.contract.annualSalary)} player option
+                  /{p.ratings.potential} • {fmtM(p.contract.annualSalary)} team option
                 </Text>
                 <Text style={styles.askText}>Market ask {askingLine(p)}</Text>
               </View>
@@ -287,14 +289,14 @@ export function OffseasonScreen({
                 <TouchableOpacity
                   style={[styles.smallBtn, isBusy && styles.disabled]}
                   disabled={isBusy}
-                  onPress={() => onExerciseOption(p.id)}
+                  onPress={() => onExerciseTeamOption(p.id)}
                 >
-                  <Text style={styles.smallBtnText}>Exercise</Text>
+                  <Text style={styles.smallBtnText}>Pick Up</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[styles.smallBtn, styles.smallBtnGhost, isBusy && styles.disabled]}
                   disabled={isBusy}
-                  onPress={() => onDeclineOption(p.id)}
+                  onPress={() => onDeclineTeamOption(p.id)}
                 >
                   <Text style={styles.smallBtnText}>Decline</Text>
                 </TouchableOpacity>
@@ -307,58 +309,121 @@ export function OffseasonScreen({
       <View style={styles.card}>
         <Text style={styles.cardTitle}>EXPIRING CONTRACTS ({expiring.length})</Text>
         <Text style={styles.mutedText}>
-          Re-signing can take you over the cap. Players you don&apos;t re-sign become free agents
-          and compete on the open market. Each player wants a certain contract length — the asking
-          price rises the further the offer is from that length.
+          Re-signing can take you over the cap. Make an offer: the player signs when the salary
+          meets his asking price for that length — the price rises the further the offer is from
+          the length he prefers. Players you don&apos;t re-sign become free agents and compete on
+          the open market.
         </Text>
-        <View style={styles.chipRow}>
-          <Text style={styles.chipLabel}>Length</Text>
-          {[1, 2, 3, 4].map((y) => (
-            <Chip key={y} label={`${y}y`} active={years === y} onPress={() => setYears(y)} />
-          ))}
-        </View>
 
         {expiring.length === 0 ? (
           <Text style={styles.emptyText}>No players on your roster have expiring contracts.</Text>
         ) : (
           expiring.map((p) => {
             const pref = getContractLengthPreference(p);
-            const ask = getContractAsk(p, capScaleFor(league.salaryCap), years);
+            const capScale = capScaleFor(league.salaryCap);
+            const askForYears = getContractAsk(p, capScale, resignYears);
+            const editing = resignFor === p.id;
             return (
-            <View key={p.id} style={styles.playerRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.pName} numberOfLines={1}>
-                  {p.firstName} {p.lastName}
-                </Text>
-                <Text style={styles.pMeta}>
-                  {p.position} • age {p.age} •{' '}
-                  <Text style={{ color: ratingColor(p.ratings.overall, theme) }}>
-                    {p.ratings.overall}
-                  </Text>
-                  /{p.ratings.potential} • was {fmtM(p.contract.annualSalary)}
-                </Text>
-                <Text style={styles.askText}>
-                  Asking {fmtM(ask)}/yr for {fmtYears(years)}
-                  {years !== pref.preferredYears ? ` · prefers ${pref.preferredYears}y` : ''}
-                </Text>
-              </View>
-              <View style={styles.btnCol}>
+              <React.Fragment key={p.id}>
                 <TouchableOpacity
-                  style={[styles.smallBtn, isBusy && styles.disabled]}
-                  disabled={isBusy}
-                  onPress={() => onResign(p.id, years)}
+                  style={styles.playerRow}
+                  onLongPress={() => setQuickView({ p, label: 'Expiring Contract' })}
                 >
-                  <Text style={styles.smallBtnText}>Re-sign</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.pName} numberOfLines={1}>
+                      {p.firstName} {p.lastName}
+                    </Text>
+                    <Text style={styles.pMeta}>
+                      {p.position} • age {p.age} •{' '}
+                      <Text style={{ color: ratingColor(p.ratings.overall, theme) }}>
+                        {p.ratings.overall}
+                      </Text>
+                      /{p.ratings.potential} • was {fmtM(p.contract.annualSalary)}
+                    </Text>
+                    <Text style={styles.askText}>Asking {askingLine(p)}</Text>
+                  </View>
+                  <View style={styles.btnCol}>
+                    <TouchableOpacity
+                      style={[styles.smallBtn, isBusy && styles.disabled]}
+                      disabled={isBusy}
+                      onPress={() => {
+                        if (editing) {
+                          setResignFor(null);
+                        } else {
+                          setResignFor(p.id);
+                          setResignYears(pref.preferredYears);
+                          setResignSalary(getContractAsk(p, capScale, pref.preferredYears));
+                        }
+                      }}
+                    >
+                      <Text style={styles.smallBtnText}>{editing ? 'Close' : 'Negotiate'}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.smallBtn, styles.smallBtnGhost, isBusy && styles.disabled]}
+                      disabled={isBusy}
+                      onPress={() => {
+                        setResignFor(null);
+                        onLetGo(p.id);
+                      }}
+                    >
+                      <Text style={styles.smallBtnText}>Let go</Text>
+                    </TouchableOpacity>
+                  </View>
                 </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.smallBtn, styles.smallBtnGhost, isBusy && styles.disabled]}
-                  disabled={isBusy}
-                  onPress={() => onLetGo(p.id)}
-                >
-                  <Text style={styles.smallBtnText}>Let go</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
+                {editing && (
+                  <View style={styles.offerBox}>
+                    <View style={styles.chipRow}>
+                      <Text style={styles.chipLabel}>Salary</Text>
+                      <Chip
+                        label="−$0.5M"
+                        active={false}
+                        onPress={() => setResignSalary((v) => Math.max(MIN_VETERAN_SALARY, v - 500_000))}
+                      />
+                      <Text style={styles.offerSalary}>{fmtM(resignSalary)}/yr</Text>
+                      <Chip label="+$0.5M" active={false} onPress={() => setResignSalary((v) => v + 500_000)} />
+                      {resignSalary !== askForYears && (
+                        <Chip
+                          label={`Ask ${fmtM(askForYears)}`}
+                          active={false}
+                          onPress={() => setResignSalary(askForYears)}
+                        />
+                      )}
+                    </View>
+                    <View style={styles.chipRow}>
+                      <Text style={styles.chipLabel}>Length</Text>
+                      {[1, 2, 3, 4].map((y) => (
+                        <Chip
+                          key={y}
+                          label={`${y}y`}
+                          active={resignYears === y}
+                          onPress={() => {
+                            setResignYears(y);
+                            setResignSalary(getContractAsk(p, capScale, y));
+                          }}
+                        />
+                      ))}
+                    </View>
+                    <Text style={styles.askText}>
+                      Asks {fmtM(askForYears)}/yr for {fmtYears(resignYears)}
+                      {resignYears !== pref.preferredYears ? ` · prefers ${pref.preferredYears}y` : ''}
+                    </Text>
+                    <View style={styles.btnRow}>
+                      <TouchableOpacity style={styles.secondaryBtn} onPress={() => setResignFor(null)}>
+                        <Text style={styles.secondaryBtnText}>Cancel</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.smallBtn, styles.offerSubmit, isBusy && styles.disabled]}
+                        disabled={isBusy}
+                        onPress={() => {
+                          if (onResign(p.id, resignYears, resignSalary)) setResignFor(null);
+                        }}
+                      >
+                        <Text style={styles.smallBtnText}>Submit Offer</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
+              </React.Fragment>
             );
           })
         )}
@@ -368,10 +433,10 @@ export function OffseasonScreen({
         style={[styles.primaryBtn, isBusy && styles.disabled]}
         disabled={isBusy}
         onPress={() =>
-          expiring.length > 0
+          expiring.length > 0 || teamOptions.length > 0
             ? confirm(
                 'Undecided players',
-                `${expiring.length} expiring player${expiring.length === 1 ? '' : 's'} will leave for free agency. CPU teams will also decide on their own expiring players.`,
+                `${expiring.length > 0 ? `${expiring.length} expiring player${expiring.length === 1 ? '' : 's'} will leave for free agency. ` : ''}${teamOptions.length > 0 ? `${teamOptions.length} team option${teamOptions.length === 1 ? '' : 's'} will be decided automatically. ` : ''}CPU teams will also decide on their own expiring players.`,
                 onAdvanceToDraft,
                 'Go to Draft'
               )

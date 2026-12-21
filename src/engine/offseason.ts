@@ -10,9 +10,11 @@ import {
 import { FREE_AGENCY_DAYS, simulateFreeAgencyDay, simulateFreeAgencyDays } from './freeAgency';
 import { emptyStats, recalculateOverall } from './generateLeague';
 import {
+  acceptsContractOffer,
   ActionResult,
   buildContract,
   capScaleFor,
+  getAcceptableSalary,
   getContractAsk,
   getContractLengthPreference,
   MAX_ROSTER_SIZE,
@@ -35,6 +37,7 @@ import {
   OffseasonState,
   Player,
   PlayerAwards,
+  PlayerContract,
   PlayerRatings,
   SeasonHistoryEntry,
   SeasonStats,
@@ -536,7 +539,7 @@ export function beginOffseason(input: LeagueSnapshot): {
   const newHofEntries: HallOfFameEntry[] = [];
   const retiredNumbersByTeam = new Map<string, Set<number>>();
   const expiringPlayerIds: string[] = [];
-  const playerOptionIds: string[] = [];
+  const teamOptionIds: string[] = [];
   const releasedByOption = new Set<string>();
   const optionNews: string[] = [];
   const potentialNews: string[] = [];
@@ -656,8 +659,8 @@ export function beginOffseason(input: LeagueSnapshot): {
     const expiring = onTeam && yearsLeft <= 0;
     if (expiring) expiringPlayerIds.push(p.id);
 
-    // Final-year player options get decided now: the player chooses to play
-    // out the last season at the current salary or hit free agency instead.
+    // Final-year player options are the player's own call, for every team
+    // (including the user's): he stays on the option salary or hits free agency.
     const playerOptionYear = onTeam && yearsLeft === 1 && p.contract.playerOption;
     let nextPlayerOption = p.contract.playerOption;
     if (playerOptionYear) {
@@ -670,16 +673,38 @@ export function beginOffseason(input: LeagueSnapshot): {
       );
       // Rational player: opt out only if the open market pays meaningfully more
       const optsOut = ask > p.contract.annualSalary * 1.15;
-      if (p.teamId === userTeamId) {
-        // Human decision deferred to the re-sign phase
-        playerOptionIds.push(p.id);
-      } else if (optsOut) {
+      nextPlayerOption = false;
+      if (optsOut) {
         releasedByOption.add(p.id);
-        nextPlayerOption = false;
         optionNews.push(`${name} declines his player option and hits free agency`);
       } else {
-        nextPlayerOption = false;
         optionNews.push(`${name} exercises his player option and stays with ${abbr}`);
+      }
+    }
+
+    // Final-year team options: the team decides. CPU teams pick up the option
+    // when the salary is at most 115% of the player's market ask; otherwise
+    // they decline. The user's team decides in the re-sign phase.
+    const teamOptionYear =
+      onTeam && yearsLeft === 1 && !p.contract.playerOption && Boolean(p.contract.teamOption);
+    let nextTeamOption = Boolean(p.contract.teamOption);
+    if (teamOptionYear) {
+      const name = `${p.firstName} ${p.lastName}`;
+      const ask = getContractAsk(
+        { ...p, ratings: nextRatings },
+        capScaleFor(league.salaryCap)
+      );
+      if (p.teamId === userTeamId) {
+        teamOptionIds.push(p.id);
+      } else {
+        const abbr = abbrOf(teams, p.teamId);
+        nextTeamOption = false;
+        if (p.contract.annualSalary <= ask * 1.15) {
+          optionNews.push(`${abbr} picks up ${name}'s team option and he stays`);
+        } else {
+          releasedByOption.add(p.id);
+          optionNews.push(`${abbr} declines ${name}'s team option; he hits free agency`);
+        }
       }
     }
 
@@ -693,9 +718,11 @@ export function beginOffseason(input: LeagueSnapshot): {
       ratings: nextRatings,
       peakOverall,
       contract: {
-        ...p.contract,
+        annualSalary: p.contract.annualSalary,
         yearsRemaining: Math.max(0, yearsLeft),
         playerOption: nextPlayerOption,
+        ...(p.contract.over36 ? { over36: p.contract.over36 } : {}),
+        ...(nextTeamOption ? { teamOption: true } : {}),
       },
       seasonStats: emptyStats(),
       careerStats: updatedCareer,
@@ -724,7 +751,7 @@ export function beginOffseason(input: LeagueSnapshot): {
     phase: 'resign',
     report,
     expiringPlayerIds,
-    playerOptionIds: playerOptionIds.length > 0 ? playerOptionIds : undefined,
+    teamOptionIds: teamOptionIds.length > 0 ? teamOptionIds : undefined,
     prospects: [],
     draftOrder: [],
     lottery: [],
@@ -738,8 +765,10 @@ export function beginOffseason(input: LeagueSnapshot): {
       ...goalResults.map(
         (g) => `${g.met ? 'Goal met' : 'Goal missed'}: ${g.text}${g.resultText ? ` (${g.resultText})` : ''}`
       ),
-      ...(playerOptionIds.length > 0
-        ? [`${playerOptionIds.length} player option${playerOptionIds.length === 1 ? '' : 's'} on your roster need a decision`]
+      ...(teamOptionIds.length > 0
+        ? [
+            `${teamOptionIds.length} team option${teamOptionIds.length === 1 ? '' : 's'} on your roster need${teamOptionIds.length === 1 ? 's' : ''} a decision`,
+          ]
         : []),
       ...potentialNews.slice(0, 10),
       ...optionNews.slice(0, 15),
@@ -810,10 +839,18 @@ export function getUserExpiringPlayers(snapshot: LeagueSnapshot): Player[] {
     .sort((a, b) => b.ratings.overall - a.ratings.overall);
 }
 
+/**
+ * Offers a new contract to an expiring player. Pass `offerSalary` to
+ * negotiate: the player signs only when the offer is at least his asking price
+ * for that length (the same ask free agency uses, but with no patience discount
+ * because he has not reached the open market yet). Without `offerSalary` he
+ * signs at his asking price.
+ */
 export function resignPlayer(
   snapshot: LeagueSnapshot,
   playerId: string,
-  years: number
+  years: number,
+  offerSalary?: number
 ): ActionResult<LeagueSnapshot> {
   const err = wrongPhase(snapshot, 'resign');
   if (err) return { ok: false, error: err };
@@ -824,22 +861,39 @@ export function resignPlayer(
     return { ok: false, error: 'That player is not awaiting a contract decision.' };
   }
 
+  const capScale = capScaleFor(snapshot.league.salaryCap);
   const length = clamp(Math.round(years), 1, 4);
-  // The player accepts any length at his asking price for that length (which is
-  // higher the further it is from what he prefers).
-  const ask = getContractAsk(player, capScaleFor(snapshot.league.salaryCap), length);
+  // Asking price for that length (higher the further it is from what he prefers).
+  const requiredSalary = getAcceptableSalary(player, capScale, length, 0);
+  let salary = requiredSalary;
+  if (offerSalary !== undefined) {
+    const offered = Math.round(offerSalary / 100_000) * 100_000;
+    if (!Number.isFinite(offered) || offered < MIN_VETERAN_SALARY) {
+      return {
+        ok: false,
+        error: `Offers must be at least the veteran minimum ($${(MIN_VETERAN_SALARY / 1e6).toFixed(1)}M/yr).`,
+      };
+    }
+    if (!acceptsContractOffer(player, offered, length, capScale, 0)) {
+      return {
+        ok: false,
+        error: `Offer rejected. He wants at least $${(requiredSalary / 1_000_000).toFixed(1)}M/yr for ${length} year${length === 1 ? '' : 's'}.`,
+      };
+    }
+    salary = offered;
+  }
   return {
     ok: true,
     data: {
       ...snapshot,
       players: snapshot.players.map((p) =>
         p.id === playerId
-          ? { ...p, contract: buildContract(player.age, ask, length) }
+          ? { ...p, contract: buildContract(player.age, salary, length) }
           : p
       ),
       offseason: withNews(
         { ...off, expiringPlayerIds: off.expiringPlayerIds.filter((id) => id !== playerId) },
-        `You re-signed ${player.firstName} ${player.lastName} (${length}y, ${fmtM(ask)})`
+        `You re-signed ${player.firstName} ${player.lastName} (${length}y, ${fmtM(salary)})`
       ),
     },
   };
@@ -847,80 +901,6 @@ export function resignPlayer(
 
 function releaseToFreeAgency(p: Player): Player {
   return { ...p, teamId: null, rotationMinutes: 0, contract: { ...NO_CONTRACT } };
-}
-
-/** The user's players with a final-year player option awaiting a decision. */
-export function getUserPlayerOptionPlayers(snapshot: LeagueSnapshot): Player[] {
-  const ids = new Set(snapshot.offseason?.playerOptionIds ?? []);
-  return snapshot.players
-    .filter((p) => ids.has(p.id) && p.teamId === snapshot.userTeamId)
-    .sort((a, b) => b.ratings.overall - a.ratings.overall);
-}
-
-function playerOptionGuard(
-  snapshot: LeagueSnapshot,
-  playerId: string
-): { player: Player; off: OffseasonState } | { error: string } {
-  const err = wrongPhase(snapshot, 'resign');
-  if (err) return { error: err };
-  const off = snapshot.offseason as OffseasonState;
-  const player = snapshot.players.find((p) => p.id === playerId);
-  if (
-    !player ||
-    player.teamId !== snapshot.userTeamId ||
-    !(off.playerOptionIds ?? []).includes(playerId)
-  ) {
-    return { error: 'That player has no pending player option.' };
-  }
-  return { player, off };
-}
-
-/** Player opts in: plays out the final season at the current salary. */
-export function exercisePlayerOption(
-  snapshot: LeagueSnapshot,
-  playerId: string
-): ActionResult<LeagueSnapshot> {
-  const g = playerOptionGuard(snapshot, playerId);
-  if ('error' in g) return { ok: false, error: g.error };
-  const { player, off } = g;
-  return {
-    ok: true,
-    data: {
-      ...snapshot,
-      players: snapshot.players.map((p) =>
-        p.id === playerId
-          ? { ...p, contract: { ...p.contract, playerOption: false } }
-          : p
-      ),
-      offseason: withNews(
-        { ...off, playerOptionIds: (off.playerOptionIds ?? []).filter((id) => id !== playerId) },
-        `${player.firstName} ${player.lastName} exercises his player option`
-      ),
-    },
-  };
-}
-
-/** Player opts out: hits free agency immediately. */
-export function declinePlayerOption(
-  snapshot: LeagueSnapshot,
-  playerId: string
-): ActionResult<LeagueSnapshot> {
-  const g = playerOptionGuard(snapshot, playerId);
-  if ('error' in g) return { ok: false, error: g.error };
-  const { player, off } = g;
-  return {
-    ok: true,
-    data: {
-      ...snapshot,
-      players: snapshot.players.map((p) =>
-        p.id === playerId ? releaseToFreeAgency(p) : p
-      ),
-      offseason: withNews(
-        { ...off, playerOptionIds: (off.playerOptionIds ?? []).filter((id) => id !== playerId) },
-        `${player.firstName} ${player.lastName} declines his player option and hits free agency`
-      ),
-    },
-  };
 }
 
 export function releaseExpiringPlayer(
@@ -949,6 +929,88 @@ export function releaseExpiringPlayer(
   };
 }
 
+/** Removes the team option from a contract after the team picks it up. */
+function clearTeamOption(contract: PlayerContract): PlayerContract {
+  return {
+    annualSalary: contract.annualSalary,
+    yearsRemaining: contract.yearsRemaining,
+    playerOption: false,
+    ...(contract.over36 ? { over36: contract.over36 } : {}),
+  };
+}
+
+/** The user's players whose final-year team option awaits a decision. */
+export function getUserTeamOptionPlayers(snapshot: LeagueSnapshot): Player[] {
+  const ids = new Set(snapshot.offseason?.teamOptionIds ?? []);
+  return snapshot.players
+    .filter((p) => ids.has(p.id) && p.teamId === snapshot.userTeamId)
+    .sort((a, b) => b.ratings.overall - a.ratings.overall);
+}
+
+function teamOptionGuard(
+  snapshot: LeagueSnapshot,
+  playerId: string
+): { player: Player; off: OffseasonState } | { error: string } {
+  const err = wrongPhase(snapshot, 'resign');
+  if (err) return { error: err };
+  const off = snapshot.offseason as OffseasonState;
+  const player = snapshot.players.find((p) => p.id === playerId);
+  if (
+    !player ||
+    player.teamId !== snapshot.userTeamId ||
+    !(off.teamOptionIds ?? []).includes(playerId)
+  ) {
+    return { error: 'That player has no pending team option.' };
+  }
+  return { player, off };
+}
+
+/** Team picks up the option: the player stays for the final year at the current salary. */
+export function exerciseTeamOption(
+  snapshot: LeagueSnapshot,
+  playerId: string
+): ActionResult<LeagueSnapshot> {
+  const g = teamOptionGuard(snapshot, playerId);
+  if ('error' in g) return { ok: false, error: g.error };
+  const { player, off } = g;
+  return {
+    ok: true,
+    data: {
+      ...snapshot,
+      players: snapshot.players.map((p) =>
+        p.id === playerId ? { ...p, contract: clearTeamOption(p.contract) } : p
+      ),
+      offseason: withNews(
+        { ...off, teamOptionIds: (off.teamOptionIds ?? []).filter((id) => id !== playerId) },
+        `You pick up ${player.firstName} ${player.lastName}'s team option`
+      ),
+    },
+  };
+}
+
+/** Team declines the option: the player hits free agency immediately. */
+export function declineTeamOption(
+  snapshot: LeagueSnapshot,
+  playerId: string
+): ActionResult<LeagueSnapshot> {
+  const g = teamOptionGuard(snapshot, playerId);
+  if ('error' in g) return { ok: false, error: g.error };
+  const { player, off } = g;
+  return {
+    ok: true,
+    data: {
+      ...snapshot,
+      players: snapshot.players.map((p) =>
+        p.id === playerId ? releaseToFreeAgency(p) : p
+      ),
+      offseason: withNews(
+        { ...off, teamOptionIds: (off.teamOptionIds ?? []).filter((id) => id !== playerId) },
+        `You decline ${player.firstName} ${player.lastName}'s team option; he hits free agency`
+      ),
+    },
+  };
+}
+
 function aiResignProbability(p: Player): number {
   let prob = clamp(0.35 + (p.ratings.overall - 65) * 0.02, 0.1, 0.95);
   if (p.age >= 33) prob *= 0.6;
@@ -966,11 +1028,27 @@ export function advanceToDraft(snapshot: LeagueSnapshot): ActionResult<LeagueSna
 
   const expiring = new Set(off.expiringPlayerIds);
   const pendingOptions = new Set(off.playerOptionIds ?? []);
+  const pendingTeamOptions = new Set(off.teamOptionIds ?? []);
   const news: string[] = [];
 
   const players = snapshot.players.map((p) => {
+    if (pendingTeamOptions.has(p.id) && p.teamId !== null) {
+      // Auto-pilot resolution for an undecided user team option: pick it up
+      // when the salary is at most 115% of his market ask, else decline.
+      const ask = getContractAsk(p, capScaleFor(snapshot.league.salaryCap));
+      const name = `${p.firstName} ${p.lastName}`;
+      const abbr = abbrOf(snapshot.teams, p.teamId);
+      if (p.contract.annualSalary <= ask * 1.15) {
+        news.push(`${abbr} picks up ${name}'s team option`);
+        return { ...p, contract: clearTeamOption(p.contract) };
+      }
+      news.push(`${abbr} declines ${name}'s team option; he hits free agency`);
+      return releaseToFreeAgency(p);
+    }
     if (pendingOptions.has(p.id) && p.teamId !== null) {
-      // Auto-pilot resolution: opt out only if the market pays meaningfully more
+      // Legacy saves only: player options now resolve in beginOffseason. Any
+      // pending option from an older save resolves the same way (the player
+      // opts out only if the market pays meaningfully more).
       const ask = getContractAsk(p, capScaleFor(snapshot.league.salaryCap));
       const name = `${p.firstName} ${p.lastName}`;
       if (ask > p.contract.annualSalary * 1.15) {
@@ -1027,7 +1105,7 @@ export function advanceToDraft(snapshot: LeagueSnapshot): ActionResult<LeagueSna
       ...snapshot,
       players,
       offseason: withNews(
-        { ...off, phase: 'draft', expiringPlayerIds: [], playerOptionIds: [], prospects, draftOrder: order, lottery },
+        { ...off, phase: 'draft', expiringPlayerIds: [], playerOptionIds: [], teamOptionIds: [], prospects, draftOrder: order, lottery },
         ...news,
         ...lotteryNews.reverse()
       ),

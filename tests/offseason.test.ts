@@ -2,8 +2,8 @@
 /**
  * Engine tests for the offseason flow and free agency:
  *  - phase guards (season vs offseason vs wrong offseason phase)
- *  - beginOffseason: progression, aging, retirement, expiring contracts, options, goals, history
- *  - re-sign phase: re-sign / release / exercise / decline player options
+ *  - beginOffseason: progression, aging, retirement, expiring contracts, player options, goals, history
+ *  - re-sign phase: re-sign / release (player options are never a user decision)
  *  - advanceToDraft + draft: class size, order, user pick, full simulated draft
  *  - advanceToFreeAgency + offers: submit / withdraw / resolve, patience discount, rival outbids
  *  - startNextSeason: roster validation, new season reset, schedule, picks, goals
@@ -48,10 +48,10 @@ import {
   autoCompleteOffseason,
   autoCompleteOffseasonSteps,
   beginOffseason,
-  declinePlayerOption,
-  exercisePlayerOption,
+  declineTeamOption,
+  exerciseTeamOption,
   getUserExpiringPlayers,
-  getUserPlayerOptionPlayers,
+  getUserTeamOptionPlayers,
   releaseExpiringPlayer,
   resignPlayer,
   startNextSeason,
@@ -144,18 +144,24 @@ function buildFixture(): Fixture {
       return {
         ...p,
         peakOverall: 99,
-        contract: { ...p.contract, yearsRemaining: 1, playerOption: false },
+        contract: { ...p.contract, yearsRemaining: 1, playerOption: false, teamOption: false },
         seasonStats: { ...p.seasonStats, gamesPlayed: stats.gamesPlayed, points: stats.points },
       };
     }
     if (p.id === pRelease.id) {
-      return { ...p, contract: { ...p.contract, yearsRemaining: 1, playerOption: false } };
+      return { ...p, contract: { ...p.contract, yearsRemaining: 1, playerOption: false, teamOption: false } };
     }
     if (p.id === pOption.id) {
-      return { ...p, contract: { ...p.contract, yearsRemaining: 2, playerOption: true } };
+      // Paid far above his market ask so he exercises his own player option.
+      const optionSalary = Math.round((getContractAsk(p, 1) * 2) / 100_000) * 100_000;
+      return { ...p, contract: { annualSalary: optionSalary, yearsRemaining: 2, playerOption: true, teamOption: false } };
     }
     if (p.teamId === userTeamId) {
-      return { ...p, contract: { ...p.contract, yearsRemaining: 2, playerOption: false } };
+      return { ...p, contract: { ...p.contract, yearsRemaining: 2, playerOption: false, teamOption: false } };
+    }
+    // CPU options would auto-resolve and change the fixture rosters; clear them.
+    if (p.contract.teamOption) {
+      return { ...p, contract: { ...p.contract, teamOption: false } };
     }
     return p;
   });
@@ -199,7 +205,7 @@ function buildFixture(): Fixture {
   const begun = begunRes.snapshot;
   const summary = begunRes.summary;
 
-  // --- Re-sign phase: re-sign one, release one, exercise the team option.
+  // --- Re-sign phase: re-sign one, release one (the player option already resolved).
   const reSignPlayer = playerById(begun, pReSign.id);
   const pref = getContractLengthPreference(reSignPlayer);
   const altYears = pref.preferredYears === 1 ? 3 : 1;
@@ -207,9 +213,7 @@ function buildFixture(): Fixture {
   assert.ok(resignRes.ok && resignRes.data);
   const releaseRes = releaseExpiringPlayer(resignRes.data, pRelease.id);
   assert.ok(releaseRes.ok && releaseRes.data);
-  const optionRes = exercisePlayerOption(releaseRes.data, pOption.id);
-  assert.ok(optionRes.ok && optionRes.data);
-  const resigned = optionRes.data;
+  const resigned = releaseRes.data;
 
   // --- Draft opens (CPU re-signs / walks, lottery, draft class).
   const advRes = advanceToDraft(resigned);
@@ -309,7 +313,6 @@ test('offseason actions reject snapshots in the wrong phase', () => {
   // Regular-season / finished-phase snapshot has no offseason.
   assert.equal(resignPlayer(w.season, w.ids.reSign, 2).error, 'The offseason has not started.');
   assert.equal(releaseExpiringPlayer(w.season, w.ids.release).error, 'The offseason has not started.');
-  assert.equal(exercisePlayerOption(w.season, w.ids.option).error, 'The offseason has not started.');
   assert.equal(advanceToDraft(w.season).error, 'The offseason has not started.');
   assert.equal(advanceToFreeAgency(w.season).error, 'The offseason has not started.');
   assert.equal(startNextSeason(w.season).error, 'The offseason has not started.');
@@ -445,11 +448,22 @@ test('beginOffseason: progresses and ages players, retires by rule, grades goals
   assert.equal(afterReSign.careerStats?.points, w.initialReSignStats.points);
   assert.equal(afterReSign.peakOverall, 99, 'career-high peak is preserved');
 
-  // Expiring contracts and the player option are flagged for the user.
+  // Expiring contracts are flagged for the user. The player option is the
+  // player's own call: it resolved at season wrap-up (here he opted in), so
+  // it is not a user decision.
   assert.ok(off.expiringPlayerIds.includes(w.ids.reSign));
   assert.ok(off.expiringPlayerIds.includes(w.ids.release));
   assert.ok(!off.expiringPlayerIds.includes(w.ids.option));
-  assert.ok(off.playerOptionIds?.includes(w.ids.option));
+  assert.equal(off.playerOptionIds, undefined);
+  const optionPlayer = playerById(begun, w.ids.option);
+  assert.equal(optionPlayer.teamId, w.userTeamId);
+  assert.equal(optionPlayer.contract.yearsRemaining, 1);
+  assert.equal(optionPlayer.contract.playerOption, false);
+  assert.ok(
+    off.news.some((line) =>
+      line.includes(`${optionPlayer.firstName} ${optionPlayer.lastName} exercises his player option`)
+    )
+  );
 
   // Retirees are removed from the league, counted in the report, and listed top-first.
   const afterIds = new Set(begun.players.map((p) => p.id));
@@ -481,7 +495,7 @@ test('beginOffseason: progresses and ages players, retires by rule, grades goals
   assert.equal(season.playoffs?.championId, champ.id);
 });
 
-test('beginOffseason: CPU player options auto-resolve (cheap star opts out, expensive veteran stays)', () => {
+test('beginOffseason: player options auto-resolve for every team (cheap star opts out, expensive veteran stays)', () => {
   const w = getFixture();
   const cpuPlayers = w.season.players
     .filter((p) => p.teamId !== null && p.teamId !== w.userTeamId)
@@ -499,6 +513,11 @@ test('beginOffseason: CPU player options auto-resolve (cheap star opts out, expe
       p.ratings.overall <= 79
   );
   assert.ok(exercise);
+  // A user-team player on a minimum deal opts out on his own too (no button).
+  const userOptOut = w.season.players.find(
+    (p) => p.teamId === w.userTeamId && p.id !== w.ids.option
+  );
+  assert.ok(userOptOut);
 
   const edited: LeagueSnapshot = {
     ...w.season,
@@ -508,6 +527,9 @@ test('beginOffseason: CPU player options auto-resolve (cheap star opts out, expe
       }
       if (p.id === exercise.id) {
         return { ...p, contract: { annualSalary: 25_000_000, yearsRemaining: 2, playerOption: true } };
+      }
+      if (p.id === userOptOut.id) {
+        return { ...p, contract: { annualSalary: MIN_VETERAN_SALARY, yearsRemaining: 2, playerOption: true } };
       }
       return p;
     }),
@@ -535,26 +557,113 @@ test('beginOffseason: CPU player options auto-resolve (cheap star opts out, expe
   assert.ok(
     off.news.some((line) => line.includes(`${exercise.firstName} ${exercise.lastName} exercises his player option`))
   );
+
+  // The user-team player also decided for himself: no pending option for the user.
+  const userOutPlayer = playerById(begun, userOptOut.id);
+  assert.equal(userOutPlayer.teamId, null);
+  assert.deepEqual(userOutPlayer.contract, NO_CONTRACT);
+  assert.equal(off.playerOptionIds, undefined);
+  assert.ok(
+    off.news.some((line) =>
+      line.includes(`${userOptOut.firstName} ${userOptOut.lastName} declines his player option`)
+    )
+  );
+});
+
+test('beginOffseason: CPU team options auto-resolve (bargain picked up, overpay declined)', () => {
+  const w = getFixture();
+  const cpuPlayers = w.season.players
+    .filter((p) => p.teamId !== null && p.teamId !== w.userTeamId)
+    .sort((a, b) => b.ratings.overall - a.ratings.overall);
+  // Cheap star (under 30, OVR >= 82) on a minimum deal: a clear bargain.
+  const pickUp = cpuPlayers.find((p) => p.age <= 29 && p.ratings.overall >= 82);
+  assert.ok(pickUp);
+  // Mid-tier veteran (under 30, OVR 75-79) paid $25M: a clear overpay.
+  const decline = cpuPlayers.find(
+    (p) =>
+      p.id !== pickUp.id &&
+      p.teamId !== pickUp.teamId &&
+      p.age <= 29 &&
+      p.ratings.overall >= 75 &&
+      p.ratings.overall <= 79
+  );
+  assert.ok(decline);
+
+  const edited: LeagueSnapshot = {
+    ...w.season,
+    players: w.season.players.map((p) => {
+      if (p.id === pickUp.id) {
+        return {
+          ...p,
+          contract: {
+            annualSalary: MIN_VETERAN_SALARY,
+            yearsRemaining: 2,
+            playerOption: false,
+            teamOption: true,
+          },
+        };
+      }
+      if (p.id === decline.id) {
+        return {
+          ...p,
+          contract: {
+            annualSalary: 25_000_000,
+            yearsRemaining: 2,
+            playerOption: false,
+            teamOption: true,
+          },
+        };
+      }
+      return p;
+    }),
+  };
+  const begun = withSeededRandom(SEED + 13, () => beginOffseason(edited).snapshot);
+  const off = begun.offseason;
+  assert.ok(off);
+
+  const kept = playerById(begun, pickUp.id);
+  assert.equal(kept.teamId, pickUp.teamId);
+  assert.equal(kept.contract.annualSalary, MIN_VETERAN_SALARY);
+  assert.equal(kept.contract.yearsRemaining, 1);
+  assert.equal(kept.contract.teamOption, undefined);
+  assert.ok(
+    off.news.some((line) =>
+      line.includes(`${pickUp.firstName} ${pickUp.lastName}'s team option and he stays`)
+    )
+  );
+
+  const cut = playerById(begun, decline.id);
+  assert.equal(cut.teamId, null);
+  assert.deepEqual(cut.contract, NO_CONTRACT);
+  assert.ok(
+    off.news.some(
+      (line) =>
+        line.includes(`${decline.firstName} ${decline.lastName}'s team option`) &&
+        line.includes('declines')
+    )
+  );
 });
 
 // ---------------------------------------------------------------------------
 // Re-sign phase
 // ---------------------------------------------------------------------------
 
-test('re-sign phase: re-sign at the length-adjusted ask, release, and player options', () => {
+test('re-sign phase: re-sign at the length-adjusted ask and release (no user option decisions)', () => {
   const w = getFixture();
   const begun = w.begun;
   const off = begun.offseason;
   assert.ok(off);
 
-  // Only the user's expiring players / options are listed for decisions.
+  // Only the user's expiring players are listed for decisions; the player
+  // option was already decided by the player at season wrap-up.
   const expiring = getUserExpiringPlayers(begun);
   assert.deepEqual(
     expiring.map((p) => p.id).sort(),
     [w.ids.reSign, w.ids.release].sort()
   );
   assert.ok(expiring.every((p) => p.teamId === w.userTeamId));
-  assert.deepEqual(getUserPlayerOptionPlayers(begun).map((p) => p.id), [w.ids.option]);
+  assert.equal(off.playerOptionIds, undefined);
+  assert.equal(begun.players.some((p) => p.contract.playerOption && p.teamId === w.userTeamId), false);
 
   // Re-sign player: the contract is the asking price for the chosen length.
   const reSignBefore = playerById(begun, w.ids.reSign);
@@ -579,7 +688,7 @@ test('re-sign phase: re-sign at the length-adjusted ask, release, and player opt
   assert.deepEqual(released.contract, NO_CONTRACT);
   assert.equal(w.resigned.offseason?.expiringPlayerIds.includes(w.ids.release), false);
 
-  // Exercised player option: stays on the roster for the final year, option cleared.
+  // Auto-exercised player option: stays on the roster for the final year, option cleared.
   const optionPlayer = playerById(w.resigned, w.ids.option);
   assert.equal(optionPlayer.teamId, w.userTeamId);
   assert.equal(optionPlayer.contract.yearsRemaining, 1);
@@ -607,19 +716,131 @@ test('re-sign phase: re-sign at the length-adjusted ask, release, and player opt
   // Releasing the expiring player on a copy works and leaves the other snapshot intact.
   const releasedCopy = releaseExpiringPlayer(begun, w.ids.reSign);
   assert.equal(releasedCopy.ok, true);
-  assert.equal(exercisePlayerOption(begun, w.ids.reSign).error, 'That player has no pending player option.');
-  assert.equal(declinePlayerOption(begun, w.ids.reSign).error, 'That player has no pending player option.');
-
-  // Declining the option releases the player to free agency (on a copy of begun).
-  const declined = declinePlayerOption(begun, w.ids.option);
-  assert.ok(declined.ok && declined.data);
-  const optOut = playerById(declined.data, w.ids.option);
-  assert.equal(optOut.teamId, null);
-  assert.deepEqual(optOut.contract, NO_CONTRACT);
-  assert.deepEqual(declined.data.offseason?.playerOptionIds ?? [], []);
-  assert.ok(declined.data.offseason?.news.some((line) => line.includes('declines his player option')));
-  // Immutability: the exercised copy keeps the player.
   assert.equal(playerById(w.resigned, w.ids.option).teamId, w.userTeamId);
+});
+
+test('resignPlayer: offers below the ask are rejected; an offer at or above it signs', () => {
+  const w = getFixture();
+  const begun = w.begun;
+  const p = playerById(begun, w.ids.reSign);
+  const pref = getContractLengthPreference(p);
+  const capScale = capScaleFor(begun.league.salaryCap);
+  const ask = getContractAsk(p, capScale, pref.preferredYears);
+  assert.ok(ask > MIN_VETERAN_SALARY, `ask ${ask}`);
+
+  // Below the asking price: rejected, and the snapshot is unchanged.
+  const low = resignPlayer(begun, p.id, pref.preferredYears, ask - 500_000);
+  assert.equal(low.ok, false);
+  assert.match(low.error ?? '', /rejected/i);
+  assert.equal(playerById(begun, p.id).teamId, w.userTeamId);
+  assert.ok(begun.offseason?.expiringPlayerIds.includes(p.id));
+
+  // Under the veteran minimum: rejected with a clear error.
+  const tiny = resignPlayer(begun, p.id, pref.preferredYears, 100);
+  assert.equal(tiny.ok, false);
+  assert.match(tiny.error ?? '', /veteran minimum/i);
+
+  // Above the asking price: signs at the offered salary and length.
+  const offer = ask + 1_000_000;
+  const high = resignPlayer(begun, p.id, pref.preferredYears, offer);
+  assert.ok(high.ok && high.data, high.error);
+  const signed = playerById(high.data, p.id);
+  assert.equal(signed.teamId, w.userTeamId);
+  assert.equal(signed.contract.annualSalary, offer);
+  assert.equal(signed.contract.yearsRemaining, pref.preferredYears);
+  assert.equal(high.data.offseason?.expiringPlayerIds.includes(p.id), false);
+  assert.ok(high.data.offseason?.news.some((line) => line.startsWith('You re-signed')));
+
+  // Another length has its own asking price and signs at it.
+  const otherYears = pref.preferredYears === 1 ? 3 : 1;
+  const otherAsk = getContractAsk(p, capScale, otherYears);
+  const other = resignPlayer(begun, p.id, otherYears, otherAsk);
+  assert.ok(other.ok && other.data, other.error);
+  assert.equal(playerById(other.data, p.id).contract.yearsRemaining, otherYears);
+  assert.equal(playerById(other.data, p.id).contract.annualSalary, otherAsk);
+});
+
+test('team options: user picks up or declines; undecided options resolve in advanceToDraft', () => {
+  const w = getFixture();
+  // Pick a young user-team player (no retirement roll risk under age 30).
+  const target = w.season.players
+    .filter(
+      (p) =>
+        p.teamId === w.userTeamId &&
+        p.id !== w.ids.option &&
+        p.id !== w.ids.reSign &&
+        p.id !== w.ids.release &&
+        p.age <= 29
+    )
+    .sort((a, b) => b.ratings.overall - a.ratings.overall)[0];
+  assert.ok(target, 'a young user-team player exists');
+  const edited: LeagueSnapshot = {
+    ...w.season,
+    players: w.season.players.map((p) =>
+      p.id === target.id
+        ? {
+            ...p,
+            contract: {
+              annualSalary: 25_000_000,
+              yearsRemaining: 2,
+              playerOption: false,
+              teamOption: true,
+            },
+          }
+        : p
+    ),
+  };
+  const begun = withSeededRandom(SEED + 14, () => beginOffseason(edited).snapshot);
+  const off = begun.offseason;
+  assert.ok(off);
+
+  // The option year arrived: it is a pending decision for the user, not expiring yet.
+  assert.ok(off.teamOptionIds?.includes(target.id));
+  assert.deepEqual(getUserTeamOptionPlayers(begun).map((p) => p.id), [target.id]);
+  const pending = playerById(begun, target.id);
+  assert.equal(pending.contract.yearsRemaining, 1);
+  assert.equal(pending.contract.teamOption, true);
+  assert.equal(off.expiringPlayerIds.includes(target.id), false);
+  assert.ok(off.news.some((line) => line.includes('team option on your roster needs a decision') || line.includes('team options on your roster need a decision')));
+
+  // Wrong phase / no pending option.
+  assert.equal(exerciseTeamOption(w.season, target.id).error, 'The offseason has not started.');
+  assert.equal(declineTeamOption(w.season, target.id).error, 'The offseason has not started.');
+  assert.equal(exerciseTeamOption(begun, w.ids.reSign).error, 'That player has no pending team option.');
+  assert.equal(declineTeamOption(begun, w.ids.reSign).error, 'That player has no pending team option.');
+
+  // Pick it up: stays for the final year at the current salary, option cleared.
+  const picked = exerciseTeamOption(begun, target.id);
+  assert.ok(picked.ok && picked.data, picked.error);
+  const stayed = playerById(picked.data, target.id);
+  assert.equal(stayed.teamId, w.userTeamId);
+  assert.equal(stayed.contract.annualSalary, 25_000_000);
+  assert.equal(stayed.contract.yearsRemaining, 1);
+  assert.equal(stayed.contract.teamOption, undefined);
+  assert.deepEqual(picked.data.offseason?.teamOptionIds ?? [], []);
+  assert.ok(picked.data.offseason?.news.some((line) => line.includes('team option')));
+
+  // Decline: hits free agency immediately.
+  const declined = declineTeamOption(begun, target.id);
+  assert.ok(declined.ok && declined.data, declined.error);
+  const left = playerById(declined.data, target.id);
+  assert.equal(left.teamId, null);
+  assert.deepEqual(left.contract, NO_CONTRACT);
+  assert.deepEqual(declined.data.offseason?.teamOptionIds ?? [], []);
+
+  // Undecided: advanceToDraft auto-resolves by the 115% rule (same as CPU teams).
+  const advanced = advanceToDraft(begun);
+  assert.ok(advanced.ok && advanced.data, advanced.error);
+  assert.deepEqual(advanced.data.offseason?.teamOptionIds ?? [], []);
+  const ask = getContractAsk(pending, capScaleFor(begun.league.salaryCap));
+  const resolved = playerById(advanced.data, target.id);
+  if (25_000_000 <= ask * 1.15) {
+    assert.equal(resolved.teamId, w.userTeamId);
+    assert.equal(resolved.contract.teamOption, undefined);
+  } else {
+    assert.equal(resolved.teamId, null);
+    assert.deepEqual(resolved.contract, NO_CONTRACT);
+  }
 });
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   Modal,
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -16,9 +17,12 @@ import {
   capScaleFor,
   estimateFreeAgentSalary,
   getCareerHorizonYears,
+  getExtensionAsk,
+  getExtensionMaxYearsToAdd,
   getExtensionOffer,
   getSalaryFloor,
   getTeamPayroll,
+  MIN_VETERAN_SALARY,
 } from '../engine/gmActions';
 import { isFreeAgent } from '../engine/generateLeague';
 import { getWaiverPriorityOrder } from '../engine/waivers';
@@ -154,7 +158,11 @@ interface RosterScreenProps {
   onClaimWaiver?: (playerId: string) => void;
   onUpdateMinutes?: (playerId: string, minutes: number) => void;
   onToggleStarter?: (playerId: string) => void;
-  onExtendPlayer?: (playerId: string) => void;
+  onExtendPlayer?: (
+    playerId: string,
+    years: number,
+    salary: number
+  ) => { ok: boolean; error?: string };
   onAutoOptimizeTeam?: () => void;
   onUpdateStrategy?: (patch: Partial<TeamStrategy>) => void;
   onTradeForPlayer?: (player: Player) => void;
@@ -197,6 +205,9 @@ export function RosterScreen({
   const [teamFilter, setTeamFilter] = useState<string | null>(null);
   const [attrFilter, setAttrFilter] = useState<{ key: SortKey; min: number } | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [extendOpen, setExtendOpen] = useState(false);
+  const [extendYears, setExtendYears] = useState(1);
+  const [extendSalary, setExtendSalary] = useState(0);
   const [filterView, setFilterView] = useState<'main' | 'team' | 'attr'>('main');
   const [lineupEditOpen, setLineupEditOpen] = useState(false);
   const [stylePickerAxis, setStylePickerAxis] = useState<'offense' | 'defense' | null>(null);
@@ -695,7 +706,10 @@ export function RosterScreen({
               >
                   <TouchableOpacity
                     style={styles.playerCol}
-                    onPress={() => setInspectedPlayerId(item.id)}
+                    onPress={() => {
+                      setInspectedPlayerId(item.id);
+                      setExtendOpen(false);
+                    }}
                   >
                     <Text style={styles.playerName} numberOfLines={1}>
                       {isStarter ? '★ ' : ''}
@@ -1214,12 +1228,20 @@ export function RosterScreen({
                   ? `$${(inspectedPlayer.contract.annualSalary / 1_000_000).toFixed(1)}M / yr • ${inspectedPlayer.contract.yearsRemaining} yr(s) left`
                   : `Unsigned Free Agent (Est. $${(estimateFreeAgentSalary(inspectedPlayer, capScaleFor(salaryCap)) / 1_000_000).toFixed(1)}M/yr)`}
               </Text>
-              <Text style={styles.contractText}>
-                Plans to play about {getCareerHorizonYears(inspectedPlayer)} more season(s)
-                {inspectedPlayer.contract.over36
-                  ? ` • Over-36 deal: $${(inspectedPlayer.contract.over36.capHit / 1_000_000).toFixed(1)}M cap hit this season`
-                  : ''}
-              </Text>
+              {inspectedPlayer.contract.teamOption && (
+                <Text style={styles.contractText}>Final season is a team option</Text>
+              )}
+              {getCareerHorizonYears(inspectedPlayer) <= 1 && (
+                <Text style={styles.contractText}>
+                  Final season — plans to retire after this one
+                </Text>
+              )}
+              {inspectedPlayer.contract.over36 && (
+                <Text style={styles.contractText}>
+                  Over-36 deal: ${(inspectedPlayer.contract.over36.capHit / 1_000_000).toFixed(1)}M cap
+                  hit this season
+                </Text>
+              )}
 
               {inspectedPlayer.teamId === userTeamId && (
                 <View style={styles.gmActions}>
@@ -1255,23 +1277,122 @@ export function RosterScreen({
 
                   {inspectedPlayer.contract.yearsRemaining <= 2 && onExtendPlayer && (
                     (() => {
-                      const offer = getExtensionOffer(inspectedPlayer, capScaleFor(salaryCap));
-                      if (offer.yearsToAdd <= 0) {
+                      const capScale = capScaleFor(salaryCap);
+                      const maxAdded = getExtensionMaxYearsToAdd(inspectedPlayer);
+                      if (maxAdded <= 0) {
                         return (
                           <Text style={styles.contractText}>
                             Not eligible for an extension: he does not plan to play beyond this contract.
                           </Text>
                         );
                       }
+                      const offer = getExtensionOffer(inspectedPlayer, capScale);
+                      if (!extendOpen) {
+                        return (
+                          <TouchableOpacity
+                            style={styles.signBtn}
+                            onPress={() => {
+                              setExtendOpen(true);
+                              setExtendYears(offer.yearsToAdd);
+                              setExtendSalary(offer.annualSalary);
+                            }}
+                          >
+                            <Text style={styles.signBtnText}>
+                              Negotiate Extension (default +{offer.yearsToAdd}y @ ${(offer.annualSalary / 1_000_000).toFixed(1)}M/yr)
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      }
+                      const ask = getExtensionAsk(inspectedPlayer, capScale, extendYears);
+                      const newTotal = inspectedPlayer.contract.yearsRemaining + extendYears;
                       return (
-                        <TouchableOpacity
-                          style={styles.signBtn}
-                          onPress={() => onExtendPlayer(inspectedPlayer.id)}
-                        >
-                          <Text style={styles.signBtnText}>
-                            Extend Contract (+{offer.yearsToAdd}y @ ${(offer.annualSalary / 1_000_000).toFixed(1)}M/yr)
+                        <View style={styles.extBox}>
+                          <View style={styles.extRow}>
+                            <Text style={styles.extLabel}>Salary</Text>
+                            <TouchableOpacity
+                              style={styles.extChip}
+                              onPress={() =>
+                                setExtendSalary((v) => Math.max(MIN_VETERAN_SALARY, v - 500_000))
+                              }
+                            >
+                              <Text style={styles.extChipText}>−$0.5M</Text>
+                            </TouchableOpacity>
+                            <Text style={styles.extSalary}>
+                              ${(extendSalary / 1_000_000).toFixed(1)}M/yr
+                            </Text>
+                            <TouchableOpacity
+                              style={styles.extChip}
+                              onPress={() => setExtendSalary((v) => v + 500_000)}
+                            >
+                              <Text style={styles.extChipText}>+$0.5M</Text>
+                            </TouchableOpacity>
+                            {extendSalary !== ask && (
+                              <TouchableOpacity
+                                style={styles.extChip}
+                                onPress={() => setExtendSalary(ask)}
+                              >
+                                <Text style={styles.extChipText}>
+                                  Ask ${(ask / 1_000_000).toFixed(1)}M
+                                </Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
+                          <View style={styles.extRow}>
+                            <Text style={styles.extLabel}>Add years</Text>
+                            {Array.from({ length: maxAdded }, (_, i) => i + 1).map((y) => (
+                              <TouchableOpacity
+                                key={y}
+                                style={[styles.extChip, extendYears === y && styles.extChipActive]}
+                                onPress={() => {
+                                  setExtendYears(y);
+                                  setExtendSalary(getExtensionAsk(inspectedPlayer, capScale, y));
+                                }}
+                              >
+                                <Text
+                                  style={[
+                                    styles.extChipText,
+                                    extendYears === y && styles.extChipTextActive,
+                                  ]}
+                                >
+                                  +{y}y
+                                </Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                          <Text style={styles.extAsk}>
+                            He asks ${(ask / 1_000_000).toFixed(1)}M/yr to add {extendYears} year
+                            {extendYears === 1 ? '' : 's'} ({newTotal} total)
                           </Text>
-                        </TouchableOpacity>
+                          {extendSalary < ask ? (
+                            <Text style={styles.extWarn}>
+                              Below his asking price — he will reject this offer.
+                            </Text>
+                          ) : extendSalary > ask ? (
+                            <Text style={styles.extAsk}>Above his asking price — he will sign.</Text>
+                          ) : null}
+                          <View style={styles.extBtns}>
+                            <TouchableOpacity
+                              style={styles.extCancelBtn}
+                              onPress={() => setExtendOpen(false)}
+                            >
+                              <Text style={styles.extChipText}>Cancel</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={styles.extSubmitBtn}
+                              onPress={() => {
+                                const res = onExtendPlayer(
+                                  inspectedPlayer.id,
+                                  extendYears,
+                                  extendSalary
+                                );
+                                if (res.ok) setExtendOpen(false);
+                                else Alert.alert('Extension', res.error ?? 'The offer was rejected.');
+                              }}
+                            >
+                              <Text style={styles.extSubmitText}>Submit Offer</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
                       );
                     })()
                   )}
@@ -2290,6 +2411,39 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   gmBtnText: { color: '#FFFFFF', fontWeight: '800', fontSize: 13 },
   signBtnText: { color: t.success, fontWeight: '800', fontSize: 13 },
+  extBox: {
+    backgroundColor: t.inset,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: t.accentBorder,
+    padding: 8,
+    gap: 8,
+  },
+  extRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  extLabel: { color: t.textMuted, fontSize: 11, fontWeight: '700' },
+  extChip: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 6, backgroundColor: t.border },
+  extChipActive: { backgroundColor: t.accent },
+  extChipText: { color: t.textBody, fontSize: 11, fontWeight: '700' },
+  extChipTextActive: { color: t.onAccent },
+  extSalary: { color: t.text, fontSize: 12, fontWeight: '800' },
+  extAsk: { color: t.goldLight, fontSize: 11, fontWeight: '700' },
+  extWarn: { color: t.brand, fontSize: 11, fontWeight: '700' },
+  extBtns: { flexDirection: 'row', gap: 8 },
+  extCancelBtn: {
+    flex: 1,
+    backgroundColor: t.border,
+    paddingVertical: 10,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  extSubmitBtn: {
+    flex: 1,
+    backgroundColor: t.accent,
+    paddingVertical: 10,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  extSubmitText: { color: t.onAccent, fontSize: 12, fontWeight: '800' },
   lineupScroll: {
     maxHeight: 460,
   },
