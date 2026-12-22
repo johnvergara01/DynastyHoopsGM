@@ -22,6 +22,7 @@ import { generateBellCurveLeague } from '../src/engine/generateLeague';
 import {
   capScaleFor,
   estimateFreeAgentSalary,
+  evaluateTradeAcceptance,
   getContractLengthPreference,
   getTeamDirection,
   validateTrade,
@@ -591,6 +592,7 @@ test('generateCpuTradeOffer: real CPU offers are valid trades that respect owner
   const pristine = cloneTradeWorld(w);
   let offers = 0;
   let protectedOffers = 0;
+  let swapOffers = 0;
 
   for (let seed = 1; seed <= 25; seed++) {
     const world = cloneTradeWorld(w);
@@ -674,11 +676,45 @@ test('generateCpuTradeOffer: real CPU offers are valid trades that respect owner
         offer.userPickIds,
         offer.cpuPickIds,
         CAP,
-        offer.pickProtections
+        offer.pickProtections,
+        offer.pickSwaps
       ),
       null,
       'CPU offer must pass validateTrade'
     );
+
+    // CPU swap rights only sit on CPU-owned first-round picks that stay with the CPU.
+    if (offer.pickSwaps) {
+      swapOffers += 1;
+      for (const [pickId, holder] of Object.entries(offer.pickSwaps)) {
+        assert.equal(pickById.get(pickId)?.originalTeamId, offer.fromTeamId);
+        assert.equal(pickById.get(pickId)?.ownerTeamId, offer.fromTeamId);
+        assert.equal(pickById.get(pickId)?.swap, undefined);
+        assert.equal(pickById.get(pickId)?.protection, undefined);
+        assert.equal(holder, w.userTeamId, 'the user holds the swap right');
+        assert.ok(!offer.cpuPickIds.includes(pickId), 'the swap pick is not sent');
+        assert.ok(!offer.pickProtections?.[pickId], 'a swap pick is not protected');
+      }
+      // The CPU accepts its own offer under the shared rule with the swap cost.
+      const offerPicks = world.futurePicks.map((fp) =>
+        offer.pickSwaps?.[fp.id] ? { ...fp, swap: { holderTeamId: offer.pickSwaps[fp.id] } } : fp
+      );
+      const acc = evaluateTradeAcceptance(
+        offer.fromTeamId,
+        offer.userPlayerIds,
+        offer.userPickIds,
+        offer.cpuPlayerIds,
+        offer.cpuPickIds,
+        world.players,
+        world.teams,
+        offerPicks,
+        2026,
+        CAP,
+        undefined,
+        offer.pickSwaps
+      );
+      assert.ok(acc.accepted, 'offer with a swap right passes the CPU rule: ' + acc.reasons.join('; '));
+    }
 
     // The CPU never offers an untouchable player.
     const dir = getTeamDirection(offer.fromTeamId, world.teams, world.players);
@@ -690,4 +726,5 @@ test('generateCpuTradeOffer: real CPU offers are valid trades that respect owner
 
   assert.ok(offers > 0, 'expected at least one CPU offer across 25 seeds');
   assert.ok(protectedOffers > 0, 'expected at least one CPU offer with a protected pick');
+  assert.ok(swapOffers > 0, 'expected at least one CPU offer with swap rights');
 });

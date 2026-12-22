@@ -17,7 +17,7 @@ import type { LeagueSnapshot, Team, TeamStrategy } from '../engine/types';
  * step to MIGRATION_STEPS whenever the snapshot shape changes. Saves without
  * a `schemaVersion` are version 0.
  */
-export const CURRENT_SCHEMA_VERSION = 5;
+export const CURRENT_SCHEMA_VERSION = 6;
 
 /**
  * v0 -> v1: all backfills that existed before schemaVersion was introduced
@@ -131,6 +131,15 @@ export function migrateV4ToV5(snapshot: LeagueSnapshot): LeagueSnapshot {
   return snapshot;
 }
 
+/**
+ * v5 -> v6: optional `LeagueSnapshot.lotteryHistory` (own-pick slots of the
+ * last two 3-2-1 lottery draws) was added. Old saves start with no lottery
+ * history, so the consecutive-pick restrictions apply from the first draw on.
+ */
+export function migrateV5ToV6(snapshot: LeagueSnapshot): LeagueSnapshot {
+  return snapshot;
+}
+
 export type SnapshotMigration = (snapshot: LeagueSnapshot) => LeagueSnapshot;
 
 /** Ordered migrations: MIGRATION_STEPS[i] upgrades version i to i + 1. */
@@ -140,6 +149,7 @@ export const MIGRATION_STEPS: SnapshotMigration[] = [
   migrateV2ToV3,
   migrateV3ToV4,
   migrateV4ToV5,
+  migrateV5ToV6,
 ];
 
 /**

@@ -119,6 +119,7 @@ export default function App() {
     userPlayerIds?: string[];
     userPickIds?: string[];
     partnerPickIds?: string[];
+    pickSwaps?: Record<string, string>;
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [simulating, setSimulating] = useState(false);
@@ -587,12 +588,21 @@ export default function App() {
   }, []);
 
   const handleUseTradePackage = useCallback((pkg: TradeFinderPackage) => {
+    const swaps = pkg.pickSwaps ?? {};
+    // Swap picks stay with their owner: select them so the swap controls show.
+    const userSwapPicks = Object.entries(swaps)
+      .filter(([, holder]) => holder === pkg.partnerTeamId)
+      .map(([pickId]) => pickId);
+    const partnerSwapPicks = Object.entries(swaps)
+      .filter(([, holder]) => holder !== pkg.partnerTeamId)
+      .map(([pickId]) => pickId);
     setTradeTarget({
       teamId: pkg.partnerTeamId,
       playerIds: pkg.partnerPlayerIds,
       userPlayerIds: pkg.userPlayerIds,
-      userPickIds: pkg.userPickIds,
-      partnerPickIds: pkg.partnerPickIds,
+      userPickIds: [...pkg.userPickIds, ...userSwapPicks],
+      partnerPickIds: [...pkg.partnerPickIds, ...partnerSwapPicks],
+      pickSwaps: pkg.pickSwaps,
     });
     setActiveTab('trade');
   }, []);
@@ -1041,7 +1051,8 @@ export default function App() {
         offer.cpuPickIds,
         snapshot.league.seasonYear,
         snapshot.league.salaryCap,
-        offer.pickProtections ?? {}
+        offer.pickProtections ?? {},
+        offer.pickSwaps ?? {}
       );
       if (res.ok && res.data) {
         const outgoingNames = offer.userPlayerIds.map((id) =>
@@ -1323,6 +1334,20 @@ export default function App() {
               initialUserPlayerIds={tradeTarget?.userPlayerIds}
               initialUserPickIds={tradeTarget?.userPickIds}
               initialPartnerPickIds={tradeTarget?.partnerPickIds}
+              initialUserPickSwapIds={
+                tradeTarget?.pickSwaps
+                  ? Object.entries(tradeTarget.pickSwaps)
+                      .filter(([, holder]) => holder === tradeTarget.teamId)
+                      .map(([pickId]) => pickId)
+                  : undefined
+              }
+              initialPartnerPickSwapIds={
+                tradeTarget?.pickSwaps
+                  ? Object.entries(tradeTarget.pickSwaps)
+                      .filter(([, holder]) => holder === snapshot.userTeamId)
+                      .map(([pickId]) => pickId)
+                  : undefined
+              }
               onExecuteTrade={handleExecuteTrade}
             />
           )}

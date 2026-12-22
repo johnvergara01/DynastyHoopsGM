@@ -8,6 +8,7 @@ import type {
   HallOfFameEntry,
   LeagueNewsItem,
   LeagueSnapshot,
+  LotteryHistoryEntry,
   OffseasonState,
   PendingTradeOffer,
   PlayoffState,
@@ -28,6 +29,7 @@ export interface CloudStateJson {
   newsSeenKey: string | null;
   watchlistIds: string[];
   futurePicks: FutureDraftPick[];
+  lotteryHistory: LotteryHistoryEntry[];
   history: SeasonHistoryEntry[];
   hallOfFame: HallOfFameEntry[];
   playoffs: PlayoffState | null;
@@ -48,6 +50,7 @@ export function buildCloudStateJson(snapshot: LeagueSnapshot): CloudStateJson {
     newsSeenKey: snapshot.newsSeenKey ?? null,
     watchlistIds: snapshot.watchlistIds ?? [],
     futurePicks: snapshot.futurePicks ?? [],
+    lotteryHistory: snapshot.lotteryHistory ?? [],
     history: snapshot.history ?? [],
     hallOfFame: snapshot.hallOfFame ?? [],
     playoffs: snapshot.playoffs ?? null,
@@ -96,6 +99,7 @@ export function snapshotFromCloudRow(
     newsSeenKey: stateJson.newsSeenKey ?? undefined,
     watchlistIds: stateJson.watchlistIds ?? [],
     futurePicks: stateJson.futurePicks,
+    lotteryHistory: stateJson.lotteryHistory,
     history: stateJson.history ?? [],
     hallOfFame: stateJson.hallOfFame ?? [],
     playoffs: stateJson.playoffs ?? null,

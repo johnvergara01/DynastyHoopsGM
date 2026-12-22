@@ -4,6 +4,7 @@ import {
   DraftPick,
   FutureDraftPick,
   LeagueSnapshot,
+  LotteryHistoryEntry,
   LotteryResult,
   OffseasonState,
   Player,
@@ -31,6 +32,16 @@ export function draftClassSizeFor(teamCount: number): number {
 /** NBA-style lottery weights for the worst teams, worst record first. */
 const LOTTERY_WEIGHTS = [14, 14, 14, 12.5, 10.5, 9, 7.5, 6, 4.5, 3, 2, 1.5, 1, 0.5];
 const LOTTERY_PICKS = 4;
+
+/** 3-2-1 lottery (NBA, 2027 draft onward): lists and ball counts. */
+const THREE_TWO_ONE_START_YEAR = 2027;
+const RELEGATED_COUNT = 3;
+const RELEGATED_BALLS = 2;
+const NON_PLAY_IN_BALLS = 3;
+const PLAY_IN_SEED_BALLS = 2;
+const PLAY_IN_LOSER_BALLS = 1;
+/** Draft-relegated teams cannot pick lower than this slot. */
+const RELEGATED_PICK_FLOOR = 12;
 
 const winPct = (t: Team): number =>
   t.wins + t.losses > 0 ? t.wins / (t.wins + t.losses) : 0;
@@ -163,12 +174,14 @@ export function computeDraftOrder(
   teams: Team[],
   playoffs: PlayoffState | null | undefined,
   futurePicks?: FutureDraftPick[],
-  draftYear?: number
+  draftYear?: number,
+  lotteryHistory?: LotteryHistoryEntry[]
 ): {
   order: DraftPick[];
   lottery: LotteryResult[];
   futurePicks?: FutureDraftPick[];
   notes?: string[];
+  lotteryHistory?: LotteryHistoryEntry[];
 } {
   const byWorst = (a: Team, b: Team) => winPct(a) - winPct(b) || a.id.localeCompare(b.id);
 
@@ -180,34 +193,173 @@ export function computeDraftOrder(
         playoffExitRound(playoffs, a.id) - playoffExitRound(playoffs, b.id) || byWorst(a, b)
     );
 
-  const pool = nonPlayoff.map((t, i) => ({ team: t, weight: LOTTERY_WEIGHTS[i] ?? 0.25 }));
-  const winners: Team[] = [];
-  // Fix the draw count up front: the pool shrinks by one after each winner.
-  const drawCount = Math.min(LOTTERY_PICKS, pool.length);
-  for (let n = 0; n < drawCount; n++) {
-    const total = pool.reduce((s, e) => s + e.weight, 0);
-    let roll = Math.random() * total;
-    let idx = pool.length - 1;
-    for (let i = 0; i < pool.length; i++) {
-      roll -= pool[i].weight;
-      if (roll <= 0) {
-        idx = i;
+  // 3-2-1 lottery: with a Play-In and the 2027 draft onward, all 16 teams that
+  // miss the playoffs (plus the 7-vs-8 Play-In losers, even when they reach the
+  // playoffs) are drawn one at a time from 37 balls. The three worst records get
+  // two balls and a pick floor of #12; the other non-Play-In teams get three
+  // balls; the 9 and 10 Play-In seeds get two; the 7-vs-8 Play-In losers get one.
+  const hasPlayIn = Boolean(playoffs?.series.some((s) => s.round === 0));
+  const use321 =
+    hasPlayIn &&
+    playoffs !== null &&
+    playoffs !== undefined &&
+    draftYear !== undefined &&
+    draftYear >= THREE_TWO_ONE_START_YEAR;
+
+  let winners: Team[] = [];
+  let round1Slots: Team[] = [];
+  let round2Slots: Team[] = [];
+  let seedBeforeOf: (teamId: string) => number;
+  let lotteryBoundary: number;
+  let nextLotteryHistory: LotteryHistoryEntry[] | undefined;
+
+  if (use321 && playoffs && draftYear !== undefined) {
+    const round0 = playoffs.series.filter((s) => s.round === 0);
+    const piA = round0.filter((s) => s.highSeedNum === 7 && s.lowSeedNum === 8);
+    const piB = round0.filter((s) => s.highSeedNum === 9 && s.lowSeedNum === 10);
+    const inSeries = new Set<string>();
+    for (const s of playoffs.series) {
+      inSeries.add(s.highSeedId);
+      inSeries.add(s.lowSeedId);
+    }
+    const nonPlayIn = teams
+      .filter((t) => !inSeries.has(t.id) && t.id !== playoffs.championId)
+      .sort(byWorst);
+    const nineTen = new Set<string>();
+    for (const s of piB) {
+      nineTen.add(s.highSeedId);
+      nineTen.add(s.lowSeedId);
+    }
+    const sevenEightLosers = new Set<string>();
+    for (const s of piA) {
+      if (!s.winnerId) continue;
+      sevenEightLosers.add(s.winnerId === s.highSeedId ? s.lowSeedId : s.highSeedId);
+    }
+    const relegated = nonPlayIn.slice(0, RELEGATED_COUNT);
+    const relegatedIds = new Set(relegated.map((t) => t.id));
+    const lotteryTeams: { team: Team; balls: number }[] = [];
+    const seen = new Set<string>();
+    const entries: { team: Team; balls: number }[] = [
+      ...relegated.map((t) => ({ team: t, balls: RELEGATED_BALLS })),
+      ...nonPlayIn.slice(RELEGATED_COUNT).map((t) => ({ team: t, balls: NON_PLAY_IN_BALLS })),
+      ...teams
+        .filter((t) => nineTen.has(t.id))
+        .sort(byWorst)
+        .map((t) => ({ team: t, balls: PLAY_IN_SEED_BALLS })),
+      ...teams
+        .filter((t) => sevenEightLosers.has(t.id))
+        .sort(byWorst)
+        .map((t) => ({ team: t, balls: PLAY_IN_LOSER_BALLS })),
+    ];
+    for (const e of entries) {
+      if (seen.has(e.team.id)) continue;
+      seen.add(e.team.id);
+      lotteryTeams.push(e);
+    }
+    // Pick restrictions from the last two draws: no own pick can be #1 in two
+    // consecutive drafts, and none can be a top-five pick in three in a row.
+    const prevSlots = (offset: number): Map<string, number> => {
+      const entry = lotteryHistory?.find((h) => h.draftYear === draftYear - offset);
+      const map = new Map<string, number>();
+      if (entry) for (const s of entry.slots) map.set(s.teamId, s.pick);
+      return map;
+    };
+    const prev1 = prevSlots(1);
+    const prev2 = prevSlots(2);
+    const barred = (teamId: string, pick: number): boolean => {
+      if (pick === 1 && prev1.get(teamId) === 1) return true;
+      if (pick <= 5) {
+        const a = prev1.get(teamId);
+        const b = prev2.get(teamId);
+        if (a !== undefined && b !== undefined && a <= 5 && b <= 5) return true;
+      }
+      return false;
+    };
+    // Standings rank of the lottery teams (1 = worst record), for seedBefore.
+    const ranked = [...lotteryTeams].sort((a, b) => byWorst(a.team, b.team));
+    const seedRank = new Map(ranked.map((e, i) => [e.team.id, i + 1]));
+    // Draw every lottery pick, one at a time, weighted by remaining balls. A
+    // team barred from a slot is skipped for that slot only.
+    const remaining = lotteryTeams.map((e) => ({ ...e }));
+    const drawn: Team[] = [];
+    const poolSize = remaining.length;
+    for (let slot = 1; slot <= poolSize; slot++) {
+      const eligible = remaining.filter((e) => !barred(e.team.id, slot));
+      const poolNow = eligible.length > 0 ? eligible : remaining;
+      const total = poolNow.reduce((s, e) => s + e.balls, 0);
+      let roll = Math.random() * total;
+      let idx = poolNow.length - 1;
+      for (let i = 0; i < poolNow.length; i++) {
+        roll -= poolNow[i].balls;
+        if (roll <= 0) {
+          idx = i;
+          break;
+        }
+      }
+      const picked = poolNow[idx];
+      drawn.push(picked.team);
+      remaining.splice(remaining.indexOf(picked), 1);
+    }
+    // Pick floors: a draft-relegated team cannot fall past #12. Swap it with the
+    // highest non-relegated team above the floor.
+    const floor = Math.min(RELEGATED_PICK_FLOOR, poolSize);
+    for (let i = poolSize - 1; i >= floor; i--) {
+      if (!relegatedIds.has(drawn[i].id)) continue;
+      for (let j = floor - 1; j >= 0; j--) {
+        if (relegatedIds.has(drawn[j].id)) continue;
+        if (barred(drawn[i].id, j + 1) || barred(drawn[j].id, i + 1)) continue;
+        const tmp = drawn[i];
+        drawn[i] = drawn[j];
+        drawn[j] = tmp;
         break;
       }
     }
-    winners.push(pool[idx].team);
-    pool.splice(idx, 1);
+    const drawnIds = new Set(drawn.map((t) => t.id));
+    const nonLottery = teams.filter((t) => !drawnIds.has(t.id)).sort(byWorst);
+    winners = drawn;
+    // Picks 1-16 are the draw; 17-30 the non-lottery teams by record (worst first).
+    round1Slots = [...drawn, ...nonLottery];
+    // Second round: picks 31-46 reverse the first-round lottery order; 47-60 the
+    // non-lottery teams by record.
+    round2Slots = [...[...drawn].reverse(), ...nonLottery];
+    seedBeforeOf = (teamId) =>
+      seedRank.get(teamId) ?? teams.findIndex((t) => t.id === teamId) + 1;
+    lotteryBoundary = poolSize;
+    nextLotteryHistory = [
+      ...(lotteryHistory ?? []).filter((h) => h.draftYear < draftYear),
+      { draftYear, slots: drawn.map((t, i) => ({ teamId: t.id, pick: i + 1 })) },
+    ].slice(-2);
+  } else {
+    const pool = nonPlayoff.map((t, i) => ({ team: t, weight: LOTTERY_WEIGHTS[i] ?? 0.25 }));
+    const drawWinners: Team[] = [];
+    // Fix the draw count up front: the pool shrinks by one after each winner.
+    const drawCount = Math.min(LOTTERY_PICKS, pool.length);
+    for (let n = 0; n < drawCount; n++) {
+      const total = pool.reduce((s, e) => s + e.weight, 0);
+      let roll = Math.random() * total;
+      let idx = pool.length - 1;
+      for (let i = 0; i < pool.length; i++) {
+        roll -= pool[i].weight;
+        if (roll <= 0) {
+          idx = i;
+          break;
+        }
+      }
+      drawWinners.push(pool[idx].team);
+      pool.splice(idx, 1);
+    }
+    const winnerIds = new Set(drawWinners.map((t) => t.id));
+    winners = drawWinners;
+    round1Slots = [
+      ...drawWinners,
+      ...nonPlayoff.filter((t) => !winnerIds.has(t.id)),
+      ...playoffTeams,
+    ];
+    // Round 2 follows pure inverse standings / playoff exit order (no lottery jump)
+    round2Slots = [...nonPlayoff, ...playoffTeams];
+    seedBeforeOf = (teamId) => nonPlayoff.findIndex((x) => x.id === teamId) + 1;
+    lotteryBoundary = nonPlayoff.length;
   }
-
-  const winnerIds = new Set(winners.map((t) => t.id));
-  const round1Slots = [
-    ...winners,
-    ...nonPlayoff.filter((t) => !winnerIds.has(t.id)),
-    ...playoffTeams,
-  ];
-
-  // Round 2 follows pure inverse standings / playoff exit order (no lottery jump)
-  const round2Slots = [...nonPlayoff, ...playoffTeams];
 
   // Copy the picks so protection rollovers can move ownership without touching
   // the caller's array.
@@ -238,8 +390,8 @@ export function computeDraftOrder(
     const prot = match.protection;
     if (!prot || match.ownerTeamId === match.originalTeamId) return match.ownerTeamId;
 
-    // NBA lottery slots are the non-playoff picks at the top of round 1.
-    const boundary = prot.lottery ? nonPlayoff.length : (prot.topN ?? 0);
+    // NBA lottery slots are the lottery picks at the top of round 1.
+    const boundary = prot.lottery ? lotteryBoundary : (prot.topN ?? 0);
     if (slotNum > boundary) {
       // The pick conveys to its owner; the protection is used up.
       match.protection = undefined;
@@ -314,7 +466,7 @@ export function computeDraftOrder(
   const lottery: LotteryResult[] = winners.map((t, i) => ({
     teamId: round1Order.find((p) => p.originalTeamId === t.id)?.teamId ?? t.id,
     pick: i + 1,
-    seedBefore: nonPlayoff.findIndex((x) => x.id === t.id) + 1,
+    seedBefore: seedBeforeOf(t.id),
   }));
 
   return {
@@ -322,6 +474,7 @@ export function computeDraftOrder(
     lottery,
     ...(pickList ? { futurePicks: pickList } : {}),
     ...(notes.length ? { notes } : {}),
+    ...(nextLotteryHistory ? { lotteryHistory: nextLotteryHistory } : {}),
   };
 }
 

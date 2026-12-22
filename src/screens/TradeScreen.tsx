@@ -12,10 +12,12 @@ import { Theme, useTheme } from '../theme';
 import { TeamLogo } from '../components/TeamLogo';
 import {
   buildTradeCounterOffer,
+  encumberedPickKeys,
   evaluateDraftPickTradeValue,
   evaluatePickSwapValue,
   evaluateTradeAcceptance,
   getTeamPayroll,
+  pickKey,
   playerTradeValue,
   validateTrade,
 } from '../engine/gmActions';
@@ -50,6 +52,10 @@ interface TradeScreenProps {
   initialUserPlayerIds?: string[];
   initialUserPickIds?: string[];
   initialPartnerPickIds?: string[];
+  /** Pick ids that already carry a swap right for the partner (user grants) */
+  initialUserPickSwapIds?: string[];
+  /** Pick ids that already carry a swap right for the user (partner grants) */
+  initialPartnerPickSwapIds?: string[];
   onExecuteTrade: (
     partnerTeamId: string,
     userOutgoingPlayerIds: string[],
@@ -107,6 +113,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   initialUserPlayerIds,
   initialUserPickIds,
   initialPartnerPickIds,
+  initialUserPickSwapIds,
+  initialPartnerPickSwapIds,
   onExecuteTrade,
 }) => {
   const { theme } = useTheme();
@@ -134,7 +142,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     Record<string, PickProtectionDraft>
   >({});
   // User picks whose swap rights go to the partner (the pick stays with the user).
-  const [userPickSwaps, setUserPickSwaps] = useState<string[]>([]);
+  const [userPickSwaps, setUserPickSwaps] = useState<string[]>(initialUserPickSwapIds ?? []);
+  // Partner picks whose swap rights go to the user (the pick stays with the partner).
+  const [partnerPickSwaps, setPartnerPickSwaps] = useState<string[]>(
+    initialPartnerPickSwapIds ?? []
+  );
   const [partnerPickerOpen, setPartnerPickerOpen] = useState(false);
   const [quickViewPlayer, setQuickViewPlayer] = useState<Player | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -208,23 +220,31 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     fp.protection === undefined &&
     fp.swap === undefined;
 
-  // Swap rights can be granted on the user's own unprotected first when the
-  // partner still owns its own unprotected first in the same draft.
+  // Any first-round pick the user owns (own or acquired) can carry swap rights
+  // when the partner still owns its own unprotected first in the same draft.
+  // Swap rights on a partner pick go the other way: the partner grants, the
+  // user holds (the user must still own its own unprotected first).
+  const encumbered = useMemo(() => encumberedPickKeys(futurePicks), [futurePicks]);
+  const eligibleOwnFirst = (fp: FutureDraftPick, teamId: string) =>
+    fp.round === 1 &&
+    fp.originalTeamId === teamId &&
+    fp.ownerTeamId === teamId &&
+    fp.protection === undefined &&
+    fp.swap === undefined &&
+    !encumbered.has(pickKey(fp.seasonYear, 1, teamId));
   const canSwapPick = (fp: FutureDraftPick) =>
     fp.round === 1 &&
-    fp.originalTeamId === userTeamId &&
     fp.ownerTeamId === userTeamId &&
     fp.protection === undefined &&
     fp.swap === undefined &&
+    !encumbered.has(pickKey(fp.seasonYear, 1, fp.originalTeamId)) &&
+    fp.originalTeamId !== activePartnerId &&
     futurePicks.some(
-      (p) =>
-        p.seasonYear === fp.seasonYear &&
-        p.round === 1 &&
-        p.originalTeamId === activePartnerId &&
-        p.ownerTeamId === activePartnerId &&
-        p.protection === undefined &&
-        p.swap === undefined
+      (p) => p.seasonYear === fp.seasonYear && eligibleOwnFirst(p, activePartnerId)
     );
+  const canPartnerSwapPick = (fp: FutureDraftPick) =>
+    eligibleOwnFirst(fp, activePartnerId) &&
+    futurePicks.some((p) => p.seasonYear === fp.seasonYear && eligibleOwnFirst(p, userTeamId));
 
   const activeProtections = useMemo(() => {
     const out: Record<string, PickProtection> = {};
@@ -256,6 +276,21 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     () => userSelectedPicks.filter((id) => activeSwaps[id] === undefined),
     [userSelectedPicks, activeSwaps]
   );
+  const activePartnerSwaps = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const id of partnerSelectedPicks) {
+      if (partnerPickSwaps.includes(id)) out[id] = userTeamId;
+    }
+    return out;
+  }, [partnerSelectedPicks, partnerPickSwaps, userTeamId]);
+  const outgoingPartnerPicks = useMemo(
+    () => partnerSelectedPicks.filter((id) => activePartnerSwaps[id] === undefined),
+    [partnerSelectedPicks, activePartnerSwaps]
+  );
+  const allSwaps = useMemo(
+    () => ({ ...activeSwaps, ...activePartnerSwaps }),
+    [activeSwaps, activePartnerSwaps]
+  );
 
   const previewPicks = useMemo(
     () =>
@@ -264,9 +299,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         if (protection) return { ...fp, protection };
         const swapHolder = activeSwaps[fp.id];
         if (swapHolder) return { ...fp, swap: { holderTeamId: swapHolder } };
+        const partnerSwapHolder = activePartnerSwaps[fp.id];
+        if (partnerSwapHolder) return { ...fp, swap: { holderTeamId: partnerSwapHolder } };
         return fp;
       }),
-    [futurePicks, activeProtections, activeSwaps]
+    [futurePicks, activeProtections, activeSwaps, activePartnerSwaps]
   );
 
   const userOutgoingSalary = userRoster
@@ -344,11 +381,19 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     );
   };
 
+  const togglePartnerSwap = (id: string) => {
+    setFeedback(null);
+    setPartnerPickSwaps((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
   const handleSelectPartner = (id: string) => {
     setPartnerId(id);
     setPartnerSelected([]);
     setPartnerSelectedPicks([]);
     setUserPickSwaps([]);
+    setPartnerPickSwaps([]);
     setFeedback(null);
   };
 
@@ -358,9 +403,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       userSelected,
       partnerSelected,
       outgoingUserPicks,
-      partnerSelectedPicks,
+      outgoingPartnerPicks,
       activeProtections,
-      activeSwaps
+      allSwaps
     );
     if (res.ok) {
       setUserSelected([]);
@@ -369,6 +414,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       setPartnerSelectedPicks([]);
       setUserPickProtections({});
       setUserPickSwaps([]);
+      setPartnerPickSwaps([]);
       setFeedback({ type: 'ok', text: 'Trade completed! Rosters and draft picks updated.' });
     } else {
       setFeedback({ type: 'err', text: res.error ?? 'Trade rejected.' });
@@ -394,14 +440,22 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         s +
         (fp ? evaluatePickSwapValue(fp, activePartnerId, previewPicks, teams, seasonYear) : 0)
       );
+    }, 0) +
+    Object.keys(activePartnerSwaps).reduce((s, pickId) => {
+      const fp = futurePicks.find((x) => x.id === pickId);
+      return s + (fp ? evaluatePickSwapValue(fp, userTeamId, previewPicks, teams, seasonYear) : 0);
     }, 0);
   const partnerValue =
     partnerRoster
       .filter((p) => partnerSelected.includes(p.id))
       .reduce((s, p) => s + playerTradeValue(p), 0) +
     partnerOwnedPicks
-      .filter((fp) => partnerSelectedPicks.includes(fp.id))
-      .reduce((s, fp) => s + pickValue(fp), 0);
+      .filter((fp) => outgoingPartnerPicks.includes(fp.id))
+      .reduce((s, fp) => s + pickValue(fp), 0) +
+    Object.keys(activePartnerSwaps).reduce((s, pickId) => {
+      const fp = futurePicks.find((x) => x.id === pickId);
+      return s + (fp ? evaluatePickSwapValue(fp, userTeamId, previewPicks, teams, seasonYear) : 0);
+    }, 0);
   const hasOffer = userValue > 0 && partnerValue > 0;
   // Same acceptance function executeTrade uses (shared engine rule): value
   // in/out from the partner's perspective, core/star protection, contracts,
@@ -413,27 +467,27 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         userSelected,
         outgoingUserPicks,
         partnerSelected,
-        partnerSelectedPicks,
+        outgoingPartnerPicks,
         players,
         teams,
         previewPicks,
         seasonYear,
         salaryCap,
         undefined,
-        activeSwaps
+        allSwaps
       ),
     [
       activePartnerId,
       userSelected,
       outgoingUserPicks,
       partnerSelected,
-      partnerSelectedPicks,
+      outgoingPartnerPicks,
       players,
       teams,
       previewPicks,
       seasonYear,
       salaryCap,
-      activeSwaps,
+      allSwaps,
     ]
   );
   const partnerReceives = acceptance.incoming;
@@ -443,8 +497,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     userSelected.length +
       outgoingUserPicks.length +
       Object.keys(activeSwaps).length +
+      Object.keys(activePartnerSwaps).length +
       partnerSelected.length +
-      partnerSelectedPicks.length >
+      outgoingPartnerPicks.length >
     0;
   // Same hard rules executeTrade enforces — surfaced as a warning pre-proposal
   const tradeError = useMemo(
@@ -458,10 +513,10 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         teams,
         futurePicks,
         outgoingUserPicks,
-        partnerSelectedPicks,
+        outgoingPartnerPicks,
         salaryCap,
         activeProtections,
-        activeSwaps
+        allSwaps
       ),
     [
       userTeamId,
@@ -472,10 +527,10 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       teams,
       futurePicks,
       outgoingUserPicks,
-      partnerSelectedPicks,
+      outgoingPartnerPicks,
       salaryCap,
       activeProtections,
-      activeSwaps,
+      allSwaps,
     ]
   );
   // A declined offer gets a counter: the cheapest user add-ons that make the
@@ -489,7 +544,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           userSelected,
           partnerSelected,
           outgoingUserPicks,
-          partnerSelectedPicks,
+          outgoingPartnerPicks,
           players,
           teams,
           previewPicks,
@@ -499,7 +554,10 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   const canPropose =
     !tradeDeadlinePassed &&
     userSelected.length + outgoingUserPicks.length + Object.keys(activeSwaps).length > 0 &&
-    partnerSelected.length + partnerSelectedPicks.length > 0 &&
+    partnerSelected.length +
+      outgoingPartnerPicks.length +
+      Object.keys(activePartnerSwaps).length >
+      0 &&
     !tradeError;
 
   // Only surface offers addressed to THIS device's team — in shared
@@ -513,13 +571,19 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     const p = players.find((x) => x.id === id);
     return p ? `${p.firstName} ${p.lastName}` : 'Unknown';
   };
-  const offerPickDesc = (ids: string[], protections?: Record<string, PickProtection>) =>
+  const offerPickDesc = (
+    ids: string[],
+    protections?: Record<string, PickProtection>,
+    swaps?: Record<string, string>
+  ) =>
     ids
       .map((id) => {
         const fp = futurePicks.find((x) => x.id === id);
         if (!fp) return 'pick';
         const prot = protections?.[id] ?? fp.protection;
-        return `R${fp.round} '${String(fp.seasonYear).slice(2)}${prot ? formatProtection(prot) : ''}`;
+        return `R${fp.round} '${String(fp.seasonYear).slice(2)}${prot ? formatProtection(prot) : ''}${
+          swaps?.[id] ? ' (swap right)' : ''
+        }`;
       })
       .join(', ');
   const counterAddLabel = counter
@@ -553,7 +617,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           <Text style={styles.offerLine}>
             You receive: {visibleOffer.cpuPlayerIds.map(offerPlayerName).join(', ') || '—'}
             {visibleOffer.cpuPickIds.length > 0
-              ? ` + ${offerPickDesc(visibleOffer.cpuPickIds, visibleOffer.pickProtections)}`
+              ? ` + ${offerPickDesc(
+                  visibleOffer.cpuPickIds,
+                  visibleOffer.pickProtections,
+                  visibleOffer.pickSwaps
+                )}`
               : ''}
           </Text>
           <Text style={styles.offerLine}>
@@ -908,17 +976,40 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             })}
             {partnerOwnedPicks.map((fp) => {
             const selected = partnerSelectedPicks.includes(fp.id);
+            const partnerSwapOn = partnerPickSwaps.includes(fp.id);
+            const partnerSwapable = canPartnerSwapPick(fp);
+            const displayPick = partnerSwapOn
+              ? { ...fp, swap: { holderTeamId: userTeamId } }
+              : fp;
             return (
-              <Pressable
-                key={fp.id}
-                style={[styles.pickCard, selected && styles.pickCardSelected]}
-                onPress={() => togglePartnerPick(fp.id)}
-              >
-                <Text style={styles.pickName}>{formatPickLabel(fp)}</Text>
-                <Text style={styles.pickMeta}>
-                  {fp.round === 1 ? '1st Round' : '2nd Round'} · ~{Math.round(pickValue(fp))}
-                </Text>
-              </Pressable>
+              <View key={fp.id}>
+                <Pressable
+                  style={[styles.pickCard, selected && styles.pickCardSelected]}
+                  onPress={() => togglePartnerPick(fp.id)}
+                >
+                  <Text style={styles.pickName}>{formatPickLabel(displayPick)}</Text>
+                  <Text style={styles.pickMeta}>
+                    {fp.round === 1 ? '1st Round' : '2nd Round'} · ~{Math.round(pickValue(fp))}
+                  </Text>
+                </Pressable>
+                {selected && partnerSwapable && (
+                  <View style={styles.protectionRow}>
+                    <Pressable
+                      style={[styles.protectionChip, partnerSwapOn && styles.protectionChipActive]}
+                      onPress={() => togglePartnerSwap(fp.id)}
+                    >
+                      <Text
+                        style={[
+                          styles.protectionChipText,
+                          partnerSwapOn && styles.protectionChipTextActive,
+                        ]}
+                      >
+                        Ask for swap rights
+                      </Text>
+                    </Pressable>
+                  </View>
+                )}
+              </View>
             );
           })}
           </ScrollView>

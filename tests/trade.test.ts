@@ -1170,6 +1170,99 @@ test('pick swaps: grant swap rights, validate the hard rules and value the optio
   assert.ok(verdict.incoming > 0);
 });
 
+test('pick swaps: acquired firsts can carry swap rights and a granted swap is an outgoing cost for the grantor', () => {
+  const teams = [
+    makeTeam('AA', { city: 'Alpha', name: 'Apples', wins: 5, losses: 25 }),
+    makeTeam('BB', { city: 'Beta', name: 'Bears', wins: 22, losses: 8 }),
+    makeTeam('CC', { city: 'Gamma', name: 'Gators', wins: 4, losses: 26 }),
+  ];
+  for (let i = 2; i < 30; i++) {
+    teams.push(makeTeam(`T${String(i).padStart(2, '0')}`, { wins: 15, losses: 15 }));
+  }
+  const players: Player[] = [];
+  for (const t of ['AA', 'BB', 'CC']) {
+    for (let i = 0; i < 10; i++) {
+      players.push(makePlayer({ id: `${t.toLowerCase()}-p${i}`, teamId: t, ovr: 70, salaryM: 2, years: 2 }));
+    }
+  }
+  // AA owns CC's 2027 first (acquired pick) and BB still owns its own 2027 first.
+  const picks = picksFor(['AA', 'BB', 'CC'], [2027, 2028]).map((p) =>
+    p.id === 'cc-2027-1' ? { ...p, ownerTeamId: 'AA' } : p
+  );
+  assert.equal(
+    validateTrade('AA', 'BB', [], [], players, teams, picks, [], ['bb-2027-2'], CAP, {}, {
+      'cc-2027-1': 'BB',
+    }),
+    null
+  );
+  const res = executeTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    players,
+    teams,
+    picks,
+    [],
+    ['bb-2027-2'],
+    2026,
+    CAP,
+    {},
+    { 'cc-2027-1': 'BB' }
+  );
+  assert.ok(res.ok && res.data, res.error);
+  const granted = res.data.futurePicks.find((p) => p.id === 'cc-2027-1');
+  assert.equal(granted?.ownerTeamId, 'AA', 'the acquired pick stays with its owner');
+  assert.deepEqual(granted?.swap, { holderTeamId: 'BB' });
+
+  // AA cannot grant BB a swap on BB's own first (BB no longer owns it).
+  const bbOwn = picks.map((p) => (p.id === 'bb-2027-1' ? { ...p, ownerTeamId: 'AA' } : p));
+  const selfSwap = validateTrade('AA', 'BB', [], [], players, teams, bbOwn, [], ['bb-2027-2'], CAP, {}, {
+    'bb-2027-1': 'BB',
+  });
+  assert.match(selfSwap ?? '', /own its own first-round pick/i);
+
+  // The acquired pick's value as a swap option is the holder's option value.
+  const acquired = picks.find((p) => p.id === 'cc-2027-1')!;
+  const swapValue = evaluatePickSwapValue(acquired, 'BB', picks, teams, 2026, players);
+  assert.ok(swapValue > 0, `swap value ${swapValue}`);
+
+  // A swap granted by the partner (AA) counts as outgoing value for AA in the
+  // acceptance check; a swap granted to the partner counts as incoming.
+  const withoutSwap = evaluateTradeAcceptance('AA', [], [], [], ['aa-2027-2'], players, teams, picks, 2026, CAP);
+  const asGrantor = evaluateTradeAcceptance(
+    'AA',
+    [],
+    [],
+    [],
+    ['aa-2027-2'],
+    players,
+    teams,
+    picks,
+    2026,
+    CAP,
+    undefined,
+    { 'aa-2027-1': 'BB' }
+  );
+  assert.ok(asGrantor.outgoing > withoutSwap.outgoing + 0.01, 'the granted swap adds outgoing cost');
+  assert.ok(asGrantor.incoming < 0.01);
+  const asHolder = evaluateTradeAcceptance(
+    'BB',
+    [],
+    [],
+    [],
+    [],
+    players,
+    teams,
+    picks,
+    2026,
+    CAP,
+    undefined,
+    { 'aa-2027-1': 'BB' }
+  );
+  assert.ok(asHolder.incoming > 0, 'the holder gets incoming swap value');
+});
+
 test('findTradePackages: returns realistic valid packages and keeps ripoffs out', () => {
   const world = withSeededRandom(424242, () => {
     const gen = generateBellCurveLeague(30, 9, 24);
@@ -1201,7 +1294,9 @@ test('findTradePackages: returns realistic valid packages and keeps ripoffs out'
           picks,
           pkg.userPickIds,
           pkg.partnerPickIds,
-          CAP
+          CAP,
+          {},
+          pkg.pickSwaps ?? {}
         ),
         null,
         'package must be a legal trade'
@@ -1216,9 +1311,20 @@ test('findTradePackages: returns realistic valid packages and keeps ripoffs out'
         teams,
         picks,
         2026,
-        CAP
+        CAP,
+        undefined,
+        pkg.pickSwaps ?? {}
       );
       assert.ok(partnerAcc.accepted, 'partner accepts: ' + partnerAcc.reasons.join('; '));
+      // Swap rights: the granted pick stays with its owner and is not a sent asset.
+      for (const [pickId, holder] of Object.entries(pkg.pickSwaps ?? {})) {
+        const fp = picks.find((x) => x.id === pickId);
+        assert.ok(fp, 'swap pick exists');
+        assert.equal(fp?.originalTeamId, fp?.ownerTeamId, 'grantor owns its own first');
+        assert.ok(holder === userTeamId || holder === pkg.partnerTeamId, 'holder is a team in the deal');
+        assert.ok(!pkg.userPickIds.includes(pickId), 'user swap pick is not sent');
+        assert.ok(!pkg.partnerPickIds.includes(pickId), 'partner swap pick is not sent');
+      }
       // The user side gets fair market value (no ripoffs in either direction).
       assert.ok(
         pkg.userIncomingValue + 0.01 >= pkg.userOutgoingValue * 0.95,

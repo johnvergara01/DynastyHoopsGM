@@ -75,6 +75,82 @@ function playoffsFor(playoffTeamIds: string[], championId?: string): PlayoffStat
 
 const idsOf = (teams: Team[]) => teams.map((t) => t.id);
 
+/** 30 teams in two 15-team conferences (T01..T15 East, T16..T30 West), wins rise with the number. */
+function league30WithConferences(): Team[] {
+  return Array.from({ length: 30 }, (_, i) => {
+    const wins = 5 + i * 2;
+    return makeTeam(`T${String(i + 1).padStart(2, '0')}`, {
+      conference: i < 15 ? 'East' : 'West',
+      wins,
+      losses: 82 - wins,
+    });
+  });
+}
+
+/**
+ * Finished postseason with a Play-In for league30WithConferences. Per conference:
+ * 7 beats 8 (game A), 9 beats 10 (game B), the 8 seed beats the 10 seed in game C
+ * (so the 7/8 loser makes the playoffs), seeds 1-8 play round 1.
+ */
+function playInPlayoffs(teams: Team[]): PlayoffState {
+  const series: PlayoffSeries[] = [];
+  const seeds: Record<string, number> = {};
+  for (const conf of ['East', 'West'] as const) {
+    // Worst to best in the conference, then seed order (1 = best).
+    const ranked = teams.filter((t) => t.conference === conf);
+    const bySeed = [...ranked].reverse();
+    bySeed.slice(0, 10).forEach((t, i) => {
+      seeds[t.id] = i + 1;
+    });
+    const s7 = bySeed[6];
+    const s8 = bySeed[7];
+    const s9 = bySeed[8];
+    const s10 = bySeed[9];
+    const pi = (suffix: string, hi: Team, lo: Team, hiNum: number, loNum: number, winner: Team, slot: number) => ({
+      ...makeSeries(hi.id, lo.id),
+      id: `${conf[0]}-PI-${suffix}`,
+      round: 0 as const,
+      conference: conf,
+      slot,
+      highSeedId: hi.id,
+      lowSeedId: lo.id,
+      highSeedNum: hiNum,
+      lowSeedNum: loNum,
+      winnerId: winner.id,
+    });
+    series.push(
+      pi('A', s7, s8, 7, 8, s7, 0),
+      pi('B', s9, s10, 9, 10, s9, 1),
+      pi('C', s8, s9, 8, 9, s8, 2)
+    );
+    const r1Pairs: [number, number][] = [
+      [0, 7],
+      [3, 4],
+      [2, 5],
+      [1, 6],
+    ];
+    r1Pairs.forEach(([hi, lo], slot) => {
+      series.push({
+        ...makeSeries(bySeed[hi].id, bySeed[lo].id),
+        id: `${conf[0]}-R1-${slot + 1}`,
+        round: 1,
+        conference: conf,
+        slot,
+        highSeedNum: hi + 1,
+        lowSeedNum: lo + 1,
+        winnerId: null,
+      });
+    });
+  }
+  return {
+    seasonYear: 2026,
+    round: 4,
+    seeds,
+    series,
+    championId: 'T15',
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Lottery draw count (the small-pool regression)
 // ---------------------------------------------------------------------------
@@ -428,6 +504,143 @@ test('computeDraftOrder: the holder exercises a pick swap when the granted pick 
   assert.equal(t01Slot2?.teamId, 'T01');
   assert.equal(res2.futurePicks?.find((fp) => fp.id === 'pick-2027-r1-T30')?.swap, undefined);
   assert.ok(!(res2.notes ?? []).some((n) => /pick swap/i.test(n)));
+});
+
+// ---------------------------------------------------------------------------
+// 3-2-1 lottery (2027 draft onward, with a Play-In)
+// ---------------------------------------------------------------------------
+
+test('computeDraftOrder: 3-2-1 lottery draws all 16 lottery picks and orders the rest by record', () => {
+  const teams = league30WithConferences();
+  const playoffs = playInPlayoffs(teams);
+  const { order, lottery, lotteryHistory } = withSeededRandom(SEED, () =>
+    computeDraftOrder(teams, playoffs, undefined, 2027)
+  );
+
+  assert.equal(order.length, 60);
+  assert.equal(lottery.length, 16, 'all 16 lottery picks are drawn');
+  assert.deepEqual(
+    lottery.map((l) => l.pick),
+    Array.from({ length: 16 }, (_, i) => i + 1)
+  );
+  const r1 = order.filter((p) => p.round === 1);
+  const r2 = order.filter((p) => p.round === 2);
+  const lotteryIds = lottery.map((l) => l.teamId);
+  assert.equal(new Set(lotteryIds).size, 16);
+  // Pool: the 10 non-Play-In teams (T01-T05, T16-T20), the four 9/10 Play-In
+  // seeds (T06, T07, T21, T22) and the two 7/8 Play-In losers (T08, T23 — they
+  // stay in the lottery even though they win game C and make the playoffs).
+  const expectedPool = [
+    ...Array.from({ length: 8 }, (_, i) => `T${String(i + 1).padStart(2, '0')}`),
+    ...Array.from({ length: 8 }, (_, i) => `T${String(i + 16).padStart(2, '0')}`),
+  ].sort();
+  assert.deepEqual([...lotteryIds].sort(), expectedPool);
+  // Picks 1-16 are the draw; 17-30 the 14 non-lottery teams by record (worst first).
+  assert.deepEqual(r1.slice(0, 16).map((p) => p.teamId), lotteryIds);
+  const nonLottery = [
+    'T09',
+    'T10',
+    'T11',
+    'T12',
+    'T13',
+    'T14',
+    'T15',
+    'T24',
+    'T25',
+    'T26',
+    'T27',
+    'T28',
+    'T29',
+    'T30',
+  ];
+  assert.deepEqual(r1.slice(16).map((p) => p.teamId), nonLottery);
+  // Second round: picks 31-46 reverse the first-round lottery order; 47-60 the
+  // non-lottery teams by record.
+  assert.deepEqual(
+    r2.slice(0, 16).map((p) => p.originalTeamId),
+    [...lotteryIds].reverse()
+  );
+  assert.deepEqual(r2.slice(16).map((p) => p.originalTeamId), nonLottery);
+  // seedBefore is the record rank among the 16 lottery teams (1 = worst).
+  assert.equal(lottery.find((l) => l.teamId === 'T01')?.seedBefore, 1);
+  assert.equal(lottery.find((l) => l.teamId === 'T16')?.seedBefore, 9);
+  assert.equal(lottery.find((l) => l.teamId === 'T23')?.seedBefore, 16);
+  // The draw history records the own-pick slot of each original team.
+  assert.equal(lotteryHistory?.length, 1);
+  assert.equal(lotteryHistory?.[0].draftYear, 2027);
+  assert.equal(lotteryHistory?.[0].slots.length, 16);
+  assert.deepEqual(
+    lotteryHistory?.[0].slots.map((s) => s.pick),
+    Array.from({ length: 16 }, (_, i) => i + 1)
+  );
+  assert.deepEqual(
+    lotteryHistory?.[0].slots.map((s) => s.teamId),
+    r1.slice(0, 16).map((p) => p.originalTeamId)
+  );
+});
+
+test('computeDraftOrder: 3-2-1 pick floors and consecutive high-pick restrictions', () => {
+  const teams = league30WithConferences();
+  const playoffs = playInPlayoffs(teams);
+
+  // Draft-relegated teams (the three worst records) never pick lower than #12.
+  for (let i = 0; i < 40; i++) {
+    const { order } = withSeededRandom(SEED + i, () =>
+      computeDraftOrder(teams, playoffs, undefined, 2027)
+    );
+    for (const id of ['T01', 'T02', 'T03']) {
+      const slot = order.find((p) => p.round === 1 && p.originalTeamId === id);
+      assert.ok(slot && slot.pick <= 12, `seed ${i}: ${id} pick ${slot?.pick}`);
+    }
+  }
+
+  // No own pick can be #1 in two consecutive drafts.
+  const history1 = [{ draftYear: 2027, slots: [{ teamId: 'T01', pick: 1 }] }];
+  for (let i = 0; i < 40; i++) {
+    const { order } = withSeededRandom(SEED + i, () =>
+      computeDraftOrder(teams, playoffs, undefined, 2028, history1)
+    );
+    const slot = order.find((p) => p.round === 1 && p.originalTeamId === 'T01');
+    assert.notEqual(slot?.pick, 1, `seed ${i}: T01 cannot pick #1 again`);
+  }
+
+  // No own pick can be a top-five pick in three consecutive drafts.
+  const history2 = [
+    { draftYear: 2027, slots: [{ teamId: 'T02', pick: 3 }] },
+    { draftYear: 2028, slots: [{ teamId: 'T02', pick: 5 }] },
+  ];
+  for (let i = 0; i < 40; i++) {
+    const { order } = withSeededRandom(SEED + i, () =>
+      computeDraftOrder(teams, playoffs, undefined, 2029, history2)
+    );
+    const slot = order.find((p) => p.round === 1 && p.originalTeamId === 'T02');
+    assert.ok(slot && slot.pick > 5, `seed ${i}: T02 pick ${slot?.pick} must be outside the top five`);
+  }
+
+  // One top-five year in the last two drafts does not restrict a team.
+  const history3 = [{ draftYear: 2028, slots: [{ teamId: 'T03', pick: 2 }] }];
+  let sawTopFive = false;
+  for (let i = 0; i < 200 && !sawTopFive; i++) {
+    const { order } = withSeededRandom(SEED + i, () =>
+      computeDraftOrder(teams, playoffs, undefined, 2029, history3)
+    );
+    const slot = order.find((p) => p.round === 1 && p.originalTeamId === 'T03');
+    if (slot && slot.pick <= 5) sawTopFive = true;
+  }
+  assert.ok(sawTopFive, 'T03 is not restricted after a single top-five pick');
+
+  // History keeps only the last two draws.
+  const older = [
+    { draftYear: 2026, slots: [{ teamId: 'T01', pick: 1 }] },
+    { draftYear: 2027, slots: [{ teamId: 'T01', pick: 1 }] },
+  ];
+  const res = withSeededRandom(SEED, () =>
+    computeDraftOrder(teams, playoffs, undefined, 2028, older)
+  );
+  assert.deepEqual(
+    res.lotteryHistory?.map((h) => h.draftYear),
+    [2027, 2028]
+  );
 });
 
 test('computeDraftOrder: same seed gives the same order and the input is not mutated', () => {

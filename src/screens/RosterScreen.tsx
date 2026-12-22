@@ -301,6 +301,21 @@ export function RosterScreen({
     return [...playerNames, ...pickNames].join(', ') || 'nothing';
   };
 
+  const finderSwapLabel = (pkg: TradeFinderPackage): string => {
+    if (!pkg.pickSwaps) return '';
+    return Object.entries(pkg.pickSwaps)
+      .map(([pickId, holderId]) => {
+        const fp = futurePicks.find((x) => x.id === pickId);
+        if (!fp) return '';
+        const holder =
+          holderId === userTeamId ? 'You' : (teams.find((t) => t.id === holderId)?.abbreviation ?? holderId);
+        const original = teams.find((t) => t.id === fp.originalTeamId)?.abbreviation ?? fp.originalTeamId;
+        return `${holder} can swap ${original}'s ${fp.seasonYear} 1st`;
+      })
+      .filter(Boolean)
+      .join(', ');
+  };
+
   const openFinderPackage = (pkg: TradeFinderPackage) => {
     onUseTradePackage?.(pkg);
     closeTradeFinder();
@@ -1660,6 +1675,9 @@ export function RosterScreen({
                           <Text style={styles.finderLine}>
                             You get: {finderAssetLabel(pkg.partnerPlayerIds, pkg.partnerPickIds)}
                           </Text>
+                          {pkg.pickSwaps && Object.keys(pkg.pickSwaps).length > 0 && (
+                            <Text style={styles.finderLine}>Swap: {finderSwapLabel(pkg)}</Text>
+                          )}
                           {onUseTradePackage && (
                             <TouchableOpacity
                               style={styles.finderAcceptBtn}

@@ -1131,7 +1131,14 @@ export function* advanceToDraftSteps(
     lottery,
     futurePicks: resolvedPicks,
     notes: protectionNotes,
-  } = computeDraftOrder(snapshot.teams, snapshot.playoffs, snapshot.futurePicks, draftYear);
+    lotteryHistory: resolvedLotteryHistory,
+  } = computeDraftOrder(
+    snapshot.teams,
+    snapshot.playoffs,
+    snapshot.futurePicks,
+    draftYear,
+    snapshot.lotteryHistory
+  );
 
   const lotteryNews = lottery.map(
     (l) =>
@@ -1144,6 +1151,7 @@ export function* advanceToDraftSteps(
       ...snapshot,
       players,
       ...(resolvedPicks ? { futurePicks: resolvedPicks } : {}),
+      ...(resolvedLotteryHistory ? { lotteryHistory: resolvedLotteryHistory } : {}),
       offseason: withNews(
         { ...off, phase: 'draft', expiringPlayerIds: [], playerOptionIds: [], teamOptionIds: [], prospects, draftOrder: order, lottery },
         ...news,

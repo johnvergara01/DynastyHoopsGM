@@ -154,6 +154,8 @@ export interface PendingTradeOffer {
   userPickIds: string[];
   /** Protections the CPU attaches to its own outgoing first-round picks */
   pickProtections?: Record<string, PickProtection>;
+  /** Swap rights the CPU grants on its own first-round picks (pickId -> holder team id) */
+  pickSwaps?: Record<string, string>;
   createdGameDay: number;
 }
 
@@ -180,6 +182,8 @@ export interface LeagueSnapshot {
   watchlistIds?: string[];
   /** Future draft picks (3 years out, Rounds 1 & 2) */
   futurePicks?: FutureDraftPick[];
+  /** Own-pick slots of the last two 3-2-1 lottery draws (for consecutive-pick restrictions) */
+  lotteryHistory?: LotteryHistoryEntry[];
   userTeamId: string;
   lastSyncedAt: string;
   /** Cloud `rev` of the last pulled/pushed league row (optimistic concurrency) */
@@ -243,6 +247,12 @@ export interface LotteryResult {
   pick: number;
   /** Where the team would have picked without the lottery (1 = worst record) */
   seedBefore: number;
+}
+
+export interface LotteryHistoryEntry {
+  draftYear: number;
+  /** Own-pick slot of each lottery team (original team, after the draw and pick floors) */
+  slots: { teamId: string; pick: number }[];
 }
 
 export interface FreeAgentOffer {

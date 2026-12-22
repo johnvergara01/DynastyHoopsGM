@@ -3,9 +3,12 @@ import {
   buildTradeContext,
   capScaleFor,
   draftPickTradeValueForTeam,
+  encumberedPickKeys,
   estimateFreeAgentSalary,
   evaluateDraftPickTradeValue,
+  evaluatePickSwapValue,
   evaluateTradeAcceptance,
+  pickKey,
   executeTrade,
   firstYearCapHit,
   getContractCapHit,
@@ -296,7 +299,8 @@ function acceptsWith(
   incomingPlayers: string[],
   incomingPicks: string[],
   outgoingPlayers: string[],
-  outgoingPicks: string[]
+  outgoingPicks: string[],
+  pickSwaps: Record<string, string> = {}
 ): boolean {
   return evaluateTradeAcceptance(
     teamId,
@@ -309,7 +313,8 @@ function acceptsWith(
     ctx.picks,
     ctx.seasonYear,
     ctx.salaryCap,
-    ctx
+    ctx,
+    pickSwaps
   ).accepted;
 }
 
@@ -742,6 +747,9 @@ export function generateCpuTradeOffer(
   const pickForTeam = (fp: FutureDraftPick, teamId: string) =>
     draftPickTradeValueForTeam(fp, teamId, players, teams, seasonYear, salaryCap, ctx);
 
+  // Swap-right offers are a second pass: a CPU only offers swap rights when no
+  // normal offer is found at all, so they never push out conventional offers.
+  const buildOffer = (allowSwaps: boolean): PendingTradeOffer | null => {
   for (let attempt = 0; attempt < 40; attempt++) {
     const cpu = cpuTeams[Math.floor(Math.random() * cpuTeams.length)];
     const cpuDir = ctx.directionByTeam.get(cpu.id);
@@ -778,13 +786,15 @@ export function generateCpuTradeOffer(
     const cheapestCpuPicks = [...allCpuPicks]
       .sort((a, b) => pickValue(a) - pickValue(b))
       .slice(0, 2);
+    const encumbered = encumberedPickKeys(futurePicks);
     const ownFirsts = allCpuPicks
       .filter(
         (fp) =>
           fp.round === 1 &&
           fp.originalTeamId === cpu.id &&
           fp.protection === undefined &&
-          fp.swap === undefined
+          fp.swap === undefined &&
+          !encumbered.has(pickKey(fp.seasonYear, 1, cpu.id))
       )
       .sort((a, b) => a.seasonYear - b.seasonYear)
       .slice(0, 2);
@@ -797,40 +807,75 @@ export function generateCpuTradeOffer(
       { topN: 8, throughYear: fp.seasonYear, fallback: 'second' },
       { lottery: true, throughYear: fp.seasonYear, fallback: 'second' },
     ];
-    const plans: {
+    // Swap rights the CPU can grant the user on its own first: the user must
+    // still own its own unprotected first in the same draft.
+    const userOwnFirst = (seasonYear: number) =>
+      futurePicks.find(
+        (fp) =>
+          fp.seasonYear === seasonYear &&
+          fp.round === 1 &&
+          fp.originalTeamId === userTeamId &&
+          fp.ownerTeamId === userTeamId &&
+          fp.protection === undefined &&
+          fp.swap === undefined &&
+          !encumbered.has(pickKey(fp.seasonYear, 1, userTeamId))
+      );
+    const swapGrantFirsts = ownFirsts.filter((fp) => Boolean(userOwnFirst(fp.seasonYear)));
+    interface OfferPlan {
       cpu: string[];
       user: string[];
       protections?: Record<string, PickProtection>;
-    }[] = [
-      { cpu: [], user: [] },
-      ...cpuPickPool.map((fp) => ({ cpu: [fp.id], user: [] })),
-      ...ownFirsts.flatMap((fp) =>
-        protectionOptions(fp).map((protection) => ({
-          cpu: [fp.id],
-          user: [],
-          protections: { [fp.id]: protection },
-        }))
-      ),
-      ...userPicks.map((fp) => ({ cpu: [], user: [fp.id] })),
-    ];
+      swaps?: Record<string, string>;
+    }
+    const plans: OfferPlan[] = allowSwaps
+      ? [
+          ...swapGrantFirsts.map((fp) => ({ cpu: [], user: [], swaps: { [fp.id]: userTeamId } })),
+          ...swapGrantFirsts.flatMap((fp) =>
+            userPicks.map((up) => ({ cpu: [], user: [up.id], swaps: { [fp.id]: userTeamId } }))
+          ),
+        ]
+      : [
+          { cpu: [], user: [] },
+          ...cpuPickPool.map((fp) => ({ cpu: [fp.id], user: [] })),
+          ...ownFirsts.flatMap((fp) =>
+            protectionOptions(fp).map((protection) => ({
+              cpu: [fp.id],
+              user: [],
+              protections: { [fp.id]: protection },
+            }))
+          ),
+          ...userPicks.map((fp) => ({ cpu: [], user: [fp.id] })),
+        ];
 
-    let best: {
+    interface BestOffer {
       cpuPicks: string[];
       userPicks: string[];
       gap: number;
       protections?: Record<string, PickProtection>;
-    } | null = null;
-    for (const plan of plans) {
+      swaps?: Record<string, string>;
+    }
+    const bestRef: { value: BestOffer | null } = { value: null };
+    const tryPlan = (plan: OfferPlan): void => {
       const protections = plan.protections;
-      const planPicks = protections
-        ? futurePicks.map((fp) =>
-            protections[fp.id] ? { ...fp, protection: { ...protections[fp.id] } } : fp
-          )
-        : futurePicks;
-      const planCtx = protections
-        ? { ...ctx, picks: planPicks, pickValues: new Map<string, number>() }
-        : ctx;
-      if (!acceptsWith(planCtx, cpu.id, [want.id], plan.user, [give.id], plan.cpu)) continue;
+      const swaps = plan.swaps;
+      const planPicks =
+        protections || swaps
+          ? futurePicks.map((fp) => {
+              if (protections?.[fp.id]) return { ...fp, protection: { ...protections[fp.id] } };
+              const holder = swaps?.[fp.id];
+              if (holder) return { ...fp, swap: { holderTeamId: holder } };
+              return fp;
+            })
+          : futurePicks;
+      const planCtx =
+        protections || swaps
+          ? { ...ctx, picks: planPicks, pickValues: new Map<string, number>() }
+          : ctx;
+      if (
+        !acceptsWith(planCtx, cpu.id, [want.id], plan.user, [give.id], plan.cpu, swaps ?? {})
+      ) {
+        return;
+      }
       if (
         validateTrade(
           userTeamId,
@@ -843,10 +888,11 @@ export function generateCpuTradeOffer(
           plan.user,
           plan.cpu,
           salaryCap,
-          protections
+          protections,
+          swaps
         ) !== null
       ) {
-        continue;
+        return;
       }
       const userRecv =
         playerTradeValueForTeam(give, userTeamId, players, teams, salaryCap, ctx) +
@@ -854,11 +900,17 @@ export function generateCpuTradeOffer(
           const fp = planPicks.find((x) => x.id === id)!;
           return (
             s +
-            (protections
+            (protections || swaps
               ? draftPickTradeValueForTeam(fp, userTeamId, players, teams, seasonYear, salaryCap)
               : pickForTeam(fp, userTeamId))
           );
-        }, 0);
+        }, 0) +
+        (swaps
+          ? Object.keys(swaps).reduce((s, id) => {
+              const fp = planPicks.find((x) => x.id === id)!;
+              return s + evaluatePickSwapValue(fp, userTeamId, planPicks, teams, seasonYear, players);
+            }, 0)
+          : 0);
       const userGive =
         playerTradeValueForTeam(want, userTeamId, players, teams, salaryCap, ctx) +
         plan.user.reduce(
@@ -866,17 +918,25 @@ export function generateCpuTradeOffer(
           0
         );
       const gap = Math.abs(userRecv - userGive);
-      if (gap > 10) continue;
-      if (!best || gap < best.gap) {
-        best = {
+      if (gap > 10) return;
+      const current = bestRef.value;
+      if (!current || gap < current.gap) {
+        bestRef.value = {
           cpuPicks: plan.cpu,
           userPicks: plan.user,
           gap,
           ...(protections ? { protections } : {}),
+          ...(swaps ? { swaps } : {}),
         };
       }
-      if (gap <= 4) break;
+    };
+    const currentBest = (): BestOffer | null => bestRef.value;
+    for (const plan of plans) {
+      tryPlan(plan);
+      const c = currentBest();
+      if (c && c.gap <= 4) break;
     }
+    const best = currentBest();
     if (!best) continue;
 
     return {
@@ -888,8 +948,11 @@ export function generateCpuTradeOffer(
       cpuPickIds: best.cpuPicks,
       userPickIds: best.userPicks,
       ...(best.protections ? { pickProtections: best.protections } : {}),
+      ...(best.swaps ? { pickSwaps: best.swaps } : {}),
       createdGameDay: gameDay,
     };
   }
   return null;
+  };
+  return buildOffer(false) ?? buildOffer(true);
 }

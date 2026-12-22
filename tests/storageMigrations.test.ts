@@ -118,6 +118,7 @@ function syncedSnapshot(): LeagueSnapshot {
     newsSeenKey: '2026|1|Hello league',
     watchlistIds: ['E1-p1'],
     futurePicks: [pick],
+    lotteryHistory: [{ draftYear: 2027, slots: [{ teamId: 'E1', pick: 1 }] }],
     history: [],
     hallOfFame: [],
     playoffs: null,
@@ -143,7 +144,7 @@ test('migrateSnapshot: a legacy v0 save gets every backfill and the current sche
   const migrated = migrateSnapshot(before);
 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(CURRENT_SCHEMA_VERSION, 5);
+  assert.equal(CURRENT_SCHEMA_VERSION, 6);
   // v2 -> v3: every team gets a dead-money ledger.
   for (const t of migrated.teams) assert.deepEqual(t.deadMoney, []);
   // v3 -> v4 -> v5: old contracts keep flat cap hits and gain no team options.
@@ -239,7 +240,7 @@ test('migrateSnapshot: a v3 save bumps to the current schemaVersion and keeps ex
   assert.equal(JSON.stringify(v3), before, 'input snapshot is not mutated');
 });
 
-test('migrateSnapshot: a v4 save bumps to schemaVersion 5 with no team options backfilled', () => {
+test('migrateSnapshot: a v4 save bumps to the current schemaVersion with no team options backfilled', () => {
   const { teams, players } = league16();
   const v4: LeagueSnapshot = {
     ...makeSnapshotShell(
@@ -253,9 +254,27 @@ test('migrateSnapshot: a v4 save bumps to schemaVersion 5 with no team options b
   const migrated = migrateSnapshot(v4);
 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(migrated.schemaVersion, 5);
   for (const p of migrated.players) assert.equal(p.contract.teamOption, undefined);
   assert.equal(JSON.stringify(v4), before, 'input snapshot is not mutated');
+});
+
+test('migrateSnapshot: a v5 save bumps to schemaVersion 6 with no lottery history backfilled', () => {
+  const { teams, players } = league16();
+  const v5: LeagueSnapshot = {
+    ...makeSnapshotShell(
+      teams.map((t) => ({ ...t, deadMoney: [] })),
+      players
+    ),
+    schemaVersion: 5,
+  };
+  const before = JSON.stringify(v5);
+
+  const migrated = migrateSnapshot(v5);
+
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal(migrated.schemaVersion, 6);
+  assert.equal(migrated.lotteryHistory, undefined);
+  assert.equal(JSON.stringify(v5), before, 'input snapshot is not mutated');
 });
 
 test('migrateSnapshot: current and future versions are returned unchanged', () => {
@@ -280,6 +299,7 @@ test('buildCloudStateJson: includes every snapshot field in the cloud payload', 
     'futurePicks',
     'hallOfFame',
     'history',
+    'lotteryHistory',
     'news',
     'newsSeenKey',
     'offseason',
@@ -302,6 +322,7 @@ test('buildCloudStateJson: includes every snapshot field in the cloud payload', 
   assert.equal(stateJson.newsSeenKey, '2026|1|Hello league');
   assert.deepEqual(stateJson.watchlistIds, ['E1-p1']);
   assert.deepEqual(stateJson.futurePicks, snap.futurePicks);
+  assert.deepEqual(stateJson.lotteryHistory, snap.lotteryHistory);
   assert.deepEqual(stateJson.waivers, snap.waivers);
   assert.deepEqual(stateJson.seasonGoals, snap.seasonGoals);
   assert.equal(stateJson.playoffs, null);
@@ -320,6 +341,7 @@ test('buildCloudStateJson: a minimal snapshot fills defaults for optional fields
   assert.equal(stateJson.newsSeenKey, null);
   assert.deepEqual(stateJson.watchlistIds, []);
   assert.deepEqual(stateJson.futurePicks, []);
+  assert.deepEqual(stateJson.lotteryHistory, []);
   assert.deepEqual(stateJson.history, []);
   assert.deepEqual(stateJson.hallOfFame, []);
   assert.equal(stateJson.playoffs, null);
@@ -363,6 +385,7 @@ test('cloud push then pull round-trips every field', () => {
   assert.equal(pulled.newsSeenKey, snap.newsSeenKey);
   assert.deepEqual(pulled.watchlistIds, snap.watchlistIds);
   assert.deepEqual(pulled.futurePicks, snap.futurePicks);
+  assert.deepEqual(pulled.lotteryHistory, snap.lotteryHistory);
   assert.deepEqual(pulled.history, snap.history);
   assert.deepEqual(pulled.hallOfFame, snap.hallOfFame);
   assert.equal(pulled.playoffs, null);
@@ -402,6 +425,7 @@ test('snapshotFromCloudRow: missing optional fields get safe defaults', () => {
   assert.equal(pulled.pendingTradeOffer, null);
   assert.deepEqual(pulled.waivers, []);
   assert.equal(pulled.futurePicks, undefined);
+  assert.equal(pulled.lotteryHistory, undefined);
   assert.equal(pulled.seasonGoals, undefined);
   assert.equal(pulled.cloudRev, 0);
 

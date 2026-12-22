@@ -737,7 +737,7 @@ export function evaluateDraftPickTradeValue(
       // into the original team's next-year first (unprotected) or second.
       const teamCount = Math.max(2, teams.length);
       const projectedSlot = 1 + clampNum((pct - 0.2) / 0.6, 0, 1) * (teamCount - 1);
-      const lotterySlots = Math.max(1, Math.round(teamCount * (14 / 30)));
+      const lotterySlots = Math.max(1, Math.round(teamCount * (16 / 30)));
       const boundary = prot.lottery ? lotterySlots : (prot.topN ?? 0);
       const pProtected = clampNum((boundary - projectedSlot + 2) / 6, 0, 1);
       const lastYear = Math.min(prot.throughYear, pick.seasonYear + 2);
@@ -1297,23 +1297,37 @@ export function evaluateTradeAcceptance(
     outgoing += v;
     outgoingFuture += v;
   }
-  // Swap rights granted to the partner: the partner may take the better of
-  // the granted pick and its own pick in that draft.
+  // Swap rights: the holder may take the better of the granted pick and its
+  // own pick in that draft. A swap granted to the partner is incoming value;
+  // a swap granted by the partner to the other team is an outgoing cost.
   for (const [pickId, holderId] of Object.entries(pickSwaps)) {
-    if (holderId !== partnerTeamId) continue;
     const grantorPick = futurePicks.find((fp) => fp.id === pickId);
     if (!grantorPick) continue;
-    const swapValue = evaluatePickSwapValue(
-      grantorPick,
-      partnerTeamId,
-      futurePicks,
-      teams,
-      seasonYear,
-      players
-    );
-    const weighted = swapValue * (1 - 0.4 * dir.winNowWeight);
-    incoming += weighted;
-    incomingFuture += weighted;
+    if (holderId === partnerTeamId) {
+      const swapValue = evaluatePickSwapValue(
+        grantorPick,
+        partnerTeamId,
+        futurePicks,
+        teams,
+        seasonYear,
+        players
+      );
+      const weighted = swapValue * (1 - 0.4 * dir.winNowWeight);
+      incoming += weighted;
+      incomingFuture += weighted;
+    } else if (grantorPick.ownerTeamId === partnerTeamId) {
+      const swapValue = evaluatePickSwapValue(
+        grantorPick,
+        holderId,
+        futurePicks,
+        teams,
+        seasonYear,
+        players
+      );
+      const weighted = swapValue * (1 - 0.4 * dir.winNowWeight);
+      outgoing += weighted;
+      outgoingFuture += weighted;
+    }
   }
 
   const reasons: string[] = [];
@@ -1563,6 +1577,8 @@ export interface TradeFinderPackage {
   /** Package values from the partner's perspective (incoming / outgoing) */
   partnerIncomingValue: number;
   partnerOutgoingValue: number;
+  /** Swap rights in the package (pickId -> holder team id); the pick stays with its owner */
+  pickSwaps?: Record<string, string>;
 }
 
 /**
@@ -1677,18 +1693,53 @@ export function findTradePackages(
     userOutgoingValue: number;
     partnerIncomingValue: number;
     partnerOutgoingValue: number;
+    pickSwaps?: Record<string, string>;
     balance: number;
   }
 
   const found: { pkg: TradeFinderPackage; balance: number }[] = [];
   const seen = new Set<string>();
   const targetNeutral = playerTradeValue(target);
+  const encumbered = encumberedPickKeys(futurePicks);
+  const eligibleOwnFirst = (fp: FutureDraftPick, teamId: string) =>
+    fp.round === 1 &&
+    fp.originalTeamId === teamId &&
+    fp.ownerTeamId === teamId &&
+    fp.protection === undefined &&
+    fp.swap === undefined &&
+    !encumbered.has(pickKey(fp.seasonYear, 1, teamId));
+  // Swap rights a team can grant: its own eligible firsts when the holder
+  // also owns its own eligible first in the same draft.
+  const swapGrantsFrom = (grantorId: string, holderId: string): FutureDraftPick[] =>
+    futurePicks
+      .filter(
+        (fp) =>
+          eligibleOwnFirst(fp, grantorId) &&
+          futurePicks.some(
+            (own) => own.seasonYear === fp.seasonYear && eligibleOwnFirst(own, holderId)
+          )
+      )
+      .sort((a, b) => a.seasonYear - b.seasonYear)
+      .slice(0, 2);
+  // Neutral market value of a swap right for the holder.
+  const swapNeutralValue = (fp: FutureDraftPick, holderId: string): number => {
+    const picksWithSwap = futurePicks.map((x) =>
+      x.id === fp.id ? { ...x, swap: { holderTeamId: holderId } } : x
+    );
+    return evaluatePickSwapValue(fp, holderId, picksWithSwap, teams, seasonYear, players);
+  };
 
   for (const partnerId of partnerIds) {
     const targetValueForPartner = playerVal(target, partnerId);
+    const partnerWinNow = ctx.directionByTeam.get(partnerId)?.winNowWeight ?? 0.5;
     const bundles = userIsSelling
       ? bundlesFor(partnerId, undefined)
       : bundlesFor(userTeamId, target.id);
+    // Swap rights the other side can add: the CPU grants the user a swap on its
+    // own first when the user is selling; the user grants the CPU a swap on its
+    // own first when the user is buying.
+    const swapHolder = userIsSelling ? userTeamId : partnerId;
+    const swapChoices = swapGrantsFrom(userIsSelling ? partnerId : userTeamId, swapHolder);
     const candidates: Candidate[] = [];
     for (const bundle of bundles) {
       const bundleNeutral =
@@ -1697,44 +1748,56 @@ export function findTradePackages(
       const bundlePartnerValue =
         bundle.players.reduce((s, id) => s + playerVal(playerById.get(id)!, partnerId), 0) +
         bundle.picks.reduce((s, id) => s + pickVal(pickById.get(id)!, partnerId), 0);
-      const sides = userIsSelling
-        ? {
-            userPlayers: [target.id],
-            userPicks: [] as string[],
-            partnerPlayers: bundle.players,
-            partnerPicks: bundle.picks,
-            userIncomingValue: bundleNeutral,
-            userOutgoingValue: targetNeutral,
-            partnerIncomingValue: targetValueForPartner,
-            partnerOutgoingValue: bundlePartnerValue,
-          }
-        : {
-            userPlayers: bundle.players,
-            userPicks: bundle.picks,
-            partnerPlayers: [target.id],
-            partnerPicks: [] as string[],
-            userIncomingValue: targetNeutral,
-            userOutgoingValue: bundleNeutral,
-            partnerIncomingValue: bundlePartnerValue,
-            partnerOutgoingValue: targetValueForPartner,
-          };
-      // Value prefilter: the user's side uses neutral market values and the
-      // partner's side uses its own team-relative values. The full rules run
-      // below only for the best-balanced candidates.
-      if (sides.userIncomingValue + 0.01 < sides.userOutgoingValue * 0.85) continue;
-      if (sides.partnerIncomingValue + 0.01 < sides.partnerOutgoingValue * 0.9) continue;
-      if (sides.userIncomingValue > sides.userOutgoingValue * 2.2 + 5) continue;
-      if (sides.partnerIncomingValue > sides.partnerOutgoingValue * 2.2 + 5) continue;
-      const balance =
-        Math.abs(sides.userIncomingValue - sides.userOutgoingValue) +
-        Math.abs(sides.partnerIncomingValue - sides.partnerOutgoingValue);
-      candidates.push({ ...sides, balance });
+      const variants: { swapPick?: FutureDraftPick }[] = [
+        {},
+        ...swapChoices.map((fp) => ({ swapPick: fp })),
+      ];
+      for (const variant of variants) {
+        const swapValue = variant.swapPick ? swapNeutralValue(variant.swapPick, swapHolder) : 0;
+        const swapPartnerValue = swapValue * (1 - 0.4 * partnerWinNow);
+        const pickSwaps = variant.swapPick ? { [variant.swapPick.id]: swapHolder } : undefined;
+        const sides = userIsSelling
+          ? {
+              userPlayers: [target.id],
+              userPicks: [] as string[],
+              partnerPlayers: bundle.players,
+              partnerPicks: bundle.picks,
+              userIncomingValue: bundleNeutral + swapValue,
+              userOutgoingValue: targetNeutral,
+              partnerIncomingValue: targetValueForPartner,
+              partnerOutgoingValue: bundlePartnerValue + swapPartnerValue,
+              ...(pickSwaps ? { pickSwaps } : {}),
+            }
+          : {
+              userPlayers: bundle.players,
+              userPicks: bundle.picks,
+              partnerPlayers: [target.id],
+              partnerPicks: [] as string[],
+              userIncomingValue: targetNeutral,
+              userOutgoingValue: bundleNeutral + swapValue,
+              partnerIncomingValue: bundlePartnerValue + swapPartnerValue,
+              partnerOutgoingValue: targetValueForPartner,
+              ...(pickSwaps ? { pickSwaps } : {}),
+            };
+        // Value prefilter: the user's side uses neutral market values and the
+        // partner's side uses its own team-relative values. The full rules run
+        // below only for the best-balanced candidates.
+        if (sides.userIncomingValue + 0.01 < sides.userOutgoingValue * 0.85) continue;
+        if (sides.partnerIncomingValue + 0.01 < sides.partnerOutgoingValue * 0.9) continue;
+        if (sides.userIncomingValue > sides.userOutgoingValue * 2.2 + 5) continue;
+        if (sides.partnerIncomingValue > sides.partnerOutgoingValue * 2.2 + 5) continue;
+        const balance =
+          Math.abs(sides.userIncomingValue - sides.userOutgoingValue) +
+          Math.abs(sides.partnerIncomingValue - sides.partnerOutgoingValue);
+        candidates.push({ ...sides, balance });
+      }
     }
     candidates.sort((a, b) => a.balance - b.balance);
     let checkedForPartner = 0;
     for (const c of candidates) {
-      if (checkedForPartner >= 10) break;
-      const key = `${partnerId}:${c.userPlayers.join(',')}:${c.partnerPlayers.join(',')}:${c.userPicks.join(',')}:${c.partnerPicks.join(',')}`;
+      if (checkedForPartner >= 12) break;
+      const swapKey = c.pickSwaps ? Object.keys(c.pickSwaps).join(',') : '';
+      const key = `${partnerId}:${c.userPlayers.join(',')}:${c.partnerPlayers.join(',')}:${c.userPicks.join(',')}:${c.partnerPicks.join(',')}:${swapKey}`;
       if (seen.has(key)) continue;
       seen.add(key);
       checkedForPartner += 1;
@@ -1749,7 +1812,9 @@ export function findTradePackages(
           futurePicks,
           c.userPicks,
           c.partnerPicks,
-          salaryCap
+          salaryCap,
+          {},
+          c.pickSwaps ?? {}
         ) !== null
       ) {
         continue;
@@ -1765,7 +1830,8 @@ export function findTradePackages(
         futurePicks,
         seasonYear,
         salaryCap,
-        ctx
+        ctx,
+        c.pickSwaps ?? {}
       );
       if (!partnerAcc.accepted) continue;
       // The user's side must also get fair market value (at least 95% of what
@@ -1782,6 +1848,7 @@ export function findTradePackages(
           userOutgoingValue: c.userOutgoingValue,
           partnerIncomingValue: partnerAcc.incoming,
           partnerOutgoingValue: partnerAcc.outgoing,
+          ...(c.pickSwaps ? { pickSwaps: c.pickSwaps } : {}),
         },
         balance:
           Math.abs(c.userIncomingValue - c.userOutgoingValue) +
@@ -1802,7 +1869,9 @@ export function findTradePackages(
           x.userPlayerIds.join(',') === p.userPlayerIds.join(',') &&
           x.partnerPlayerIds.join(',') === p.partnerPlayerIds.join(',') &&
           x.userPickIds.length === p.userPickIds.length &&
-          x.partnerPickIds.length === p.partnerPickIds.length
+          x.partnerPickIds.length === p.partnerPickIds.length &&
+          (x.pickSwaps ? Object.keys(x.pickSwaps).join(',') : '') ===
+            (p.pickSwaps ? Object.keys(p.pickSwaps).join(',') : '')
       )
     ) {
       continue;
@@ -1988,9 +2057,8 @@ export function validateTrade(
     if (outgoingPicksFromAIds.includes(pickId) || outgoingPicksFromBIds.includes(pickId)) {
       return 'A pick traded in the deal cannot also carry a swap right.';
     }
-    if (fp.originalTeamId !== grantorId) {
-      return 'Only a team\'s own first-round pick can carry swap rights.';
-    }
+    // Any first-round pick the grantor owns can carry swap rights, including a
+    // pick acquired from another team; the holder swaps it with its own pick.
     if (fp.protection !== undefined) {
       return 'A protected pick cannot carry swap rights.';
     }
