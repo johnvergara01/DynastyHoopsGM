@@ -222,7 +222,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderColor: t.border,
   },
   tabBtnActive: { backgroundColor: t.accentSoft, borderColor: t.accentBorder },
-  tabText: { color: t.textMuted, fontSize: 12, fontWeight: '700' },
+  tabText: { color: t.textMuted, fontSize: 13, fontWeight: '700' },
   tabTextActive: { color: t.accentText },
   tableWrap: {
     flex: 1,
@@ -248,7 +248,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'center',
   },
   chipActive: { backgroundColor: t.accentSoft },
-  chipText: { color: t.textBody, fontSize: 11, fontWeight: '700' },
+  chipText: { color: t.textBody, fontSize: 12, fontWeight: '700' },
   chipTextActive: { color: t.accentText },
   row: {
     flexDirection: 'row',
@@ -266,7 +266,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   cutlineRow: { borderBottomWidth: 2, borderBottomColor: t.brand },
   cell: {
     color: t.textBody,
-    fontSize: 12,
+    fontSize: 13,
     fontVariant: ['tabular-nums'],
     textAlign: 'center',
   },
@@ -275,11 +275,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   rkCol: { width: 28 },
   teamCol: { flex: 1, textAlign: 'left', paddingRight: 6 },
   teamCell: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  teamName: { color: t.text, fontSize: 12, fontWeight: '700', flex: 1 },
+  teamName: { color: t.text, fontSize: 13, fontWeight: '700', flex: 1 },
   numCol: { width: 34 },
   pctCol: { width: 48 },
   gbCol: { width: 40 },
-  playerName: { color: t.text, fontSize: 12, fontWeight: '700' },
-  playerSub: { color: t.textMuted, fontSize: 10 },
-  emptyText: { color: t.textMuted, padding: 16, textAlign: 'center', fontSize: 12 },
+  playerName: { color: t.text, fontSize: 13, fontWeight: '700' },
+  playerSub: { color: t.textMuted, fontSize: 11 },
+  emptyText: { color: t.textMuted, padding: 16, textAlign: 'center', fontSize: 13 },
 });

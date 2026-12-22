@@ -16,6 +16,9 @@ import assert from 'node:assert/strict';
 import {
   BASE_SALARY_CAP,
   MAX_ROSTER_SIZE,
+  apronTierLabel,
+  getApronTier,
+  secondApronLine,
   MID_LEVEL_EXCEPTION_RATIO,
   MIN_ROSTER_SIZE,
   MIN_VETERAN_SALARY,
@@ -210,8 +213,9 @@ test('signFreeAgent: over-apron teams can still sign a veteran minimum deal; oth
 });
 
 test('signFreeAgent: mid-level exception is one per season, capped at the MLE amount, and only spent when needed', () => {
+  // 12 x $14M = $168M: over the first apron ($161M) but under the second apron ($182M).
   const basePlayers: Player[] = [
-    ...makeRoster('AA', 12, { salaryM: 15 }),
+    ...makeRoster('AA', 12, { salaryM: 14 }),
     freeAgent('mid', 73, 27),
     freeAgent('mid2', 73, 27),
     freeAgent('star', 88, 27),
@@ -888,4 +892,39 @@ test('retirement rules: age/overall boundaries agree across all three helpers', 
       assert.equal(shouldRetire(maxAge + 1, ovr), true, `ovr ${ovr} at age ${maxAge + 1}`);
     }
   }
+});
+
+// ---------------------------------------------------------------------------
+// Apron tiers
+// ---------------------------------------------------------------------------
+
+test('second apron: teams over 130% of the cap can only sign veteran-minimum deals', () => {
+  // 13 players x $15M = $195M: over the second apron (130% of $140M = $182M).
+  const players: Player[] = [
+    ...makeRoster('AA', 13, { salaryM: 15 }),
+    freeAgent('vetmin', 64, 30),
+    freeAgent('mid', 73, 27),
+  ];
+  const tpeTeams: Team[] = [
+    { ...makeTeam('AA'), tradeExceptionAmount: 20_000_000, usedMidLevelException: false },
+  ];
+  assert.ok(getTeamPayroll('AA', players) > secondApronLine(CAP));
+  assert.equal(apronTierLabel(getTeamPayroll('AA', players), CAP), '2nd apron');
+  assert.equal(getApronTier(getTeamPayroll('AA', players), CAP), 'second-apron');
+  assert.equal(getApronTier(CAP * 1.20, CAP), 'first-apron');
+  assert.equal(getApronTier(CAP * 1.05, CAP), 'over-cap');
+  assert.equal(getApronTier(CAP * 0.95, CAP), 'under-cap');
+
+  // A veteran-minimum deal is still allowed and uses no exception.
+  const minDeal = signFreeAgent('vetmin', 'AA', players, tpeTeams, CAP);
+  assert.ok(minDeal.ok && minDeal.data, minDeal.error);
+  assert.equal(minDeal.data.teams.find((t) => t.id === 'AA')?.tradeExceptionAmount, 20_000_000);
+
+  // A market deal is blocked even with an MLE request or a covering TPE.
+  const viaMle = signFreeAgent('mid', 'AA', players, tpeTeams, CAP, 2, true);
+  assert.equal(viaMle.ok, false);
+  assert.match(viaMle.error ?? '', /second apron/i);
+  const viaTpe = signFreeAgent('mid', 'AA', players, tpeTeams, CAP, 2, false);
+  assert.equal(viaTpe.ok, false);
+  assert.match(viaTpe.error ?? '', /second apron/i);
 });

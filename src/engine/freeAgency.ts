@@ -13,6 +13,7 @@ import {
   MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
   MIN_VETERAN_SALARY,
+  secondApronLine,
   signFreeAgent,
 } from './gmActions';
 import { FreeAgentOffer, LeagueSnapshot, OffseasonState, Player } from './types';
@@ -104,9 +105,13 @@ export function bestRivalOffer(snapshot: LeagueSnapshot, playerId: string): Riva
       ask <= MIN_VETERAN_SALARY ? ask : Math.round((ask * premium) / 100_000) * 100_000;
     // True cap room only (or the vet minimum) — over-cap signings must use an exception.
     const charge = firstYearCapHit(player.age, salary, years);
+    const overSecondApron = payroll > secondApronLine(cap);
     const fitsCap = charge <= MIN_VETERAN_SALARY || payroll + charge <= cap;
-    const usesTpe = !fitsCap && (team.tradeExceptionAmount ?? 0) >= charge;
-    const usesMle = !fitsCap && !usesTpe && !team.usedMidLevelException && charge <= mle;
+    // Second apron teams cannot use the MLE or a TPE.
+    const usesTpe =
+      !fitsCap && !overSecondApron && (team.tradeExceptionAmount ?? 0) >= charge;
+    const usesMle =
+      !fitsCap && !usesTpe && !overSecondApron && !team.usedMidLevelException && charge <= mle;
     if (!fitsCap && !usesTpe && !usesMle) continue;
 
     if (!best || salary > best.salary) {
@@ -299,9 +304,10 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
         .reduce((sum, p) => sum + getContractCapHit(p.contract), 0);
       const sal = rival.salary;
       const charge = firstYearCapHit(player.age, sal, rival.years);
+      const overSecondApron = teamPayroll > secondApronLine(cap);
       const fitsCap = charge <= MIN_VETERAN_SALARY || teamPayroll + charge <= cap;
       let usedException: 'tpe' | 'mle' | null = null;
-      if (!fitsCap) {
+      if (!fitsCap && !overSecondApron) {
         if ((rivalTeam.tradeExceptionAmount ?? 0) >= charge) usedException = 'tpe';
         else if (!rivalTeam.usedMidLevelException && charge <= mle) usedException = 'mle';
       }
@@ -324,7 +330,10 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
         teams = teams.map((t) =>
           t.id === rivalTeam.id
             ? usedException === 'tpe'
-              ? { ...t, tradeExceptionAmount: 0 }
+              ? {
+                  ...t,
+                  tradeExceptionAmount: Math.max(0, (t.tradeExceptionAmount ?? 0) - charge),
+                }
               : { ...t, usedMidLevelException: true }
             : t
         );
@@ -389,13 +398,15 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       if (pref > 1 && hash01(`${fa.id}:${day}:${baseTeam.id}:years`) < 0.3) return pref - 1;
       return pref;
     };
+    const overSecondApron = teamPayroll > secondApronLine(cap);
     const target = pool.find((fa) => {
       const sal = estimateFreeAgentSalary(fa, capScale);
       const charge = firstYearCapHit(fa.age, sal, yearsFor(fa));
-      const fits =
-        fitsCap(charge) ||
-        (baseTeam.tradeExceptionAmount ?? 0) >= charge ||
-        (!baseTeam.usedMidLevelException && charge <= mle);
+      const exceptionFits =
+        !overSecondApron &&
+        ((baseTeam.tradeExceptionAmount ?? 0) >= charge ||
+          (!baseTeam.usedMidLevelException && charge <= mle));
+      const fits = fitsCap(charge) || exceptionFits;
       if (!fits) return false;
       return acceptsContractOffer(fa, sal, yearsFor(fa), capScale, off.freeAgencyDay);
     });
@@ -406,12 +417,18 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     const charge = firstYearCapHit(target.age, sal, years);
     let usedException: 'tpe' | 'mle' | null = null;
     if (!fitsCap(charge)) {
+      if (overSecondApron) continue;
       if ((baseTeam.tradeExceptionAmount ?? 0) >= charge) usedException = 'tpe';
       else if (!baseTeam.usedMidLevelException && charge <= mle) usedException = 'mle';
       else continue;
     }
     let team = baseTeam;
-    if (usedException === 'tpe') team = { ...team, tradeExceptionAmount: 0 };
+    if (usedException === 'tpe') {
+      team = {
+        ...team,
+        tradeExceptionAmount: Math.max(0, (baseTeam.tradeExceptionAmount ?? 0) - charge),
+      };
+    }
     if (usedException === 'mle') team = { ...team, usedMidLevelException: true };
     if (team !== baseTeam) {
       const teamIdx = teams.findIndex((t) => t.id === team.id);

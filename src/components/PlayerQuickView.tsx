@@ -71,8 +71,8 @@ export function PlayerQuickView({
       transparent
       onRequestClose={onClose}
     >
-      <View style={styles.modalOverlay}>
-        <View style={styles.modalCard}>
+      <Pressable style={styles.modalOverlay} onPress={onClose}>
+        <Pressable style={styles.modalCard} onPress={() => {}}>
           {player && (() => {
             const p = player;
             const pTeam = teams.find((t) => t.id === p.teamId);
@@ -149,8 +149,8 @@ export function PlayerQuickView({
               </>
             );
           })()}
-        </View>
-      </View>
+        </Pressable>
+      </Pressable>
     </Modal>
   );
 }
@@ -183,7 +183,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   closeText: {
     color: t.accentText,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '700',
   },
   qvScroll: {
@@ -191,7 +191,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   qvSub: {
     color: t.textMuted,
-    fontSize: 11,
+    fontSize: 12,
     marginBottom: 10,
   },
   qvTopRow: {
@@ -216,19 +216,19 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   qvStatLabel: {
     color: t.textDim,
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: '900',
     letterSpacing: 1,
     marginTop: 2,
   },
   qvContract: {
     color: t.textBody,
-    fontSize: 11,
+    fontSize: 12,
     marginBottom: 4,
   },
   qvStatsLine: {
     color: t.accentText,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
     marginBottom: 10,
     fontVariant: ['tabular-nums'],
@@ -238,7 +238,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   qvGroupTitle: {
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.7,
     marginBottom: 6,
@@ -259,11 +259,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   qvRatingLabel: {
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
   },
   qvRatingVal: {
     color: t.text,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
   },

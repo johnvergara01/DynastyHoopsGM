@@ -37,7 +37,7 @@ export function TeamLogo({ logo, size = 40 }: TeamLogoProps) {
         style={[
           styles.monogram,
           {
-            fontSize: Math.max(9, Math.round(size * 0.34)),
+            fontSize: Math.max(10, Math.round(size * 0.34)),
             ...(isDiamond ? { transform: [{ rotate: '-45deg' }] } : {}),
           },
         ]}

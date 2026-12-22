@@ -11,7 +11,9 @@ import { PlayerQuickView } from '../components/PlayerQuickView';
 import { Theme, useTheme } from '../theme';
 import { TeamLogo } from '../components/TeamLogo';
 import {
+  buildTradeCounterOffer,
   evaluateDraftPickTradeValue,
+  evaluatePickSwapValue,
   evaluateTradeAcceptance,
   getTeamPayroll,
   playerTradeValue,
@@ -26,6 +28,7 @@ import {
 import {
   FutureDraftPick,
   PendingTradeOffer,
+  PickProtection,
   Player,
   Team,
 } from '../engine/types';
@@ -41,17 +44,43 @@ interface TradeScreenProps {
   tradeDeadlinePassed?: boolean;
   pendingOffer?: PendingTradeOffer | null;
   onRespondToOffer?: (accept: boolean) => { ok: boolean; error?: string };
-  /** Pre-select a trade target on mount (e.g. "Trade for him" from roster) */
+  /** Pre-select assets on mount (e.g. "Trade for him" or Trade Finder from roster) */
   initialPartnerId?: string;
   initialPartnerPlayerIds?: string[];
+  initialUserPlayerIds?: string[];
+  initialUserPickIds?: string[];
+  initialPartnerPickIds?: string[];
   onExecuteTrade: (
     partnerTeamId: string,
     userOutgoingPlayerIds: string[],
     partnerOutgoingPlayerIds: string[],
     userOutgoingPickIds?: string[],
-    partnerOutgoingPickIds?: string[]
+    partnerOutgoingPickIds?: string[],
+    pickProtections?: Record<string, PickProtection>,
+    pickSwaps?: Record<string, string>
   ) => { ok: boolean; error?: string };
 }
+
+/** Draft-time protection choices for an eligible user first-round pick. */
+interface PickProtectionDraft {
+  range: number | 'lottery' | null;
+  /** Protected drafts, 1 to 3 (from the pick's own year). */
+  years: number;
+  fallback: 'unprotected' | 'second';
+}
+
+const PROTECTION_OPTIONS: { label: string; range: PickProtectionDraft['range'] }[] = [
+  { label: 'None', range: null },
+  { label: 'Top 4', range: 4 },
+  { label: 'Top 8', range: 8 },
+  { label: 'Top 12', range: 12 },
+  { label: 'Lottery', range: 'lottery' },
+];
+const PROTECTION_YEARS = [1, 2, 3];
+const PROTECTION_FALLBACKS: { label: string; value: PickProtectionDraft['fallback'] }[] = [
+  { label: 'Then 1st', value: 'unprotected' },
+  { label: 'Then 2nd', value: 'second' },
+];
 
 function fmtMoney(amount: number): string {
   return `$${(amount / 1_000_000).toFixed(1)}M`;
@@ -75,6 +104,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   onRespondToOffer,
   initialPartnerId,
   initialPartnerPlayerIds,
+  initialUserPlayerIds,
+  initialUserPickIds,
+  initialPartnerPickIds,
   onExecuteTrade,
 }) => {
   const { theme } = useTheme();
@@ -89,12 +121,20 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       ? initialPartnerId
       : otherTeams[0]?.id ?? ''
   );
-  const [userSelected, setUserSelected] = useState<string[]>([]);
+  const [userSelected, setUserSelected] = useState<string[]>(initialUserPlayerIds ?? []);
   const [partnerSelected, setPartnerSelected] = useState<string[]>(
     initialPartnerPlayerIds ?? []
   );
-  const [userSelectedPicks, setUserSelectedPicks] = useState<string[]>([]);
-  const [partnerSelectedPicks, setPartnerSelectedPicks] = useState<string[]>([]);
+  const [userSelectedPicks, setUserSelectedPicks] = useState<string[]>(initialUserPickIds ?? []);
+  const [partnerSelectedPicks, setPartnerSelectedPicks] = useState<string[]>(
+    initialPartnerPickIds ?? []
+  );
+  // Protection chosen for the user's own selected first-round picks.
+  const [userPickProtections, setUserPickProtections] = useState<
+    Record<string, PickProtectionDraft>
+  >({});
+  // User picks whose swap rights go to the partner (the pick stays with the user).
+  const [userPickSwaps, setUserPickSwaps] = useState<string[]>([]);
   const [partnerPickerOpen, setPartnerPickerOpen] = useState(false);
   const [quickViewPlayer, setQuickViewPlayer] = useState<Player | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -144,10 +184,90 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
 
   const teamAbbr = (id: string) => teams.find((t) => t.id === id)?.abbreviation ?? '???';
 
+  const formatProtection = (p: PickProtection) => {
+    const range = p.lottery ? 'Lottery' : `Top ${p.topN}`;
+    const then = p.fallback === 'second' ? '2nd' : 'unprotected';
+    return ` (${range} protected thru ${p.throughYear}, then ${then})`;
+  };
+
   const formatPickLabel = (fp: FutureDraftPick) => {
     const via = fp.originalTeamId !== fp.ownerTeamId ? ` (via ${teamAbbr(fp.originalTeamId)})` : '';
-    return `${fp.seasonYear} R${fp.round}${via}`;
+    const prot = fp.protection ? formatProtection(fp.protection) : '';
+    const sw = fp.swap
+      ? ` (swap with ${teamAbbr(fp.swap.holderTeamId)} ${fp.seasonYear} 1st)`
+      : '';
+    return `${fp.seasonYear} R${fp.round}${via}${prot}${sw}`;
   };
+
+  // A protection can be attached only to the user's own unprotected
+  // first-round pick. validateTrade checks the rollover chain and encumbrance.
+  const canProtectPick = (fp: FutureDraftPick) =>
+    fp.round === 1 &&
+    fp.originalTeamId === userTeamId &&
+    fp.ownerTeamId === userTeamId &&
+    fp.protection === undefined &&
+    fp.swap === undefined;
+
+  // Swap rights can be granted on the user's own unprotected first when the
+  // partner still owns its own unprotected first in the same draft.
+  const canSwapPick = (fp: FutureDraftPick) =>
+    fp.round === 1 &&
+    fp.originalTeamId === userTeamId &&
+    fp.ownerTeamId === userTeamId &&
+    fp.protection === undefined &&
+    fp.swap === undefined &&
+    futurePicks.some(
+      (p) =>
+        p.seasonYear === fp.seasonYear &&
+        p.round === 1 &&
+        p.originalTeamId === activePartnerId &&
+        p.ownerTeamId === activePartnerId &&
+        p.protection === undefined &&
+        p.swap === undefined
+    );
+
+  const activeProtections = useMemo(() => {
+    const out: Record<string, PickProtection> = {};
+    for (const id of userSelectedPicks) {
+      const draft = userPickProtections[id];
+      if (!draft || draft.range === null) continue;
+      const fp = futurePicks.find((p) => p.id === id);
+      if (!fp) continue;
+      out[id] = {
+        ...(draft.range === 'lottery' ? { lottery: true } : { topN: draft.range }),
+        throughYear: fp.seasonYear + draft.years - 1,
+        fallback: draft.fallback,
+      };
+    }
+    return out;
+  }, [userSelectedPicks, userPickProtections, futurePicks]);
+
+  const activeSwaps = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const id of userSelectedPicks) {
+      if (userPickSwaps.includes(id) && !activeProtections[id]) {
+        out[id] = activePartnerId;
+      }
+    }
+    return out;
+  }, [userSelectedPicks, userPickSwaps, activeProtections, activePartnerId]);
+
+  const outgoingUserPicks = useMemo(
+    () => userSelectedPicks.filter((id) => activeSwaps[id] === undefined),
+    [userSelectedPicks, activeSwaps]
+  );
+
+  const previewPicks = useMemo(
+    () =>
+      futurePicks.map((fp) => {
+        const protection = activeProtections[fp.id];
+        if (protection) return { ...fp, protection };
+        const swapHolder = activeSwaps[fp.id];
+        if (swapHolder) return { ...fp, swap: { holderTeamId: swapHolder } };
+        return fp;
+      }),
+    [futurePicks, activeProtections, activeSwaps]
+  );
 
   const userOutgoingSalary = userRoster
     .filter((p) => userSelected.includes(p.id))
@@ -178,6 +298,45 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     );
   };
 
+  const setPickProtection = (id: string, patch: Partial<PickProtectionDraft>) => {
+    setFeedback(null);
+    if (patch.range !== undefined && patch.range !== null) {
+      setUserPickSwaps((prev) => prev.filter((item) => item !== id));
+    }
+    setUserPickProtections((prev) => {
+      const current = prev[id] ?? {
+        range: null,
+        years: 1,
+        fallback: 'unprotected' as const,
+      };
+      const next = { ...current, ...patch };
+      const out = { ...prev };
+      if (next.range === null) delete out[id];
+      else out[id] = next;
+      return out;
+    });
+  };
+
+  const togglePickSwap = (id: string) => {
+    setFeedback(null);
+    setUserPickSwaps((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+    // A pick cannot carry both a protection and a swap right.
+    setUserPickProtections((prev) => {
+      const out = { ...prev };
+      delete out[id];
+      return out;
+    });
+  };
+
+  const applyCounter = () => {
+    if (!counter) return;
+    setFeedback(null);
+    setUserSelected(counter.userPlayerIds);
+    setUserSelectedPicks(counter.userPickIds);
+  };
+
   const togglePartnerPick = (id: string) => {
     setFeedback(null);
     setPartnerSelectedPicks((prev) =>
@@ -189,6 +348,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     setPartnerId(id);
     setPartnerSelected([]);
     setPartnerSelectedPicks([]);
+    setUserPickSwaps([]);
     setFeedback(null);
   };
 
@@ -197,14 +357,18 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       activePartnerId,
       userSelected,
       partnerSelected,
-      userSelectedPicks,
-      partnerSelectedPicks
+      outgoingUserPicks,
+      partnerSelectedPicks,
+      activeProtections,
+      activeSwaps
     );
     if (res.ok) {
       setUserSelected([]);
       setPartnerSelected([]);
       setUserSelectedPicks([]);
       setPartnerSelectedPicks([]);
+      setUserPickProtections({});
+      setUserPickSwaps([]);
       setFeedback({ type: 'ok', text: 'Trade completed! Rosters and draft picks updated.' });
     } else {
       setFeedback({ type: 'err', text: res.error ?? 'Trade rejected.' });
@@ -222,8 +386,15 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       .filter((p) => userSelected.includes(p.id))
       .reduce((s, p) => s + playerTradeValue(p), 0) +
     userOwnedPicks
-      .filter((fp) => userSelectedPicks.includes(fp.id))
-      .reduce((s, fp) => s + pickValue(fp), 0);
+      .filter((fp) => outgoingUserPicks.includes(fp.id))
+      .reduce((s, fp) => s + pickValue(fp), 0) +
+    Object.keys(activeSwaps).reduce((s, pickId) => {
+      const fp = futurePicks.find((x) => x.id === pickId);
+      return (
+        s +
+        (fp ? evaluatePickSwapValue(fp, activePartnerId, previewPicks, teams, seasonYear) : 0)
+      );
+    }, 0);
   const partnerValue =
     partnerRoster
       .filter((p) => partnerSelected.includes(p.id))
@@ -240,26 +411,29 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       evaluateTradeAcceptance(
         activePartnerId,
         userSelected,
-        userSelectedPicks,
+        outgoingUserPicks,
         partnerSelected,
         partnerSelectedPicks,
         players,
         teams,
-        futurePicks,
+        previewPicks,
         seasonYear,
-        salaryCap
+        salaryCap,
+        undefined,
+        activeSwaps
       ),
     [
       activePartnerId,
       userSelected,
-      userSelectedPicks,
+      outgoingUserPicks,
       partnerSelected,
       partnerSelectedPicks,
       players,
       teams,
-      futurePicks,
+      previewPicks,
       seasonYear,
       salaryCap,
+      activeSwaps,
     ]
   );
   const partnerReceives = acceptance.incoming;
@@ -267,7 +441,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   const likelyAccepted = hasOffer && acceptance.accepted;
   const anySelection =
     userSelected.length +
-      userSelectedPicks.length +
+      outgoingUserPicks.length +
+      Object.keys(activeSwaps).length +
       partnerSelected.length +
       partnerSelectedPicks.length >
     0;
@@ -282,9 +457,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         players,
         teams,
         futurePicks,
-        userSelectedPicks,
+        outgoingUserPicks,
         partnerSelectedPicks,
-        salaryCap
+        salaryCap,
+        activeProtections,
+        activeSwaps
       ),
     [
       userTeamId,
@@ -294,14 +471,34 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       players,
       teams,
       futurePicks,
-      userSelectedPicks,
+      outgoingUserPicks,
       partnerSelectedPicks,
       salaryCap,
+      activeProtections,
+      activeSwaps,
     ]
   );
+  // A declined offer gets a counter: the cheapest user add-ons that make the
+  // partner accept. Null when no simple add-on works (e.g. a core piece ask).
+  const counter =
+    tradeError || !hasOffer || likelyAccepted
+      ? null
+      : buildTradeCounterOffer(
+          userTeamId,
+          activePartnerId,
+          userSelected,
+          partnerSelected,
+          outgoingUserPicks,
+          partnerSelectedPicks,
+          players,
+          teams,
+          previewPicks,
+          seasonYear,
+          salaryCap
+        );
   const canPropose =
     !tradeDeadlinePassed &&
-    userSelected.length + userSelectedPicks.length > 0 &&
+    userSelected.length + outgoingUserPicks.length + Object.keys(activeSwaps).length > 0 &&
     partnerSelected.length + partnerSelectedPicks.length > 0 &&
     !tradeError;
 
@@ -316,13 +513,27 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     const p = players.find((x) => x.id === id);
     return p ? `${p.firstName} ${p.lastName}` : 'Unknown';
   };
-  const offerPickDesc = (ids: string[]) =>
+  const offerPickDesc = (ids: string[], protections?: Record<string, PickProtection>) =>
     ids
       .map((id) => {
         const fp = futurePicks.find((x) => x.id === id);
-        return fp ? `R${fp.round} '${String(fp.seasonYear).slice(2)}` : 'pick';
+        if (!fp) return 'pick';
+        const prot = protections?.[id] ?? fp.protection;
+        return `R${fp.round} '${String(fp.seasonYear).slice(2)}${prot ? formatProtection(prot) : ''}`;
       })
       .join(', ');
+  const counterAddLabel = counter
+    ? [
+        ...counter.addedPlayerIds.map((id) => {
+          const p = players.find((x) => x.id === id);
+          return p ? `${p.firstName} ${p.lastName}` : 'player';
+        }),
+        ...counter.addedPickIds.map((id) => {
+          const fp = futurePicks.find((x) => x.id === id);
+          return fp ? `${fp.seasonYear} R${fp.round}` : 'pick';
+        }),
+      ].join(' + ')
+    : '';
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -341,7 +552,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           </Text>
           <Text style={styles.offerLine}>
             You receive: {visibleOffer.cpuPlayerIds.map(offerPlayerName).join(', ') || '—'}
-            {visibleOffer.cpuPickIds.length > 0 ? ` + ${offerPickDesc(visibleOffer.cpuPickIds)}` : ''}
+            {visibleOffer.cpuPickIds.length > 0
+              ? ` + ${offerPickDesc(visibleOffer.cpuPickIds, visibleOffer.pickProtections)}`
+              : ''}
           </Text>
           <Text style={styles.offerLine}>
             You send: {visibleOffer.userPlayerIds.map(offerPlayerName).join(', ') || '—'}
@@ -489,6 +702,17 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         </View>
       )}
 
+      {counter && (
+        <View style={[styles.verdictBanner, styles.counterBanner]}>
+          <Text style={styles.verdictText}>
+            {partnerTeam?.abbreviation ?? 'CPU'} counters: add {counterAddLabel || 'more value'} to the offer.
+          </Text>
+          <Pressable style={styles.counterBtn} onPress={applyCounter}>
+            <Text style={styles.counterBtnText}>Apply Counter</Text>
+          </Pressable>
+        </View>
+      )}
+
       {feedback && (
         <View
           style={[
@@ -519,40 +743,136 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             style={styles.columnScroll}
             showsVerticalScrollIndicator={false}
           >
+            {userRoster.map((p) => {
+              const selected = userSelected.includes(p.id);
+              return (
+                <Pressable
+                  key={p.id}
+                  style={[styles.playerCard, selected && styles.playerCardSelected]}
+                  onPress={() => toggleUserPlayer(p.id)}
+                  onLongPress={() => setQuickViewPlayer(p)}
+                >
+                  <View style={styles.playerRowTop}>
+                    <Text style={styles.playerName} numberOfLines={1}>
+                      {p.firstName.charAt(0)}. {p.lastName}
+                    </Text>
+                    <Text style={styles.playerOvr}>{p.ratings.overall}</Text>
+                  </View>
+                  <Text style={styles.playerMeta}>
+                    {p.position} · {fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~{Math.round(playerTradeValue(p))}
+                  </Text>
+                </Pressable>
+              );
+            })}
             {userOwnedPicks.map((fp) => {
             const selected = userSelectedPicks.includes(fp.id);
+            const protectable = canProtectPick(fp);
+            const swapOn = userPickSwaps.includes(fp.id);
+            const swapable = canSwapPick(fp);
+            const protectDraft = userPickProtections[fp.id];
+            const chosenRange = protectDraft?.range ?? null;
+            const chosenYears = protectDraft?.years ?? 1;
+            const chosenFallback = protectDraft?.fallback ?? 'unprotected';
+            const displayPick = swapOn
+              ? { ...fp, swap: { holderTeamId: activePartnerId } }
+              : fp;
             return (
-              <Pressable
-                key={fp.id}
-                style={[styles.pickCard, selected && styles.pickCardSelected]}
-                onPress={() => toggleUserPick(fp.id)}
-              >
-                <Text style={styles.pickName}>{formatPickLabel(fp)}</Text>
-                <Text style={styles.pickMeta}>
-                  {fp.round === 1 ? '1st Round' : '2nd Round'} · ~{Math.round(pickValue(fp))}
-                </Text>
-              </Pressable>
-            );
-          })}
-          {userRoster.map((p) => {
-            const selected = userSelected.includes(p.id);
-            return (
-              <Pressable
-                key={p.id}
-                style={[styles.playerCard, selected && styles.playerCardSelected]}
-                onPress={() => toggleUserPlayer(p.id)}
-                onLongPress={() => setQuickViewPlayer(p)}
-              >
-                <View style={styles.playerRowTop}>
-                  <Text style={styles.playerName} numberOfLines={1}>
-                    {p.firstName.charAt(0)}. {p.lastName}
+              <View key={fp.id}>
+                <Pressable
+                  style={[styles.pickCard, selected && styles.pickCardSelected]}
+                  onPress={() => toggleUserPick(fp.id)}
+                >
+                  <Text style={styles.pickName}>{formatPickLabel(displayPick)}</Text>
+                  <Text style={styles.pickMeta}>
+                    {fp.round === 1 ? '1st Round' : '2nd Round'} · ~{Math.round(pickValue(fp))}
                   </Text>
-                  <Text style={styles.playerOvr}>{p.ratings.overall}</Text>
-                </View>
-                <Text style={styles.playerMeta}>
-                  {p.position} · {fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~{Math.round(playerTradeValue(p))}
-                </Text>
-              </Pressable>
+                </Pressable>
+                {selected && (protectable || swapable) && (
+                  <View>
+                    <View style={styles.protectionRow}>
+                      {protectable &&
+                        PROTECTION_OPTIONS.filter(
+                          (opt) => !(opt.range === 12 && fp.seasonYear >= 2027)
+                        ).map((opt) => {
+                          const active = chosenRange === opt.range;
+                          return (
+                            <Pressable
+                              key={opt.label}
+                              style={[styles.protectionChip, active && styles.protectionChipActive]}
+                              onPress={() => setPickProtection(fp.id, { range: opt.range })}
+                            >
+                              <Text
+                                style={[
+                                  styles.protectionChipText,
+                                  active && styles.protectionChipTextActive,
+                                ]}
+                              >
+                                {opt.label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      {swapable && (
+                        <Pressable
+                          style={[styles.protectionChip, swapOn && styles.protectionChipActive]}
+                          onPress={() => togglePickSwap(fp.id)}
+                        >
+                          <Text
+                            style={[
+                              styles.protectionChipText,
+                              swapOn && styles.protectionChipTextActive,
+                            ]}
+                          >
+                            Swap rights
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+                    {chosenRange !== null && (
+                      <View style={styles.protectionRow}>
+                        {PROTECTION_YEARS.map((years) => {
+                          const active = chosenYears === years;
+                          return (
+                            <Pressable
+                              key={years}
+                              style={[styles.protectionChip, active && styles.protectionChipActive]}
+                              onPress={() => setPickProtection(fp.id, { years })}
+                            >
+                              <Text
+                                style={[
+                                  styles.protectionChipText,
+                                  active && styles.protectionChipTextActive,
+                                ]}
+                              >
+                                thru {fp.seasonYear + years - 1}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                        {PROTECTION_FALLBACKS.map((fb) => {
+                          const active = chosenFallback === fb.value;
+                          return (
+                            <Pressable
+                              key={fb.value}
+                              style={[styles.protectionChip, active && styles.protectionChipActive]}
+                              onPress={() => setPickProtection(fp.id, { fallback: fb.value })}
+                            >
+                              <Text
+                                style={[
+                                  styles.protectionChipText,
+                                  active && styles.protectionChipTextActive,
+                                ]}
+                              >
+                                {fb.label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    )}
+                  </View>
+                )}
+              </View>
             );
           })}
           </ScrollView>
@@ -565,6 +885,27 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             style={styles.columnScroll}
             showsVerticalScrollIndicator={false}
           >
+            {partnerRoster.map((p) => {
+              const selected = partnerSelected.includes(p.id);
+              return (
+                <Pressable
+                  key={p.id}
+                  style={[styles.playerCard, selected && styles.playerCardSelected]}
+                  onPress={() => togglePartnerPlayer(p.id)}
+                  onLongPress={() => setQuickViewPlayer(p)}
+                >
+                  <View style={styles.playerRowTop}>
+                    <Text style={styles.playerName} numberOfLines={1}>
+                      {p.firstName.charAt(0)}. {p.lastName}
+                    </Text>
+                    <Text style={styles.playerOvr}>{p.ratings.overall}</Text>
+                  </View>
+                  <Text style={styles.playerMeta}>
+                    {p.position} · {fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~{Math.round(playerTradeValue(p))}
+                  </Text>
+                </Pressable>
+              );
+            })}
             {partnerOwnedPicks.map((fp) => {
             const selected = partnerSelectedPicks.includes(fp.id);
             return (
@@ -580,27 +921,6 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
               </Pressable>
             );
           })}
-          {partnerRoster.map((p) => {
-            const selected = partnerSelected.includes(p.id);
-            return (
-              <Pressable
-                key={p.id}
-                style={[styles.playerCard, selected && styles.playerCardSelected]}
-                onPress={() => togglePartnerPlayer(p.id)}
-                onLongPress={() => setQuickViewPlayer(p)}
-              >
-                <View style={styles.playerRowTop}>
-                  <Text style={styles.playerName} numberOfLines={1}>
-                    {p.firstName.charAt(0)}. {p.lastName}
-                  </Text>
-                  <Text style={styles.playerOvr}>{p.ratings.overall}</Text>
-                </View>
-                <Text style={styles.playerMeta}>
-                  {p.position} · {fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~{Math.round(playerTradeValue(p))}
-                </Text>
-              </Pressable>
-            );
-          })}
           </ScrollView>
         </View>
       </View>
@@ -612,8 +932,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         transparent
         onRequestClose={() => setPartnerPickerOpen(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+        <Pressable style={styles.modalOverlay} onPress={() => setPartnerPickerOpen(false)}>
+          <Pressable style={styles.modalCard} onPress={() => {}}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Choose Trade Partner</Text>
               <Pressable onPress={() => setPartnerPickerOpen(false)}>
@@ -655,8 +975,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                 })}
               </View>
             </ScrollView>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
 
       {/* Player quick view — long-press any asset card */}
@@ -680,7 +1000,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   sectionTitle: {
     color: t.textMuted,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
     letterSpacing: 1,
     marginBottom: 8,
@@ -702,12 +1022,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   partnerSelectorName: {
     color: t.text,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '800',
   },
   partnerSelectorSub: {
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     marginTop: 2,
     fontVariant: ['tabular-nums'],
   },
@@ -745,7 +1065,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   closeText: {
     color: t.accentText,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '800',
   },
   teamPickerScroll: {
@@ -778,7 +1098,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   teamPickText: {
     color: t.textBody,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '800',
   },
   teamPickTextActive: {
@@ -786,7 +1106,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   teamPickSub: {
     color: t.textDim,
-    fontSize: 9,
+    fontSize: 10,
     marginTop: 2,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
@@ -811,7 +1131,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   summaryLabel: {
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.8,
   },
@@ -824,7 +1144,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   summarySub: {
     color: t.textDim,
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 2,
     fontVariant: ['tabular-nums'],
   },
@@ -836,7 +1156,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderColor: t.danger,
     marginBottom: 12,
   },
-  deadlineBannerText: { color: t.danger, fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  deadlineBannerText: { color: t.danger, fontSize: 13, fontWeight: '700', textAlign: 'center' },
   offerCard: {
     backgroundColor: t.card,
     borderRadius: 10,
@@ -847,12 +1167,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   offerTitle: {
     color: t.brand,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '900',
     marginBottom: 4,
   },
-  offerTeam: { color: t.text, fontSize: 13, fontWeight: '700', marginBottom: 6 },
-  offerLine: { color: t.textBody, fontSize: 12, marginBottom: 3 },
+  offerTeam: { color: t.text, fontSize: 14, fontWeight: '700', marginBottom: 6 },
+  offerLine: { color: t.textBody, fontSize: 13, marginBottom: 3 },
   offerBtnRow: { flexDirection: 'row', gap: 10, marginTop: 10 },
   offerBtn: {
     flex: 1,
@@ -862,7 +1182,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   offerAccept: { backgroundColor: t.success },
   offerDecline: { backgroundColor: t.border },
-  offerBtnText: { color: t.text, fontSize: 13, fontWeight: '800' },
+  offerBtnText: { color: t.text, fontSize: 14, fontWeight: '800' },
   verdictBanner: {
     borderRadius: 8,
     padding: 10,
@@ -877,9 +1197,53 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     backgroundColor:t.warningSoft,
     borderColor: t.brand,
   },
+  counterBanner: {
+    backgroundColor: t.card,
+    borderColor: t.brand,
+  },
+  counterBtn: {
+    marginTop: 8,
+    backgroundColor: t.brand,
+    borderRadius: 8,
+    paddingVertical: 8,
+    alignItems: 'center',
+  },
+  counterBtnText: {
+    color: t.text,
+    fontSize: 13,
+    fontWeight: '900',
+  },
+  protectionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 4,
+    marginTop: -2,
+    marginBottom: 8,
+    paddingHorizontal: 2,
+  },
+  protectionChip: {
+    backgroundColor: t.inset,
+    borderWidth: 1,
+    borderColor: t.border,
+    borderRadius: 6,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+  },
+  protectionChipActive: {
+    backgroundColor: t.accentSoft,
+    borderColor: t.accentBorder,
+  },
+  protectionChipText: {
+    color: t.textMuted,
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  protectionChipTextActive: {
+    color: t.accentText,
+  },
   verdictText: {
     color: t.text,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
     textAlign: 'center',
   },
@@ -899,7 +1263,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   feedbackText: {
     color: t.text,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
     textAlign: 'center',
   },
@@ -933,7 +1297,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   colHeader: {
     color: t.textMuted,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
     letterSpacing: 0.8,
     marginBottom: 8,
@@ -955,12 +1319,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   pickName: {
     color: t.accentText,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '800',
   },
   pickMeta: {
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     marginTop: 2,
   },
   playerCard: {
@@ -982,20 +1346,20 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   playerName: {
     color: t.text,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '800',
     flex: 1,
     marginRight: 4,
   },
   playerOvr: {
     color: t.accentText,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '900',
     fontVariant: ['tabular-nums'],
   },
   playerMeta: {
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     marginTop: 3,
     fontVariant: ['tabular-nums'],
   },
@@ -1015,7 +1379,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   scoutTitle: {
     color: t.textBody,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '900',
     flex: 1,
     marginRight: 8,
@@ -1030,19 +1394,19 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   scoutModeRebuilding: { backgroundColor: t.dangerSoft },
   scoutModeText: {
     color: t.text,
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: '900',
     letterSpacing: 0.5,
   },
   scoutSummary: {
     color: t.textMuted,
-    fontSize: 11,
+    fontSize: 12,
     lineHeight: 15,
     marginBottom: 8,
   },
   scoutSection: {
     color: t.textDim,
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: '900',
     letterSpacing: 1,
     marginTop: 6,
@@ -1056,14 +1420,14 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   scoutName: {
     color: t.textBody,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
     flex: 1,
     marginRight: 8,
   },
   scoutMeta: {
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     fontVariant: ['tabular-nums'],
   },
 });

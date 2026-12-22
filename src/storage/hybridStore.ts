@@ -83,7 +83,7 @@ export async function fetchServerTime(): Promise<ServerTimeResult> {
  * yet. Cheap enough to build at startup so onboarding can render immediately;
  * `dealLeagueSnapshot` fills in rosters once the GM picks a franchise. */
 export function createLeagueShellSnapshot(
-  leagueName = 'Continental Basketball Association',
+  leagueName = 'Dynasty Hoops GM',
   simIntervalHours = 24
 ): LeagueSnapshot {
   const teams = generateLeagueTeams(30);
@@ -144,7 +144,7 @@ export function dealLeagueSnapshot(
 }
 
 export function createFreshLeagueSnapshot(
-  leagueName = 'Continental Basketball Association',
+  leagueName = 'Dynasty Hoops GM',
   simIntervalHours = 24,
   preferredTeam?: { teamIndex: number; quality: TeamQualityPreference }
 ): LeagueSnapshot {
@@ -594,7 +594,8 @@ export async function pullLeagueFromCloud(
  */
 export async function checkAndAdvanceServerDays(
   snapshot: LeagueSnapshot,
-  existingBoxScores: Record<string, GameSimulationResult>
+  existingBoxScores: Record<string, GameSimulationResult>,
+  onDay?: (label: string) => Promise<void> | void
 ): Promise<{
   snapshot: LeagueSnapshot;
   boxScores: Record<string, GameSimulationResult>;
@@ -625,6 +626,9 @@ export async function checkAndAdvanceServerDays(
   while (daysSimulated < 5) {
     const dueMs = Date.parse(current.league.nextSimTimestamp);
     if (serverTime.ms < dueMs) break;
+
+    // Let the caller paint progress and yield between game days
+    await onDay?.(`Simulating game day ${daysSimulated + 1} of up to 5...`);
 
     // Handles regular-season days and playoff days alike
     const step = simulateLeagueDay(current, false);

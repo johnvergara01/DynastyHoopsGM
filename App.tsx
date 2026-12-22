@@ -23,6 +23,7 @@ import {
   toggleStarter,
   updatePlayerMinutes,
 } from './src/engine/gmActions';
+import type { TradeFinderPackage } from './src/engine/gmActions';
 import { optimizeTeamLineupAndRotation } from './src/engine/cpuAI';
 import { draftProspect, simulateDraftStep } from './src/engine/draft';
 import {
@@ -33,22 +34,22 @@ import {
 } from './src/engine/freeAgency';
 import { simulateLeagueDay } from './src/engine/leagueDay';
 import {
-  advanceToDraft,
+  advanceToDraftSteps,
   advanceToFreeAgency,
   autoCompleteOffseasonSteps,
-  beginOffseason,
+  beginOffseasonSteps,
   declineTeamOption,
   exerciseTeamOption,
   releaseExpiringPlayer,
   resignPlayer,
-  startNextSeason,
+  startNextSeasonSteps,
 } from './src/engine/offseason';
 import { getSeasonPhase, PlayoffSimMode } from './src/engine/playoffs';
 import { isPastTradeDeadline } from './src/engine/schedule';
 import { ensureSeasonGoals } from './src/engine/seasonGoals';
 import { GameSimulationResult } from './src/engine/simulateGame';
 import { claimWaiverPlayer, waivePlayerToWire } from './src/engine/waivers';
-import { LeagueNewsItem, LeagueSnapshot, TeamStrategy } from './src/engine/types';
+import { LeagueNewsItem, LeagueSnapshot, PickProtection, TeamStrategy } from './src/engine/types';
 import { DashboardScreen } from './src/screens/DashboardScreen';
 import { OffseasonScreen } from './src/screens/OffseasonScreen';
 import { LeagueScreen } from './src/screens/LeagueScreen';
@@ -114,7 +115,10 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('hub');
   const [tradeTarget, setTradeTarget] = useState<{
     teamId: string;
-    playerId: string;
+    playerIds: string[];
+    userPlayerIds?: string[];
+    userPickIds?: string[];
+    partnerPickIds?: string[];
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [simulating, setSimulating] = useState(false);
@@ -299,7 +303,10 @@ export default function App() {
             : 'Catching up...'
         );
         await new Promise((r) => setTimeout(r, 0));
-        const res = await checkAndAdvanceServerDays(cur, curBoxes);
+        const res = await checkAndAdvanceServerDays(cur, curBoxes, async (label) => {
+          onProgress?.(label);
+          await new Promise((r) => setTimeout(r, 0));
+        });
         serverTime = res.serverTime;
         daysSimulated += res.daysSimulated;
         cur = res.snapshot;
@@ -575,7 +582,18 @@ export default function App() {
 
   const handleTradeForPlayer = useCallback((player: { teamId: string | null; id: string }) => {
     if (!player.teamId) return;
-    setTradeTarget({ teamId: player.teamId, playerId: player.id });
+    setTradeTarget({ teamId: player.teamId, playerIds: [player.id] });
+    setActiveTab('trade');
+  }, []);
+
+  const handleUseTradePackage = useCallback((pkg: TradeFinderPackage) => {
+    setTradeTarget({
+      teamId: pkg.partnerTeamId,
+      playerIds: pkg.partnerPlayerIds,
+      userPlayerIds: pkg.userPlayerIds,
+      userPickIds: pkg.userPickIds,
+      partnerPickIds: pkg.partnerPickIds,
+    });
     setActiveTab('trade');
   }, []);
 
@@ -927,7 +945,9 @@ export default function App() {
       userOutgoingPlayerIds: string[],
       partnerOutgoingPlayerIds: string[],
       userOutgoingPickIds: string[] = [],
-      partnerOutgoingPickIds: string[] = []
+      partnerOutgoingPickIds: string[] = [],
+      pickProtections: Record<string, PickProtection> = {},
+      pickSwaps: Record<string, string> = {}
     ) => {
       if (!snapshot) return { ok: false, error: 'League not loaded.' };
       if (isPastTradeDeadline(snapshot.league, snapshot.schedule)) {
@@ -944,7 +964,9 @@ export default function App() {
         userOutgoingPickIds,
         partnerOutgoingPickIds,
         snapshot.league.seasonYear,
-        snapshot.league.salaryCap
+        snapshot.league.salaryCap,
+        pickProtections,
+        pickSwaps
       );
       if (res.ok && res.data) {
         const partner = snapshot.teams.find((t) => t.id === partnerTeamId);
@@ -1018,7 +1040,8 @@ export default function App() {
         offer.userPickIds,
         offer.cpuPickIds,
         snapshot.league.seasonYear,
-        snapshot.league.salaryCap
+        snapshot.league.salaryCap,
+        offer.pickProtections ?? {}
       );
       if (res.ok && res.data) {
         const outgoingNames = offer.userPlayerIds.map((id) =>
@@ -1077,7 +1100,7 @@ export default function App() {
         <View style={styles.header}>
           <Text style={styles.brand}>DYNASTY HOOPS GM</Text>
           <Text style={styles.leagueBadge} numberOfLines={1}>
-            {snapshot.league.name} · {snapshot.league.seasonYear}
+            Season {snapshot.league.seasonYear}
           </Text>
         </View>
 
@@ -1111,9 +1134,21 @@ export default function App() {
                 else if (res.error) Alert.alert('Team option', res.error);
               }}
               onAdvanceToDraft={() => {
-                const res = advanceToDraft(snapshot);
-                if (res.ok && res.data) persist(res.data);
-                else if (res.error) Alert.alert('Offseason', res.error);
+                void runWithBusy('Advancing to the draft...', async () => {
+                  const gen = advanceToDraftSteps(snapshot);
+                  let current: LeagueSnapshot | undefined;
+                  for (;;) {
+                    const next = gen.next();
+                    if (next.done) {
+                      if (next.value.ok && next.value.data) current = next.value.data;
+                      else if (next.value.error) Alert.alert('Offseason', next.value.error);
+                      break;
+                    }
+                    setBusyLabel(next.value.label);
+                    await new Promise((r) => setTimeout(r, 0));
+                  }
+                  if (current) await persist(current);
+                });
               }}
               onDraftPlayer={(prospectId) => {
                 const res = draftProspect(snapshot, prospectId);
@@ -1160,10 +1195,18 @@ export default function App() {
               onOfferFreeAgent={handleOfferFreeAgent}
               onWithdrawOffer={handleWithdrawOffer}
               onStartSeason={() => {
-                void runWithBusy('Starting the new season...', () => {
-                  const res = startNextSeason(snapshot);
-                  if (res.ok && res.data) persist(res.data);
-                  else if (res.error) Alert.alert('Cannot Start Season', res.error);
+                void runWithBusy('Starting the new season...', async () => {
+                  const gen = startNextSeasonSteps(snapshot);
+                  for (;;) {
+                    const next = gen.next();
+                    if (next.done) {
+                      if (next.value.ok && next.value.data) await persist(next.value.data);
+                      else if (next.value.error) Alert.alert('Cannot Start Season', next.value.error);
+                      break;
+                    }
+                    setBusyLabel(next.value.label);
+                    await new Promise((r) => setTimeout(r, 0));
+                  }
                 });
               }}
               onAutoOffseason={() => {
@@ -1204,10 +1247,18 @@ export default function App() {
                     if (!step.simulated) break;
                     current = step.snapshot;
                   }
-                  setBusyLabel('Starting the offseason...');
-                  await new Promise((r) => setTimeout(r, 0));
-                  const begun = beginOffseason(current);
-                  await persist(begun.snapshot);
+                  let finalized: LeagueSnapshot = current;
+                  const gen = beginOffseasonSteps(current);
+                  for (;;) {
+                    const next = gen.next();
+                    if (next.done) {
+                      finalized = next.value.snapshot;
+                      break;
+                    }
+                    setBusyLabel(next.value.label);
+                    await new Promise((r) => setTimeout(r, 0));
+                  }
+                  await persist(finalized);
                 });
               }}
               onOpenOffseason={() => setActiveTab('hub')}
@@ -1234,6 +1285,9 @@ export default function App() {
               onAutoOptimizeTeam={handleAutoLineup}
               onUpdateStrategy={handleUpdateTeamStrategy}
               onTradeForPlayer={handleTradeForPlayer}
+              futurePicks={snapshot.futurePicks ?? []}
+              seasonYear={snapshot.league.seasonYear}
+              onUseTradePackage={handleUseTradePackage}
               watchlistIds={snapshot.watchlistIds ?? []}
               onToggleWatchlist={handleToggleWatchlist}
             />
@@ -1265,9 +1319,10 @@ export default function App() {
               pendingOffer={snapshot.pendingTradeOffer ?? null}
               onRespondToOffer={handleRespondToTradeOffer}
               initialPartnerId={tradeTarget?.teamId}
-              initialPartnerPlayerIds={
-                tradeTarget ? [tradeTarget.playerId] : undefined
-              }
+              initialPartnerPlayerIds={tradeTarget?.playerIds}
+              initialUserPlayerIds={tradeTarget?.userPlayerIds}
+              initialUserPickIds={tradeTarget?.userPickIds}
+              initialPartnerPickIds={tradeTarget?.partnerPickIds}
               onExecuteTrade={handleExecuteTrade}
             />
           )}
@@ -1329,8 +1384,16 @@ export default function App() {
           transparent
           onRequestClose={() => setShowOnboarding(false)}
         >
-          <View style={styles.onboardingOverlay}>
-            <View style={styles.onboardingCard}>
+          <Pressable
+            style={styles.onboardingOverlay}
+            onPress={() => {
+              if (snapshot && snapshot.players.length === 0) {
+                void persist(ensureSeasonGoals(dealLeagueSnapshot(snapshot)), {});
+              }
+              setShowOnboarding(false);
+            }}
+          >
+            <Pressable style={styles.onboardingCard} onPress={() => {}}>
               <Text style={styles.onboardingTitle}>Welcome to Dynasty Hoops GM</Text>
               <Text style={styles.onboardingSub}>
                 You are the GM of a 30-team league. Build your dynasty one game day at a time.
@@ -1411,8 +1474,8 @@ export default function App() {
               >
                 <Text style={styles.onboardingBtnText}>Start Managing</Text>
               </Pressable>
-            </View>
-          </View>
+            </Pressable>
+          </Pressable>
         </Modal>
       </SafeAreaView>
     </SafeAreaProvider>
@@ -1454,7 +1517,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   leagueBadge: {
     color: t.textMuted,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
     maxWidth: '68%',
   },
@@ -1483,10 +1546,10 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 3,
   },
-  tabBadgeText: { color: '#FFFFFF', fontSize: 9, fontWeight: '800' },
+  tabBadgeText: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
   tabLabel: {
     color: t.textDim,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
   },
   tabLabelActive: {
@@ -1525,12 +1588,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   onboardingSub: {
     color: t.textMuted,
-    fontSize: 13,
+    fontSize: 14,
     marginBottom: 12,
   },
   onboardingLine: {
     color: t.textBody,
-    fontSize: 13,
+    fontSize: 14,
     lineHeight: 19,
     marginBottom: 8,
   },
@@ -1548,7 +1611,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   pickerLabel: {
     color: t.brand,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
     letterSpacing: 0.6,
     marginTop: 10,
@@ -1574,7 +1637,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   qualityChipText: {
     color: t.textBody,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.4,
   },
@@ -1605,7 +1668,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   teamChipText: {
     color: t.textBody,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
   },
   teamChipTextActive: {

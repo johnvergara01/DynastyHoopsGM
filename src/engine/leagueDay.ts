@@ -149,7 +149,9 @@ function signPlayoffInjuryReplacements(
     const signedId = target.id;
     if (usedException === 'tpe') {
       nextTeams = nextTeams.map((t) =>
-        t.id === team.id ? { ...t, tradeExceptionAmount: 0 } : t
+        t.id === team.id
+          ? { ...t, tradeExceptionAmount: Math.max(0, (t.tradeExceptionAmount ?? 0) - sal) }
+          : t
       );
     } else if (usedException === 'mle') {
       nextTeams = nextTeams.map((t) =>

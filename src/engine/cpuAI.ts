@@ -16,11 +16,12 @@ import {
   midLevelExceptionAmount,
   MIN_VETERAN_SALARY,
   playerTradeValueForTeam,
+  secondApronLine,
   TRADE_STAR_OVR,
   TradeContext,
   validateTrade,
 } from './gmActions';
-import { FutureDraftPick, PendingTradeOffer, Player, Position, Team } from './types';
+import { FutureDraftPick, PendingTradeOffer, PickProtection, Player, Position, Team } from './types';
 import { scoutTeam } from './scouting';
 import { coachNudge, profileForRoster, suggestedStrategy } from './teamStyle';
 
@@ -136,14 +137,20 @@ export function runCpuRosterManagement(
     const fitsCapRoom = (charge: number, payroll: number) =>
       charge <= MIN_VETERAN_SALARY || payroll + charge <= salaryCap;
     // Exception a team can use for a charge it cannot fit under the apron (mirrors signFreeAgent).
-    const exceptionFor = (charge: number): 'tpe' | 'mle' | null => {
+    // Second apron teams (payroll over 130% of the cap) cannot use an exception.
+    const exceptionFor = (charge: number, payroll: number): 'tpe' | 'mle' | null => {
+      if (payroll > secondApronLine(salaryCap)) return null;
       if ((teamState.tradeExceptionAmount ?? 0) >= charge) return 'tpe';
       if (!teamState.usedMidLevelException && charge <= mle) return 'mle';
       return null;
     };
-    const consumeException = (ex: 'tpe' | 'mle' | null) => {
-      if (ex === 'tpe') teamState = { ...teamState, tradeExceptionAmount: 0 };
-      else if (ex === 'mle') teamState = { ...teamState, usedMidLevelException: true };
+    const consumeException = (ex: 'tpe' | 'mle' | null, charge: number) => {
+      if (ex === 'tpe') {
+        teamState = {
+          ...teamState,
+          tradeExceptionAmount: Math.max(0, (teamState.tradeExceptionAmount ?? 0) - charge),
+        };
+      } else if (ex === 'mle') teamState = { ...teamState, usedMidLevelException: true };
     };
 
     // 1. Fill roster to at least 13 players (14 normally, full 15 while under the 90% salary floor)
@@ -169,7 +176,7 @@ export function runCpuRosterManagement(
         for (const fa of freeAgents) {
           const sal = estimateFreeAgentSalary(fa, capScale);
           const years = cpuOfferYears(fa);
-          const ex = exceptionFor(firstYearCapHit(fa.age, sal, years));
+          const ex = exceptionFor(firstYearCapHit(fa.age, sal, years), payroll);
           if (ex !== null) {
             affordable = fa;
             affordableYears = years;
@@ -183,7 +190,7 @@ export function runCpuRosterManagement(
       const picked = affordable;
       const pickedYears = affordableYears;
       const sal = estimateFreeAgentSalary(picked, capScale);
-      consumeException(usedException);
+      consumeException(usedException, firstYearCapHit(picked.age, sal, pickedYears));
       currentPlayers = currentPlayers.map((p) =>
         p.id === picked.id
           ? {
@@ -217,7 +224,7 @@ export function runCpuRosterManagement(
           upgradeYears = years;
           break;
         }
-        const ex = exceptionFor(charge);
+        const ex = exceptionFor(charge, projected);
         if (ex) {
           upgrade = fa;
           upgradeException = ex;
@@ -229,7 +236,7 @@ export function runCpuRosterManagement(
       if (upgrade && roster.length <= MAX_ROSTER_SIZE) {
         const sal = estimateFreeAgentSalary(upgrade, capScale);
         const years = upgradeYears;
-        consumeException(upgradeException);
+        consumeException(upgradeException, firstYearCapHit(upgrade.age, sal, years));
         currentPlayers = currentPlayers.map((p) => {
           if (p.id === worstPlayer.id) {
             return {
@@ -765,19 +772,65 @@ export function generateCpuTradeOffer(
       .filter((fp) => fp.ownerTeamId === userTeamId)
       .sort((a, b) => pickValue(a) - pickValue(b))
       .slice(0, 2);
-    const cpuPicks = futurePicks
-      .filter((fp) => fp.ownerTeamId === cpu.id)
+    // Cheapest CPU picks plus up to two of its own unprotected firsts, which
+    // can be offered with an NBA-style protection attached.
+    const allCpuPicks = futurePicks.filter((fp) => fp.ownerTeamId === cpu.id);
+    const cheapestCpuPicks = [...allCpuPicks]
       .sort((a, b) => pickValue(a) - pickValue(b))
       .slice(0, 2);
-    const plans: { cpu: string[]; user: string[] }[] = [
+    const ownFirsts = allCpuPicks
+      .filter(
+        (fp) =>
+          fp.round === 1 &&
+          fp.originalTeamId === cpu.id &&
+          fp.protection === undefined &&
+          fp.swap === undefined
+      )
+      .sort((a, b) => a.seasonYear - b.seasonYear)
+      .slice(0, 2);
+    const cpuPickPool: FutureDraftPick[] = [];
+    for (const fp of [...cheapestCpuPicks, ...ownFirsts]) {
+      if (!cpuPickPool.some((x) => x.id === fp.id)) cpuPickPool.push(fp);
+    }
+    const protectionOptions = (fp: FutureDraftPick): PickProtection[] => [
+      { topN: 4, throughYear: fp.seasonYear, fallback: 'unprotected' },
+      { topN: 8, throughYear: fp.seasonYear, fallback: 'second' },
+      { lottery: true, throughYear: fp.seasonYear, fallback: 'second' },
+    ];
+    const plans: {
+      cpu: string[];
+      user: string[];
+      protections?: Record<string, PickProtection>;
+    }[] = [
       { cpu: [], user: [] },
-      ...cpuPicks.map((fp) => ({ cpu: [fp.id], user: [] })),
+      ...cpuPickPool.map((fp) => ({ cpu: [fp.id], user: [] })),
+      ...ownFirsts.flatMap((fp) =>
+        protectionOptions(fp).map((protection) => ({
+          cpu: [fp.id],
+          user: [],
+          protections: { [fp.id]: protection },
+        }))
+      ),
       ...userPicks.map((fp) => ({ cpu: [], user: [fp.id] })),
     ];
 
-    let best: { cpuPicks: string[]; userPicks: string[]; gap: number } | null = null;
+    let best: {
+      cpuPicks: string[];
+      userPicks: string[];
+      gap: number;
+      protections?: Record<string, PickProtection>;
+    } | null = null;
     for (const plan of plans) {
-      if (!acceptsWith(ctx, cpu.id, [want.id], plan.user, [give.id], plan.cpu)) continue;
+      const protections = plan.protections;
+      const planPicks = protections
+        ? futurePicks.map((fp) =>
+            protections[fp.id] ? { ...fp, protection: { ...protections[fp.id] } } : fp
+          )
+        : futurePicks;
+      const planCtx = protections
+        ? { ...ctx, picks: planPicks, pickValues: new Map<string, number>() }
+        : ctx;
+      if (!acceptsWith(planCtx, cpu.id, [want.id], plan.user, [give.id], plan.cpu)) continue;
       if (
         validateTrade(
           userTeamId,
@@ -789,17 +842,23 @@ export function generateCpuTradeOffer(
           futurePicks,
           plan.user,
           plan.cpu,
-          salaryCap
+          salaryCap,
+          protections
         ) !== null
       ) {
         continue;
       }
       const userRecv =
         playerTradeValueForTeam(give, userTeamId, players, teams, salaryCap, ctx) +
-        plan.cpu.reduce(
-          (s, id) => s + pickForTeam(futurePicks.find((fp) => fp.id === id)!, userTeamId),
-          0
-        );
+        plan.cpu.reduce((s, id) => {
+          const fp = planPicks.find((x) => x.id === id)!;
+          return (
+            s +
+            (protections
+              ? draftPickTradeValueForTeam(fp, userTeamId, players, teams, seasonYear, salaryCap)
+              : pickForTeam(fp, userTeamId))
+          );
+        }, 0);
       const userGive =
         playerTradeValueForTeam(want, userTeamId, players, teams, salaryCap, ctx) +
         plan.user.reduce(
@@ -809,7 +868,12 @@ export function generateCpuTradeOffer(
       const gap = Math.abs(userRecv - userGive);
       if (gap > 10) continue;
       if (!best || gap < best.gap) {
-        best = { cpuPicks: plan.cpu, userPicks: plan.user, gap };
+        best = {
+          cpuPicks: plan.cpu,
+          userPicks: plan.user,
+          gap,
+          ...(protections ? { protections } : {}),
+        };
       }
       if (gap <= 4) break;
     }
@@ -823,6 +887,7 @@ export function generateCpuTradeOffer(
       userPlayerIds: [want.id],
       cpuPickIds: best.cpuPicks,
       userPickIds: best.userPicks,
+      ...(best.protections ? { pickProtections: best.protections } : {}),
       createdGameDay: gameDay,
     };
   }

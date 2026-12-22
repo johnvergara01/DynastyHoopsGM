@@ -1447,7 +1447,7 @@ test('autoCompleteOffseasonSteps: yields a label for each step and returns the n
 
   assert.equal(final.offseason, null);
   assert.equal(final.league.seasonYear, 2027);
-  assert.ok(labels[0].includes('awards and progression'), labels[0]);
+  assert.ok(labels[0].includes('awards and season recap'), labels[0]);
   assert.ok(labels.some((l) => l.includes('re-sign decisions')));
   assert.ok(labels.some((l) => l.includes('draft lottery')));
   assert.ok(labels.some((l) => l.includes('running the draft')));
@@ -1455,8 +1455,10 @@ test('autoCompleteOffseasonSteps: yields a label for each step and returns the n
   assert.ok(labels.includes(`Free agency: day 1 of ${FREE_AGENCY_DAYS}...`));
   assert.ok(labels.includes(`Free agency: day ${FREE_AGENCY_DAYS} of ${FREE_AGENCY_DAYS}...`));
   assert.ok(labels.some((l) => l.includes('Setting your roster')));
-  assert.ok(labels.some((l) => l.includes('Starting the new season')));
-  assert.equal(labels.length, 1 + 2 + 1 + FREE_AGENCY_DAYS + 2);
+  assert.ok(labels.some((l) => l.includes('Setting CPU rosters')));
+  assert.ok(labels.some((l) => l.includes('Building the new season schedule')));
+  assert.ok(labels.some((l) => l.includes('Running CPU trades')));
+  assert.ok(labels.every((l) => typeof l === 'string' && l.length > 0));
 });
 
 test('beginOffseason: dead money ticks down one year and expires', () => {

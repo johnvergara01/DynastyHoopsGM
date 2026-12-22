@@ -483,6 +483,13 @@ function seededSweeps() {
       for (let i = 0; i < 60; i++) {
         const offer = generateCpuTradeOffer(ai.teams, ai.players, picks, userTeamId, 2026, i + 1, 140_000_000);
         if (!offer) continue;
+        const offerPicks = offer.pickProtections
+          ? picks.map((fp) =>
+              offer.pickProtections?.[fp.id]
+                ? { ...fp, protection: { ...offer.pickProtections[fp.id] } }
+                : fp
+            )
+          : picks;
         const acc = evaluateTradeAcceptance(
           offer.fromTeamId,
           offer.userPlayerIds,
@@ -491,7 +498,7 @@ function seededSweeps() {
           offer.cpuPickIds,
           ai.players,
           ai.teams,
-          picks,
+          offerPicks,
           2026,
           140_000_000
         );

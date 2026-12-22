@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Modal,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -477,8 +478,8 @@ export function PlayoffsScreen({
         transparent
         onRequestClose={() => setSeriesId(null)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+        <Pressable style={styles.modalOverlay} onPress={() => setSeriesId(null)}>
+          <Pressable style={styles.modalCard} onPress={() => {}}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>{title}</Text>
               <TouchableOpacity onPress={() => setSeriesId(null)}>
@@ -542,8 +543,8 @@ export function PlayoffsScreen({
                 </View>
               )}
             </ScrollView>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
     );
   };
@@ -626,20 +627,20 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'center',
   },
   tabBtnActive: { backgroundColor: t.accentSoft },
-  tabText: { color: t.text, fontSize: 12, fontWeight: '700' },
+  tabText: { color: t.text, fontSize: 13, fontWeight: '700' },
 
   banner: { borderRadius: 8, paddingVertical: 8, paddingHorizontal: 10, marginBottom: 10 },
   bannerAlive: { backgroundColor: t.accentSoft, borderWidth: 1, borderColor:t.accentBorder },
   bannerOut: { backgroundColor: t.card, borderWidth: 1, borderColor:t.textFaint },
   bannerChamp: { backgroundColor: t.warningSoft, borderWidth: 1, borderColor:t.goldLight },
-  bannerText: { color: t.text, fontSize: 12, fontWeight: '700' },
+  bannerText: { color: t.text, fontSize: 13, fontWeight: '700' },
 
   // Bracket
   bracketRow: { flexDirection: 'row', gap: 10, alignItems: 'stretch' },
   roundCol: { width: 168 },
   roundTitle: {
     color: t.textMuted,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
     letterSpacing: 0.6,
     textAlign: 'center',
@@ -648,7 +649,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   roundTitleActive: {
     color: t.goldLight,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
     letterSpacing: 0.6,
     textAlign: 'center',
@@ -668,11 +669,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   seriesCardUser: { borderColor:t.accentBorder, backgroundColor: t.accentSoft },
   placeholderCard: { opacity: 0.55, borderStyle: 'dashed' },
   seriesDivider: { height: 1, backgroundColor: t.border, marginVertical: 2 },
-  seriesStatus: { color: t.textMuted, fontSize: 10, marginTop: 3, textAlign: 'center' },
+  seriesStatus: { color: t.textMuted, fontSize: 11, marginTop: 3, textAlign: 'center' },
   teamLine: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 3 },
-  seedText: { color: t.textDim, fontSize: 10, fontWeight: '700', width: 12, textAlign: 'right' },
+  seedText: { color: t.textDim, fontSize: 11, fontWeight: '700', width: 12, textAlign: 'right' },
   logoPlaceholder: { width: 18, height: 18, borderRadius: 9, backgroundColor: t.border },
-  teamAbbr: { color: t.textBody, fontSize: 13, fontWeight: '700', flex: 1 },
+  teamAbbr: { color: t.textBody, fontSize: 14, fontWeight: '700', flex: 1 },
   winsText: { color: t.textBody, fontSize: 14, fontWeight: '800', width: 18, textAlign: 'right' },
   winnerText: { color: t.success },
   dim: { opacity: 0.45 },
@@ -691,8 +692,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   championTrophy: { fontSize: 28 },
   championName: { color: t.text, fontSize: 18, fontWeight: '800', marginTop: 4 },
-  championSub: { color: t.goldLight, fontSize: 12, fontWeight: '700' },
-  championMvp: { color: t.textBody, fontSize: 12, marginTop: 6, textAlign: 'center' },
+  championSub: { color: t.goldLight, fontSize: 13, fontWeight: '700' },
+  championMvp: { color: t.textBody, fontSize: 13, marginTop: 6, textAlign: 'center' },
 
   // Tables / lists
   tableWrap: {
@@ -703,7 +704,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderColor: t.border,
     marginTop: 6,
   },
-  emptyText: { color: t.textMuted, padding: 16, textAlign: 'center', fontSize: 12 },
+  emptyText: { color: t.textMuted, padding: 16, textAlign: 'center', fontSize: 13 },
   gameRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -713,10 +714,10 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: t.borderSoft,
   },
-  gameNum: { color: t.goldLight, fontSize: 12, fontWeight: '800', width: 26 },
-  gameText: { color: t.text, fontSize: 12, fontWeight: '600', flex: 1 },
-  gameBox: { color: t.accentText, fontSize: 11, fontWeight: '700' },
-  nextGame: { color: t.textMuted, fontSize: 12, paddingVertical: 10, paddingHorizontal: 10 },
+  gameNum: { color: t.goldLight, fontSize: 13, fontWeight: '800', width: 26 },
+  gameText: { color: t.text, fontSize: 13, fontWeight: '600', flex: 1 },
+  gameBox: { color: t.accentText, fontSize: 12, fontWeight: '700' },
+  nextGame: { color: t.textMuted, fontSize: 13, paddingVertical: 10, paddingHorizontal: 10 },
 
   chipRow: { flexDirection: 'row', gap: 6, marginBottom: 6 },
   chip: {
@@ -727,7 +728,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'center',
   },
   chipActive: { backgroundColor: t.accentSoft },
-  chipText: { color: t.textBody, fontSize: 11, fontWeight: '700' },
+  chipText: { color: t.textBody, fontSize: 12, fontWeight: '700' },
   leaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -737,14 +738,14 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: t.borderSoft,
   },
-  leaderRank: { color: t.textMuted, fontSize: 12, width: 20, textAlign: 'center' },
-  leaderName: { color: t.text, fontSize: 12, fontWeight: '700' },
-  leaderSub: { color: t.textMuted, fontSize: 10 },
+  leaderRank: { color: t.textMuted, fontSize: 13, width: 20, textAlign: 'center' },
+  leaderName: { color: t.text, fontSize: 13, fontWeight: '700' },
+  leaderSub: { color: t.textMuted, fontSize: 11 },
   leaderValue: { color: t.success, fontSize: 14, fontWeight: '800' },
 
   // Playoff picture
-  pictureTitle: { color: t.textMuted, fontSize: 11, fontWeight: '800', letterSpacing: 0.8 },
-  pictureSub: { color: t.textBody, fontSize: 12, marginTop: 4, marginBottom: 4 },
+  pictureTitle: { color: t.textMuted, fontSize: 12, fontWeight: '800', letterSpacing: 0.8 },
+  pictureSub: { color: t.textBody, fontSize: 13, marginTop: 4, marginBottom: 4 },
   pictureRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -754,10 +755,10 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: t.borderSoft,
   },
-  pictureRank: { color: t.textMuted, fontSize: 12, width: 18, textAlign: 'center' },
-  pictureName: { color: t.text, fontSize: 12, fontWeight: '700', flex: 1 },
-  pictureRec: { color: t.textBody, fontSize: 12, width: 54, textAlign: 'right' },
-  picturePct: { color: t.textMuted, fontSize: 12, width: 40, textAlign: 'right' },
+  pictureRank: { color: t.textMuted, fontSize: 13, width: 18, textAlign: 'center' },
+  pictureName: { color: t.text, fontSize: 13, fontWeight: '700', flex: 1 },
+  pictureRec: { color: t.textBody, fontSize: 13, width: 54, textAlign: 'right' },
+  picturePct: { color: t.textMuted, fontSize: 13, width: 40, textAlign: 'right' },
   userRow: { backgroundColor: t.accentSoft },
   cutlineRow: { borderBottomWidth: 2, borderBottomColor: t.brand },
 
@@ -781,7 +782,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     marginBottom: 10,
   },
   modalTitle: { color: t.text, fontSize: 15, fontWeight: '800', flex: 1, paddingRight: 8 },
-  closeText: { color: t.accentText, fontSize: 13, fontWeight: '700' },
+  closeText: { color: t.accentText, fontSize: 14, fontWeight: '700' },
   modalMatchup: {
     flexDirection: 'row',
     justifyContent: 'space-around',
@@ -789,17 +790,17 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     marginBottom: 6,
   },
   modalTeam: { alignItems: 'center', gap: 4 },
-  modalTeamName: { color: t.text, fontSize: 13, fontWeight: '800' },
+  modalTeamName: { color: t.text, fontSize: 14, fontWeight: '800' },
   modalWins: { color: t.textBody, fontSize: 26, fontWeight: '800' },
   modalStatus: {
     color: t.success,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '700',
     textAlign: 'center',
     marginBottom: 10,
   },
   leadersBlock: { marginTop: 10, paddingHorizontal: 10 },
-  leadersTitle: { color: t.textMuted, fontSize: 10, fontWeight: '800', letterSpacing: 0.6 },
-  leadersTeam: { color: t.goldLight, fontSize: 12, fontWeight: '800' },
-  leadersLine: { color: t.textBody, fontSize: 12, marginTop: 2 },
+  leadersTitle: { color: t.textMuted, fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
+  leadersTeam: { color: t.goldLight, fontSize: 13, fontWeight: '800' },
+  leadersLine: { color: t.textBody, fontSize: 13, marginTop: 2 },
 });

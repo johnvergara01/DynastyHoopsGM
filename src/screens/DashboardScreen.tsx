@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { TeamLogo } from '../components/TeamLogo';
-import { getTeamPayroll } from '../engine/gmActions';
+import { apronTierLabel, getTeamPayroll } from '../engine/gmActions';
 import { computeMilestones } from '../engine/milestones';
 import {
   getPlayoffGamesOnDay,
@@ -105,6 +106,11 @@ export function DashboardScreen({
     [userTeam.id, players, teams]
   );
 
+  const deadMoney = useMemo(
+    () => (userTeam.deadMoney ?? []).reduce((sum, d) => sum + d.annualSalary, 0),
+    [userTeam]
+  );
+
   const milestones = useMemo(() => computeMilestones(snapshot), [snapshot]);
 
   const confRank = useMemo(() => {
@@ -188,13 +194,16 @@ export function DashboardScreen({
         <View style={styles.franchiseRow}>
           <TeamLogo logo={userTeam.logo} size={54} />
           <View style={styles.franchiseInfo}>
-            <Text style={styles.leagueName}>{league.name}</Text>
             <Text style={styles.teamTitle}>
               {userTeam.city} {userTeam.name}
             </Text>
             <Text style={styles.teamMeta}>
               {userTeam.conference} #{confRank} • {userTeam.wins}-{userTeam.losses} • Cap:{' '}
               {capSpace >= 0 ? `$${(capSpace / 1e6).toFixed(1)}M space` : `-$${(Math.abs(capSpace) / 1e6).toFixed(1)}M over`}
+              {deadMoney > 0 ? ` • Dead $${(deadMoney / 1e6).toFixed(1)}M` : ''}
+              {apronTierLabel(payroll, league.salaryCap)
+                ? ` • ${apronTierLabel(payroll, league.salaryCap)}`
+                : ''}
             </Text>
             {userTeam.retiredNumbers && userTeam.retiredNumbers.length > 0 && (
               <Text style={styles.teamMeta}>
@@ -632,8 +641,8 @@ export function DashboardScreen({
         transparent
         onRequestClose={() => setTeamPickerVisible(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+        <Pressable style={styles.modalOverlay} onPress={() => setTeamPickerVisible(false)}>
+          <Pressable style={styles.modalCard} onPress={() => {}}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>GM & Multiplayer Setup</Text>
               <TouchableOpacity onPress={() => setTeamPickerVisible(false)}>
@@ -722,8 +731,8 @@ export function DashboardScreen({
             >
               <Text style={styles.resetBtnText}>Start New Fresh League</Text>
             </TouchableOpacity>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
 
       {/* How to Play Modal */}
@@ -733,8 +742,8 @@ export function DashboardScreen({
         transparent
         onRequestClose={() => setHelpVisible(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+        <Pressable style={styles.modalOverlay} onPress={() => setHelpVisible(false)}>
+          <Pressable style={styles.modalCard} onPress={() => {}}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>How to Play</Text>
               <TouchableOpacity onPress={() => setHelpVisible(false)}>
@@ -778,8 +787,8 @@ export function DashboardScreen({
                 Keep payroll above the salary floor or you&apos;ll pay penalties.
               </Text>
             </ScrollView>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
     </ScrollView>
   );
@@ -789,8 +798,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg },
   goalRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: 8 },
   goalMark: { width: 18, fontSize: 14, fontWeight: '700', marginTop: 1 },
-  goalText: { color: t.text, fontSize: 13, fontWeight: '600' },
-  goalSub: { color: t.textMuted, fontSize: 11, marginTop: 1 },
+  goalText: { color: t.text, fontSize: 14, fontWeight: '600' },
+  goalSub: { color: t.textMuted, fontSize: 12, marginTop: 1 },
   content: { padding: 12, gap: 12, paddingBottom: 28 },
   franchiseCard: {
     backgroundColor: t.card,
@@ -801,16 +810,15 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   franchiseRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   franchiseInfo: { flex: 1 },
-  leagueName: { color: t.textMuted, fontSize: 11, fontWeight: '700', textTransform: 'uppercase' },
   teamTitle: { color: t.text, fontSize: 18, fontWeight: '800', marginTop: 2 },
-  teamMeta: { color: t.textBody, fontSize: 12, marginTop: 2 },
+  teamMeta: { color: t.textBody, fontSize: 13, marginTop: 2 },
   switchBtn: {
     backgroundColor: t.border,
     paddingHorizontal: 10,
     paddingVertical: 7,
     borderRadius: 6,
   },
-  switchBtnText: { color: t.text, fontSize: 11, fontWeight: '700' },
+  switchBtnText: { color: t.text, fontSize: 12, fontWeight: '700' },
   helpBtn: {
     backgroundColor: t.border,
     width: 34,
@@ -822,12 +830,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   helpScroll: { maxHeight: 420 },
   helpHeading: {
     color: t.goldLight,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
     marginTop: 14,
     letterSpacing: 1,
   },
-  helpBody: { color: t.textBody, fontSize: 12, lineHeight: 18, marginTop: 4 },
+  helpBody: { color: t.textBody, fontSize: 13, lineHeight: 18, marginTop: 4 },
   card: {
     backgroundColor: t.card,
     borderRadius: 10,
@@ -843,7 +851,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   cardTitle: {
     color: t.textMuted,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
     letterSpacing: 0.8,
     marginBottom: 6,
@@ -852,7 +860,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   badgeCloud: { backgroundColor: t.successSoft },
   badgeOffline: { backgroundColor: t.warning },
   badgeLocal: { backgroundColor: t.border },
-  badgeText: { color: t.text, fontSize: 10, fontWeight: '700' },
+  badgeText: { color: t.text, fontSize: 11, fontWeight: '700' },
   gameDayBanner: {
     backgroundColor: t.accentSoft,
     borderRadius: 10,
@@ -863,18 +871,18 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderColor: t.accentBorder,
   },
   gameDayText: { color: t.text, fontSize: 15, fontWeight: '800' },
-  gameDaySub: { color: t.accentText, fontSize: 11, marginTop: 2 },
+  gameDaySub: { color: t.accentText, fontSize: 12, marginTop: 2 },
   newsLine: {
     color: t.textBody,
-    fontSize: 12,
+    fontSize: 13,
     paddingVertical: 4,
     borderBottomWidth: 1,
     borderBottomColor: t.borderSoft,
   },
   clockRow: { marginBottom: 12 },
-  clockLabel: { color: t.textMuted, fontSize: 10, fontWeight: '700' },
+  clockLabel: { color: t.textMuted, fontSize: 11, fontWeight: '700' },
   clockValue: { color: t.success, fontSize: 22, fontWeight: '800', fontVariant: ['tabular-nums'], marginTop: 2 },
-  clockSub: { color: t.textMuted, fontSize: 11, marginTop: 2 },
+  clockSub: { color: t.textMuted, fontSize: 12, marginTop: 2 },
   actionRow: { flexDirection: 'row', gap: 8 },
   primaryBtn: {
     flex: 2,
@@ -883,7 +891,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
   },
-  primaryBtnText: { color: t.onAccent, fontWeight: '700', fontSize: 13 },
+  primaryBtnText: { color: t.onAccent, fontWeight: '700', fontSize: 14 },
   secondaryBtn: {
     flex: 1,
     backgroundColor: t.border,
@@ -891,7 +899,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
   },
-  secondaryBtnText: { color: t.textBody, fontWeight: '700', fontSize: 13 },
+  secondaryBtnText: { color: t.textBody, fontWeight: '700', fontSize: 14 },
   qolRow: { flexDirection: 'row', gap: 6, marginTop: 8 },
   qolBtn: {
     flex: 1,
@@ -902,7 +910,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 6,
     alignItems: 'center',
   },
-  qolBtnText: { color: t.textBody, fontSize: 11, fontWeight: '700' },
+  qolBtnText: { color: t.textBody, fontSize: 12, fontWeight: '700' },
   seasonEndBtn: {
     backgroundColor: t.success,
     paddingVertical: 12,
@@ -917,9 +925,9 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: t.border,
   },
-  historyYear: { color: t.goldLight, fontSize: 13, fontWeight: '800', width: 42 },
-  historyChamp: { color: t.text, fontSize: 12, fontWeight: '700' },
-  historySub: { color: t.textMuted, fontSize: 11, marginTop: 1 },
+  historyYear: { color: t.goldLight, fontSize: 14, fontWeight: '800', width: 42 },
+  historyChamp: { color: t.text, fontSize: 13, fontWeight: '700' },
+  historySub: { color: t.textMuted, fontSize: 12, marginTop: 1 },
   disabledBtn: { opacity: 0.5 },
   gameRow: {
     flexDirection: 'row',
@@ -934,11 +942,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   userGameRow: {
     backgroundColor: t.accentSoft,
   },
-  gameCellTeam: { color: t.text, fontSize: 12, fontWeight: '700', flex: 1 },
-  gameCellAt: { color: t.textDim, fontSize: 11, marginHorizontal: 6 },
-  gameStatus: { color: t.textMuted, fontSize: 11, fontWeight: '600' },
-  scoreVal: { color: t.text, fontSize: 13, fontWeight: '800', width: 32, textAlign: 'center' },
-  emptyText: { color: t.textMuted, fontSize: 12, paddingVertical: 8 },
+  gameCellTeam: { color: t.text, fontSize: 13, fontWeight: '700', flex: 1 },
+  gameCellAt: { color: t.textDim, fontSize: 12, marginHorizontal: 6 },
+  gameStatus: { color: t.textMuted, fontSize: 12, fontWeight: '600' },
+  scoreVal: { color: t.text, fontSize: 14, fontWeight: '800', width: 32, textAlign: 'center' },
+  emptyText: { color: t.textMuted, fontSize: 13, paddingVertical: 8 },
   modalOverlay: {
     flex: 1,
     backgroundColor: t.overlayHeavy,
@@ -958,9 +966,9 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     marginBottom: 12,
   },
   modalTitle: { color: t.text, fontSize: 16, fontWeight: '800' },
-  closeText: { color: t.accentText, fontSize: 13, fontWeight: '700' },
-  modalLabel: { color: t.textMuted, fontSize: 11, fontWeight: '700', marginTop: 8, marginBottom: 6 },
-  modalHint: { color: t.textDim, fontSize: 11, lineHeight: 16, marginBottom: 6 },
+  closeText: { color: t.accentText, fontSize: 14, fontWeight: '700' },
+  modalLabel: { color: t.textMuted, fontSize: 12, fontWeight: '700', marginTop: 8, marginBottom: 6 },
+  modalHint: { color: t.textDim, fontSize: 12, lineHeight: 16, marginBottom: 6 },
   joinRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
   input: {
     flex: 1,
@@ -971,7 +979,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 6,
     borderWidth: 1,
     borderColor: t.border,
-    fontSize: 12,
+    fontSize: 13,
   },
   joinBtn: {
     backgroundColor: t.accent,
@@ -979,7 +987,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     justifyContent: 'center',
     borderRadius: 6,
   },
-  joinBtnText: { color: t.onAccent, fontWeight: '700', fontSize: 12 },
+  joinBtnText: { color: t.onAccent, fontWeight: '700', fontSize: 13 },
   teamList: { maxHeight: 300, marginBottom: 12 },
   teamOption: {
     flexDirection: 'row',
@@ -991,9 +999,9 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderBottomColor: t.border,
   },
   teamOptionSelected: { backgroundColor: t.accentSoft },
-  teamOptionText: { color: t.text, fontSize: 13, fontWeight: '600', flex: 1 },
-  activeTag: { color: t.success, fontSize: 11, fontWeight: '800' },
-  claimedTag: { color: t.danger, fontSize: 10, fontWeight: '800' },
+  teamOptionText: { color: t.text, fontSize: 14, fontWeight: '600', flex: 1 },
+  activeTag: { color: t.success, fontSize: 12, fontWeight: '800' },
+  claimedTag: { color: t.danger, fontSize: 11, fontWeight: '800' },
   appearanceRow: { flexDirection: 'row', gap: 8, marginBottom: 14 },
   appearanceBtn: {
     flex: 1,
@@ -1005,7 +1013,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'center',
   },
   appearanceBtnActive: { backgroundColor: t.accentSoft, borderColor: t.accentBorder },
-  appearanceBtnText: { color: t.textMuted, fontSize: 12, fontWeight: '800' },
+  appearanceBtnText: { color: t.textMuted, fontSize: 13, fontWeight: '800' },
   appearanceBtnTextActive: { color: t.accentText },
   resetBtn: {
     backgroundColor: t.dangerSoft,
@@ -1013,7 +1021,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
   },
-  resetBtnText: { color: t.danger, fontWeight: '700', fontSize: 12 },
+  resetBtnText: { color: t.danger, fontWeight: '700', fontSize: 13 },
   statusPill: {
     borderRadius: 8,
     paddingVertical: 7,
@@ -1023,7 +1031,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   statusAlive: { backgroundColor: t.accentSoft, borderWidth: 1, borderColor:t.accentBorder },
   statusOut: { backgroundColor: t.inset, borderWidth: 1, borderColor:t.textFaint },
   statusChamp: { backgroundColor: t.warningSoft, borderWidth: 1, borderColor:t.goldLight },
-  statusText: { color: t.text, fontSize: 12, fontWeight: '700' },
+  statusText: { color: t.text, fontSize: 13, fontWeight: '700' },
   championCard: {
     alignItems: 'center',
     gap: 4,
@@ -1035,6 +1043,6 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   championEmoji: { fontSize: 26 },
   championName: { color: t.text, fontSize: 18, fontWeight: '800', marginTop: 4 },
-  championSub: { color: t.goldLight, fontSize: 12, fontWeight: '700' },
-  championMvp: { color: t.textBody, fontSize: 12, marginTop: 6, textAlign: 'center' },
+  championSub: { color: t.goldLight, fontSize: 13, fontWeight: '700' },
+  championMvp: { color: t.textBody, fontSize: 13, marginTop: 6, textAlign: 'center' },
 });

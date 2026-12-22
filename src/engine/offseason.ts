@@ -7,7 +7,7 @@ import {
   generateDraftClass,
   simulateDraft,
 } from './draft';
-import { FREE_AGENCY_DAYS, simulateFreeAgencyDay, simulateFreeAgencyDays } from './freeAgency';
+import { FREE_AGENCY_DAYS, simulateFreeAgencyDay } from './freeAgency';
 import { emptyStats, recalculateOverall } from './generateLeague';
 import {
   acceptsContractOffer,
@@ -466,10 +466,10 @@ const abbrOf = (teams: Team[], id: string | null): string =>
  * Closes the season: records the champion/MVP, ages and progresses every player,
  * retires veterans, and flags expiring contracts for the re-sign phase.
  */
-export function beginOffseason(input: LeagueSnapshot): {
-  snapshot: LeagueSnapshot;
-  summary: SeasonHistoryEntry;
-} {
+export function* beginOffseasonSteps(
+  input: LeagueSnapshot
+): Generator<OffseasonStep, { snapshot: LeagueSnapshot; summary: SeasonHistoryEntry }, void> {
+  yield { label: 'Offseason: awards and season recap...', snapshot: input };
   // Make sure a champion exists (plays out anything the GM skipped)
   const snapshot = autoCompletePlayoffs(input);
   const { league, teams, players, userTeamId } = snapshot;
@@ -556,7 +556,14 @@ export function beginOffseason(input: LeagueSnapshot): {
       .map((p) => p.id)
   );
 
-  for (const p of players) {
+  for (let playerIdx = 0; playerIdx < players.length; playerIdx++) {
+    if (playerIdx > 0 && playerIdx % 100 === 0) {
+      yield {
+        label: `Offseason: player progression (${playerIdx}/${players.length})...`,
+        snapshot: input,
+      };
+    }
+    const p = players[playerIdx];
     if (p.teamId === null && !staying.has(p.id)) continue;
 
     const updatedCareer = addSeasonToCareer(p.careerStats, p.seasonStats);
@@ -827,6 +834,21 @@ export function beginOffseason(input: LeagueSnapshot): {
   };
 }
 
+/**
+ * Closes the season: records the champion/MVP, ages and progresses every player,
+ * retires veterans, and flags expiring contracts for the re-sign phase.
+ */
+export function beginOffseason(input: LeagueSnapshot): {
+  snapshot: LeagueSnapshot;
+  summary: SeasonHistoryEntry;
+} {
+  const gen = beginOffseasonSteps(input);
+  for (;;) {
+    const next = gen.next();
+    if (next.done) return next.value;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 2. Re-sign phase
 // ---------------------------------------------------------------------------
@@ -1021,7 +1043,9 @@ function aiResignProbability(p: Player): number {
  * Closes the re-sign phase: CPU teams re-sign some of their expiring players (the
  * rest hit free agency), the user's undecided players walk, then the draft opens.
  */
-export function advanceToDraft(snapshot: LeagueSnapshot): ActionResult<LeagueSnapshot> {
+export function* advanceToDraftSteps(
+  snapshot: LeagueSnapshot
+): Generator<OffseasonStep, ActionResult<LeagueSnapshot>, void> {
   const err = wrongPhase(snapshot, 'resign');
   if (err) return { ok: false, error: err };
   const off = snapshot.offseason as OffseasonState;
@@ -1031,7 +1055,19 @@ export function advanceToDraft(snapshot: LeagueSnapshot): ActionResult<LeagueSna
   const pendingTeamOptions = new Set(off.teamOptionIds ?? []);
   const news: string[] = [];
 
-  const players = snapshot.players.map((p) => {
+  yield { label: 'Draft: CPU re-sign decisions...', snapshot };
+  const players: Player[] = [];
+  const chunkSize = 100;
+  for (let start = 0; start < snapshot.players.length; start += chunkSize) {
+    if (start > 0) {
+      yield {
+        label: `Draft: league decisions (${start}/${snapshot.players.length})...`,
+        snapshot,
+      };
+    }
+    const chunk = snapshot.players.slice(start, start + chunkSize);
+    players.push(
+      ...chunk.map((p) => {
     if (pendingTeamOptions.has(p.id) && p.teamId !== null) {
       // Auto-pilot resolution for an undecided user team option: pick it up
       // when the salary is at most 115% of his market ask, else decline.
@@ -1083,16 +1119,19 @@ export function advanceToDraft(snapshot: LeagueSnapshot): ActionResult<LeagueSna
       news.push(`${name} (${p.ratings.overall} OVR) hits free agency after leaving ${abbrOf(snapshot.teams, p.teamId)}`);
     }
     return releaseToFreeAgency(p);
-  });
+      })
+    );
+  }
 
+  yield { label: 'Draft: lottery and draft order...', snapshot };
   const draftYear = snapshot.league.seasonYear + 1;
   const prospects = generateDraftClass(draftYear, draftClassSizeFor(snapshot.teams.length));
-  const { order, lottery } = computeDraftOrder(
-    snapshot.teams,
-    snapshot.playoffs,
-    snapshot.futurePicks,
-    draftYear
-  );
+  const {
+    order,
+    lottery,
+    futurePicks: resolvedPicks,
+    notes: protectionNotes,
+  } = computeDraftOrder(snapshot.teams, snapshot.playoffs, snapshot.futurePicks, draftYear);
 
   const lotteryNews = lottery.map(
     (l) =>
@@ -1104,13 +1143,27 @@ export function advanceToDraft(snapshot: LeagueSnapshot): ActionResult<LeagueSna
     data: {
       ...snapshot,
       players,
+      ...(resolvedPicks ? { futurePicks: resolvedPicks } : {}),
       offseason: withNews(
         { ...off, phase: 'draft', expiringPlayerIds: [], playerOptionIds: [], teamOptionIds: [], prospects, draftOrder: order, lottery },
         ...news,
+        ...(protectionNotes ?? []).reverse(),
         ...lotteryNews.reverse()
       ),
     },
   };
+}
+
+/**
+ * Closes the re-sign phase: CPU teams re-sign some of their expiring players (the
+ * rest hit free agency), the user's undecided players walk, then the draft opens.
+ */
+export function advanceToDraft(snapshot: LeagueSnapshot): ActionResult<LeagueSnapshot> {
+  const gen = advanceToDraftSteps(snapshot);
+  for (;;) {
+    const next = gen.next();
+    if (next.done) return next.value;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,16 +1233,27 @@ export function validateUserRosterForSeason(snapshot: LeagueSnapshot): string | 
  * Finishes free agency, trims/fills CPU rosters, resets records, rolls forward
  * future draft picks, and builds the new schedule.
  */
-export function startNextSeason(input: LeagueSnapshot): ActionResult<LeagueSnapshot> {
+export function* startNextSeasonSteps(
+  input: LeagueSnapshot
+): Generator<OffseasonStep, ActionResult<LeagueSnapshot>, void> {
   const err = wrongPhase(input, 'freeAgency');
   if (err) return { ok: false, error: err };
   const rosterError = validateUserRosterForSeason(input);
   if (rosterError) return { ok: false, error: rosterError };
 
   const off0 = input.offseason as OffseasonState;
-  const snapshot = simulateFreeAgencyDays(input, off0.freeAgencyDays - off0.freeAgencyDay);
+  let snapshot = input;
+  for (let day = off0.freeAgencyDay; day < off0.freeAgencyDays; day++) {
+    yield {
+      label: `Finishing free agency — day ${day + 1} of ${off0.freeAgencyDays}...`,
+      snapshot,
+    };
+    snapshot = simulateFreeAgencyDay(snapshot);
+    if (!snapshot.offseason || snapshot.offseason.phase !== 'freeAgency') break;
+  }
   const { league, teams, userTeamId } = snapshot;
 
+  yield { label: 'Setting CPU rosters...', snapshot };
   const players = trimCpuRosters(snapshot.players, teams, userTeamId);
 
   const resetTeams: Team[] = teams.map((t) => {
@@ -1212,6 +1276,7 @@ export function startNextSeason(input: LeagueSnapshot): ActionResult<LeagueSnaps
   });
 
   const aiManaged = runCpuRosterManagement(resetTeams, players, league.salaryCap, userTeamId);
+  yield { label: 'Building the new season schedule...', snapshot };
   const nextSeasonYear = league.seasonYear + 1;
   const schedule = generateSeasonSchedule(aiManaged.teams, 82, nextSeasonYear);
   const rolledFuturePicks = ensureFutureDraftPicks(
@@ -1222,6 +1287,7 @@ export function startNextSeason(input: LeagueSnapshot): ActionResult<LeagueSnaps
   );
 
   // CPU teams also wheel and deal once the new league year begins
+  yield { label: 'Running CPU trades...', snapshot };
   const cpuDeals = runCpuTrades(
     aiManaged.teams,
     aiManaged.players,
@@ -1302,6 +1368,18 @@ export function startNextSeason(input: LeagueSnapshot): ActionResult<LeagueSnaps
   };
 }
 
+/**
+ * Finishes free agency, trims/fills CPU rosters, resets records, rolls forward
+ * future draft picks, and builds the new schedule.
+ */
+export function startNextSeason(input: LeagueSnapshot): ActionResult<LeagueSnapshot> {
+  const gen = startNextSeasonSteps(input);
+  for (;;) {
+    const next = gen.next();
+    if (next.done) return next.value;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Auto-pilot (used by "Skip offseason" and the legacy one-call advance)
 // ---------------------------------------------------------------------------
@@ -1360,8 +1438,7 @@ export function* autoCompleteOffseasonSteps(
 ): Generator<OffseasonStep, LeagueSnapshot, void> {
   let snap = input;
   if (!snap.offseason) {
-    yield { label: 'Offseason: awards and progression...', snapshot: snap };
-    snap = beginOffseason(snap).snapshot;
+    snap = (yield* beginOffseasonSteps(snap)).snapshot;
   }
 
   if (snap.offseason?.phase === 'resign') {
@@ -1375,7 +1452,7 @@ export function* autoCompleteOffseasonSteps(
       if (res.ok && res.data) snap = res.data;
     }
     yield { label: 'Offseason: draft lottery...', snapshot: snap };
-    const res = advanceToDraft(snap);
+    const res = yield* advanceToDraftSteps(snap);
     if (res.ok && res.data) snap = res.data;
   }
 
@@ -1394,8 +1471,7 @@ export function* autoCompleteOffseasonSteps(
     }
     yield { label: 'Setting your roster...', snapshot: snap };
     snap = autoFixUserRoster(snap);
-    yield { label: 'Starting the new season...', snapshot: snap };
-    const res = startNextSeason(snap);
+    const res = yield* startNextSeasonSteps(snap);
     if (res.ok && res.data) snap = res.data;
   }
   return snap;

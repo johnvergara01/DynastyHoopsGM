@@ -164,7 +164,12 @@ export function computeDraftOrder(
   playoffs: PlayoffState | null | undefined,
   futurePicks?: FutureDraftPick[],
   draftYear?: number
-): { order: DraftPick[]; lottery: LotteryResult[] } {
+): {
+  order: DraftPick[];
+  lottery: LotteryResult[];
+  futurePicks?: FutureDraftPick[];
+  notes?: string[];
+} {
   const byWorst = (a: Team, b: Team) => winPct(a) - winPct(b) || a.id.localeCompare(b.id);
 
   const nonPlayoff = teams.filter((t) => playoffExitRound(playoffs, t.id) === 0).sort(byWorst);
@@ -204,44 +209,119 @@ export function computeDraftOrder(
   // Round 2 follows pure inverse standings / playoff exit order (no lottery jump)
   const round2Slots = [...nonPlayoff, ...playoffTeams];
 
-  const resolveOwner = (originalTeamId: string, round: 1 | 2): string => {
-    if (!futurePicks || draftYear === undefined) return originalTeamId;
-    const match = futurePicks.find(
+  // Copy the picks so protection rollovers can move ownership without touching
+  // the caller's array.
+  const pickList: FutureDraftPick[] | undefined = futurePicks
+    ? futurePicks.map((fp) => ({ ...fp }))
+    : undefined;
+  const pickOf = (originalTeamId: string, round: 1 | 2): FutureDraftPick | undefined =>
+    pickList?.find(
       (fp) =>
         fp.seasonYear === draftYear &&
         fp.round === round &&
         fp.originalTeamId === originalTeamId
     );
-    return match ? match.ownerTeamId : originalTeamId;
-  };
 
-  const lottery: LotteryResult[] = winners.map((t, i) => ({
-    teamId: resolveOwner(t.id, 1),
-    pick: i + 1,
-    seedBefore: nonPlayoff.findIndex((x) => x.id === t.id) + 1,
-  }));
+  const notes: string[] = [];
+  const abbr = (teamId: string) => teams.find((t) => t.id === teamId)?.abbreviation ?? teamId;
+  const findPick = (year: number, round: 1 | 2, originalTeamId: string) =>
+    pickList?.find(
+      (fp) =>
+        fp.seasonYear === year && fp.round === round && fp.originalTeamId === originalTeamId
+    );
+
+  /** Resolves the owner of a slot; `slotNum` is the 1-based pick number in the round. */
+  const resolveOwner = (originalTeamId: string, round: 1 | 2, slotNum: number): string => {
+    if (!pickList || draftYear === undefined) return originalTeamId;
+    const match = pickOf(originalTeamId, round);
+    if (!match) return originalTeamId;
+    const prot = match.protection;
+    if (!prot || match.ownerTeamId === match.originalTeamId) return match.ownerTeamId;
+
+    // NBA lottery slots are the non-playoff picks at the top of round 1.
+    const boundary = prot.lottery ? nonPlayoff.length : (prot.topN ?? 0);
+    if (slotNum > boundary) {
+      // The pick conveys to its owner; the protection is used up.
+      match.protection = undefined;
+      return match.ownerTeamId;
+    }
+
+    // Protected: the original team keeps this slot and the owner moves to the
+    // original team's next-year pick (same protection until the final year).
+    const prevOwner = match.ownerTeamId;
+    const finalYear = Math.min(prot.throughYear, draftYear + 2);
+    const rollsOn = draftYear < finalYear;
+    const targetRound: 1 | 2 = !rollsOn && prot.fallback === 'second' ? 2 : 1;
+    const target = findPick(draftYear + 1, targetRound, originalTeamId);
+    if (!target || target.ownerTeamId !== originalTeamId) {
+      // Safety net: no valid rollover pick, so the pick conveys after all.
+      match.protection = undefined;
+      return prevOwner;
+    }
+    match.ownerTeamId = originalTeamId;
+    match.protection = undefined;
+    target.ownerTeamId = prevOwner;
+    target.protection = rollsOn ? { ...prot, throughYear: finalYear } : undefined;
+    const roundLabel = (r: 1 | 2) => (r === 1 ? 'first' : 'second');
+    notes.push(
+      `${abbr(originalTeamId)}'s ${draftYear} ${roundLabel(round)}-round pick is protected; ` +
+        `${abbr(prevOwner)} receives ${abbr(originalTeamId)}'s ${draftYear + 1} ` +
+        `${roundLabel(targetRound)}-round pick instead.`
+    );
+    return originalTeamId;
+  };
 
   const round1Order: DraftPick[] = round1Slots.map((t, i) => ({
     pick: i + 1,
-    teamId: resolveOwner(t.id, 1),
+    teamId: resolveOwner(t.id, 1, i + 1),
     originalTeamId: t.id,
     round: 1,
     playerId: null,
   }));
 
+  // Resolve pick swaps: the holder of a swap right may take the better of the
+  // granted pick and its own pick in the same draft.
+  if (pickList && draftYear !== undefined) {
+    for (const fp of pickList) {
+      if (fp.seasonYear !== draftYear || fp.round !== 1 || !fp.swap) continue;
+      const holderTeamId = fp.swap.holderTeamId;
+      fp.swap = undefined;
+      const grantedSlot = round1Order.find((p) => p.originalTeamId === fp.originalTeamId);
+      const ownSlot = round1Order.find((p) => p.originalTeamId === holderTeamId);
+      if (!grantedSlot || !ownSlot || grantedSlot.pick >= ownSlot.pick) continue;
+      const betterPick = grantedSlot.pick;
+      const worsePick = ownSlot.pick;
+      const previousGrantorTeam = grantedSlot.teamId;
+      grantedSlot.teamId = ownSlot.teamId;
+      ownSlot.teamId = previousGrantorTeam;
+      notes.push(
+        `${abbr(holderTeamId)} exercises the ${draftYear} pick swap with ${abbr(fp.originalTeamId)}: ` +
+          `takes pick #${betterPick} instead of #${worsePick}.`
+      );
+    }
+  }
+
   // Every team gets one second-round pick; prospects left after round 2 become
   // undrafted free agents.
   const round2Order: DraftPick[] = round2Slots.map((t, i) => ({
       pick: round1Order.length + i + 1,
-      teamId: resolveOwner(t.id, 2),
+      teamId: resolveOwner(t.id, 2, i + 1),
       originalTeamId: t.id,
       round: 2,
       playerId: null,
     }));
 
+  const lottery: LotteryResult[] = winners.map((t, i) => ({
+    teamId: round1Order.find((p) => p.originalTeamId === t.id)?.teamId ?? t.id,
+    pick: i + 1,
+    seedBefore: nonPlayoff.findIndex((x) => x.id === t.id) + 1,
+  }));
+
   return {
     order: [...round1Order, ...round2Order],
     lottery,
+    ...(pickList ? { futurePicks: pickList } : {}),
+    ...(notes.length ? { notes } : {}),
   };
 }
 

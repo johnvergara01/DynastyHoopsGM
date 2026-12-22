@@ -374,7 +374,7 @@ test('runCpuRosterManagement: spends a traded-player exception, and swaps in a b
   });
   const tpeOut = runCpuRosterManagement([tpeWorld.team], [...tpeWorld.roster, faTpe], CAP, '__none__');
   assert.equal(tpeOut.players.filter((x) => x.teamId === 'TPE').length, 13);
-  assert.equal(tpeOut.teams[0].tradeExceptionAmount, 0, 'TPE is consumed');
+  assert.equal(tpeOut.teams[0].tradeExceptionAmount, 1_000_000, 'TPE is reduced by the salary used');
   assert.equal(tpeOut.teams[0].usedMidLevelException ?? false, false, 'MLE stays unused');
   assert.equal(tpeOut.players.find((x) => x.id === 'fa-tpe')?.teamId, 'TPE');
 
@@ -590,6 +590,7 @@ test('generateCpuTradeOffer: real CPU offers are valid trades that respect owner
   const w = getWorld();
   const pristine = cloneTradeWorld(w);
   let offers = 0;
+  let protectedOffers = 0;
 
   for (let seed = 1; seed <= 25; seed++) {
     const world = cloneTradeWorld(w);
@@ -649,6 +650,17 @@ test('generateCpuTradeOffer: real CPU offers are valid trades that respect owner
     ];
     assert.equal(new Set(assetIds).size, assetIds.length);
 
+    // CPU protections only sit on CPU-offered picks.
+    if (offer.pickProtections) {
+      protectedOffers += 1;
+      for (const [pickId, prot] of Object.entries(offer.pickProtections)) {
+        assert.ok(offer.cpuPickIds.includes(pickId), 'protected pick is in the offer');
+        assert.equal(pickById.get(pickId)?.originalTeamId, offer.fromTeamId);
+        assert.equal(pickById.get(pickId)?.protection, undefined);
+        assert.ok(prot.topN !== undefined || prot.lottery === true);
+      }
+    }
+
     // The offer passes the same hard rules as a user-built trade.
     assert.equal(
       validateTrade(
@@ -661,7 +673,8 @@ test('generateCpuTradeOffer: real CPU offers are valid trades that respect owner
         world.futurePicks,
         offer.userPickIds,
         offer.cpuPickIds,
-        CAP
+        CAP,
+        offer.pickProtections
       ),
       null,
       'CPU offer must pass validateTrade'
@@ -676,4 +689,5 @@ test('generateCpuTradeOffer: real CPU offers are valid trades that respect owner
   }
 
   assert.ok(offers > 0, 'expected at least one CPU offer across 25 seeds');
+  assert.ok(protectedOffers > 0, 'expected at least one CPU offer with a protected pick');
 });

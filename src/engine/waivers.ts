@@ -3,11 +3,13 @@ import {
   buildContract,
   capScaleFor,
   estimateFreeAgentSalary,
+  firstApronLine,
   getContractCapHit,
   getTeamPayroll,
   MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
   MIN_VETERAN_SALARY,
+  secondApronLine,
   waivePlayer,
 } from './gmActions';
 import { LeagueSnapshot, Player, Team, WaiverEntry } from './types';
@@ -150,7 +152,13 @@ export function claimWaiverPlayer(
   const payroll = getTeamPayroll(snapshot.userTeamId, snapshot.players, snapshot.teams);
   const fitsUnderApron =
     charge <= MIN_VETERAN_SALARY ||
-    payroll + charge <= snapshot.league.salaryCap * 1.15;
+    payroll + charge <= firstApronLine(snapshot.league.salaryCap);
+  if (!fitsUnderApron && payroll > secondApronLine(snapshot.league.salaryCap)) {
+    return {
+      ok: false,
+      error: 'Second apron: your team can only claim veteran-minimum contracts.',
+    };
+  }
   if (!fitsUnderApron) {
     const tpe = team.tradeExceptionAmount ?? 0;
     const mle = midLevelExceptionAmount(snapshot.league.salaryCap);
@@ -220,16 +228,18 @@ export function claimWaiverPlayer(
  *   per team per day). Teams ranked *behind* the user in priority cannot claim
  *   an entry while the user still holds claim priority on it — the player
  *   stays on the wire for the user (or expires to free agency).
- * CPU claims keep their permissive rules (roster spot only; they routinely
- * operate over the cap) but inherit the waived contract and clear the former
- * team's dead money.
+ * CPU claims must have a roster spot and fit the cap like any signing (under
+ * the 115% apron, the veteran minimum, a covering TPE, or the MLE); they inherit
+ * the waived contract and clear the former team's dead money.
  */
 export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult {
   const entries = snapshot.waivers ?? [];
   if (entries.length === 0) return { snapshot, news: [] };
 
   const day = snapshot.league.currentGameDay;
-  const capScale = capScaleFor(snapshot.league.salaryCap);
+  const cap = snapshot.league.salaryCap;
+  const capScale = capScaleFor(cap);
+  const mleAmount = midLevelExceptionAmount(cap);
   const news: string[] = [];
   let players = snapshot.players;
   let teams = snapshot.teams;
@@ -269,6 +279,25 @@ export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult
       if (roster.length >= CPU_WAIVER_ROSTER_CAP) continue;
 
       const contract = claimedContract(player, capScale);
+      // CPU claims follow the same cap rules as a signing: true setup under the
+      // 115% apron, the veteran minimum, a covering TPE, or the MLE.
+      const charge = getContractCapHit(contract);
+      const teamPayroll = getTeamPayroll(team.id, players, teams);
+      const fitsUnderApron =
+        charge <= MIN_VETERAN_SALARY || teamPayroll + charge <= firstApronLine(cap);
+      // Second apron teams cannot use the MLE or a TPE.
+      if (!fitsUnderApron && teamPayroll > secondApronLine(cap)) continue;
+      let usedException: 'mle' | 'tpe' | null = null;
+      if (!fitsUnderApron) {
+        const current = teams.find((t) => t.id === team.id) ?? team;
+        if ((current.tradeExceptionAmount ?? 0) > 0 && charge <= (current.tradeExceptionAmount ?? 0)) {
+          usedException = 'tpe';
+        } else if (!current.usedMidLevelException && charge <= mleAmount) {
+          usedException = 'mle';
+        } else {
+          continue;
+        }
+      }
       players = players.map((p) =>
         p.id === entry.playerId
           ? {
@@ -280,11 +309,31 @@ export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult
             }
           : p
       );
+      if (usedException === 'tpe') {
+        teams = teams.map((t) =>
+          t.id === team.id
+            ? {
+                ...t,
+                tradeExceptionAmount: Math.max(0, (t.tradeExceptionAmount ?? 0) - charge),
+              }
+            : t
+        );
+      } else if (usedException === 'mle') {
+        teams = teams.map((t) =>
+          t.id === team.id ? { ...t, usedMidLevelException: true } : t
+        );
+      }
       teams = clearDeadMoney(teams, entry.playerId);
       claimedToday.add(team.id);
       claimed = true;
+      const exceptionNote =
+        usedException === 'mle'
+          ? ' (mid-level exception)'
+          : usedException === 'tpe'
+            ? ' (traded player exception)'
+            : '';
       news.push(
-        `${team.city} ${team.name} claims ${name} off waivers (${player.position}, ${player.ratings.overall} OVR)`
+        `${team.city} ${team.name} claims ${name} off waivers (${player.position}, ${player.ratings.overall} OVR)${exceptionNote}`
       );
       break;
     }

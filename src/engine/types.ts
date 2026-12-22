@@ -1,11 +1,37 @@
 export type Position = 'PG' | 'SG' | 'SF' | 'PF' | 'C';
 
+export interface PickProtection {
+  /** Protects picks 1..topN of round 1. Mutually exclusive with `lottery`. */
+  topN?: number;
+  /** Protects every lottery (non-playoff) pick instead of a fixed top N. */
+  lottery?: boolean;
+  /** Last draft year the protection applies to (inclusive). Up to 3 drafts from the pick year. */
+  throughYear: number;
+  /** If still protected in `throughYear`, the owner gets the original team's next-year first (unprotected) or second. */
+  fallback: 'unprotected' | 'second';
+}
+
 export interface FutureDraftPick {
   id: string;
   seasonYear: number;
   round: 1 | 2;
   originalTeamId: string;
   ownerTeamId: string;
+  /**
+   * NBA-style protection (first-round picks only). It travels with the pick:
+   * if the original team's slot lands inside the protected range, the original
+   * team keeps the slot and the owner receives the original team's next-year
+   * pick instead (same protection while `throughYear` has not passed, then the
+   * fallback pick). Restrictions: own first-round picks only, one protection
+   * per pick, and rollover targets cannot be traded while committed.
+   */
+  protection?: PickProtection;
+  /**
+   * Swap right (first-round picks only): the holder team may swap this pick
+   * with the holder's own first-round pick in the same draft. The pick stays
+   * with its owner when the right is traded.
+   */
+  swap?: { holderTeamId: string };
 }
 
 export interface LeagueState {
@@ -126,6 +152,8 @@ export interface PendingTradeOffer {
   userPlayerIds: string[];
   cpuPickIds: string[];
   userPickIds: string[];
+  /** Protections the CPU attaches to its own outgoing first-round picks */
+  pickProtections?: Record<string, PickProtection>;
   createdGameDay: number;
 }
 

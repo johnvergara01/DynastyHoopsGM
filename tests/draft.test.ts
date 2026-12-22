@@ -296,6 +296,140 @@ test('computeDraftOrder: futurePicks owner and original team are applied to both
   assert.equal(JSON.stringify(traded), tradedBefore);
 });
 
+test('computeDraftOrder: a multi-year top-N protection rolls with its terms, then falls back to an unprotected first', () => {
+  const teams = league30(); // T01 worst, T30 best
+  const picks = generateFutureDraftPicks(teams, 2026);
+  // T01's 2027 first is owned by T30, top-4 protected through 2028, then unprotected.
+  const withProtection: FutureDraftPick[] = picks.map((fp) =>
+    fp.id === 'pick-2027-r1-T01'
+      ? {
+          ...fp,
+          ownerTeamId: 'T30',
+          protection: { topN: 4, throughYear: 2028, fallback: 'unprotected' },
+        }
+      : fp
+  );
+  const before = JSON.stringify(withProtection);
+  // 4 non-playoff teams: T01 is always a lottery winner (slot 1-4 -> protected).
+  const res = withSeededRandom(SEED, () =>
+    computeDraftOrder(teams, playoffsFor(idsOf(teams).slice(4)), withProtection, DRAFT_YEAR)
+  );
+  const t01Slot = res.order.find((p) => p.round === 1 && p.originalTeamId === 'T01');
+  assert.ok(t01Slot && t01Slot.pick <= 4);
+  assert.equal(t01Slot.teamId, 'T01', 'the protected pick stays with the original team');
+  // The 2027 protection is used up on that pick.
+  assert.equal(res.futurePicks?.find((fp) => fp.id === 'pick-2027-r1-T01')?.protection, undefined);
+  // T30 gets T01's 2028 first with the same protection (still through 2028).
+  const rolled = res.futurePicks?.find((fp) => fp.id === 'pick-2028-r1-T01');
+  assert.equal(rolled?.ownerTeamId, 'T30');
+  assert.deepEqual(rolled?.protection, {
+    topN: 4,
+    throughYear: 2028,
+    fallback: 'unprotected',
+  });
+  // Unrelated picks are not involved.
+  assert.equal(res.futurePicks?.find((fp) => fp.id === 'pick-2028-r1-T30')?.ownerTeamId, 'T30');
+  // The lottery result names the team that picks, not the owner of the protected pick.
+  assert.equal(res.lottery.find((l) => l.seedBefore === 1)?.teamId, 'T01');
+  assert.ok((res.notes ?? []).some((n) => /protected/i.test(n)), 'rollover note recorded');
+  assert.equal(JSON.stringify(withProtection), before, 'input picks are not mutated');
+
+  // 2028 draft: T01 is still the worst team, so the protection holds once
+  // more. This is the final protected year, so T30 gets T01's 2029 first with
+  // no protection instead.
+  const res2 = withSeededRandom(SEED, () =>
+    computeDraftOrder(teams, playoffsFor(idsOf(teams).slice(4)), res.futurePicks, 2028)
+  );
+  const t01Slot2028 = res2.order.find((p) => p.round === 1 && p.originalTeamId === 'T01');
+  assert.ok(t01Slot2028 && t01Slot2028.pick <= 4);
+  assert.equal(t01Slot2028.teamId, 'T01');
+  const finalPick = res2.futurePicks?.find((fp) => fp.id === 'pick-2029-r1-T01');
+  assert.equal(finalPick?.ownerTeamId, 'T30');
+  assert.equal(finalPick?.protection, undefined);
+  assert.equal(res2.futurePicks?.find((fp) => fp.id === 'pick-2029-r1-T30')?.ownerTeamId, 'T30');
+});
+
+test('computeDraftOrder: lottery protection holds for non-playoff slots and falls back to a second-round pick; playoff picks convey', () => {
+  const teams = league30(); // T01 worst, T30 best
+  const picks = generateFutureDraftPicks(teams, 2026);
+  const withProtection: FutureDraftPick[] = picks.map((fp) =>
+    fp.id === 'pick-2027-r1-T01'
+      ? {
+          ...fp,
+          ownerTeamId: 'T30',
+          protection: { lottery: true, throughYear: 2027, fallback: 'second' },
+        }
+      : fp.id === 'pick-2027-r1-T30'
+        ? {
+            ...fp,
+            ownerTeamId: 'T01',
+            protection: { lottery: true, throughYear: 2027, fallback: 'unprotected' },
+          }
+        : fp
+  );
+  const before = JSON.stringify(withProtection);
+  // 20 non-playoff teams, 10 playoff teams: T01 (worst) is inside the lottery,
+  // T30 (best) picks last and is outside it.
+  const res = withSeededRandom(SEED, () =>
+    computeDraftOrder(teams, playoffsFor(idsOf(teams).slice(10)), withProtection, DRAFT_YEAR)
+  );
+  const t01Slot = res.order.find((p) => p.round === 1 && p.originalTeamId === 'T01');
+  assert.ok(t01Slot && t01Slot.pick <= 20);
+  assert.equal(t01Slot.teamId, 'T01', 'a lottery-protected pick stays with the original team');
+  // Final protected year with a second-round fallback: T30 gets T01's 2028 2nd.
+  const fallback = res.futurePicks?.find((fp) => fp.id === 'pick-2028-r2-T01');
+  assert.equal(fallback?.ownerTeamId, 'T30');
+  assert.equal(res.futurePicks?.find((fp) => fp.id === 'pick-2028-r1-T01')?.ownerTeamId, 'T01');
+  // T30's protected pick lands outside the lottery, so it conveys to T01 and
+  // the protection is cleared; T30's 2028 first is not involved.
+  const t30Slot = res.order.find((p) => p.round === 1 && p.originalTeamId === 'T30');
+  assert.ok(t30Slot && t30Slot.pick > 20);
+  assert.equal(t30Slot.teamId, 'T01');
+  assert.equal(res.futurePicks?.find((fp) => fp.id === 'pick-2027-r1-T30')?.protection, undefined);
+  assert.equal(res.futurePicks?.find((fp) => fp.id === 'pick-2028-r1-T30')?.ownerTeamId, 'T30');
+  assert.equal(JSON.stringify(withProtection), before, 'input picks are not mutated');
+});
+
+test('computeDraftOrder: the holder exercises a pick swap when the granted pick is better', () => {
+  const teams = league30(); // T01 worst, T30 best
+  const picks = generateFutureDraftPicks(teams, 2026);
+  // T01 gives T30 swap rights on T01's 2027 first (T01 keeps the pick).
+  const withSwap: FutureDraftPick[] = picks.map((fp) =>
+    fp.id === 'pick-2027-r1-T01'
+      ? { ...fp, swap: { holderTeamId: 'T30' } }
+      : fp
+  );
+  const before = JSON.stringify(withSwap);
+  const res = withSeededRandom(SEED, () =>
+    computeDraftOrder(teams, playoffsFor(idsOf(teams).slice(4)), withSwap, DRAFT_YEAR)
+  );
+  const t01Slot = res.order.find((p) => p.round === 1 && p.originalTeamId === 'T01');
+  const t30Slot = res.order.find((p) => p.round === 1 && p.originalTeamId === 'T30');
+  assert.ok(t01Slot && t30Slot);
+  assert.ok(t01Slot.pick < t30Slot.pick, 'T01 projects to the better pick');
+  assert.equal(t01Slot.teamId, 'T30', 'T30 exercises the swap and takes T01\'s early pick');
+  assert.equal(t30Slot.teamId, 'T01', 'T01 gets T30\'s late pick in the swap');
+  assert.equal(res.futurePicks?.find((fp) => fp.id === 'pick-2027-r1-T01')?.swap, undefined);
+  assert.ok((res.notes ?? []).some((n) => /exercises the 2027 pick swap/i.test(n)));
+  assert.equal(JSON.stringify(withSwap), before, 'input picks are not mutated');
+
+  // A good team's pick swap given to the worst team is not exercised.
+  const reverseSwap: FutureDraftPick[] = picks.map((fp) =>
+    fp.id === 'pick-2027-r1-T30'
+      ? { ...fp, swap: { holderTeamId: 'T01' } }
+      : fp
+  );
+  const res2 = withSeededRandom(SEED, () =>
+    computeDraftOrder(teams, playoffsFor(idsOf(teams).slice(4)), reverseSwap, DRAFT_YEAR)
+  );
+  const t30Slot2 = res2.order.find((p) => p.round === 1 && p.originalTeamId === 'T30');
+  const t01Slot2 = res2.order.find((p) => p.round === 1 && p.originalTeamId === 'T01');
+  assert.equal(t30Slot2?.teamId, 'T30');
+  assert.equal(t01Slot2?.teamId, 'T01');
+  assert.equal(res2.futurePicks?.find((fp) => fp.id === 'pick-2027-r1-T30')?.swap, undefined);
+  assert.ok(!(res2.notes ?? []).some((n) => /pick swap/i.test(n)));
+});
+
 test('computeDraftOrder: same seed gives the same order and the input is not mutated', () => {
   const teams = league30();
   const teamsBefore = JSON.stringify(teams);

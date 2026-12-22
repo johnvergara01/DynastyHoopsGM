@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { GameSimulationResult, PlayerBoxScore } from '../engine/simulateGame';
 import { Team } from '../engine/types';
 import { Theme, useTheme } from '../theme';
@@ -80,8 +80,8 @@ export function BoxScoreModal({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.modalOverlay}>
-        <View style={styles.modalCard}>
+      <Pressable style={styles.modalOverlay} onPress={onClose}>
+        <Pressable style={styles.modalCard} onPress={() => {}}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>{title}</Text>
             <TouchableOpacity onPress={onClose}>
@@ -163,8 +163,8 @@ export function BoxScoreModal({
               Detailed player box score was archived for this game.
             </Text>
           )}
-        </View>
-      </View>
+        </Pressable>
+      </Pressable>
     </Modal>
   );
 }
@@ -189,7 +189,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     marginBottom: 8,
   },
   modalTitle: { color: t.text, fontSize: 15, fontWeight: '800', flex: 1, paddingRight: 8 },
-  closeText: { color: t.accentText, fontSize: 13, fontWeight: '700' },
+  closeText: { color: t.accentText, fontSize: 14, fontWeight: '700' },
   modalScore: {
     color: t.success,
     fontSize: 20,
@@ -211,10 +211,10 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'center',
   },
   tabBtnActive: { backgroundColor: t.accentSoft },
-  tabText: { color: t.textMuted, fontSize: 12, fontWeight: '700' },
+  tabText: { color: t.textMuted, fontSize: 13, fontWeight: '700' },
   tabTextActive: { color: t.accentText },
   boxSection: { marginBottom: 14 },
-  boxTeamTitle: { color: t.text, fontSize: 13, fontWeight: '800', marginBottom: 4 },
+  boxTeamTitle: { color: t.text, fontSize: 14, fontWeight: '800', marginBottom: 4 },
   boxHeaderRow: {
     flexDirection: 'row',
     backgroundColor: t.inset,
@@ -234,18 +234,18 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderBottomColor: t.borderSoft,
   },
   splitsRow: { paddingTop: 0, paddingBottom: 6 },
-  bCell: { color: t.textBody, fontSize: 11, width: 34, textAlign: 'right' },
-  bSubLabel: { color: t.textDim, fontSize: 9, textAlign: 'left' },
+  bCell: { color: t.textBody, fontSize: 12, width: 34, textAlign: 'right' },
+  bSubLabel: { color: t.textDim, fontSize: 10, textAlign: 'left' },
   bName: { flex: 1, textAlign: 'left', color: t.text },
   bold: { fontWeight: '800', color: t.text },
   pbpScroll: { maxHeight: 460 },
   pbpLine: {
     color: t.textBody,
-    fontSize: 12,
+    fontSize: 13,
     paddingVertical: 4,
     paddingHorizontal: 4,
     borderBottomWidth: 1,
     borderBottomColor: t.borderSoft,
   },
-  emptyBox: { color: t.textMuted, textAlign: 'center', paddingVertical: 20, fontSize: 12 },
+  emptyBox: { color: t.textMuted, textAlign: 'center', paddingVertical: 20, fontSize: 13 },
 });

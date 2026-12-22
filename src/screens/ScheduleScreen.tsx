@@ -257,7 +257,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderColor: t.border,
   },
   filterBtnActive: { backgroundColor: t.accentSoft, borderColor: t.accentBorder },
-  filterText: { color: t.text, fontSize: 12, fontWeight: '700' },
+  filterText: { color: t.text, fontSize: 13, fontWeight: '700' },
   filterTextActive: { color: t.accentText },
   dayNav: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   navArrow: {
@@ -268,8 +268,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderWidth: 1,
     borderColor: t.border,
   },
-  navArrowText: { color: t.text, fontSize: 12, fontWeight: '700' },
-  dayLabel: { color: t.text, fontSize: 13, fontWeight: '800' },
+  navArrowText: { color: t.text, fontSize: 13, fontWeight: '700' },
+  dayLabel: { color: t.text, fontSize: 14, fontWeight: '800' },
   jumpRow: { flexDirection: 'row', gap: 6, marginTop: 8 },
   jumpBtn: {
     backgroundColor: t.card,
@@ -279,7 +279,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 6,
   },
-  jumpBtnText: { color: t.accentText, fontSize: 11, fontWeight: '700' },
+  jumpBtnText: { color: t.accentText, fontSize: 12, fontWeight: '700' },
   listContent: { gap: 8, paddingBottom: 20 },
   gameCard: {
     backgroundColor: t.card,
@@ -289,7 +289,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderColor: t.border,
   },
   userGameCard: { borderColor: t.accentBorder, backgroundColor: t.accentSoft },
-  gameDayTag: { color: t.textMuted, fontSize: 10, fontWeight: '700', marginBottom: 4 },
+  gameDayTag: { color: t.textMuted, fontSize: 11, fontWeight: '700', marginBottom: 4 },
   matchupRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -298,9 +298,9 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   teamSide: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
   teamSideRight: { justifyContent: 'flex-end' },
   teamCode: { color: t.text, fontSize: 14, fontWeight: '800' },
-  teamRec: { color: t.textMuted, fontSize: 11 },
+  teamRec: { color: t.textMuted, fontSize: 12 },
   scoreCenter: { alignItems: 'center', paddingHorizontal: 8 },
   finalScore: { color: t.success, fontSize: 15, fontWeight: '800' },
   vsText: { color: t.textDim, fontSize: 14, fontWeight: '700' },
-  subTag: { color: t.textMuted, fontSize: 10, marginTop: 2 },
+  subTag: { color: t.textMuted, fontSize: 11, marginTop: 2 },
 });

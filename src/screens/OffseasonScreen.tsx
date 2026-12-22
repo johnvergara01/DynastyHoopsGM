@@ -911,7 +911,7 @@ export function OffseasonScreen({
 const makeStyles = (t: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg },
   content: { padding: 10, gap: 10, paddingBottom: 30 },
-  emptyText: { color: t.textMuted, padding: 14, textAlign: 'center', fontSize: 12 },
+  emptyText: { color: t.textMuted, padding: 14, textAlign: 'center', fontSize: 13 },
 
   stepper: { flexDirection: 'row', gap: 6 },
   step: {
@@ -923,7 +923,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   stepActive: { backgroundColor: t.accentSoft },
   stepDone: { backgroundColor: t.successSoft },
-  stepText: { color: t.textMuted, fontSize: 11, fontWeight: '700' },
+  stepText: { color: t.textMuted, fontSize: 12, fontWeight: '700' },
   stepTextActive: { color: t.accentText },
 
   summaryCard: {
@@ -949,22 +949,22 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     gap: 6,
   },
   cardHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  cardTitle: { color: t.textMuted, fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
-  subTitle: { color: t.goldLight, fontSize: 11, fontWeight: '800', marginTop: 6 },
-  mutedText: { color: t.textMuted, fontSize: 11 },
-  linkText: { color: t.accentText, fontSize: 12, fontWeight: '700' },
+  cardTitle: { color: t.textMuted, fontSize: 12, fontWeight: '800', letterSpacing: 0.6 },
+  subTitle: { color: t.goldLight, fontSize: 12, fontWeight: '800', marginTop: 6 },
+  mutedText: { color: t.textMuted, fontSize: 12 },
+  linkText: { color: t.accentText, fontSize: 13, fontWeight: '700' },
 
   progRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 },
-  progName: { color: t.text, fontSize: 12, fontWeight: '600', flex: 1 },
+  progName: { color: t.text, fontSize: 13, fontWeight: '600', flex: 1 },
   progAge: { color: t.textDim, fontWeight: '400' },
-  progVals: { color: t.textBody, fontSize: 12, width: 70, textAlign: 'right' },
-  progDelta: { fontSize: 12, fontWeight: '800', width: 28, textAlign: 'right' },
+  progVals: { color: t.textBody, fontSize: 13, width: 70, textAlign: 'right' },
+  progDelta: { fontSize: 13, fontWeight: '800', width: 28, textAlign: 'right' },
   up: { color: t.success },
   down: { color: t.danger },
   flat: { color: t.textDim },
 
   chipRow: { flexDirection: 'row', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
-  chipLabel: { color: t.textMuted, fontSize: 11, fontWeight: '700', marginRight: 2 },
+  chipLabel: { color: t.textMuted, fontSize: 12, fontWeight: '700', marginRight: 2 },
   chip: {
     paddingVertical: 6,
     paddingHorizontal: 12,
@@ -972,7 +972,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     backgroundColor: t.inset,
   },
   chipActive: { backgroundColor: t.accentSoft },
-  chipText: { color: t.textBody, fontSize: 11, fontWeight: '700' },
+  chipText: { color: t.textBody, fontSize: 12, fontWeight: '700' },
 
   playerRow: {
     flexDirection: 'row',
@@ -984,15 +984,15 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 8,
   },
   selectedRow: { borderWidth: 1, borderColor:t.accentBorder, backgroundColor: t.accentSoft },
-  rank: { color: t.textDim, fontSize: 12, fontWeight: '700', width: 22, textAlign: 'center' },
-  pName: { color: t.text, fontSize: 13, fontWeight: '700' },
-  pMeta: { color: t.textMuted, fontSize: 11, marginTop: 1 },
-  askText: { color: t.goldLight, fontSize: 11, fontWeight: '700', marginTop: 2 },
+  rank: { color: t.textDim, fontSize: 13, fontWeight: '700', width: 22, textAlign: 'center' },
+  pName: { color: t.text, fontSize: 14, fontWeight: '700' },
+  pMeta: { color: t.textMuted, fontSize: 12, marginTop: 1 },
+  askText: { color: t.goldLight, fontSize: 12, fontWeight: '700', marginTop: 2 },
   ovrPot: { fontSize: 14, fontWeight: '800' },
   potText: { color: t.textDim },
   btnCol: { gap: 4, alignItems: 'stretch' },
-  warnText: { color: t.brand, fontSize: 10, fontWeight: '700', marginTop: 2 },
-  pendingText: { color: t.goldLight, fontSize: 10, fontWeight: '700', textAlign: 'center' },
+  warnText: { color: t.brand, fontSize: 11, fontWeight: '700', marginTop: 2 },
+  pendingText: { color: t.goldLight, fontSize: 11, fontWeight: '700', textAlign: 'center' },
   offerBox: {
     backgroundColor: t.inset,
     borderRadius: 8,
@@ -1001,7 +1001,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     padding: 8,
     gap: 6,
   },
-  offerSalary: { color: t.text, fontSize: 12, fontWeight: '800' },
+  offerSalary: { color: t.text, fontSize: 13, fontWeight: '800' },
   offerSubmit: { flex: 1, paddingVertical: 10 },
 
   smallBtn: {
@@ -1012,7 +1012,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'center',
   },
   smallBtnGhost: { backgroundColor: t.border },
-  smallBtnText: { color: t.onAccent, fontSize: 11, fontWeight: '800' },
+  smallBtnText: { color: t.onAccent, fontSize: 12, fontWeight: '800' },
 
   btnRow: { flexDirection: 'row', gap: 6, marginTop: 4 },
   primaryBtn: {
@@ -1035,7 +1035,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
   },
-  secondaryBtnText: { color: t.text, fontSize: 12, fontWeight: '700' },
+  secondaryBtnText: { color: t.text, fontSize: 13, fontWeight: '700' },
   actionRow: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
   actionBtn: { flex: 1, justifyContent: 'center' },
   disabled: { opacity: 0.4 },
@@ -1049,8 +1049,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     padding: 10,
   },
   clockBoxUser: { borderWidth: 1, borderColor:t.goldLight, backgroundColor: t.warningSoft },
-  clockTitle: { color: t.text, fontSize: 13, fontWeight: '800' },
-  clockCount: { color: t.textMuted, fontSize: 12, fontWeight: '700' },
+  clockTitle: { color: t.text, fontSize: 14, fontWeight: '800' },
+  clockCount: { color: t.textMuted, fontSize: 13, fontWeight: '700' },
 
   boardRow: {
     flexDirection: 'row',
@@ -1062,10 +1062,10 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderBottomColor: t.borderSoft,
   },
   userRow: { backgroundColor: t.accentSoft, borderRadius: 6 },
-  boardTeam: { color: t.textBody, fontSize: 12, fontWeight: '800', width: 38 },
-  boardPlayer: { color: t.text, fontSize: 12, flex: 1 },
-  boardMeta: { color: t.textMuted, fontSize: 11 },
+  boardTeam: { color: t.textBody, fontSize: 13, fontWeight: '800', width: 38 },
+  boardPlayer: { color: t.text, fontSize: 13, flex: 1 },
+  boardMeta: { color: t.textMuted, fontSize: 12 },
 
-  newsLine: { color: t.textBody, fontSize: 11, lineHeight: 16 },
+  newsLine: { color: t.textBody, fontSize: 12, lineHeight: 16 },
   newsLineUser: { color: t.accentText, fontWeight: '700' },
 });

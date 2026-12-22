@@ -208,12 +208,13 @@ test('claimWaiverPlayer: enforces cap/exception rules and the regular-season pha
       entries: [entryFor('waivee', 5)],
       waivees: [waiverPlayer('waivee', ovr)],
     });
-  // User payroll 10 x $20M = $200M, far over 115% of the $140M cap.
+  // User payroll 10 x $17M = $170M: over the first apron ($161M) but under the
+  // second apron ($182M), so the MLE/TPE rules (not the hard cap) apply.
   const overCap = (world: LeagueSnapshot): LeagueSnapshot => ({
     ...world,
     players: world.players.map((p) =>
       p.teamId === 'USR'
-        ? { ...p, contract: { ...p.contract, annualSalary: 20_000_000 } }
+        ? { ...p, contract: { ...p.contract, annualSalary: 17_000_000 } }
         : p
     ),
   });
@@ -488,6 +489,58 @@ test('waivePlayerToWire: adds the wire entry and keeps the contract as dead mone
   // Payroll with dead money matches the old active payroll (9 active + 1 dead).
   assert.equal(getTeamPayroll('USR', out.players, out.teams), 10 * 3_000_000);
   assert.equal(JSON.stringify(world), before, 'input snapshot is not mutated');
+});
+
+test('processWaiversDay: CPU claims must fit the cap or use the TPE/MLE', () => {
+  const waivee: Player = {
+    ...waiverPlayer('waivee', 71),
+    contract: { annualSalary: 5_000_000, yearsRemaining: 2, playerOption: false },
+  };
+  const base = makeWorld({
+    day: 1,
+    // MID sits ahead of the user slot; keep it full so only BAD can claim.
+    rosterSizes: { MID: MAX_ROSTER_SIZE },
+    entries: [entryFor('waivee', 5, 'USR')],
+    waivees: [waivee],
+  });
+  // BAD (first in priority) carries $170M payroll: over the first apron ($161M)
+  // but under the second apron ($182M), so the exception rules apply.
+  const overCapBad = (patch: Partial<Team>): LeagueSnapshot => ({
+    ...base,
+    teams: base.teams.map((t) => (t.id === 'BAD' ? { ...t, ...patch } : t)),
+    players: base.players.map((p) =>
+      p.teamId === 'BAD'
+        ? { ...p, contract: { ...p.contract, annualSalary: 17_000_000 } }
+        : p
+    ),
+  });
+
+  // No cap room, no TPE, MLE already used -> nobody claims; entry stays on the wire.
+  const blocked = overCapBad({ usedMidLevelException: true, tradeExceptionAmount: 0 });
+  const blockedOut = processWaiversDay(blocked);
+  assert.equal(blockedOut.snapshot, blocked);
+  assert.deepEqual(blockedOut.news, []);
+  assert.equal(blockedOut.snapshot.players.find((p) => p.id === 'waivee')?.teamId, null);
+
+  // A covering TPE lets the team claim and is reduced by the cap charge.
+  const withTpe = overCapBad({ usedMidLevelException: false, tradeExceptionAmount: 8_000_000 });
+  const tpeOut = processWaiversDay(withTpe);
+  assert.equal(tpeOut.snapshot.players.find((p) => p.id === 'waivee')?.teamId, 'BAD');
+  assert.equal(
+    tpeOut.snapshot.teams.find((t) => t.id === 'BAD')?.tradeExceptionAmount,
+    3_000_000
+  );
+  assert.match(tpeOut.news[0], /traded player exception/);
+
+  // Without a TPE, an unused MLE covers the claim and is consumed.
+  const withMle = overCapBad({ usedMidLevelException: false, tradeExceptionAmount: 0 });
+  const mleOut = processWaiversDay(withMle);
+  assert.equal(mleOut.snapshot.players.find((p) => p.id === 'waivee')?.teamId, 'BAD');
+  assert.equal(
+    mleOut.snapshot.teams.find((t) => t.id === 'BAD')?.usedMidLevelException,
+    true
+  );
+  assert.match(mleOut.news[0], /mid-level exception/);
 });
 
 test('processWaiversDay: CPU claims inherit the contract and clear former-team dead money; expiry clears the contract', () => {

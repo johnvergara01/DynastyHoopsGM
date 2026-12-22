@@ -1,4 +1,4 @@
-import { FutureDraftPick, Player, PlayerContract, Position, Team } from './types';
+import { FutureDraftPick, PickProtection, Player, PlayerContract, Position, Team } from './types';
 
 /**
  * Minimum overall a player needs at each age to keep his career going. Bad
@@ -119,6 +119,43 @@ export const midLevelExceptionAmount = (salaryCap: number) =>
 /** The cap the salary curve was calibrated against; market prices scale with the cap. */
 export const BASE_SALARY_CAP = 140_000_000;
 export const capScaleFor = (salaryCap: number) => salaryCap / BASE_SALARY_CAP;
+
+/**
+ * First apron: payroll above 115% of the cap cannot add salary through free
+ * agency or waivers without cap room, the mid-level exception or a TPE.
+ */
+export const FIRST_APRON_RATIO = 1.15;
+/**
+ * Second apron: payroll above 130% of the cap is a hard cap. The team can only
+ * sign veteran-minimum deals (no MLE or TPE), and a trade cannot add salary.
+ */
+export const SECOND_APRON_RATIO = 1.3;
+
+export function firstApronLine(salaryCap: number): number {
+  return salaryCap * FIRST_APRON_RATIO;
+}
+
+export function secondApronLine(salaryCap: number): number {
+  return salaryCap * SECOND_APRON_RATIO;
+}
+
+/** Payroll tier above the salary cap (NBA-style aprons). */
+export type ApronTier = 'under-cap' | 'over-cap' | 'first-apron' | 'second-apron';
+
+export function getApronTier(payroll: number, salaryCap: number): ApronTier {
+  if (payroll > secondApronLine(salaryCap)) return 'second-apron';
+  if (payroll > firstApronLine(salaryCap)) return 'first-apron';
+  if (payroll > salaryCap) return 'over-cap';
+  return 'under-cap';
+}
+
+/** Short payroll tier label for the roster and dashboard headers. */
+export function apronTierLabel(payroll: number, salaryCap: number): string {
+  const tier = getApronTier(payroll, salaryCap);
+  if (tier === 'second-apron') return '2nd apron';
+  if (tier === 'first-apron') return '1st apron';
+  return '';
+}
 
 export function getSalaryFloor(salaryCap: number): number {
   return Math.round(salaryCap * SALARY_FLOOR_RATIO);
@@ -432,10 +469,17 @@ export function signFreeAgent(
   const currentPayroll = getTeamPayroll(teamId, players, teams);
   const canUseVetMin = capCharge <= MIN_VETERAN_SALARY;
   const fitsUnderApron =
-    canUseVetMin || currentPayroll + capCharge <= salaryCap * 1.15;
+    canUseVetMin || currentPayroll + capCharge <= firstApronLine(salaryCap);
 
   const signingTeam = teams.find((t) => t.id === teamId);
   let usedException: 'mle' | 'tpe' | null = null;
+  // Second apron: a team over 130% of the cap can only sign minimum deals.
+  if (!fitsUnderApron && currentPayroll > secondApronLine(salaryCap)) {
+    return {
+      ok: false,
+      error: `Second apron: payroll over $${(secondApronLine(salaryCap) / 1e6).toFixed(0)}M can only sign veteran-minimum deals.`,
+    };
+  }
   if (!fitsUnderApron) {
     const tpe = signingTeam?.tradeExceptionAmount ?? 0;
     const mle = midLevelExceptionAmount(salaryCap);
@@ -681,13 +725,115 @@ export function evaluateDraftPickTradeValue(
     // Lottery equity dominates: a bad team's 1st (~60-76 pts) is worth roughly
     // double a contender's late 1st (~24-38 pts). Steep (1-pct)^1.8 curve.
     const base = 24 + Math.pow(1 - pct, 1.8) * 52;
-    const discount = Math.max(0.55, 1 - (yearsOut - 1) * 0.08);
-    return base * discount;
+    const firstValue = (year: number) => {
+      const out = Math.max(1, year - currentSeasonYear);
+      return base * Math.max(0.55, 1 - (out - 1) * 0.08);
+    };
+    const prot = pick.protection;
+    if (prot) {
+      // NBA-style protection: estimate whether the original team's slot lands
+      // inside the protected range each year. While protected the pick rolls
+      // to the next year (same protection) through `throughYear`, then turns
+      // into the original team's next-year first (unprotected) or second.
+      const teamCount = Math.max(2, teams.length);
+      const projectedSlot = 1 + clampNum((pct - 0.2) / 0.6, 0, 1) * (teamCount - 1);
+      const lotterySlots = Math.max(1, Math.round(teamCount * (14 / 30)));
+      const boundary = prot.lottery ? lotterySlots : (prot.topN ?? 0);
+      const pProtected = clampNum((boundary - projectedSlot + 2) / 6, 0, 1);
+      const lastYear = Math.min(prot.throughYear, pick.seasonYear + 2);
+      let stillProtected = 1;
+      let ev = 0;
+      for (let y = pick.seasonYear; y <= lastYear; y++) {
+        ev += stillProtected * (1 - pProtected) * firstValue(y);
+        stillProtected *= pProtected;
+      }
+      const fbOut = Math.max(1, lastYear + 1 - currentSeasonYear);
+      const fallbackValue =
+        prot.fallback === 'second'
+          ? (8 + Math.pow(1 - pct, 1.8) * 18) * Math.max(0.6, 1 - (fbOut - 1) * 0.07)
+          : firstValue(lastYear + 1);
+      return ev + stillProtected * fallbackValue;
+    }
+    return firstValue(pick.seasonYear);
   }
   // 2nd rounders (~8-26 pts, same shape compressed)
   const base = 8 + Math.pow(1 - pct, 1.8) * 18;
   const discount = Math.max(0.6, 1 - (yearsOut - 1) * 0.07);
   return base * discount;
+}
+
+/** Key for identifying a pick by year, round and original team. */
+export function pickKey(seasonYear: number, round: 1 | 2, originalTeamId: string): string {
+  return `${seasonYear}-${round}-${originalTeamId}`;
+}
+
+/**
+ * Picks the owner receives if a protection holds every year: the original
+ * team's next-year first for each protected draft and, at the end of the run,
+ * either an unprotected first (throughYear + 1) or a second-round pick.
+ */
+export function protectionTargets(
+  seasonYear: number,
+  originalTeamId: string,
+  protection: PickProtection
+): { seasonYear: number; round: 1 | 2; originalTeamId: string }[] {
+  const out: { seasonYear: number; round: 1 | 2; originalTeamId: string }[] = [];
+  const lastYear = Math.min(protection.throughYear, seasonYear + 2);
+  for (let y = seasonYear; y <= lastYear; y++) {
+    const round: 1 | 2 = y === lastYear && protection.fallback === 'second' ? 2 : 1;
+    out.push({ seasonYear: y + 1, round, originalTeamId });
+  }
+  return out;
+}
+
+/** Keys of picks committed as rollover/fallback targets of an outstanding protection. */
+export function encumberedPickKeys(futurePicks: FutureDraftPick[]): Set<string> {
+  const keys = new Set<string>();
+  for (const fp of futurePicks) {
+    if (!fp.protection || fp.ownerTeamId === fp.originalTeamId) continue;
+    for (const t of protectionTargets(fp.seasonYear, fp.originalTeamId, fp.protection)) {
+      keys.add(pickKey(t.seasonYear, t.round, t.originalTeamId));
+    }
+  }
+  return keys;
+}
+
+/**
+ * Trade value of a swap right for the holder: the holder may take the better
+ * of the granted first-round pick and its own first-round pick in that draft.
+ * Uses the projected slot values of both picks; a late pick of a good team has
+ * little swap value, a bad team's pick has a lot.
+ */
+export function evaluatePickSwapValue(
+  grantorPick: FutureDraftPick,
+  holderTeamId: string,
+  futurePicks: FutureDraftPick[],
+  teams: Team[],
+  seasonYear: number,
+  players?: Player[]
+): number {
+  if (grantorPick.round !== 1) return 0;
+  const ownPick = futurePicks.find(
+    (fp) =>
+      fp.seasonYear === grantorPick.seasonYear &&
+      fp.round === 1 &&
+      fp.originalTeamId === holderTeamId
+  );
+  if (!ownPick) return 0;
+  const grantorValue = evaluateDraftPickTradeValue(
+    { ...grantorPick, protection: undefined, swap: undefined },
+    teams,
+    seasonYear,
+    players
+  );
+  const ownValue = evaluateDraftPickTradeValue(
+    { ...ownPick, protection: undefined, swap: undefined },
+    teams,
+    seasonYear,
+    players
+  );
+  // Option value: the holder only swaps when the granted pick is better.
+  return Math.max(0, grantorValue - ownValue) * 0.8;
 }
 
 /**
@@ -1104,7 +1250,8 @@ export function evaluateTradeAcceptance(
   futurePicks: FutureDraftPick[] = [],
   seasonYear = 2026,
   salaryCap = BASE_SALARY_CAP,
-  ctx?: TradeContext
+  ctx?: TradeContext,
+  pickSwaps: Record<string, string> = {}
 ): TradeAcceptance {
   const context = ctx ?? buildTradeContext(teams, players, futurePicks, seasonYear, salaryCap);
   const dir = context.directionByTeam.get(partnerTeamId);
@@ -1149,6 +1296,24 @@ export function evaluateTradeAcceptance(
     const v = pickValueForTeam(fp, partnerTeamId, context);
     outgoing += v;
     outgoingFuture += v;
+  }
+  // Swap rights granted to the partner: the partner may take the better of
+  // the granted pick and its own pick in that draft.
+  for (const [pickId, holderId] of Object.entries(pickSwaps)) {
+    if (holderId !== partnerTeamId) continue;
+    const grantorPick = futurePicks.find((fp) => fp.id === pickId);
+    if (!grantorPick) continue;
+    const swapValue = evaluatePickSwapValue(
+      grantorPick,
+      partnerTeamId,
+      futurePicks,
+      teams,
+      seasonYear,
+      players
+    );
+    const weighted = swapValue * (1 - 0.4 * dir.winNowWeight);
+    incoming += weighted;
+    incomingFuture += weighted;
   }
 
   const reasons: string[] = [];
@@ -1254,6 +1419,400 @@ export function evaluateTradeAcceptance(
  * Stepien). Returns an error message, or null when the trade is valid.
  * The UI uses this to warn before proposing; executeTrade calls it too.
  */
+export interface TradeCounter {
+  /** User assets in the counter (the original offer plus the add-ons) */
+  userPlayerIds: string[];
+  userPickIds: string[];
+  /** Partner assets in the counter (unchanged from the declined offer) */
+  partnerPlayerIds: string[];
+  partnerPickIds: string[];
+  /** Assets the counter adds to the user's side of the offer */
+  addedPlayerIds: string[];
+  addedPickIds: string[];
+}
+
+/**
+ * Builds a counteroffer for a declined proposal: keeps the partner's outgoing
+ * assets the user asked for and adds the cheapest user assets (players and/or
+ * picks) that make the partner accept and the deal pass every hard rule.
+ * Returns null when no simple add-on makes the deal work (for example when the
+ * partner will not move a core piece at any price).
+ */
+export function buildTradeCounterOffer(
+  userTeamId: string,
+  partnerTeamId: string,
+  userOutgoingPlayerIds: string[],
+  partnerOutgoingPlayerIds: string[],
+  userOutgoingPickIds: string[],
+  partnerOutgoingPickIds: string[],
+  players: Player[],
+  teams: Team[],
+  futurePicks: FutureDraftPick[] = [],
+  seasonYear = 2026,
+  salaryCap = BASE_SALARY_CAP
+): TradeCounter | null {
+  const partner = teams.find((t) => t.id === partnerTeamId);
+  if (!partner || partner.ownerUserId) return null;
+  const ctx = buildTradeContext(teams, players, futurePicks, seasonYear, salaryCap);
+
+  const accepts = (userPlayers: string[], userPicks: string[]): boolean => {
+    const verdict = evaluateTradeAcceptance(
+      partnerTeamId,
+      userPlayers,
+      userPicks,
+      partnerOutgoingPlayerIds,
+      partnerOutgoingPickIds,
+      players,
+      teams,
+      futurePicks,
+      seasonYear,
+      salaryCap,
+      ctx
+    );
+    if (!verdict.accepted) return false;
+    return (
+      validateTrade(
+        userTeamId,
+        partnerTeamId,
+        userPlayers,
+        partnerOutgoingPlayerIds,
+        players,
+        teams,
+        futurePicks,
+        userPicks,
+        partnerOutgoingPickIds,
+        salaryCap
+      ) === null
+    );
+  };
+  // A valid, accepted offer needs no counter.
+  if (accepts(userOutgoingPlayerIds, userOutgoingPickIds)) return null;
+
+  const playerValue = (p: Player) => playerTradeValueForTeam(p, partnerTeamId, players, teams, salaryCap, ctx);
+  const pickValue = (fp: FutureDraftPick) =>
+    draftPickTradeValueForTeam(fp, partnerTeamId, players, teams, seasonYear, salaryCap, ctx);
+
+  const userRoster = ctx.rosterByTeam.get(userTeamId) ?? [];
+  const addPlayers = userRoster
+    .filter((p) => !userOutgoingPlayerIds.includes(p.id))
+    .sort((a, b) => playerValue(a) - playerValue(b))
+    .slice(0, 8);
+  const addPicks = futurePicks
+    .filter((fp) => fp.ownerTeamId === userTeamId && !userOutgoingPickIds.includes(fp.id))
+    .sort((a, b) => pickValue(a) - pickValue(b))
+    .slice(0, 4);
+
+  const combos: { players: Player[]; picks: FutureDraftPick[]; cost: number }[] = [];
+  for (const p of addPlayers) {
+    combos.push({ players: [p], picks: [], cost: playerValue(p) });
+  }
+  for (const fp of addPicks) {
+    combos.push({ players: [], picks: [fp], cost: pickValue(fp) });
+  }
+  for (const p of addPlayers) {
+    for (const fp of addPicks) {
+      combos.push({ players: [p], picks: [fp], cost: playerValue(p) + pickValue(fp) });
+    }
+  }
+  for (let i = 0; i < addPlayers.length; i++) {
+    for (let j = i + 1; j < addPlayers.length; j++) {
+      combos.push({
+        players: [addPlayers[i], addPlayers[j]],
+        picks: [],
+        cost: playerValue(addPlayers[i]) + playerValue(addPlayers[j]),
+      });
+    }
+  }
+  for (let i = 0; i < addPicks.length; i++) {
+    for (let j = i + 1; j < addPicks.length; j++) {
+      combos.push({
+        players: [],
+        picks: [addPicks[i], addPicks[j]],
+        cost: pickValue(addPicks[i]) + pickValue(addPicks[j]),
+      });
+    }
+  }
+  combos.sort((a, b) => a.cost - b.cost);
+
+  for (const c of combos.slice(0, 60)) {
+    const userPlayers = [...userOutgoingPlayerIds, ...c.players.map((p) => p.id)];
+    const userPicks = [...userOutgoingPickIds, ...c.picks.map((fp) => fp.id)];
+    if (!accepts(userPlayers, userPicks)) continue;
+    return {
+      userPlayerIds: userPlayers,
+      userPickIds: userPicks,
+      partnerPlayerIds: partnerOutgoingPlayerIds,
+      partnerPickIds: partnerOutgoingPickIds,
+      addedPlayerIds: c.players.map((p) => p.id),
+      addedPickIds: c.picks.map((fp) => fp.id),
+    };
+  }
+  return null;
+}
+
+/** One realistic trade package found for a player. */
+export interface TradeFinderPackage {
+  partnerTeamId: string;
+  userPlayerIds: string[];
+  userPickIds: string[];
+  partnerPlayerIds: string[];
+  partnerPickIds: string[];
+  /** Package values from the user's perspective (incoming / outgoing) */
+  userIncomingValue: number;
+  userOutgoingValue: number;
+  /** Package values from the partner's perspective (incoming / outgoing) */
+  partnerIncomingValue: number;
+  partnerOutgoingValue: number;
+}
+
+/**
+ * Trade Finder: finds realistic valid trade packages for one player.
+ *
+ * If the player is on the user's team, packages send him out and bring back
+ * assets from one CPU team. If he is on another team, packages bring him in
+ * and send assets from the user's team. Every package must pass every hard
+ * rule (validateTrade) and the full acceptance rule for the CPU partner, so
+ * the CPU team says yes. The user's side must also get fair neutral market
+ * value (95%-220% of what he gives up), so one-sided ripoffs are never shown.
+ * Results are sorted by how balanced the values are and capped at maxResults.
+ */
+export function findTradePackages(
+  userTeamId: string,
+  playerId: string,
+  teams: Team[],
+  players: Player[],
+  futurePicks: FutureDraftPick[] = [],
+  seasonYear = 2026,
+  salaryCap = BASE_SALARY_CAP,
+  maxResults = 5
+): TradeFinderPackage[] {
+  const target = players.find((p) => p.id === playerId);
+  if (!target || !target.teamId) return [];
+  if (!teams.some((t) => t.id === userTeamId)) return [];
+  const userIsSelling = target.teamId === userTeamId;
+  const partnerIds = userIsSelling
+    ? teams.filter((t) => t.id !== userTeamId && !t.ownerUserId).map((t) => t.id)
+    : teams
+        .filter((t) => t.id === target.teamId && !t.ownerUserId)
+        .map((t) => t.id);
+  if (partnerIds.length === 0) return [];
+
+  const ctx = buildTradeContext(teams, players, futurePicks, seasonYear, salaryCap);
+  const playerVal = (p: Player, teamId: string) =>
+    playerTradeValueForTeam(p, teamId, players, teams, salaryCap, ctx);
+  const pickVal = (fp: FutureDraftPick, teamId: string) =>
+    draftPickTradeValueForTeam(fp, teamId, players, teams, seasonYear, salaryCap, ctx);
+  // Neutral market values used for the user's side of the fairness check.
+  const neutralPickVal = (fp: FutureDraftPick) =>
+    evaluateDraftPickTradeValue(fp, teams, seasonYear, players);
+  const playerById = new Map(players.map((p) => [p.id, p]));
+  const pickById = new Map(futurePicks.map((fp) => [fp.id, fp]));
+
+  // Small pool of players to offer: the best tradeable players plus players
+  // whose salary is closest to the target's (for salary matching).
+  const bundlePlayerIds = (teamId: string, excludeId: string | undefined): Player[] => {
+    const roster = (ctx.rosterByTeam.get(teamId) ?? []).filter((p) => p.id !== excludeId);
+    // Untouchable players stay in the pool: the acceptance rule decides
+    // whether a package is enough to move one.
+    const offerable = roster;
+    const byValue = [...offerable]
+      .sort((a, b) => playerVal(b, teamId) - playerVal(a, teamId))
+      .slice(0, 4);
+    const bySalary = [...offerable]
+      .sort(
+        (a, b) =>
+          Math.abs(a.contract.annualSalary - target.contract.annualSalary) -
+          Math.abs(b.contract.annualSalary - target.contract.annualSalary)
+      )
+      .slice(0, 4);
+    const out: Player[] = [];
+    for (const p of [...byValue, ...bySalary]) {
+      if (!out.some((x) => x.id === p.id)) out.push(p);
+    }
+    return out.slice(0, 8);
+  };
+
+  const bundlePickIds = (teamId: string): FutureDraftPick[] => {
+    const owned = futurePicks
+      .filter((fp) => fp.ownerTeamId === teamId)
+      .sort((a, b) => pickVal(b, teamId) - pickVal(a, teamId));
+    const out: FutureDraftPick[] = [];
+    for (const fp of [...owned.slice(0, 3), owned[owned.length - 1]]) {
+      if (fp && !out.some((x) => x.id === fp.id)) out.push(fp);
+    }
+    return out.slice(0, 4);
+  };
+
+  const bundlesFor = (teamId: string, excludeId: string | undefined) => {
+    const pool = bundlePlayerIds(teamId, excludeId);
+    const picks = bundlePickIds(teamId);
+    const bundles: { players: string[]; picks: string[] }[] = [];
+    for (const p of pool) bundles.push({ players: [p.id], picks: [] });
+    for (let i = 0; i < pool.length; i++) {
+      for (let j = i + 1; j < pool.length; j++) {
+        bundles.push({ players: [pool[i].id, pool[j].id], picks: [] });
+      }
+    }
+    for (const p of pool.slice(0, 6)) {
+      for (const fp of picks.slice(0, 3)) {
+        bundles.push({ players: [p.id], picks: [fp.id] });
+      }
+    }
+    for (const fp of picks) bundles.push({ players: [], picks: [fp.id] });
+    if (picks.length >= 2) {
+      bundles.push({ players: [], picks: picks.slice(0, 2).map((fp) => fp.id) });
+    }
+    if (picks.length >= 3) {
+      bundles.push({ players: [], picks: picks.slice(0, 3).map((fp) => fp.id) });
+    }
+    return bundles;
+  };
+
+  interface Candidate {
+    userPlayers: string[];
+    userPicks: string[];
+    partnerPlayers: string[];
+    partnerPicks: string[];
+    userIncomingValue: number;
+    userOutgoingValue: number;
+    partnerIncomingValue: number;
+    partnerOutgoingValue: number;
+    balance: number;
+  }
+
+  const found: { pkg: TradeFinderPackage; balance: number }[] = [];
+  const seen = new Set<string>();
+  const targetNeutral = playerTradeValue(target);
+
+  for (const partnerId of partnerIds) {
+    const targetValueForPartner = playerVal(target, partnerId);
+    const bundles = userIsSelling
+      ? bundlesFor(partnerId, undefined)
+      : bundlesFor(userTeamId, target.id);
+    const candidates: Candidate[] = [];
+    for (const bundle of bundles) {
+      const bundleNeutral =
+        bundle.players.reduce((s, id) => s + playerTradeValue(playerById.get(id)!), 0) +
+        bundle.picks.reduce((s, id) => s + neutralPickVal(pickById.get(id)!), 0);
+      const bundlePartnerValue =
+        bundle.players.reduce((s, id) => s + playerVal(playerById.get(id)!, partnerId), 0) +
+        bundle.picks.reduce((s, id) => s + pickVal(pickById.get(id)!, partnerId), 0);
+      const sides = userIsSelling
+        ? {
+            userPlayers: [target.id],
+            userPicks: [] as string[],
+            partnerPlayers: bundle.players,
+            partnerPicks: bundle.picks,
+            userIncomingValue: bundleNeutral,
+            userOutgoingValue: targetNeutral,
+            partnerIncomingValue: targetValueForPartner,
+            partnerOutgoingValue: bundlePartnerValue,
+          }
+        : {
+            userPlayers: bundle.players,
+            userPicks: bundle.picks,
+            partnerPlayers: [target.id],
+            partnerPicks: [] as string[],
+            userIncomingValue: targetNeutral,
+            userOutgoingValue: bundleNeutral,
+            partnerIncomingValue: bundlePartnerValue,
+            partnerOutgoingValue: targetValueForPartner,
+          };
+      // Value prefilter: the user's side uses neutral market values and the
+      // partner's side uses its own team-relative values. The full rules run
+      // below only for the best-balanced candidates.
+      if (sides.userIncomingValue + 0.01 < sides.userOutgoingValue * 0.85) continue;
+      if (sides.partnerIncomingValue + 0.01 < sides.partnerOutgoingValue * 0.9) continue;
+      if (sides.userIncomingValue > sides.userOutgoingValue * 2.2 + 5) continue;
+      if (sides.partnerIncomingValue > sides.partnerOutgoingValue * 2.2 + 5) continue;
+      const balance =
+        Math.abs(sides.userIncomingValue - sides.userOutgoingValue) +
+        Math.abs(sides.partnerIncomingValue - sides.partnerOutgoingValue);
+      candidates.push({ ...sides, balance });
+    }
+    candidates.sort((a, b) => a.balance - b.balance);
+    let checkedForPartner = 0;
+    for (const c of candidates) {
+      if (checkedForPartner >= 10) break;
+      const key = `${partnerId}:${c.userPlayers.join(',')}:${c.partnerPlayers.join(',')}:${c.userPicks.join(',')}:${c.partnerPicks.join(',')}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      checkedForPartner += 1;
+      if (
+        validateTrade(
+          userTeamId,
+          partnerId,
+          c.userPlayers,
+          c.partnerPlayers,
+          players,
+          teams,
+          futurePicks,
+          c.userPicks,
+          c.partnerPicks,
+          salaryCap
+        ) !== null
+      ) {
+        continue;
+      }
+      const partnerAcc = evaluateTradeAcceptance(
+        partnerId,
+        c.userPlayers,
+        c.userPicks,
+        c.partnerPlayers,
+        c.partnerPicks,
+        players,
+        teams,
+        futurePicks,
+        seasonYear,
+        salaryCap,
+        ctx
+      );
+      if (!partnerAcc.accepted) continue;
+      // The user's side must also get fair market value (at least 95% of what
+      // he gives up, by neutral value). This keeps one-sided ripoffs out.
+      if (c.userIncomingValue + 0.01 < c.userOutgoingValue * 0.95) continue;
+      found.push({
+        pkg: {
+          partnerTeamId: partnerId,
+          userPlayerIds: c.userPlayers,
+          userPickIds: c.userPicks,
+          partnerPlayerIds: c.partnerPlayers,
+          partnerPickIds: c.partnerPicks,
+          userIncomingValue: c.userIncomingValue,
+          userOutgoingValue: c.userOutgoingValue,
+          partnerIncomingValue: partnerAcc.incoming,
+          partnerOutgoingValue: partnerAcc.outgoing,
+        },
+        balance:
+          Math.abs(c.userIncomingValue - c.userOutgoingValue) +
+          Math.abs(partnerAcc.incoming - partnerAcc.outgoing),
+      });
+    }
+  }
+
+  found.sort((a, b) => a.balance - b.balance);
+  const out: TradeFinderPackage[] = [];
+  for (const f of found) {
+    const p = f.pkg;
+    // Avoid near-duplicate packages from the same partner.
+    if (
+      out.some(
+        (x) =>
+          x.partnerTeamId === p.partnerTeamId &&
+          x.userPlayerIds.join(',') === p.userPlayerIds.join(',') &&
+          x.partnerPlayerIds.join(',') === p.partnerPlayerIds.join(',') &&
+          x.userPickIds.length === p.userPickIds.length &&
+          x.partnerPickIds.length === p.partnerPickIds.length
+      )
+    ) {
+      continue;
+    }
+    out.push(p);
+    if (out.length >= maxResults) break;
+  }
+  return out;
+}
+
 export function validateTrade(
   teamAId: string,
   teamBId: string,
@@ -1264,7 +1823,9 @@ export function validateTrade(
   futurePicks: FutureDraftPick[] = [],
   outgoingPicksFromAIds: string[] = [],
   outgoingPicksFromBIds: string[] = [],
-  salaryCap = BASE_SALARY_CAP
+  salaryCap = BASE_SALARY_CAP,
+  pickProtections: Record<string, PickProtection> = {},
+  pickSwaps: Record<string, string> = {}
 ): string | null {
   if (teamAId === teamBId) {
     return 'You cannot trade with your own team.';
@@ -1275,8 +1836,19 @@ export function validateTrade(
   };
   const teamALabel = teamLabel(teamAId);
   const teamBLabel = teamLabel(teamBId);
-  const hasAssetsA = outgoingFromAIds.length > 0 || outgoingPicksFromAIds.length > 0;
-  const hasAssetsB = outgoingFromBIds.length > 0 || outgoingPicksFromBIds.length > 0;
+  const swapGrantors = new Set<string>();
+  for (const [pickId, holderId] of Object.entries(pickSwaps)) {
+    const fp = futurePicks.find((p) => p.id === pickId);
+    if (fp && fp.ownerTeamId !== holderId) swapGrantors.add(fp.ownerTeamId);
+  }
+  const hasAssetsA =
+    outgoingFromAIds.length > 0 ||
+    outgoingPicksFromAIds.length > 0 ||
+    swapGrantors.has(teamAId);
+  const hasAssetsB =
+    outgoingFromBIds.length > 0 ||
+    outgoingPicksFromBIds.length > 0 ||
+    swapGrantors.has(teamBId);
   if (!hasAssetsA || !hasAssetsB) {
     return 'Select at least one player or draft pick from each team.';
   }
@@ -1314,6 +1886,139 @@ export function validateTrade(
     !outgoingPicksFromBIds.every((id) => picksBIds.has(id))
   ) {
     return 'One or more draft picks are not owned by the sending team.';
+  }
+
+  // NBA-style pick protections: a team's own first-round pick traded in this
+  // deal can carry a top-N or lottery protection for 1 to 3 drafts. The
+  // protection travels with the pick. Its next-year targets must exist, still
+  // be owned by the original team, and not be committed to another protection.
+  const encumbered = encumberedPickKeys(futurePicks);
+  for (const id of [...outgoingPicksFromAIds, ...outgoingPicksFromBIds]) {
+    const fp = futurePicks.find((p) => p.id === id);
+    if (fp && encumbered.has(pickKey(fp.seasonYear, fp.round, fp.originalTeamId))) {
+      return 'A pick committed as the rollover for a protected pick cannot be traded.';
+    }
+  }
+  for (const [pickId, protection] of Object.entries(pickProtections)) {
+    if (protection === undefined) continue;
+    const fp = futurePicks.find((p) => p.id === pickId);
+    if (!fp) return 'A protected pick was not found.';
+    if (fp.round !== 1) return 'Only first-round picks can be protected.';
+    const sentByA = outgoingPicksFromAIds.includes(pickId);
+    const sentByB = outgoingPicksFromBIds.includes(pickId);
+    if (!sentByA && !sentByB) {
+      return 'A pick can only be protected when it is traded in the same deal.';
+    }
+    if (sentByA !== (fp.ownerTeamId === teamAId)) {
+      return 'One or more draft picks are not owned by the sending team.';
+    }
+    const senderId = sentByA ? teamAId : teamBId;
+    if (senderId !== fp.originalTeamId) {
+      return 'Only a team\'s own first-round pick can carry a protection.';
+    }
+    if (fp.protection !== undefined) {
+      return 'That pick already carries a protection.';
+    }
+    if (fp.swap !== undefined) {
+      return 'A pick with swap rights cannot carry a protection.';
+    }
+    const hasTopN = protection.topN !== undefined;
+    const hasLottery = protection.lottery === true;
+    if (hasTopN === hasLottery) {
+      return 'Choose either a top-N or a lottery protection.';
+    }
+    if (hasTopN) {
+      const topN = protection.topN as number;
+      if (!Number.isInteger(topN) || topN < 1 || topN > 29) {
+        return 'A top-N protection must protect between 1 and 29 picks.';
+      }
+      // 3-2-1 lottery rule: top-12 through top-15 protections are banned on
+      // newly traded picks from the 2027 draft onward.
+      if (fp.seasonYear >= 2027 && topN >= 12 && topN <= 15) {
+        return 'Top-12 through top-15 protections are not allowed on traded picks from the 2027 draft (3-2-1 lottery rule).';
+      }
+    }
+    if (protection.fallback !== 'unprotected' && protection.fallback !== 'second') {
+      return 'A protection fallback must be unprotected or a second-round pick.';
+    }
+    if (
+      !Number.isInteger(protection.throughYear) ||
+      protection.throughYear < fp.seasonYear ||
+      protection.throughYear > fp.seasonYear + 2
+    ) {
+      return 'A protection can cover only the next 1 to 3 drafts.';
+    }
+    for (const target of protectionTargets(fp.seasonYear, fp.originalTeamId, protection)) {
+      const tp = futurePicks.find(
+        (p) =>
+          p.seasonYear === target.seasonYear &&
+          p.round === target.round &&
+          p.originalTeamId === target.originalTeamId
+      );
+      if (!tp) {
+        return `No ${target.seasonYear} ${target.round === 1 ? 'first' : 'second'}-round pick is available for the protection rollover.`;
+      }
+      if (tp.ownerTeamId !== fp.originalTeamId) {
+        return 'The original team must still own its next-year picks for the protection rollover.';
+      }
+      if (tp.swap !== undefined) {
+        return 'A pick with swap rights cannot be a protection rollover target.';
+      }
+      if (encumbered.has(pickKey(tp.seasonYear, tp.round, tp.originalTeamId))) {
+        return 'The protection rollover pick is already committed to another protection.';
+      }
+    }
+  }
+
+  // Pick swaps: a team can give the other team the right to swap its own
+  // unprotected first-round pick with the other team's own first-round pick in
+  // the same draft. The granting team keeps its pick; the right is added.
+  for (const [pickId, holderId] of Object.entries(pickSwaps)) {
+    const fp = futurePicks.find((p) => p.id === pickId);
+    if (!fp) return 'A pick with swap rights was not found.';
+    if (fp.round !== 1) return 'Only first-round picks can carry swap rights.';
+    const grantorId = fp.ownerTeamId;
+    if (grantorId !== teamAId && grantorId !== teamBId) {
+      return 'Only a team\'s own first-round pick can carry swap rights.';
+    }
+    const otherId = grantorId === teamAId ? teamBId : teamAId;
+    if (holderId !== otherId) {
+      return 'Swap rights must go to the other team in the deal.';
+    }
+    if (outgoingPicksFromAIds.includes(pickId) || outgoingPicksFromBIds.includes(pickId)) {
+      return 'A pick traded in the deal cannot also carry a swap right.';
+    }
+    if (fp.originalTeamId !== grantorId) {
+      return 'Only a team\'s own first-round pick can carry swap rights.';
+    }
+    if (fp.protection !== undefined) {
+      return 'A protected pick cannot carry swap rights.';
+    }
+    if (fp.swap !== undefined) {
+      return 'That pick already carries swap rights.';
+    }
+    if (encumbered.has(pickKey(fp.seasonYear, fp.round, fp.originalTeamId))) {
+      return 'A pick committed as the rollover for a protected pick cannot carry swap rights.';
+    }
+    const ownPick = futurePicks.find(
+      (p) =>
+        p.seasonYear === fp.seasonYear && p.round === 1 && p.originalTeamId === otherId
+    );
+    if (!ownPick) {
+      return 'No matching first-round pick is available for the swap.';
+    }
+    if (ownPick.ownerTeamId !== otherId) {
+      return 'The other team must still own its own first-round pick in that draft for the swap.';
+    }
+    if (ownPick.protection !== undefined || ownPick.swap !== undefined) {
+      return 'The other team\'s pick must be unprotected and not already in a swap.';
+    }
+    if (encumbered.has(pickKey(ownPick.seasonYear, ownPick.round, ownPick.originalTeamId))) {
+      return 'A pick committed as the rollover for a protected pick cannot be used in a swap.';
+    }
+    if (pickSwaps[ownPick.id] !== undefined) {
+      return 'A swap between the same two picks cannot go both ways.';
+    }
   }
 
   const newCountA = rosterA.length - outgoingFromAIds.length + outgoingFromBIds.length;
@@ -1373,7 +2078,16 @@ export function validateTrade(
   // "absorb a contract for assets" trades). Still only enforced when both
   // sides send players — pick-only deals let the pick side absorb salary.
   const bothSidesSendPlayers = outgoingFromAIds.length > 0 && outgoingFromBIds.length > 0;
+  const secondApron = secondApronLine(salaryCap);
   if (bothSidesSendPlayers && (outASalary > 0 || outBSalary > 0)) {
+    // Second apron: a team over 130% of the cap cannot take back more salary
+    // than it sends (no 125% + $100K matching for it).
+    if (payrollAfterA > secondApron && outBSalary > outASalary) {
+      return `Second apron: ${teamALabel} cannot take back more salary than it sends.`;
+    }
+    if (payrollAfterB > secondApron && outASalary > outBSalary) {
+      return `Second apron: ${teamBLabel} cannot take back more salary than it sends.`;
+    }
     if (
       payrollAfterA > salaryCap &&
       outBSalary > outASalary * 1.25 + 100_000
@@ -1401,7 +2115,11 @@ export function validateTrade(
   ): { ok: boolean; tpeUsed: number } => {
     if (sentPlayerCount > 0 || incoming <= 0) return { ok: true, tpeUsed: 0 };
     const capRoom = Math.max(0, salaryCap - payrollBefore);
-    const tpe = teams.find((t) => t.id === teamId)?.tradeExceptionAmount ?? 0;
+    // Second apron teams cannot use a traded player exception.
+    const tpe =
+      payrollBefore > secondApron
+        ? 0
+        : (teams.find((t) => t.id === teamId)?.tradeExceptionAmount ?? 0);
     const tpeUsed = Math.min(tpe, Math.max(0, incoming - capRoom));
     return { ok: incoming <= capRoom + tpe, tpeUsed };
   };
@@ -1445,7 +2163,9 @@ export function executeTrade(
   outgoingPicksFromAIds: string[] = [],
   outgoingPicksFromBIds: string[] = [],
   currentSeasonYear?: number,
-  salaryCap = BASE_SALARY_CAP
+  salaryCap = BASE_SALARY_CAP,
+  pickProtections: Record<string, PickProtection> = {},
+  pickSwaps: Record<string, string> = {}
 ): ActionResult<{ players: Player[]; teams: Team[]; futurePicks: FutureDraftPick[] }> {
   const validationError = validateTrade(
     teamAId,
@@ -1457,7 +2177,9 @@ export function executeTrade(
     futurePicks,
     outgoingPicksFromAIds,
     outgoingPicksFromBIds,
-    salaryCap
+    salaryCap,
+    pickProtections,
+    pickSwaps
   );
   if (validationError) {
     return { ok: false, error: validationError };
@@ -1473,8 +2195,12 @@ export function executeTrade(
   const outPickASet = new Set(outgoingPicksFromAIds);
   const outPickBSet = new Set(outgoingPicksFromBIds);
   const updatedFuturePicks = futurePicks.map((fp) => {
-    if (outPickASet.has(fp.id)) return { ...fp, ownerTeamId: teamBId };
-    if (outPickBSet.has(fp.id)) return { ...fp, ownerTeamId: teamAId };
+    const protection = pickProtections[fp.id];
+    const protectedField = protection ? { protection: { ...protection } } : {};
+    const swapHolder = pickSwaps[fp.id];
+    if (outPickASet.has(fp.id)) return { ...fp, ownerTeamId: teamBId, ...protectedField };
+    if (outPickBSet.has(fp.id)) return { ...fp, ownerTeamId: teamAId, ...protectedField };
+    if (swapHolder) return { ...fp, swap: { holderTeamId: swapHolder } };
     return fp;
   });
 
@@ -1498,7 +2224,9 @@ export function executeTrade(
       teams,
       futurePicks,
       inferYear,
-      salaryCap
+      salaryCap,
+      undefined,
+      pickSwaps
     );
     if (!acceptance.accepted) {
       return {
@@ -1530,8 +2258,13 @@ export function executeTrade(
   const tpeB = tpeFor(outBSalary, outASalary, outgoingFromAIds.length > 0);
   const tpeUsedBy = (teamId: string, sentPlayerCount: number, incoming: number) => {
     if (sentPlayerCount > 0 || incoming <= 0) return 0;
-    const capRoom = Math.max(0, salaryCap - getTeamPayroll(teamId, players, teams));
-    const tpe = teams.find((t) => t.id === teamId)?.tradeExceptionAmount ?? 0;
+    const payrollBefore = getTeamPayroll(teamId, players, teams);
+    const capRoom = Math.max(0, salaryCap - payrollBefore);
+    // Second apron teams cannot use a traded player exception.
+    const tpe =
+      payrollBefore > secondApronLine(salaryCap)
+        ? 0
+        : (teams.find((t) => t.id === teamId)?.tradeExceptionAmount ?? 0);
     return Math.min(tpe, Math.max(0, incoming - capRoom));
   };
   const tpeUsedA = tpeUsedBy(teamAId, outgoingFromAIds.length, outBSalary);
@@ -1694,10 +2427,10 @@ export function extendPlayerContract(
     currentPayroll - getContractCapHit(target.contract) + getContractCapHit(newContract);
 
   // Bird-rights style extension allows up to 130% of cap (or min salary)
-  if (annualSalary > MIN_VETERAN_SALARY && projectedPayroll > salaryCap * 1.3) {
+  if (annualSalary > MIN_VETERAN_SALARY && projectedPayroll > secondApronLine(salaryCap)) {
     return {
       ok: false,
-      error: 'Extension exceeds luxury apron (130% of salary cap).',
+      error: 'Extension exceeds the second apron (130% of salary cap).',
     };
   }
 

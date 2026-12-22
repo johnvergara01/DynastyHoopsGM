@@ -4,6 +4,7 @@ import {
   Modal,
   NativeScrollEvent,
   NativeSyntheticEvent,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -16,17 +17,20 @@ import { getPlayerArchetype } from '../engine/archetype';
 import {
   capScaleFor,
   estimateFreeAgentSalary,
+  findTradePackages,
   getCareerHorizonYears,
   getExtensionAsk,
   getExtensionMaxYearsToAdd,
   getExtensionOffer,
   getSalaryFloor,
+  apronTierLabel,
   getTeamPayroll,
   MIN_VETERAN_SALARY,
 } from '../engine/gmActions';
 import { isFreeAgent } from '../engine/generateLeague';
 import { getWaiverPriorityOrder } from '../engine/waivers';
-import { DefensiveSchemeStyle, Player, Position, Team, TeamStrategy } from '../engine/types';
+import type { TradeFinderPackage } from '../engine/gmActions';
+import { DefensiveSchemeStyle, FutureDraftPick, Player, Position, Team, TeamStrategy } from '../engine/types';
 import { ratingGrade, ratingGradeColor } from '../utils/grades';
 import {
   DEF_PRESETS,
@@ -92,6 +96,9 @@ const formatSalary = (salary: number) => {
 
 /** Rows rendered per batch — keeps the league-wide view (470 players) smooth. */
 const ROW_BATCH = 60;
+
+/** Stable default so memoized row elements do not rebuild on every render. */
+const EMPTY_WATCHLIST: string[] = [];
 
 const COLUMNS: ColumnDef[] = [
   { key: 'overall', label: 'OVR', group: 'overview', getValue: (p) => p.ratings.overall, isRating: true },
@@ -166,6 +173,10 @@ interface RosterScreenProps {
   onAutoOptimizeTeam?: () => void;
   onUpdateStrategy?: (patch: Partial<TeamStrategy>) => void;
   onTradeForPlayer?: (player: Player) => void;
+  futurePicks?: FutureDraftPick[];
+  seasonYear?: number;
+  /** Opens the Trade screen with a Trade Finder package's assets selected. */
+  onUseTradePackage?: (pkg: TradeFinderPackage) => void;
   /** Starred players for the watchlist scope */
   watchlistIds?: string[];
   onToggleWatchlist?: (playerId: string) => void;
@@ -185,7 +196,10 @@ export function RosterScreen({
   onAutoOptimizeTeam,
   onUpdateStrategy,
   onTradeForPlayer,
-  watchlistIds = [],
+  futurePicks = [],
+  seasonYear = 2026,
+  onUseTradePackage,
+  watchlistIds = EMPTY_WATCHLIST,
   onToggleWatchlist,
 }: RosterScreenProps) {
   const { theme } = useTheme();
@@ -196,6 +210,8 @@ export function RosterScreen({
   const [sortKey, setSortKey] = useState<SortKey>('overall');
   const [sortAsc, setSortAsc] = useState<boolean>(false);
   const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
+  const [finderPlayerId, setFinderPlayerId] = useState<string | null>(null);
+  const [finderPackages, setFinderPackages] = useState<TradeFinderPackage[]>([]);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [teamPickerOpen, setTeamPickerOpen] = useState(false);
@@ -241,6 +257,54 @@ export function RosterScreen({
     () => players.find((p) => p.id === inspectedPlayerId) ?? null,
     [players, inspectedPlayerId]
   );
+
+  const finderPlayer = useMemo(
+    () => players.find((p) => p.id === finderPlayerId) ?? null,
+    [players, finderPlayerId]
+  );
+
+  const runTradeFinder = (player: Player) => {
+    setFinderPackages(
+      findTradePackages(
+        userTeamId,
+        player.id,
+        teams,
+        players,
+        futurePicks,
+        seasonYear,
+        salaryCap
+      )
+    );
+    setFinderPlayerId(player.id);
+    // Hide the player card while the finder window is open (no nested modals).
+    setInspectedPlayerId(null);
+  };
+
+  const closeTradeFinder = () => {
+    setFinderPlayerId(null);
+    setFinderPackages([]);
+  };
+
+  const finderAssetLabel = (playerIds: string[], pickIds: string[]): string => {
+    const playerNames = playerIds.map((id) => {
+      const p = players.find((x) => x.id === id);
+      return p ? `${p.firstName} ${p.lastName}` : id;
+    });
+    const pickNames = pickIds.map((id) => {
+      const fp = futurePicks.find((x) => x.id === id);
+      if (!fp) return 'pick';
+      const prot = fp.protection
+        ? ` (${fp.protection.lottery ? 'Lottery' : `Top ${fp.protection.topN}`} protected)`
+        : '';
+      return `${fp.seasonYear} R${fp.round}${prot}`;
+    });
+    return [...playerNames, ...pickNames].join(', ') || 'nothing';
+  };
+
+  const openFinderPackage = (pkg: TradeFinderPackage) => {
+    onUseTradePackage?.(pkg);
+    closeTradeFinder();
+  };
 
   const waiverRank = useMemo(() => {
     const idx = getWaiverPriorityOrder(teams).findIndex((t) => t.id === userTeamId);
@@ -358,6 +422,17 @@ export function RosterScreen({
     return getTeamPayroll(selectedScope, players, teams);
   }, [players, selectedScope, teams]);
 
+  const deadMoney = useMemo(() => {
+    if (
+      selectedScope === 'FREE_AGENTS' ||
+      selectedScope === 'ALL_PLAYERS' ||
+      selectedScope === 'WATCHLIST'
+    )
+      return 0;
+    const team = teams.find((t) => t.id === selectedScope);
+    return (team?.deadMoney ?? []).reduce((sum, d) => sum + d.annualSalary, 0);
+  }, [selectedScope, teams]);
+
   const [renderWindow, setRenderWindow] = useState({ key: '', count: ROW_BATCH });
   const visibleCount = renderWindow.key === filterKey ? renderWindow.count : ROW_BATCH;
 
@@ -438,6 +513,75 @@ export function RosterScreen({
     }
   };
 
+  // Keep the table rows as one memoized block. Opening the player popup only
+  // changes inspectedPlayerId; without this, every tap rebuilt all mounted
+  // rows (up to 60+ in All Players), which delayed the popup on Android.
+  const tableRows = useMemo(
+    () =>
+      shownPlayers.map((item, index) => {
+        const isStarter = selectedTeam?.startingLineupIds?.includes(item.id) ?? false;
+        const teamTag =
+          selectedScope === 'ALL_PLAYERS'
+            ? `${item.teamId ? teams.find((t) => t.id === item.teamId)?.abbreviation ?? '—' : 'FA'} • `
+            : '';
+        return (
+          <View key={item.id} style={[styles.row, index % 2 === 1 && styles.altRow]}>
+            <TouchableOpacity
+              style={styles.playerCol}
+              onPress={() => {
+                setInspectedPlayerId(item.id);
+                setExtendOpen(false);
+              }}
+            >
+              <Text style={styles.playerName} numberOfLines={1}>
+                {isStarter ? '★ ' : ''}
+                {watchlistIds.includes(item.id) ? '☆ ' : ''}
+                {item.firstName} {item.lastName}
+              </Text>
+              <Text style={styles.playerMeta}>
+                {teamTag}
+                {item.position}
+                {item.secondaryPosition ? `/${item.secondaryPosition}` : ''} •{' '}
+                {formatHeight(item.heightInches)} • #{item.jerseyNumber}
+                {item.injury && item.injury.daysRemaining > 0
+                  ? item.injury.seasonEnding
+                    ? ` • OUT FOR SEASON`
+                    : ` • INJ ${item.injury.daysRemaining}d`
+                  : ''}
+                {item.onWaivers ? ' • ON WAIVERS' : ''}
+              </Text>
+            </TouchableOpacity>
+
+            {visibleColumns.map((col) => {
+              const numVal = col.getValue(item);
+              // Attribute ratings display as letter grades for everyone
+              const grade =
+                col.isRating && col.key !== 'overall' && col.key !== 'potential'
+                  ? ratingGrade(numVal)
+                  : null;
+              const display = grade ?? (col.format ? col.format(item) : String(numVal));
+              return (
+                <View key={col.key} style={[styles.cell, { width: col.width ?? 44 }]}>
+                  <Text
+                    style={[
+                      styles.cellText,
+                      (grade || col.isRating) && {
+                        color: grade ? ratingGradeColor(grade) : ratingColor(numVal, theme),
+                        fontWeight: '700',
+                      },
+                    ]}
+                  >
+                    {display}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        );
+      }),
+    [shownPlayers, selectedTeam, selectedScope, teams, watchlistIds, visibleColumns, styles, theme]
+  );
+
   const cycleTeam = (dir: -1 | 1) => {
     const scopes = [
       ...teams.map((t) => t.id),
@@ -489,7 +633,7 @@ export function RosterScreen({
             </Text>
             <Text style={styles.bannerSub}>
               {selectedTeam
-                ? `${filteredPlayers.length}/15 Roster • Payroll: $${(payroll / 1_000_000).toFixed(1)}M / $${(salaryCap / 1_000_000).toFixed(0)}M${payroll < getSalaryFloor(salaryCap) ? ` (Floor: $${(getSalaryFloor(salaryCap) / 1_000_000).toFixed(0)}M)` : ''}${selectedTeam.id === userTeamId && selectedTeam.usedMidLevelException ? ' • MLE used' : ''}${selectedTeam.id === userTeamId && (selectedTeam.tradeExceptionAmount ?? 0) > 0 ? ` • TPE $${((selectedTeam.tradeExceptionAmount ?? 0) / 1_000_000).toFixed(1)}M` : ''}${waiverRank ? ` • Waiver priority #${waiverRank}` : ''}`
+                ? `${filteredPlayers.length}/15 Roster • Payroll: $${(payroll / 1_000_000).toFixed(1)}M / $${(salaryCap / 1_000_000).toFixed(0)}M${deadMoney > 0 ? ` • Dead $${(deadMoney / 1_000_000).toFixed(1)}M` : ''}${apronTierLabel(payroll, salaryCap) ? ` • ${apronTierLabel(payroll, salaryCap)}` : ''}${payroll < getSalaryFloor(salaryCap) ? ` (Floor: $${(getSalaryFloor(salaryCap) / 1_000_000).toFixed(0)}M)` : ''}${selectedTeam.id === userTeamId && selectedTeam.usedMidLevelException ? ' • MLE used' : ''}${selectedTeam.id === userTeamId && (selectedTeam.tradeExceptionAmount ?? 0) > 0 ? ` • TPE $${((selectedTeam.tradeExceptionAmount ?? 0) / 1_000_000).toFixed(1)}M` : ''}${waiverRank ? ` • Waiver priority #${waiverRank}` : ''}`
                 : selectedScope === 'ALL_PLAYERS'
                   ? `${filteredPlayers.length} Players League-Wide`
                   : selectedScope === 'WATCHLIST'
@@ -690,75 +834,7 @@ export function RosterScreen({
               scrollEventThrottle={16}
             >
               <View>
-          {shownPlayers.map((item, index) => {
-            const isStarter = selectedTeam?.startingLineupIds?.includes(item.id) ?? false;
-            const teamTag =
-              selectedScope === 'ALL_PLAYERS'
-                ? `${item.teamId ? teams.find((t) => t.id === item.teamId)?.abbreviation ?? '—' : 'FA'} • `
-                : '';
-            return (
-              <View
-                key={item.id}
-                style={[
-                  styles.row,
-                  index % 2 === 1 && styles.altRow,
-                ]}
-              >
-                  <TouchableOpacity
-                    style={styles.playerCol}
-                    onPress={() => {
-                      setInspectedPlayerId(item.id);
-                      setExtendOpen(false);
-                    }}
-                  >
-                    <Text style={styles.playerName} numberOfLines={1}>
-                      {isStarter ? '★ ' : ''}
-                      {watchlistIds.includes(item.id) ? '☆ ' : ''}
-                      {item.firstName} {item.lastName}
-                    </Text>
-                    <Text style={styles.playerMeta}>
-                      {teamTag}{item.position}{item.secondaryPosition ? `/${item.secondaryPosition}` : ''} • {formatHeight(item.heightInches)} • #{item.jerseyNumber}
-                      {item.injury && item.injury.daysRemaining > 0
-                        ? item.injury.seasonEnding
-                          ? ` • OUT FOR SEASON`
-                          : ` • INJ ${item.injury.daysRemaining}d`
-                        : ''}
-                      {item.onWaivers ? ' • ON WAIVERS' : ''}
-                    </Text>
-                  </TouchableOpacity>
-
-                  {visibleColumns.map((col) => {
-                    const numVal = col.getValue(item);
-                    // Attribute ratings display as letter grades for everyone
-                    const grade =
-                      col.isRating &&
-                      col.key !== 'overall' &&
-                      col.key !== 'potential'
-                        ? ratingGrade(numVal)
-                        : null;
-                    const display = grade ?? (col.format ? col.format(item) : String(numVal));
-                    return (
-                      <View
-                        key={col.key}
-                        style={[styles.cell, { width: col.width ?? 44 }]}
-                      >
-                        <Text
-                          style={[
-                            styles.cellText,
-                            (grade || col.isRating) && {
-                              color: grade ? ratingGradeColor(grade) : ratingColor(numVal, theme),
-                              fontWeight: '700',
-                            },
-                          ]}
-                        >
-                          {display}
-                        </Text>
-                      </View>
-                    );
-                  })}
-                </View>
-              );
-            })}
+            {tableRows}
             {shownPlayers.length < filteredPlayers.length && (
               <Text style={styles.loadMoreText}>
                 Showing {shownPlayers.length} of {filteredPlayers.length} — keep scrolling
@@ -776,8 +852,8 @@ export function RosterScreen({
         transparent
         onRequestClose={() => setTeamPickerOpen(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+        <Pressable style={styles.modalOverlay} onPress={() => setTeamPickerOpen(false)}>
+          <Pressable style={styles.modalCard} onPress={() => {}}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Choose Team</Text>
               <TouchableOpacity onPress={() => setTeamPickerOpen(false)}>
@@ -870,8 +946,8 @@ export function RosterScreen({
                 })}
               </View>
             </ScrollView>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
 
       {/* Player filters — name search, position, OVR, age, team */}
@@ -881,8 +957,8 @@ export function RosterScreen({
         transparent
         onRequestClose={() => setFilterOpen(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+        <Pressable style={styles.modalOverlay} onPress={() => setFilterOpen(false)}>
+          <Pressable style={styles.modalCard} onPress={() => {}}>
             <View style={styles.modalHeader}>
               {filterView !== 'main' ? (
                 <TouchableOpacity onPress={() => setFilterView('main')}>
@@ -1102,8 +1178,8 @@ export function RosterScreen({
                 )}
               </ScrollView>
             )}
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
 
       {/* Player Detail & GM Action Modal */}
@@ -1113,9 +1189,9 @@ export function RosterScreen({
         transparent
         onRequestClose={() => setInspectedPlayerId(null)}
       >
-        <View style={styles.modalOverlay}>
+        <Pressable style={styles.modalOverlay} onPress={() => setInspectedPlayerId(null)}>
           {inspectedPlayer && (
-            <View style={styles.modalCard}>
+            <Pressable style={styles.modalCard} onPress={() => {}}>
               <View style={styles.modalHeader}>
                 <View>
                   <Text style={styles.modalTitle}>
@@ -1423,6 +1499,17 @@ export function RosterScreen({
                 </View>
               )}
 
+              {inspectedPlayer.teamId !== null && (
+                <View style={styles.finderBox}>
+                  <TouchableOpacity
+                    style={styles.finderBtn}
+                    onPress={() => runTradeFinder(inspectedPlayer)}
+                  >
+                    <Text style={styles.finderBtnText}>Trade Finder</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
               {inspectedPlayer.teamId &&
                 inspectedPlayer.teamId !== userTeamId &&
                 onTradeForPlayer && (
@@ -1510,6 +1597,83 @@ export function RosterScreen({
                   </Text>
                 </TouchableOpacity>
               </View>
+            </Pressable>
+          )}
+        </Pressable>
+      </Modal>
+
+      {/* Trade Finder results Modal */}
+      <Modal
+        visible={Boolean(finderPlayer)}
+        animationType="slide"
+        transparent
+        onRequestClose={closeTradeFinder}
+      >
+        <View style={styles.modalOverlay}>
+          {/* Backdrop is a sibling behind the card, so it never wraps the
+              ScrollView. A Pressable parent can block touch-drag scrolling
+              on Android (the wheel still works, dragging does not). */}
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={closeTradeFinder}
+            accessibilityLabel="Close Trade Finder"
+          />
+          {finderPlayer && (
+            <View style={[styles.modalCard, styles.finderModalCard]}>
+              <View style={styles.modalHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalTitle}>Trade Finder</Text>
+                  <Text style={styles.modalSub}>
+                    {finderPlayer.firstName} {finderPlayer.lastName} • {finderPlayer.position} • OVR{' '}
+                    {finderPlayer.ratings.overall}
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={closeTradeFinder}>
+                  <Text style={styles.closeText}>Close</Text>
+                </TouchableOpacity>
+              </View>
+              <ScrollView
+                style={styles.finderScroll}
+                contentContainerStyle={styles.finderResults}
+              >
+                {finderPackages.length === 0 ? (
+                  <Text style={styles.finderHint}>
+                    No realistic trade packages found for {finderPlayer.firstName}{' '}
+                    {finderPlayer.lastName} right now.
+                  </Text>
+                ) : (
+                  <>
+                    <Text style={styles.finderHint}>
+                      Pick a package to open it in the Trade screen. You can still change it
+                      there before you propose it.
+                    </Text>
+                    {finderPackages.map((pkg, idx) => {
+                      const partner = teams.find((t) => t.id === pkg.partnerTeamId);
+                      return (
+                        <View key={idx} style={styles.finderCard}>
+                          <Text style={styles.finderPartner}>
+                            {partner ? `${partner.city} ${partner.name}` : pkg.partnerTeamId}
+                          </Text>
+                          <Text style={styles.finderLine}>
+                            You send: {finderAssetLabel(pkg.userPlayerIds, pkg.userPickIds)}
+                          </Text>
+                          <Text style={styles.finderLine}>
+                            You get: {finderAssetLabel(pkg.partnerPlayerIds, pkg.partnerPickIds)}
+                          </Text>
+                          {onUseTradePackage && (
+                            <TouchableOpacity
+                              style={styles.finderAcceptBtn}
+                              onPress={() => openFinderPackage(pkg)}
+                            >
+                              <Text style={styles.finderAcceptText}>Open in Trade Screen</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      );
+                    })}
+                  </>
+                )}
+              </ScrollView>
             </View>
           )}
         </View>
@@ -1522,8 +1686,8 @@ export function RosterScreen({
         transparent
         onRequestClose={() => setStylePickerAxis(null)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+        <Pressable style={styles.modalOverlay} onPress={() => setStylePickerAxis(null)}>
+          <Pressable style={styles.modalCard} onPress={() => {}}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
                 {stylePickerAxis === 'offense' ? 'Select Offense Style' : 'Select Defense Style'}
@@ -1579,8 +1743,8 @@ export function RosterScreen({
                   );
                 })}
             </ScrollView>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
 
       {/* Team Style Guide (?) Modal */}
@@ -1590,8 +1754,8 @@ export function RosterScreen({
         transparent
         onRequestClose={() => setStyleGuideOpen(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+        <Pressable style={styles.modalOverlay} onPress={() => setStyleGuideOpen(false)}>
+          <Pressable style={styles.modalCard} onPress={() => {}}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Team Style Guide</Text>
               <TouchableOpacity onPress={() => setStyleGuideOpen(false)}>
@@ -1624,8 +1788,8 @@ export function RosterScreen({
                 );
               })}
             </ScrollView>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
 
       {/* Side-by-side player comparison */}
@@ -1635,8 +1799,8 @@ export function RosterScreen({
         transparent
         onRequestClose={() => setCompareOpen(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+        <Pressable style={styles.modalOverlay} onPress={() => setCompareOpen(false)}>
+          <Pressable style={styles.modalCard} onPress={() => {}}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Player Comparison</Text>
               <TouchableOpacity onPress={() => setCompareOpen(false)}>
@@ -1697,8 +1861,8 @@ export function RosterScreen({
                 </View>
               </ScrollView>
             )}
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
       {/* Lineup editor — starters + rotation minutes for the user team */}
       <Modal
@@ -1707,8 +1871,8 @@ export function RosterScreen({
         transparent
         onRequestClose={() => setLineupEditOpen(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+        <Pressable style={styles.modalOverlay} onPress={() => setLineupEditOpen(false)}>
+          <Pressable style={styles.modalCard} onPress={() => {}}>
             <View style={styles.modalHeader}>
               <View>
                 <Text style={styles.modalTitle}>Edit Lineup</Text>
@@ -1798,8 +1962,8 @@ export function RosterScreen({
               Tap the star to set starters (max 5). Minutes are per-game rotation targets
               (0–42). Injured players stay listed — they return automatically.
             </Text>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
     </View>
   );
@@ -1897,7 +2061,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   bannerSub: {
     color: t.textBody,
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 2,
   },
   strategyCard: {
@@ -1933,7 +2097,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   strategyHelpBtnText: {
     color: t.textBody,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
   },
   strategyAutoBtn: {
@@ -1944,13 +2108,13 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   strategyAutoBtnText: {
     color: t.onAccent,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '900',
     letterSpacing: 0.5,
   },
   strategyTitle: {
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.5,
   },
@@ -1964,7 +2128,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   strategyLabel: {
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
   },
   strategySelectBtn: {
@@ -1981,7 +2145,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   strategySelectBtnText: {
     color: t.textBody,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
   },
   styleOptionCard: {
@@ -1999,18 +2163,18 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   styleOptionTitle: {
     color: t.text,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '800',
     marginBottom: 2,
   },
   styleOptionMeta: {
     color: t.textBody,
-    fontSize: 11,
+    fontSize: 12,
     lineHeight: 15,
   },
   styleOptionIdeal: {
     color: t.textMuted,
-    fontSize: 11,
+    fontSize: 12,
     fontStyle: 'italic',
     marginTop: 2,
   },
@@ -2041,7 +2205,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   teamPickText: {
     color: t.textBody,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
     flexShrink: 1,
   },
@@ -2064,7 +2228,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   filterBtnText: {
     color: t.text,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '900',
     letterSpacing: 1,
   },
@@ -2076,7 +2240,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     paddingVertical: 9,
     paddingHorizontal: 12,
     color: t.text,
-    fontSize: 13,
+    fontSize: 14,
     marginBottom: 14,
   },
   filterModalScroll: {
@@ -2085,7 +2249,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   filterLabel: {
     color: t.textDim,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '900',
     letterSpacing: 0.5,
     marginTop: 12,
@@ -2118,7 +2282,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   filterRowBtnText: {
     color: t.text,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '700',
   },
   filterRowBtnChevron: {
@@ -2135,7 +2299,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   clearAllBtnText: {
     color: t.danger,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '800',
   },
   backText: {
@@ -2168,7 +2332,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   chipText: {
     color: t.text,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
   },
   tabBar: {
@@ -2192,7 +2356,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   loadMoreText: {
     color: t.textDim,
-    fontSize: 11,
+    fontSize: 12,
     textAlign: 'center',
     paddingVertical: 12,
   },
@@ -2207,7 +2371,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   catTabText: {
     color: t.textMuted,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
   },
   catTabTextActive: {
@@ -2236,12 +2400,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   playerName: {
     color: t.text,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
   },
   playerMeta: {
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     marginTop: 1,
   },
   cell: {
@@ -2251,7 +2415,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   headerText: {
     color: t.textBody,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
     textAlign: 'center',
   },
@@ -2260,7 +2424,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   cellText: {
     color: t.textBody,
-    fontSize: 12,
+    fontSize: 13,
     textAlign: 'center',
   },
   modalOverlay: {
@@ -2289,7 +2453,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     paddingVertical: 7,
     paddingHorizontal: 12,
   },
-  compareBtnText: { color: t.text, fontWeight: '800', fontSize: 12 },
+  compareBtnText: { color: t.text, fontWeight: '800', fontSize: 13 },
   vsBtn: {
     backgroundColor: t.card,
     borderWidth: 1,
@@ -2309,7 +2473,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     backgroundColor: t.success,
     borderColor: t.success,
   },
-  vsBtnText: { color: t.text, fontWeight: '800', fontSize: 13 },
+  vsBtnText: { color: t.text, fontWeight: '800', fontSize: 14 },
   vsBtnTextActive: { color: '#0B1120' },
   cmpRow: {
     flexDirection: 'row',
@@ -2321,19 +2485,19 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   cmpHeader: { borderBottomWidth: 2, borderBottomColor: t.textFaint },
   cmpLabelCell: { width: 52 },
   cmpNameCell: { width: 130, paddingHorizontal: 6 },
-  cmpName: { color: t.text, fontSize: 12, fontWeight: '800' },
-  cmpMeta: { color: t.textMuted, fontSize: 10 },
-  cmpLabel: { color: t.textMuted, fontSize: 11, fontWeight: '700', width: 52 },
+  cmpName: { color: t.text, fontSize: 13, fontWeight: '800' },
+  cmpMeta: { color: t.textMuted, fontSize: 11 },
+  cmpLabel: { color: t.textMuted, fontSize: 12, fontWeight: '700', width: 52 },
   cmpVal: {
     color: t.textBody,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
     width: 130,
     textAlign: 'center',
   },
   cmpWin: { color: t.success },
   modalTitle: { color: t.text, fontSize: 17, fontWeight: '800' },
-  modalSub: { color: t.textMuted, fontSize: 12, marginTop: 2 },
+  modalSub: { color: t.textMuted, fontSize: 13, marginTop: 2 },
   archetypeBadge: {
     alignSelf: 'flex-start',
     backgroundColor: t.accentSoft,
@@ -2346,13 +2510,13 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   archetypeBadgeText: {
     color: t.accentText,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
   },
-  closeText: { color: t.accentText, fontSize: 13, fontWeight: '700' },
+  closeText: { color: t.accentText, fontSize: 14, fontWeight: '700' },
   modalSection: {
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.7,
     marginTop: 8,
@@ -2366,9 +2530,9 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     paddingVertical: 8,
     alignItems: 'center',
   },
-  statVal: { color: t.text, fontSize: 13, fontWeight: '800' },
-  statLbl: { color: t.textMuted, fontSize: 10, marginTop: 2 },
-  contractText: { color: t.textBody, fontSize: 13, marginBottom: 12 },
+  statVal: { color: t.text, fontSize: 14, fontWeight: '800' },
+  statLbl: { color: t.textMuted, fontSize: 11, marginTop: 2 },
+  contractText: { color: t.textBody, fontSize: 14, marginBottom: 12 },
   gmActions: { gap: 10, marginTop: 4 },
   minutesRow: {
     flexDirection: 'row',
@@ -2378,7 +2542,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     padding: 10,
     borderRadius: 8,
   },
-  minutesLabel: { color: t.text, fontSize: 13, fontWeight: '700' },
+  minutesLabel: { color: t.text, fontSize: 14, fontWeight: '700' },
   minBtns: { flexDirection: 'row', gap: 8 },
   minBtn: {
     backgroundColor: t.border,
@@ -2386,7 +2550,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 6,
   },
-  minBtnText: { color: t.text, fontWeight: '800', fontSize: 12 },
+  minBtnText: { color: t.text, fontWeight: '800', fontSize: 13 },
   gmBtnRow: { flexDirection: 'row', gap: 8 },
   starterBtn: {
     flex: 1,
@@ -2409,8 +2573,40 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'center',
     marginTop: 6,
   },
-  gmBtnText: { color: '#FFFFFF', fontWeight: '800', fontSize: 13 },
-  signBtnText: { color: t.success, fontWeight: '800', fontSize: 13 },
+  finderBox: { gap: 8, marginTop: 8 },
+  finderBtn: {
+    backgroundColor: t.inset,
+    borderWidth: 1,
+    borderColor: t.accentBorder,
+    paddingVertical: 10,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  finderBtnText: { color: t.accentText, fontWeight: '800', fontSize: 14 },
+  finderModalCard: { maxHeight: '85%' },
+  finderScroll: { flexShrink: 1, maxHeight: 480 },
+  finderResults: { gap: 8, paddingBottom: 4 },
+  finderHint: { color: t.textMuted, fontSize: 13 },
+  finderCard: {
+    backgroundColor: t.inset,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: t.border,
+    padding: 8,
+    gap: 4,
+  },
+  finderPartner: { color: t.text, fontSize: 13, fontWeight: '800' },
+  finderLine: { color: t.textBody, fontSize: 12, lineHeight: 15 },
+  finderAcceptBtn: {
+    backgroundColor: t.successSoft,
+    paddingVertical: 8,
+    borderRadius: 6,
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  finderAcceptText: { color: t.success, fontSize: 13, fontWeight: '800' },
+  gmBtnText: { color: '#FFFFFF', fontWeight: '800', fontSize: 14 },
+  signBtnText: { color: t.success, fontWeight: '800', fontSize: 14 },
   extBox: {
     backgroundColor: t.inset,
     borderRadius: 8,
@@ -2420,14 +2616,14 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     gap: 8,
   },
   extRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
-  extLabel: { color: t.textMuted, fontSize: 11, fontWeight: '700' },
+  extLabel: { color: t.textMuted, fontSize: 12, fontWeight: '700' },
   extChip: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 6, backgroundColor: t.border },
   extChipActive: { backgroundColor: t.accent },
-  extChipText: { color: t.textBody, fontSize: 11, fontWeight: '700' },
+  extChipText: { color: t.textBody, fontSize: 12, fontWeight: '700' },
   extChipTextActive: { color: t.onAccent },
-  extSalary: { color: t.text, fontSize: 12, fontWeight: '800' },
-  extAsk: { color: t.goldLight, fontSize: 11, fontWeight: '700' },
-  extWarn: { color: t.brand, fontSize: 11, fontWeight: '700' },
+  extSalary: { color: t.text, fontSize: 13, fontWeight: '800' },
+  extAsk: { color: t.goldLight, fontSize: 12, fontWeight: '700' },
+  extWarn: { color: t.brand, fontSize: 12, fontWeight: '700' },
   extBtns: { flexDirection: 'row', gap: 8 },
   extCancelBtn: {
     flex: 1,
@@ -2443,7 +2639,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
   },
-  extSubmitText: { color: t.onAccent, fontSize: 12, fontWeight: '800' },
+  extSubmitText: { color: t.onAccent, fontSize: 13, fontWeight: '800' },
   lineupScroll: {
     maxHeight: 460,
   },
@@ -2474,12 +2670,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   lineupName: {
     color: t.text,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '700',
   },
   lineupMeta: {
     color: t.textMuted,
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 1,
   },
   lineupMinCol: {
@@ -2501,11 +2697,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   lineupMinBtnText: {
     color: t.text,
     fontWeight: '800',
-    fontSize: 12,
+    fontSize: 13,
   },
   lineupMinValue: {
     color: t.accentText,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '800',
   },
   posMinRow: {
@@ -2529,13 +2725,13 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   posMinLbl: {
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
     marginTop: 1,
   },
   posMinHint: {
     color: t.textDim,
-    fontSize: 10,
+    fontSize: 11,
     marginBottom: 10,
   },
   autoLineupBtn: {
@@ -2548,11 +2744,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   autoLineupBtnText: {
     color: t.success,
     fontWeight: '800',
-    fontSize: 13,
+    fontSize: 14,
   },
   lineupHint: {
     color: t.textDim,
-    fontSize: 10,
+    fontSize: 11,
     marginTop: 10,
     lineHeight: 14,
   },

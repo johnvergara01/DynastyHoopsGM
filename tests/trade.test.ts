@@ -11,17 +11,23 @@ import assert from 'node:assert/strict';
 
 import {
   buildTradeContext,
+  buildTradeCounterOffer,
   draftPickTradeValueForTeam,
   evaluateDraftPickTradeValue,
+  evaluatePickSwapValue,
   evaluateTradeAcceptance,
   executeTrade,
+  findTradePackages,
   getTeamDirection,
   playerTradeValue,
   playerTradeValueForTeam,
   validateTrade,
 } from '../src/engine/gmActions';
-import type { FutureDraftPick, Player, Team } from '../src/engine/types';
-import { makePick, makePlayer, makeTeam, picksFor } from './helpers';
+import { runCpuRosterManagement } from '../src/engine/cpuAI';
+import { generateFutureDraftPicks } from '../src/engine/draft';
+import { generateBellCurveLeague } from '../src/engine/generateLeague';
+import type { FutureDraftPick, PickProtection, Player, Team } from '../src/engine/types';
+import { makePick, makePlayer, makeTeam, picksFor, withSeededRandom } from './helpers';
 
 const CAP = 140_000_000;
 
@@ -669,4 +675,602 @@ test('pick value: roster-strength projection at 0-0 and direction weighting', ()
   const rebValue = draftPickTradeValueForTeam(pick, 'REB', players, teams, seasonYear, salaryCap, ctx);
   const titleValue = draftPickTradeValueForTeam(pick, 'BOT', players, teams, seasonYear, salaryCap, ctx);
   assert.ok(rebValue > titleValue, 'rebuilding team values a pick more than a title team');
+});
+
+// ---------------------------------------------------------------------------
+// Trade counteroffers & pick protections
+// ---------------------------------------------------------------------------
+
+test('buildTradeCounterOffer: adds the cheapest user asset that makes the partner accept', () => {
+  const { teams, players, picks, seasonYear, salaryCap } = buildScenarioWorld();
+  // BOT (title team) asks ING (bubble) for ing5 (78 PF). Without enough value
+  // back, ING declines; the counter adds user players and/or picks until the
+  // shared acceptance rule passes and the deal also passes every hard rule.
+  const offer = (
+    userPlayers: string[],
+    userPicks: string[]
+  ) =>
+    evaluateTradeAcceptance(
+      'ING',
+      userPlayers,
+      userPicks,
+      ['ing5'],
+      [],
+      players,
+      teams,
+      picks,
+      seasonYear,
+      salaryCap
+    );
+  // A cheap bench player alone is declined.
+  assert.equal(offer(['bot11'], []).accepted, false);
+
+  const counter = buildTradeCounterOffer(
+    'BOT',
+    'ING',
+    ['bot11'],
+    ['ing5'],
+    [],
+    [],
+    players,
+    teams,
+    picks,
+    seasonYear,
+    salaryCap
+  );
+  assert.ok(counter, 'a counter exists');
+  assert.ok(counter.addedPlayerIds.length + counter.addedPickIds.length > 0);
+  assert.ok(counter.userPlayerIds.includes('bot11'), 'keeps the original user asset');
+  const verdict = offer(counter.userPlayerIds, counter.userPickIds);
+  assert.equal(verdict.accepted, true, verdict.reasons.join(' | '));
+
+  const exec = executeTrade(
+    'BOT',
+    'ING',
+    counter.userPlayerIds,
+    counter.partnerPlayerIds,
+    players,
+    teams,
+    picks,
+    counter.userPickIds,
+    counter.partnerPickIds,
+    seasonYear,
+    salaryCap
+  );
+  assert.ok(exec.ok, exec.error);
+
+  // An accepted offer has no counter, and an impossible ask (a core piece)
+  // returns null instead of a bogus package.
+  const accepted = buildTradeCounterOffer(
+    'REB',
+    'BOT',
+    ['bluechip'],
+    ['rebstar'],
+    [],
+    [],
+    players,
+    teams,
+    picks,
+    seasonYear,
+    salaryCap
+  );
+  assert.equal(accepted, null);
+  const impossible = buildTradeCounterOffer(
+    'ING',
+    'MIN',
+    ['kendrick', 'kovac'],
+    ['stevens'],
+    ['ing-2027-1'],
+    [],
+    players,
+    teams,
+    picks,
+    seasonYear,
+    salaryCap
+  );
+  assert.equal(impossible, null);
+});
+
+test('pick protections: validate, execute and value NBA-style protected firsts', () => {
+  const teams = [
+    makeTeam('AA', { city: 'Alpha', name: 'Apples', wins: 5, losses: 25 }),
+    makeTeam('BB', { city: 'Beta', name: 'Bears', wins: 20, losses: 10 }),
+  ];
+  const players: Player[] = [];
+  for (let i = 0; i < 10; i++) {
+    players.push(makePlayer({ id: `aa-p${i}`, teamId: 'AA', ovr: 70, salaryM: 2, years: 2 }));
+    players.push(makePlayer({ id: `bb-p${i}`, teamId: 'BB', ovr: 70, salaryM: 2, years: 2 }));
+  }
+  const picks = picksFor(['AA', 'BB'], [2027, 2028, 2029, 2030]);
+
+  // AA protects its 2027 first (top 4 through 2028, then unprotected) in a
+  // pick swap with BB.
+  const top4: PickProtection = { topN: 4, throughYear: 2028, fallback: 'unprotected' };
+  assert.equal(
+    validateTrade('AA', 'BB', [], [], players, teams, picks, ['aa-2027-1'], ['bb-2027-1'], CAP, {
+      'aa-2027-1': top4,
+    }),
+    null
+  );
+  const res = executeTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    players,
+    teams,
+    picks,
+    ['aa-2027-1'],
+    ['bb-2027-1'],
+    2026,
+    CAP,
+    { 'aa-2027-1': top4 }
+  );
+  assert.ok(res.ok && res.data, res.error);
+  const moved = res.data.futurePicks.find((p) => p.id === 'aa-2027-1');
+  assert.equal(moved?.ownerTeamId, 'BB');
+  assert.deepEqual(moved?.protection, top4);
+
+  // A lottery protection that converts to a second-round pick is valid.
+  const lotterySecond: PickProtection = {
+    lottery: true,
+    throughYear: 2027,
+    fallback: 'second',
+  };
+  assert.equal(
+    validateTrade('AA', 'BB', [], [], players, teams, picks, ['aa-2027-1'], ['bb-2027-1'], CAP, {
+      'aa-2027-1': lotterySecond,
+    }),
+    null
+  );
+
+  // Hard rules on the protection itself.
+  const asSecond = validateTrade('AA', 'BB', [], [], players, teams, picks, ['aa-2027-2'], ['bb-2027-2'], CAP, {
+    'aa-2027-2': top4,
+  });
+  assert.match(asSecond ?? '', /first-round/i);
+  const notInDeal = validateTrade('AA', 'BB', [], [], players, teams, picks, ['aa-2027-2'], ['bb-2027-2'], CAP, {
+    'aa-2027-1': top4,
+  });
+  assert.match(notInDeal ?? '', /same deal/i);
+  const bothRanges = validateTrade('AA', 'BB', [], [], players, teams, picks, ['aa-2027-1'], ['bb-2027-1'], CAP, {
+    'aa-2027-1': { topN: 4, lottery: true, throughYear: 2027, fallback: 'unprotected' },
+  });
+  assert.match(bothRanges ?? '', /either a top-N or a lottery/i);
+  const noRange = validateTrade('AA', 'BB', [], [], players, teams, picks, ['aa-2027-1'], ['bb-2027-1'], CAP, {
+    'aa-2027-1': { throughYear: 2027, fallback: 'unprotected' },
+  });
+  assert.match(noRange ?? '', /either a top-N or a lottery/i);
+  const badTopN = validateTrade('AA', 'BB', [], [], players, teams, picks, ['aa-2027-1'], ['bb-2027-1'], CAP, {
+    'aa-2027-1': { topN: 30, throughYear: 2027, fallback: 'unprotected' },
+  });
+  assert.match(badTopN ?? '', /between 1 and 29/i);
+  const tooLong = validateTrade('AA', 'BB', [], [], players, teams, picks, ['aa-2027-1'], ['bb-2027-1'], CAP, {
+    'aa-2027-1': { topN: 4, throughYear: 2030, fallback: 'unprotected' },
+  });
+  assert.match(tooLong ?? '', /1 to 3 drafts/i);
+  const badFallback = validateTrade('AA', 'BB', [], [], players, teams, picks, ['aa-2027-1'], ['bb-2027-1'], CAP, {
+    'aa-2027-1': { topN: 4, throughYear: 2027, fallback: 'first' } as unknown as PickProtection,
+  });
+  assert.match(badFallback ?? '', /fallback/i);
+
+  // Rollover targets must still be owned by the original team...
+  const targetTraded = picks.map((p) =>
+    p.id === 'aa-2029-1' ? { ...p, ownerTeamId: 'BB' } : p
+  );
+  const noRollover = validateTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    players,
+    teams,
+    targetTraded,
+    ['aa-2027-1'],
+    ['bb-2027-1'],
+    CAP,
+    { 'aa-2027-1': top4 }
+  );
+  assert.match(noRollover ?? '', /rollover/i);
+  const secondFallbackTraded = picks.map((p) =>
+    p.id === 'aa-2028-2' ? { ...p, ownerTeamId: 'BB' } : p
+  );
+  const noSecond = validateTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    players,
+    teams,
+    secondFallbackTraded,
+    ['aa-2027-1'],
+    ['bb-2027-1'],
+    CAP,
+    { 'aa-2027-1': lotterySecond }
+  );
+  assert.match(noSecond ?? '', /rollover/i);
+
+  // ...and a pick committed to a rollover cannot be traded or re-protected.
+  const protectedElsewhere = picks.map((p) =>
+    p.id === 'aa-2027-1' ? { ...p, ownerTeamId: 'BB', protection: top4 } : p
+  );
+  const encumberedTrade = validateTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    players,
+    teams,
+    protectedElsewhere,
+    ['aa-2028-1'],
+    ['bb-2028-1'],
+    CAP
+  );
+  assert.match(encumberedTrade ?? '', /rollover for a protected pick/i);
+  const protectedOwnPick = picks.map((p) =>
+    p.id === 'aa-2027-1' ? { ...p, protection: top4 } : p
+  );
+  const alreadyProtected = validateTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    players,
+    teams,
+    protectedOwnPick,
+    ['aa-2027-1'],
+    ['bb-2027-1'],
+    CAP,
+    { 'aa-2027-1': lotterySecond }
+  );
+  assert.match(alreadyProtected ?? '', /already carries a protection/i);
+
+  // Pick value: an unprotected first of the worst team is worth most; a
+  // multi-year protection is worth less than a single-year one, and a
+  // second-round fallback is worth less than an unprotected first.
+  const league = [...teams];
+  for (let i = 2; i < 30; i++) {
+    league.push(makeTeam(`T${String(i).padStart(2, '0')}`, { wins: 15, losses: 15 }));
+  }
+  const open = evaluateDraftPickTradeValue(makePick('o', 2027, 1, 'AA'), league, 2026, players);
+  const singleYear = evaluateDraftPickTradeValue(
+    {
+      ...makePick('s', 2027, 1, 'AA'),
+      protection: { topN: 4, throughYear: 2027, fallback: 'unprotected' },
+    },
+    league,
+    2026,
+    players
+  );
+  const multiYear = evaluateDraftPickTradeValue(
+    { ...makePick('p', 2027, 1, 'AA'), protection: top4 },
+    league,
+    2026,
+    players
+  );
+  const lotterySecondValue = evaluateDraftPickTradeValue(
+    {
+      ...makePick('l', 2027, 1, 'AA'),
+      protection: { lottery: true, throughYear: 2029, fallback: 'second' },
+    },
+    league,
+    2026,
+    players
+  );
+  assert.ok(singleYear < open, `${singleYear} vs ${open}`);
+  assert.ok(multiYear < singleYear, `${multiYear} vs ${singleYear}`);
+  assert.ok(lotterySecondValue < multiYear, `${lotterySecondValue} vs ${multiYear}`);
+  // A contender's late first is not affected by a top-4 protection.
+  const lateOpen = evaluateDraftPickTradeValue(makePick('lo', 2027, 1, 'BB'), league, 2026, players);
+  const lateProt = evaluateDraftPickTradeValue(
+    { ...makePick('lp', 2027, 1, 'BB'), protection: top4 },
+    league,
+    2026,
+    players
+  );
+  assert.ok(Math.abs(lateProt - lateOpen) < 0.01, `${lateProt} vs ${lateOpen}`);
+  // A lottery protection on a contender's late first is also irrelevant.
+  const lateLottery = evaluateDraftPickTradeValue(
+    {
+      ...makePick('ll', 2027, 1, 'BB'),
+      protection: { lottery: true, throughYear: 2027, fallback: 'unprotected' },
+    },
+    league,
+    2026,
+    players
+  );
+  assert.ok(Math.abs(lateLottery - lateOpen) < 0.01, `${lateLottery} vs ${lateOpen}`);
+});
+
+test('pick protections: 3-2-1 lottery rule bans top-12 through top-15 protections on 2027+ picks', () => {
+  const teams = [
+    makeTeam('AA', { city: 'Alpha', name: 'Apples', wins: 5, losses: 25 }),
+    makeTeam('BB', { city: 'Beta', name: 'Bears', wins: 20, losses: 10 }),
+  ];
+  const players: Player[] = [];
+  for (let i = 0; i < 10; i++) {
+    players.push(makePlayer({ id: `aa-p${i}`, teamId: 'AA', ovr: 70, salaryM: 2, years: 2 }));
+    players.push(makePlayer({ id: `bb-p${i}`, teamId: 'BB', ovr: 70, salaryM: 2, years: 2 }));
+  }
+  const picks = picksFor(['AA', 'BB'], [2026, 2027, 2028, 2029]);
+  const check = (pickId: string, year: number, topN: number) =>
+    validateTrade('AA', 'BB', [], [], players, teams, picks, [pickId], ['bb-2026-2'], CAP, {
+      [pickId]: { topN, throughYear: year, fallback: 'unprotected' },
+    });
+
+  for (const topN of [12, 13, 14, 15]) {
+    const res = check('aa-2027-1', 2027, topN);
+    assert.match(res ?? '', /3-2-1 lottery/i, `top ${topN} on a 2027 pick is banned`);
+  }
+  for (const topN of [11, 16]) {
+    assert.equal(check('aa-2027-1', 2027, topN), null, `top ${topN} is still allowed`);
+  }
+  // The ban covers every pick from the 2027 draft onward, not later years only.
+  assert.match(check('aa-2028-1', 2028, 12) ?? '', /3-2-1 lottery/i);
+  // Pre-2027 picks and lottery protections are not affected.
+  assert.equal(check('aa-2026-1', 2026, 12), null);
+  const lottery = validateTrade('AA', 'BB', [], [], players, teams, picks, ['aa-2027-1'], ['bb-2026-2'], CAP, {
+    'aa-2027-1': { lottery: true, throughYear: 2027, fallback: 'second' },
+  });
+  assert.equal(lottery, null);
+});
+
+test('pick swaps: grant swap rights, validate the hard rules and value the option', () => {
+  const teams = [
+    makeTeam('AA', { city: 'Alpha', name: 'Apples', wins: 5, losses: 25 }),
+    makeTeam('BB', { city: 'Beta', name: 'Bears', wins: 20, losses: 10 }),
+  ];
+  const players: Player[] = [];
+  for (let i = 0; i < 10; i++) {
+    players.push(makePlayer({ id: `aa-p${i}`, teamId: 'AA', ovr: 70, salaryM: 2, years: 2 }));
+    players.push(makePlayer({ id: `bb-p${i}`, teamId: 'BB', ovr: 70, salaryM: 2, years: 2 }));
+  }
+  const picks = picksFor(['AA', 'BB'], [2027, 2028, 2029]);
+
+  // AA gives BB swap rights on AA's 2027 first for BB's 2027 second-round pick.
+  assert.equal(
+    validateTrade('AA', 'BB', [], [], players, teams, picks, [], ['bb-2027-2'], CAP, {}, {
+      'aa-2027-1': 'BB',
+    }),
+    null
+  );
+  const res = executeTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    players,
+    teams,
+    picks,
+    [],
+    ['bb-2027-2'],
+    2026,
+    CAP,
+    {},
+    { 'aa-2027-1': 'BB' }
+  );
+  assert.ok(res.ok && res.data, res.error);
+  const granted = res.data.futurePicks.find((p) => p.id === 'aa-2027-1');
+  assert.equal(granted?.ownerTeamId, 'AA', 'the pick stays with the granting team');
+  assert.deepEqual(granted?.swap, { holderTeamId: 'BB' });
+  assert.equal(
+    res.data.futurePicks.find((p) => p.id === 'bb-2027-2')?.ownerTeamId,
+    'AA'
+  );
+
+  // Hard rules.
+  const asSecond = validateTrade('AA', 'BB', [], [], players, teams, picks, [], ['bb-2027-2'], CAP, {}, {
+    'aa-2027-2': 'BB',
+  });
+  assert.match(asSecond ?? '', /first-round/i);
+  const holderWrong = validateTrade('AA', 'BB', [], [], players, teams, picks, ['aa-2027-2'], ['bb-2027-2'], CAP, {}, {
+    'aa-2027-1': 'AA',
+  });
+  assert.match(holderWrong ?? '', /other team/i);
+  const alsoTraded = validateTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    players,
+    teams,
+    picks,
+    ['aa-2027-1'],
+    ['bb-2027-1'],
+    CAP,
+    {},
+    { 'aa-2027-1': 'BB' }
+  );
+  assert.match(alsoTraded ?? '', /cannot also carry a swap right/i);
+  const protectedPick: FutureDraftPick[] = picks.map((p) =>
+    p.id === 'aa-2027-1'
+      ? { ...p, protection: { topN: 4, throughYear: 2027, fallback: 'unprotected' } }
+      : p
+  );
+  const onProtected = validateTrade('AA', 'BB', [], [], players, teams, protectedPick, [], ['bb-2027-2'], CAP, {}, {
+    'aa-2027-1': 'BB',
+  });
+  assert.match(onProtected ?? '', /protected pick cannot carry swap rights/i);
+  const notOwned: FutureDraftPick[] = picks.map((p) =>
+    p.id === 'bb-2027-1' ? { ...p, ownerTeamId: 'AA' } : p
+  );
+  const noOwnPick = validateTrade('AA', 'BB', [], [], players, teams, notOwned, [], ['bb-2027-2'], CAP, {}, {
+    'aa-2027-1': 'BB',
+  });
+  assert.match(noOwnPick ?? '', /own its own first-round pick/i);
+  const existingSwap: FutureDraftPick[] = picks.map((p) =>
+    p.id === 'aa-2027-1' ? { ...p, swap: { holderTeamId: 'BB' } } : p
+  );
+  const alreadySwapped = validateTrade('AA', 'BB', [], [], players, teams, existingSwap, [], ['bb-2027-2'], CAP, {}, {
+    'aa-2027-1': 'BB',
+  });
+  assert.match(alreadySwapped ?? '', /already carries swap rights/i);
+  const bothWays = validateTrade('AA', 'BB', [], [], players, teams, picks, [], [], CAP, {}, {
+    'aa-2027-1': 'BB',
+    'bb-2027-1': 'AA',
+  });
+  assert.match(bothWays ?? '', /both ways/i);
+  // A pick with swap rights cannot be protected.
+  const withSwap = validateTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    players,
+    teams,
+    existingSwap,
+    ['aa-2027-1'],
+    ['bb-2027-1'],
+    CAP,
+    { 'aa-2027-1': { topN: 4, throughYear: 2027, fallback: 'unprotected' } }
+  );
+  assert.match(withSwap ?? '', /swap rights cannot carry a protection/i);
+
+  // Swap option value: a bad team's pick is valuable to a good team; the
+  // reverse (a good team's pick for a bad team) is worth nothing.
+  const league = [...teams];
+  for (let i = 2; i < 30; i++) {
+    league.push(makeTeam(`T${String(i).padStart(2, '0')}`, { wins: 15, losses: 15 }));
+  }
+  const worstPick = makePick('aa-2027-1', 2027, 1, 'AA');
+  const bestPick = makePick('bb-2027-1', 2027, 1, 'BB');
+  const swapForGoodTeam = evaluatePickSwapValue(
+    worstPick,
+    'BB',
+    [worstPick, bestPick],
+    league,
+    2026,
+    players
+  );
+  assert.ok(swapForGoodTeam > 0, `swap value ${swapForGoodTeam}`);
+  const swapForBadTeam = evaluatePickSwapValue(
+    bestPick,
+    'AA',
+    [worstPick, bestPick],
+    league,
+    2026,
+    players
+  );
+  assert.equal(swapForBadTeam, 0);
+  // The acceptance rule counts the swap right as incoming value for BB.
+  const verdict = evaluateTradeAcceptance(
+    'BB',
+    [],
+    [],
+    [],
+    ['bb-2027-2'],
+    players,
+    teams,
+    picks,
+    2026,
+    CAP,
+    undefined,
+    { 'aa-2027-1': 'BB' }
+  );
+  assert.ok(verdict.incoming > 0);
+});
+
+test('findTradePackages: returns realistic valid packages and keeps ripoffs out', () => {
+  const world = withSeededRandom(424242, () => {
+    const gen = generateBellCurveLeague(30, 9, 24);
+    const ai = runCpuRosterManagement(
+      gen.teams.map((t) => ({ ...t, ownerUserId: null })),
+      gen.players,
+      CAP,
+      '__none__'
+    );
+    const picks = generateFutureDraftPicks(ai.teams, 2026);
+    return { teams: ai.teams, players: ai.players, picks };
+  });
+  const { teams, players, picks } = world;
+  const userTeamId = teams[0].id;
+
+  const checkPackages = (packages: ReturnType<typeof findTradePackages>) => {
+    assert.ok(packages.length > 0, 'expected at least one realistic package');
+    assert.ok(packages.length <= 5, 'results are capped at 5');
+    for (const pkg of packages) {
+      assert.notEqual(pkg.partnerTeamId, userTeamId);
+      assert.equal(
+        validateTrade(
+          userTeamId,
+          pkg.partnerTeamId,
+          pkg.userPlayerIds,
+          pkg.partnerPlayerIds,
+          players,
+          teams,
+          picks,
+          pkg.userPickIds,
+          pkg.partnerPickIds,
+          CAP
+        ),
+        null,
+        'package must be a legal trade'
+      );
+      const partnerAcc = evaluateTradeAcceptance(
+        pkg.partnerTeamId,
+        pkg.userPlayerIds,
+        pkg.userPickIds,
+        pkg.partnerPlayerIds,
+        pkg.partnerPickIds,
+        players,
+        teams,
+        picks,
+        2026,
+        CAP
+      );
+      assert.ok(partnerAcc.accepted, 'partner accepts: ' + partnerAcc.reasons.join('; '));
+      // The user side gets fair market value (no ripoffs in either direction).
+      assert.ok(
+        pkg.userIncomingValue + 0.01 >= pkg.userOutgoingValue * 0.95,
+        `user value ${pkg.userIncomingValue} vs ${pkg.userOutgoingValue}`
+      );
+      assert.ok(pkg.userIncomingValue <= pkg.userOutgoingValue * 2.2 + 5.01);
+    }
+  };
+
+  // Shopped player on the user's team: the best player on a tanking team.
+  const roster = players
+    .filter((p) => p.teamId === userTeamId)
+    .sort((a, b) => b.ratings.overall - a.ratings.overall);
+  const shopped = roster[0];
+  const selling = findTradePackages(userTeamId, shopped.id, teams, players, picks, 2026, CAP);
+  checkPackages(selling);
+  for (const pkg of selling) {
+    assert.deepEqual(pkg.userPlayerIds, [shopped.id]);
+    assert.equal(pkg.userPickIds.length, 0);
+    assert.ok(pkg.partnerPlayerIds.length + pkg.partnerPickIds.length > 0);
+  }
+
+  // Target on another team: packages bring him in by sending a fair bundle.
+  const others = players
+    .filter(
+      (p) => p.teamId && p.teamId !== userTeamId && p.ratings.overall >= 76 && p.ratings.overall <= 82
+    )
+    .sort((a, b) => b.ratings.overall - a.ratings.overall);
+  let target: Player | undefined;
+  let buying: ReturnType<typeof findTradePackages> = [];
+  for (const p of others) {
+    const pkgs = findTradePackages(userTeamId, p.id, teams, players, picks, 2026, CAP);
+    if (pkgs.length > 0) {
+      target = p;
+      buying = pkgs;
+      break;
+    }
+  }
+  assert.ok(target, 'expected a realistic target to acquire');
+  checkPackages(buying);
+  for (const pkg of buying) {
+    assert.equal(pkg.partnerTeamId, target!.teamId);
+    assert.deepEqual(pkg.partnerPlayerIds, [target!.id]);
+    assert.equal(pkg.partnerPickIds.length, 0);
+    assert.ok(pkg.userPlayerIds.length + pkg.userPickIds.length > 0);
+  }
+
+  // Unknown or free-agent players have no packages.
+  assert.deepEqual(findTradePackages(userTeamId, 'missing', teams, players, picks, 2026, CAP), []);
+  const freeAgent = makePlayer({ id: 'fa', teamId: null, ovr: 75, age: 26, salaryM: 0, years: 0 });
+  assert.deepEqual(
+    findTradePackages(userTeamId, freeAgent.id, teams, [...players, freeAgent], picks, 2026, CAP),
+    []
+  );
 });

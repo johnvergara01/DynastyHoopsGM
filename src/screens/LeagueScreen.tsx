@@ -142,8 +142,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 4,
   },
-  badgeText: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
-  segText: { color: t.textMuted, fontSize: 12, fontWeight: '700' },
+  badgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+  segText: { color: t.textMuted, fontSize: 13, fontWeight: '700' },
   segTextActive: { color: t.accentText },
   body: { flex: 1 },
 });
