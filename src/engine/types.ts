@@ -167,6 +167,14 @@ export interface WaiverEntry {
   expiresGameDay: number;
 }
 
+/** Preview of the next rookie class, shown in League > Draft and used by the draft. */
+export interface DraftPreview {
+  /** Draft year the class belongs to (seasonYear + 1) */
+  draftYear: number;
+  /** Prospects in the class (the draft uses these exact players) */
+  prospects: Player[];
+}
+
 export interface LeagueSnapshot {
   /** Storage schema version; absent on old saves and treated as 0. */
   schemaVersion?: number;
@@ -200,6 +208,8 @@ export interface LeagueSnapshot {
   waivers?: WaiverEntry[];
   /** The user's goals for the current season (optional for old saves) */
   seasonGoals?: SeasonGoal[];
+  /** Upcoming draft class preview (optional for old saves; created at season start) */
+  draftPreview?: DraftPreview | null;
 }
 
 export type OffseasonPhase = 'resign' | 'draft' | 'freeAgency';
@@ -516,6 +526,8 @@ export interface Player {
   /** Career-high overall rating, updated each offseason (absent on old saves). */
   peakOverall?: number;
   age: number;
+  /** Completed seasons in the league (rookies are 0). Absent on old saves. */
+  yearsPro?: number;
   heightInches: number;
   jerseyNumber: number;
   fatigue: number;

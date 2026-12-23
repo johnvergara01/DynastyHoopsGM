@@ -12,7 +12,8 @@ import {
   getSalaryFloor,
   MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
-  MIN_VETERAN_SALARY,
+  minimumSalaryError,
+  minimumSalaryFor,
   secondApronLine,
   signFreeAgent,
 } from './gmActions';
@@ -99,14 +100,15 @@ export function bestRivalOffer(snapshot: LeagueSnapshot, playerId: string): Riva
         ? pref.preferredYears - 1
         : pref.preferredYears;
     const ask = getContractAsk(player, capScale, years);
-    // Minimum deals stay at the minimum; everyone else bids 5-15% over the ask.
+    // Minimum deals stay at the player's minimum; everyone else bids 5-15% over the ask.
+    const minSalary = minimumSalaryFor(player);
     const premium = 1.05 + 0.1 * hash01(`${teamKey}:bid`);
     const salary =
-      ask <= MIN_VETERAN_SALARY ? ask : Math.round((ask * premium) / 100_000) * 100_000;
-    // True cap room only (or the vet minimum) — over-cap signings must use an exception.
+      ask <= minSalary ? ask : Math.round((ask * premium) / 100_000) * 100_000;
+    // True cap room only (or a minimum deal) — over-cap signings must use an exception.
     const charge = firstYearCapHit(player.age, salary, years);
     const overSecondApron = payroll > secondApronLine(cap);
-    const fitsCap = charge <= MIN_VETERAN_SALARY || payroll + charge <= cap;
+    const fitsCap = charge <= minSalary || payroll + charge <= cap;
     // Second apron teams cannot use the MLE or a TPE.
     const usesTpe =
       !fitsCap && !overSecondApron && (team.tradeExceptionAmount ?? 0) >= charge;
@@ -151,14 +153,11 @@ export function submitFreeAgentOffer(
   const cap = snapshot.league.salaryCap;
   const offerYears = Math.max(1, Math.min(4, Math.round(years)));
   const offerSalary = Math.round(salary / 100_000) * 100_000;
-  if (offerSalary < MIN_VETERAN_SALARY) {
-    return {
-      ok: false,
-      error: `Offers must be at least the veteran minimum ($${(MIN_VETERAN_SALARY / 1e6).toFixed(1)}M/yr).`,
-    };
+  if (offerSalary < minimumSalaryFor(player)) {
+    return { ok: false, error: minimumSalaryError(player) };
   }
-  // Length and salary are up to the player: any 1-4 year deal at or above the
-  // veteran minimum can be offered, and the player decides on the next day.
+  // Length and salary are up to the player: any 1-4 year deal at or above his
+  // minimum salary can be offered, and the player decides on the next day.
 
   // Reject offers the user could not legally sign right now (roster size, cap
   // room, TPE, MLE) so a pending offer never fails silently on resolution.
@@ -305,7 +304,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       const sal = rival.salary;
       const charge = firstYearCapHit(player.age, sal, rival.years);
       const overSecondApron = teamPayroll > secondApronLine(cap);
-      const fitsCap = charge <= MIN_VETERAN_SALARY || teamPayroll + charge <= cap;
+      const fitsCap = charge <= minimumSalaryFor(player) || teamPayroll + charge <= cap;
       let usedException: 'tpe' | 'mle' | null = null;
       if (!fitsCap && !overSecondApron) {
         if ((rivalTeam.tradeExceptionAmount ?? 0) >= charge) usedException = 'tpe';
@@ -388,9 +387,9 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     const chance = underFloor ? 0.9 : count < 11 ? 0.6 : count < 13 ? 0.35 : 0.12;
     if (Math.random() > chance) continue;
 
-    // True cap room only (or the vet minimum) — over-cap signings must use an exception.
-    const fitsCap = (charge: number) =>
-      charge <= MIN_VETERAN_SALARY || teamPayroll + charge <= cap;
+    // True cap room only (or a minimum deal) — over-cap signings must use an exception.
+    const fitsCap = (charge: number, fa: Player) =>
+      charge <= minimumSalaryFor(fa) || teamPayroll + charge <= cap;
     // CPU teams sometimes offer fewer years than the player prefers; the player
     // accepts the offer only if it meets what he will take on this day.
     const yearsFor = (fa: Player) => {
@@ -406,7 +405,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
         !overSecondApron &&
         ((baseTeam.tradeExceptionAmount ?? 0) >= charge ||
           (!baseTeam.usedMidLevelException && charge <= mle));
-      const fits = fitsCap(charge) || exceptionFits;
+      const fits = fitsCap(charge, fa) || exceptionFits;
       if (!fits) return false;
       return acceptsContractOffer(fa, sal, yearsFor(fa), capScale, off.freeAgencyDay);
     });
@@ -416,7 +415,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     const years = yearsFor(target);
     const charge = firstYearCapHit(target.age, sal, years);
     let usedException: 'tpe' | 'mle' | null = null;
-    if (!fitsCap(charge)) {
+    if (!fitsCap(charge, target)) {
       if (overSecondApron) continue;
       if ((baseTeam.tradeExceptionAmount ?? 0) >= charge) usedException = 'tpe';
       else if (!baseTeam.usedMidLevelException && charge <= mle) usedException = 'mle';

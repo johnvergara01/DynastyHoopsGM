@@ -1,4 +1,9 @@
-import { createRookiePlayer, gaussianRandom } from './generateLeague';
+import {
+  createRookiePlayer,
+  gaussianRandom,
+  rookieContractYears,
+  rookieSalary,
+} from './generateLeague';
 import { ActionResult, buildContract } from './gmActions';
 import {
   DraftPick,
@@ -11,6 +16,10 @@ import {
   PlayoffState,
   Team,
 } from './types';
+
+// Rookie scale lives with the league generator (initial contracts reuse it);
+// re-exported here so draft callers keep importing from the draft module.
+export { rookieContractYears, rookieSalary };
 
 /** Draft class size for a 30-team league (kept for callers that use the default). */
 export const DRAFT_CLASS_SIZE = 100;
@@ -113,28 +122,6 @@ export function ensureFutureDraftPicks(
   );
 }
 
-/**
- * Tiered NBA-style rookie scale:
- * - #1 pick: $12.5M, tapering smoothly through lottery (#14: ~$4.6M)
- * - Late 1st (#15-#30): $4.3M down to $2.5M
- * - 2nd round (#31+): $2.1M minimum
- */
-export function rookieSalary(pick: number): number {
-  if (pick <= 14) {
-    const t = (pick - 1) / 13;
-    return Math.round((12_500_000 - t * 7_900_000) / 100_000) * 100_000;
-  }
-  if (pick <= 30) {
-    const t = (pick - 15) / 15;
-    return Math.round((4_300_000 - t * 1_800_000) / 100_000) * 100_000;
-  }
-  return 2_100_000;
-}
-
-export function rookieContractYears(pick: number): number {
-  return pick <= 30 ? 4 : 2;
-}
-
 /** How a scout would rank a prospect: current ability, upside, and youth. */
 export function prospectValue(p: Player): number {
   return (
@@ -144,12 +131,29 @@ export function prospectValue(p: Player): number {
   );
 }
 
+/**
+ * Chance a draft class has a generational prospect (19-20 years old, 87+ overall,
+ * 97-99 ceiling). Natural 87+ 19-20 year olds from the normal rolls still occur
+ * on their own about once every 40+ classes, so this puts the combined rate at
+ * roughly one generational rookie every ten drafts.
+ */
+export const GENERATIONAL_PROSPECT_CHANCE = 0.08;
+
 export function generateDraftClass(draftYear: number, size = DRAFT_CLASS_SIZE): Player[] {
   const out: Player[] = [];
   const usedNames = new Set<string>();
+  // The top prospect is the generational talent when the class has one.
+  const hasGenerational = size > 0 && Math.random() < GENERATIONAL_PROSPECT_CHANCE;
   for (let i = 0; i < size; i++) {
     const mean = i < 10 ? 69 : i < 28 ? 65 : 61;
-    out.push(createRookiePlayer(`r-${draftYear}-${String(i + 1).padStart(2, '0')}`, mean, usedNames));
+    out.push(
+      createRookiePlayer(
+        `r-${draftYear}-${String(i + 1).padStart(2, '0')}`,
+        mean,
+        usedNames,
+        hasGenerational && i === 0
+      )
+    );
   }
   return out;
 }

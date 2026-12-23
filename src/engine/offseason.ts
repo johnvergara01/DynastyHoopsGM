@@ -17,9 +17,14 @@ import {
   getAcceptableSalary,
   getContractAsk,
   getContractLengthPreference,
+  getSalaryFloor,
+  getTeamPayroll,
+  getYearsInLeague,
   MAX_ROSTER_SIZE,
   MIN_ROSTER_SIZE,
   MIN_VETERAN_SALARY,
+  minimumSalaryError,
+  minimumSalaryFor,
   shouldPlayerRetire,
   signFreeAgent,
 } from './gmActions';
@@ -715,9 +720,13 @@ export function* beginOffseasonSteps(
       }
     }
 
+    // A season only counts toward years in the league when the player got on
+    // the court (at least one minute); a DNP season does not add a year.
+    const playedThisSeason = p.seasonStats.minutes > 0;
     nextPlayers.push({
       ...p,
       age: nextAge,
+      yearsPro: getYearsInLeague(p) + (playedThisSeason ? 1 : 0),
       fatigue: 0,
       injury: null,
       // Waivers are a regular-season mechanism; everyone unsigned hits the open market
@@ -743,6 +752,30 @@ export function* beginOffseasonSteps(
   const finalPlayers = nextPlayers.map((p) =>
     releasedByOption.has(p.id) ? releaseToFreeAgency(p) : p
   );
+
+  // Salary-floor rule: a team that ends the season below the 90% floor pays the
+  // shortfall to its players. The game has no owner cash, so the shortfall is
+  // charged as dead money on the next season's cap sheet for one season.
+  const salaryFloor = getSalaryFloor(league.salaryCap);
+  const floorShortfalls = new Map<string, number>();
+  for (const t of teams) {
+    const payroll = getTeamPayroll(t.id, players, teams);
+    if (payroll < salaryFloor) floorShortfalls.set(t.id, salaryFloor - payroll);
+  }
+  const floorNews: string[] = [];
+  const userShortfall = floorShortfalls.get(userTeamId) ?? 0;
+  if (userShortfall > 0) {
+    floorNews.push(
+      `You finished $${(userShortfall / 1e6).toFixed(1)}M below the $${(salaryFloor / 1e6).toFixed(0)}M salary floor; the shortfall counts as dead money next season`
+    );
+  }
+  const cpuShortfalls = [...floorShortfalls.entries()].filter(([id]) => id !== userTeamId);
+  if (cpuShortfalls.length > 0) {
+    const total = cpuShortfalls.reduce((sum, [, amount]) => sum + amount, 0);
+    floorNews.push(
+      `${cpuShortfalls.length} other team${cpuShortfalls.length === 1 ? '' : 's'} finished below the salary floor; their $${(total / 1e6).toFixed(1)}M shortfall counts as dead money next season`
+    );
+  }
 
   const delta = (e: OffseasonProgressionEntry) => e.after - e.before;
   const report: OffseasonReport = {
@@ -779,6 +812,7 @@ export function* beginOffseasonSteps(
         : []),
       ...potentialNews.slice(0, 10),
       ...optionNews.slice(0, 15),
+      ...floorNews,
     ],
   };
 
@@ -788,12 +822,19 @@ export function* beginOffseasonSteps(
       teams: snapshot.teams.map((t) => {
         const nums = retiredNumbersByTeam.get(t.id);
         // Dead money (waived contracts) ticks down one year like active deals.
-        const deadMoney = t.deadMoney
-          ? t.deadMoney
-              .map((d) => ({ ...d, yearsRemaining: d.yearsRemaining - 1 }))
-              .filter((d) => d.yearsRemaining > 0 && d.annualSalary > 0)
-          : undefined;
-        if (!nums && !t.deadMoney) return t;
+        const oldDeadMoney = (t.deadMoney ?? [])
+          .map((d) => ({ ...d, yearsRemaining: d.yearsRemaining - 1 }))
+          .filter((d) => d.yearsRemaining > 0 && d.annualSalary > 0);
+        // The salary-floor shortfall from the season that just ended becomes
+        // dead money for the next season only.
+        const shortfall = floorShortfalls.get(t.id) ?? 0;
+        const deadMoney = [
+          ...oldDeadMoney,
+          ...(shortfall > 0
+            ? [{ playerId: `floor-${league.seasonYear}`, annualSalary: shortfall, yearsRemaining: 1 }]
+            : []),
+        ];
+        if (!nums && !t.deadMoney && shortfall <= 0) return t;
         return {
           ...t,
           ...(nums
@@ -803,7 +844,7 @@ export function* beginOffseasonSteps(
                 ),
               }
             : {}),
-          ...(t.deadMoney ? { deadMoney } : {}),
+          deadMoney,
         };
       }),
       players: finalPlayers,
@@ -890,11 +931,8 @@ export function resignPlayer(
   let salary = requiredSalary;
   if (offerSalary !== undefined) {
     const offered = Math.round(offerSalary / 100_000) * 100_000;
-    if (!Number.isFinite(offered) || offered < MIN_VETERAN_SALARY) {
-      return {
-        ok: false,
-        error: `Offers must be at least the veteran minimum ($${(MIN_VETERAN_SALARY / 1e6).toFixed(1)}M/yr).`,
-      };
+    if (!Number.isFinite(offered) || offered < minimumSalaryFor(player)) {
+      return { ok: false, error: minimumSalaryError(player) };
     }
     if (!acceptsContractOffer(player, offered, length, capScale, 0)) {
       return {
@@ -1125,7 +1163,15 @@ export function* advanceToDraftSteps(
 
   yield { label: 'Draft: lottery and draft order...', snapshot };
   const draftYear = snapshot.league.seasonYear + 1;
-  const prospects = generateDraftClass(draftYear, draftClassSizeFor(snapshot.teams.length));
+  // The class previewed in League > Draft during the season is the class that
+  // gets drafted here; old saves without a matching preview generate a fresh one.
+  const preview =
+    snapshot.draftPreview && snapshot.draftPreview.draftYear === draftYear
+      ? snapshot.draftPreview
+      : null;
+  const prospects = preview
+    ? preview.prospects.map((p) => ({ ...p }))
+    : generateDraftClass(draftYear, draftClassSizeFor(snapshot.teams.length));
   const {
     order,
     lottery,
@@ -1325,7 +1371,7 @@ export function* startNextSeasonSteps(
     },
     teams: cpuDeals.teams,
     // Standard-contract escalators (~3%/yr) keep payroll roughly in step with the
-    // rising cap; minimum deals stay flat (MIN_VETERAN_SALARY is not cap-indexed).
+    // rising cap; minimum deals ($1M and the $2.1M veteran minimum) stay flat.
     players: keptPlayers.map((p) => ({
       ...p,
       fatigue: 0,
@@ -1353,6 +1399,14 @@ export function* startNextSeasonSteps(
     offseason: null,
     pendingTradeOffer: null,
     waivers: [],
+    // Preview the next rookie class for the new season (the draft after this one).
+    draftPreview: {
+      draftYear: nextSeasonYear + 1,
+      prospects: generateDraftClass(
+        nextSeasonYear + 1,
+        draftClassSizeFor(aiManaged.teams.length)
+      ),
+    },
     // Offseason transactions become the newest ticker items
     news: [
       ...(retiredFreeAgents > 0

@@ -4,8 +4,10 @@
  * and calls migrateSnapshot on local load and cloud pull.
  */
 import {
+  draftClassSizeFor,
   ensureFutureDraftPicks,
   FUTURE_DRAFT_YEARS,
+  generateDraftClass,
 } from '../engine/draft';
 import { secondaryPositionFor } from '../engine/generateLeague';
 import { maybeStartPlayoffs } from '../engine/playoffs';
@@ -17,7 +19,7 @@ import type { LeagueSnapshot, Team, TeamStrategy } from '../engine/types';
  * step to MIGRATION_STEPS whenever the snapshot shape changes. Saves without
  * a `schemaVersion` are version 0.
  */
-export const CURRENT_SCHEMA_VERSION = 6;
+export const CURRENT_SCHEMA_VERSION = 7;
 
 /**
  * v0 -> v1: all backfills that existed before schemaVersion was introduced
@@ -140,6 +142,27 @@ export function migrateV5ToV6(snapshot: LeagueSnapshot): LeagueSnapshot {
   return snapshot;
 }
 
+/**
+ * v6 -> v7: optional `LeagueSnapshot.draftPreview` (upcoming draft class shown
+ * in League > Draft) was added. Saves before the draft (regular season or
+ * re-sign phase) get a preview of the next class; saves during or after the
+ * draft get one when the next season starts.
+ */
+export function migrateV6ToV7(snapshot: LeagueSnapshot): LeagueSnapshot {
+  if (snapshot.draftPreview || snapshot.teams.length === 0) return snapshot;
+  if (snapshot.offseason?.phase === 'draft' || snapshot.offseason?.phase === 'freeAgency') {
+    return snapshot;
+  }
+  const draftYear = snapshot.league.seasonYear + 1;
+  return {
+    ...snapshot,
+    draftPreview: {
+      draftYear,
+      prospects: generateDraftClass(draftYear, draftClassSizeFor(snapshot.teams.length)),
+    },
+  };
+}
+
 export type SnapshotMigration = (snapshot: LeagueSnapshot) => LeagueSnapshot;
 
 /** Ordered migrations: MIGRATION_STEPS[i] upgrades version i to i + 1. */
@@ -150,6 +173,7 @@ export const MIGRATION_STEPS: SnapshotMigration[] = [
   migrateV3ToV4,
   migrateV4ToV5,
   migrateV5ToV6,
+  migrateV6ToV7,
 ];
 
 /**

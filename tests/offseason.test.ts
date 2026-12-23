@@ -17,6 +17,7 @@ import {
   bestAvailableProspect,
   draftClassSizeFor,
   draftProspect,
+  generateDraftClass,
   generateFutureDraftPicks,
   getOnTheClock,
   rookieContractYears,
@@ -38,6 +39,8 @@ import {
   getAcceptableSalary,
   getContractAsk,
   getContractLengthPreference,
+  getSalaryFloor,
+  getTeamPayroll,
   MIN_VETERAN_SALARY,
   shouldPlayerRetire,
   shouldRetire,
@@ -570,6 +573,60 @@ test('beginOffseason: player options auto-resolve for every team (cheap star opt
   );
 });
 
+test('beginOffseason: years in the league only increase when a player played minutes', () => {
+  const w = getFixture();
+  const young = w.season.players.filter((p) => p.teamId !== null && p.age <= 25).slice(0, 2);
+  assert.equal(young.length, 2);
+  const [played, sat] = young;
+  const edited: LeagueSnapshot = {
+    ...w.season,
+    players: w.season.players.map((p) => {
+      if (p.id === played.id) {
+        return { ...p, seasonStats: { ...p.seasonStats, gamesPlayed: 60, minutes: 1500 } };
+      }
+      if (p.id === sat.id) {
+        return { ...p, seasonStats: { ...p.seasonStats, gamesPlayed: 0, minutes: 0 } };
+      }
+      return p;
+    }),
+  };
+  const begun = withSeededRandom(SEED + 17, () => beginOffseason(edited).snapshot);
+  const beforePlayed = played.yearsPro ?? Math.max(0, played.age - 21);
+  const beforeSat = sat.yearsPro ?? Math.max(0, sat.age - 21);
+  assert.equal(playerById(begun, played.id).yearsPro, beforePlayed + 1, 'played minutes, gains a year');
+  assert.equal(playerById(begun, sat.id).yearsPro, beforeSat, '0 minutes, no year gained');
+});
+
+test('beginOffseason: teams under the salary floor carry the shortfall as dead money next season', () => {
+  const w = getFixture();
+  const floor = getSalaryFloor(w.season.league.salaryCap);
+  const payrollBefore = new Map(
+    w.season.teams.map((t) => [t.id, getTeamPayroll(t.id, w.season.players, w.season.teams)])
+  );
+  const below = w.season.teams.filter((t) => (payrollBefore.get(t.id) ?? 0) < floor);
+  assert.ok(below.length > 0, 'fixture has teams below the floor');
+  const begun = withSeededRandom(SEED + 19, () => beginOffseason(w.season).snapshot);
+  for (const t of w.season.teams) {
+    const payroll = payrollBefore.get(t.id) ?? 0;
+    const after = begun.teams.find((x) => x.id === t.id);
+    assert.ok(after);
+    const penalty = (after.deadMoney ?? []).find(
+      (d) => d.playerId === `floor-${w.season.league.seasonYear}`
+    );
+    if (payroll < floor) {
+      assert.ok(penalty, `${t.id} gets a floor penalty`);
+      assert.equal(penalty?.annualSalary, floor - payroll);
+      assert.equal(penalty?.yearsRemaining, 1, 'charged for the next season only');
+    } else {
+      assert.equal(penalty, undefined, `${t.id} above the floor pays no penalty`);
+    }
+  }
+  // The user team's shortfall is reported in the offseason news.
+  if ((payrollBefore.get(w.userTeamId) ?? 0) < floor) {
+    assert.ok(begun.offseason?.news.some((line) => line.includes('salary floor')));
+  }
+});
+
 test('beginOffseason: CPU team options auto-resolve (bargain picked up, overpay declined)', () => {
   const w = getFixture();
   const cpuPlayers = w.season.players
@@ -895,6 +952,39 @@ test('advanceToDraft: opens the draft with a full class and a two-round order', 
   }
 });
 
+test('draft preview: the class previewed during the season is the class that gets drafted', () => {
+  const w = getFixture();
+  const draftYear = 2027;
+  const prospects = generateDraftClass(draftYear, draftClassSizeFor(TEAM_COUNT));
+  const previewed: LeagueSnapshot = {
+    ...w.resigned,
+    draftPreview: { draftYear, prospects },
+  };
+  const adv = withSeededRandom(SEED + 11, () => advanceToDraft(previewed));
+  assert.ok(adv.ok && adv.data);
+  const off = adv.data.offseason;
+  assert.ok(off);
+  assert.equal(off.phase, 'draft');
+  assert.deepEqual(
+    off.prospects,
+    prospects.map((p) => ({ ...p })),
+    'the draft class matches the previewed prospects'
+  );
+  // The preview is not changed by opening the draft.
+  assert.equal(previewed.draftPreview?.prospects.length, draftClassSizeFor(TEAM_COUNT));
+  // No prospect was duplicated into the player pool before he is drafted.
+  assert.ok(!adv.data.players.some((p) => p.id === prospects[0].id));
+
+  // A preview for a different draft year is ignored and a fresh class is generated.
+  const stale: LeagueSnapshot = {
+    ...w.resigned,
+    draftPreview: { draftYear: draftYear + 1, prospects: [] },
+  };
+  const fresh = withSeededRandom(SEED + 12, () => advanceToDraft(stale));
+  assert.ok(fresh.ok && fresh.data);
+  assert.equal(fresh.data.offseason?.prospects.length, draftClassSizeFor(TEAM_COUNT));
+});
+
 test('advanceToDraft: undecided user expiring players walk; user option auto-resolves', () => {
   const w = getFixture();
   const adv = withSeededRandom(SEED + 10, () => advanceToDraft(w.begun));
@@ -1140,8 +1230,14 @@ test('submitFreeAgentOffer: roster, cap and exception dry-runs reject offers tha
   assert.equal(fullRes.error, 'Roster full (15 max). Waive a player first.');
   assert.equal(fullRes.data, undefined);
 
-  // 13 players at $12.5M = $162.5M payroll: over 115% of the $140M cap, no TPE, MLE unused.
-  const crowded = topUpUser(base, 13);
+  // 13 players at $12.5M = $162.5M payroll: over 115% of the $140M cap, under
+  // the 130% apron, no TPE, MLE unused. Clear the fixture's floor-penalty dead
+  // money so the payroll is exactly $162.5M.
+  const noDead: LeagueSnapshot = {
+    ...base,
+    teams: base.teams.map((t) => (t.id === w.userTeamId ? { ...t, deadMoney: [] } : t)),
+  };
+  const crowded = topUpUser(noDead, 13);
   const overApron: LeagueSnapshot = {
     ...crowded,
     teams: crowded.teams.map((t) =>
@@ -1373,7 +1469,16 @@ test('startNextSeason: simulates the remaining FA days and resets for the new se
     assert.equal(t.wins, 0);
     assert.equal(t.losses, 0);
     assert.equal(t.usedMidLevelException, false);
-    assert.equal(t.tradeExceptionAmount ?? 0, 0);
+    // Stale exceptions are cleared; a CPU trade made while the new season starts
+    // can hand out a fresh traded-player exception.
+    const tpe = t.tradeExceptionAmount ?? 0;
+    assert.ok(tpe >= 0, `${t.id} TPE ${tpe}`);
+    if (tpe > 0) {
+      assert.ok(
+        next.news?.some((n) => n.seasonYear === 2027 && n.text.startsWith('TRADE:')),
+        `${t.id} TPE comes from a new CPU trade`
+      );
+    }
     const rosterIds = new Set(next.players.filter((p) => p.teamId === t.id).map((p) => p.id));
     assert.ok(t.startingLineupIds.length >= 5, `${t.id} has 5 starters`);
     for (const id of t.startingLineupIds) assert.ok(rosterIds.has(id), `${id} is on ${t.id}`);
@@ -1397,6 +1502,15 @@ test('startNextSeason: simulates the remaining FA days and resets for the new se
   for (const t of next.teams) {
     assert.ok(picks.some((fp) => fp.id === `pick-2034-r1-${t.id}`));
     assert.ok(picks.some((fp) => fp.id === `pick-2034-r2-${t.id}`));
+  }
+
+  // The next draft class is previewed for 2028 (the season that just started
+  // drafts in 2028).
+  assert.equal(next.draftPreview?.draftYear, 2028);
+  assert.equal(next.draftPreview?.prospects.length, draftClassSizeFor(TEAM_COUNT));
+  for (const p of next.draftPreview?.prospects ?? []) {
+    assert.equal(p.teamId, null);
+    assert.ok(p.age >= 19 && p.age <= 22, `prospect age ${p.age}`);
   }
 
   // Fresh season goals for the new year.
@@ -1464,9 +1578,16 @@ test('autoCompleteOffseasonSteps: yields a label for each step and returns the n
 test('beginOffseason: dead money ticks down one year and expires', () => {
   const w = getFixture();
   const deadTeamId = w.season.teams[0].id;
-  const edited: LeagueSnapshot = {
+  // Put every roster well over the salary floor so no floor penalty is added.
+  const aboveFloor: LeagueSnapshot = {
     ...w.season,
-    teams: w.season.teams.map((t) =>
+    players: w.season.players.map((p) =>
+      p.teamId !== null ? { ...p, contract: { ...p.contract, annualSalary: 20_000_000 } } : p
+    ),
+  };
+  const edited: LeagueSnapshot = {
+    ...aboveFloor,
+    teams: aboveFloor.teams.map((t) =>
       t.id === deadTeamId
         ? {
             ...t,

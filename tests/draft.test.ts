@@ -16,11 +16,13 @@ import {
   draftClassSizeFor,
   ensureFutureDraftPicks,
   FUTURE_DRAFT_YEARS,
+  GENERATIONAL_PROSPECT_CHANCE,
   generateDraftClass,
   generateFutureDraftPicks,
   rookieContractYears,
   rookieSalary,
 } from '../src/engine/draft';
+import { createRookiePlayer } from '../src/engine/generateLeague';
 import type { FutureDraftPick, PlayoffSeries, PlayoffState, Team } from '../src/engine/types';
 import { makeTeam, withSeededRandom } from './helpers';
 
@@ -732,8 +734,8 @@ test('rookieSalary and rookieContractYears: tier boundaries at picks 1, 14, 15, 
   assert.equal(rookieSalary(14), 4_600_000);
   assert.equal(rookieSalary(15), 4_300_000);
   assert.equal(rookieSalary(30), 2_500_000);
-  assert.equal(rookieSalary(31), 2_100_000);
-  assert.equal(rookieSalary(60), 2_100_000);
+  assert.equal(rookieSalary(31), 1_000_000);
+  assert.equal(rookieSalary(60), 1_000_000);
 
   // Never rises with pick number, and every value is rounded to $100K.
   for (let pick = 2; pick <= 60; pick++) {
@@ -768,4 +770,39 @@ test('draftClassSizeFor and generateDraftClass: sizes, ids and unique names', ()
   // Default class size.
   const big = withSeededRandom(SEED, () => generateDraftClass(2027));
   assert.equal(big.length, 100);
+});
+
+test('generational prospects: about one draft class in ten has a 19-20 year old at 87+ with a 97+ ceiling', () => {
+  assert.ok(
+    GENERATIONAL_PROSPECT_CHANCE > 0.05 && GENERATIONAL_PROSPECT_CHANCE < 0.12,
+    `chance ${GENERATIONAL_PROSPECT_CHANCE}`
+  );
+
+  // A forced generational prospect always enters at 19-20 with 87+ overall, a
+  // 97+ ceiling and a body that can carry a franchise.
+  withSeededRandom(SEED, () => {
+    for (let i = 0; i < 40; i += 1) {
+      const p = createRookiePlayer(`gen-${i}`, 70, undefined, true);
+      assert.ok(p.age === 19 || p.age === 20, `age ${p.age}`);
+      assert.ok(p.ratings.overall >= 87 && p.ratings.overall <= 94, `overall ${p.ratings.overall}`);
+      assert.ok(p.ratings.potential >= 97 && p.ratings.potential <= 99, `potential ${p.ratings.potential}`);
+    }
+  });
+
+  // Natural draft classes: roughly one class in ten has a 19-20 year old at 87+.
+  let generationalClasses = 0;
+  let youngStars = 0;
+  withSeededRandom(SEED, () => {
+    for (let c = 0; c < 200; c += 1) {
+      const cls = generateDraftClass(DRAFT_YEAR + c, 60);
+      const stars = cls.filter((p) => p.age <= 20 && p.ratings.overall >= 87);
+      if (stars.length > 0) generationalClasses += 1;
+      youngStars += stars.length;
+    }
+  });
+  assert.ok(
+    generationalClasses >= 10 && generationalClasses <= 35,
+    `${generationalClasses} generational classes in 200 drafts`
+  );
+  assert.ok(youngStars >= generationalClasses, 'every generational class has a 19-20 year old star');
 });

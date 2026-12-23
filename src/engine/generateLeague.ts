@@ -1,6 +1,16 @@
 import { Player, PlayerContract, PlayerRatings, Position, SeasonStats, Team, DefensiveSchemeStyle } from './types';
 import { offStyleOf, OffStyle, profileForRoster, strategyForStyles, suggestedStrategy } from './teamStyle';
-import { buildContract, maxAgeForOverall } from './gmActions';
+import {
+  buildContract,
+  getYearsInLeague,
+  marketSalaryCurve,
+  maxAgeForOverall,
+  MAX_SALARY,
+  MIN_SALARY,
+  MIN_VETERAN_SALARY,
+  TRADE_STAR_OVR,
+  VETERAN_MINIMUM_YEARS,
+} from './gmActions';
 
 const POSITIONS: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
 
@@ -237,7 +247,30 @@ function positionOffset(
   return table[position][attr] ?? 0;
 }
 
-function buildRatingsForTalent(talentBase: number, position: Position, age: number): PlayerRatings {
+/**
+ * Age adjustment applied to a generated player's prime talent: young players
+ * start well below their prime level (they grow into it in later seasons) and
+ * older players slip as physical decline sets in. Most high overalls end up in
+ * the 26-33 prime and veteran window, with only a few young standouts.
+ */
+const TALENT_OFFSET_BY_AGE: Record<number, number> = {
+  19: -9, 20: -8, 21: -7, 22: -6, 23: -5, 24: -3, 25: -1.5,
+  26: -0.5, 27: 0, 28: 0, 29: 0, 30: 0, 31: -0.5, 32: -1,
+  33: -1.5, 34: -2.5, 35: -4, 36: -6, 37: -8, 38: -10,
+};
+
+function ageTalentOffset(age: number): number {
+  if (age < 19) return TALENT_OFFSET_BY_AGE[19];
+  if (age > 38) return TALENT_OFFSET_BY_AGE[38];
+  return TALENT_OFFSET_BY_AGE[age] ?? 0;
+}
+
+function buildRatingsForTalent(
+  talentBase: number,
+  position: Position,
+  age: number,
+  primeTalent = talentBase
+): PlayerRatings {
   const jitter = () => gaussianRandom(0, 4.2);
   const r = (attr: keyof Omit<PlayerRatings, 'overall' | 'potential'>) =>
     Math.round(clamp(talentBase + positionOffset(position, attr) + jitter(), 35, 99));
@@ -295,8 +328,15 @@ function buildRatingsForTalent(talentBase: number, position: Position, age: numb
     )
   );
 
+  // The development roll is still drawn for every age band in the same order
+  // so seeded leagues keep the same random stream. For young players the room
+  // is added to the prime level (not the current overall), so starting lower
+  // as a teenager does not lower the ceiling.
   const growthRoom = age <= 25 ? randInt(1, 9) : age <= 28 ? randInt(0, 4) : 0;
-  const potential = Math.round(clamp(overall + growthRoom, overall, 99));
+  const potential =
+    age <= 28
+      ? Math.round(clamp(Math.max(overall, primeTalent + growthRoom), overall, 99))
+      : overall;
 
   return {
     overall,
@@ -325,60 +365,121 @@ function buildRatingsForTalent(talentBase: number, position: Position, age: numb
   };
 }
 
-const MID_PREMIUM = 1.3;
-const TOP_PREMIUM = 1.3;
+/**
+ * Tiered NBA-style rookie scale:
+ * - #1 pick: $12.5M, tapering smoothly through lottery (#14: ~$4.6M)
+ * - Late 1st (#15-#30): $4.3M down to $2.5M
+ * - 2nd round (#31+): the $1M minimum
+ */
+export function rookieSalary(pick: number): number {
+  if (pick <= 14) {
+    const t = (pick - 1) / 13;
+    return Math.round((12_500_000 - t * 7_900_000) / 100_000) * 100_000;
+  }
+  if (pick <= 30) {
+    const t = (pick - 15) / 15;
+    return Math.round((4_300_000 - t * 1_800_000) / 100_000) * 100_000;
+  }
+  return MIN_SALARY;
+}
 
-function buildContractForOverall(
-  overall: number,
-  age: number,
+export function rookieContractYears(pick: number): number {
+  return pick <= 30 ? 4 : 2;
+}
+
+/**
+ * Draft slot that matches a young player's overall (used for generated rookies):
+ * - 90+ OVR: #1-pick money ($12.5M)
+ * - 78-89 OVR: lottery picks (pick 14 = $4.6M at 78 up to pick 1)
+ * - 73-77 OVR: late first-round scale (pick 15 = $4.3M at 77 down to pick 29 = $2.6M at 73)
+ * - 72 and lower: second-round minimum ($1M)
+ */
+function rookieScalePickForOverall(overall: number): number {
+  if (overall >= 78) return clamp(Math.round(1 + (90 - overall) * 1.08), 1, 14);
+  if (overall >= 73) return clamp(Math.round(15 + (77 - overall) * 3.5), 15, 30);
+  return 31;
+}
+
+/**
+ * Contract for a generated player:
+ * - Players with under 3 years in the league (rookie-scale years) get a
+ *   rookie-scale deal: the draft slot comes from his overall (stars get
+ *   #1-pick money, 78-89 get lottery money, 73-77 get late first-round money,
+ *   72 and lower get the $1M second-round minimum) and the deal shortens by
+ *   each season already played.
+ * - Veterans at 72 OVR or lower get the $2.1M veteran minimum.
+ * - Veterans from 73 to 85 OVR get the market curve with the usual 0.70-1.30
+ *   contract variance ($2.1M at 72 → $12.5M at 78 → ~$21.9M at 85).
+ * - Stars (86+ OVR) skip the variance and get close-to-max deals: $38M at 86,
+ *   +$1.5M per OVR, the $44M max at 90 and above.
+ */
+function buildContractForPlayer(
+  player: Player,
   unassigned: boolean,
   capScale = 1
 ): PlayerContract {
-  // Anchored piecewise curve: $1M minimum at the bottom, market-consistent
-  // mid-tier, concave top so star-heavy contender rosters don't explode payroll.
-  let raw: number;
-  if (overall <= 66) {
-    // Bottom ramp: $1M at <=54 OVR rising to ~$2.5M at 66
-    raw = 1_000_000 + Math.max(0, Math.min(1, (overall - 54) / 12)) * 1_500_000;
-  } else if (overall <= 78) {
-    const t = (overall - 66) / 12;
-    raw = 3_500_000 + t * t * MID_PREMIUM * 9_500_000; // 66→$3.5M, 78→$12M+p
-  } else {
-    const t = Math.min(1, (overall - 78) / 17);
-    raw = 12_000_000 + t * t * TOP_PREMIUM * 28_000_000; // 78→$12M, 95→$40M+p
-  }
+  const { overall } = player.ratings;
+  const { age } = player;
+  const yearsPro = getYearsInLeague(player);
   // Contract variance: real deals were signed in prior seasons, so mid-tier
   // money doesn't track current OVR — aging vets stay overpaid, late bloomers
-  // stay cheap. Extremes stay pinned: stars max out, scrubs hit $1M.
+  // stay cheap. Draw it for every player in range (even when the result is not
+  // used) so seeded leagues keep the same random stream as before.
   let factor = 1;
   if (overall > 57 && overall < 90) {
     factor = 0.7 + Math.random() * 0.6; // uniform 0.70-1.30, mean ~1.0
     factor *= 1 + (age - 27) * 0.01; // vets drift up (paid for their prime), kids drift down
     factor = clamp(factor, 0.6, 1.45);
   }
-  // Scale everything above the absolute $1M floor (minimums don't inflate
-  // with the cap) and the ceiling proportionally, matching the market curve.
-  const annualSalary = Math.round(
-    clamp(
-      1_000_000 + (raw - 1_000_000) * factor * capScale,
-      1_000_000,
-      44_000_000 * capScale
-    ) / 100_000
-  ) * 100_000;
-  const yearsRemaining = unassigned ? 0 : overall >= 82 ? randInt(2, 4) : randInt(1, 3);
+  const rolledYears = unassigned ? 0 : overall >= 82 ? randInt(2, 4) : randInt(1, 3);
   const playerOption = !unassigned && overall >= 80 && age >= 26 && Math.random() < 0.35;
+
+  if (yearsPro < VETERAN_MINIMUM_YEARS) {
+    const pick = rookieScalePickForOverall(overall);
+    const scaleDeal = pick <= 30;
+    const yearsRemaining = unassigned
+      ? 0
+      : clamp((scaleDeal ? rookieContractYears(pick) : 2) - yearsPro, 1, 4);
+    // First-round rookie deals carry a team option on the final season.
+    return buildContract(
+      age,
+      rookieSalary(pick),
+      yearsRemaining,
+      false,
+      !unassigned && scaleDeal && yearsRemaining >= 2
+    );
+  }
+
+  // Older and worse players sign veteran-minimum deals; everyone else follows
+  // the market curve. Stars all sign close to the max, so their variance is
+  // pinned to 1 (the random draw above is still made so seeded leagues keep
+  // the same random stream).
+  const raw = marketSalaryCurve(overall);
+  const effectiveFactor = overall >= TRADE_STAR_OVR ? 1 : factor;
+  // Scale everything above the veteran minimum (minimums don't inflate with the
+  // cap) and the ceiling proportionally, matching the market curve.
+  const annualSalary =
+    overall <= 72
+      ? MIN_VETERAN_SALARY
+      : Math.round(
+          clamp(
+            1_000_000 + (raw - 1_000_000) * effectiveFactor * capScale,
+            MIN_VETERAN_SALARY,
+            MAX_SALARY * capScale
+          ) / 100_000
+        ) * 100_000;
   // Some young rotation players sign team-friendly deals with a team option on
   // the final season (mutually exclusive with a player option). This roll is
   // deterministic so it does not shift the seeded generator's random stream.
   const teamOption =
     !unassigned &&
     !playerOption &&
-    yearsRemaining >= 2 &&
+    rolledYears >= 2 &&
     age <= 30 &&
     overall >= 68 &&
-    (overall * 7 + age * 13 + yearsRemaining * 31) % 4 === 0;
+    (overall * 7 + age * 13 + rolledYears * 31) % 4 === 0;
 
-  return buildContract(age, annualSalary, yearsRemaining, playerOption, teamOption);
+  return buildContract(age, annualSalary, rolledYears, playerOption, teamOption);
 }
 
 /** Adjacent positions a player can plausibly slide to. */
@@ -464,16 +565,40 @@ export function recalculateOverall(ratings: PlayerRatings): number {
   return Math.round(clamp(sum / 21, 40, 99));
 }
 
-export function createRookiePlayer(id: string, talentMean = 70, usedNames?: Set<string>): Player {
+/**
+ * Generational prospect (like LeBron James or Victor Wembanyama): a 19-20 year
+ * old who enters the league at 87+ overall with a 97-99 ceiling. Used by the
+ * draft for roughly one class in ten.
+ */
+export function createRookiePlayer(
+  id: string,
+  talentMean = 70,
+  usedNames?: Set<string>,
+  generational = false
+): Player {
   const position = pick(POSITIONS);
-  const rawAge = randInt(19, 22);
-  const talentBase = clamp(gaussianRandom(talentMean, 6.5), 55, 88);
-  const ratings = buildRatingsForTalent(talentBase, position, rawAge);
+  const rawAge = generational ? randInt(19, 20) : randInt(19, 22);
+  const talentBase = generational
+    ? clamp(gaussianRandom(89, 1.3), 87, 92.5)
+    : clamp(gaussianRandom(talentMean, 6.5), 55, 88);
+  let ratings = buildRatingsForTalent(talentBase, position, rawAge);
+  // A generational prospect always enters at 87+ overall: if the attribute
+  // spread lands under that line, rebuild his ratings from a higher base.
+  for (let tries = 0; generational && ratings.overall < 87 && tries < 2; tries += 1) {
+    ratings = buildRatingsForTalent(
+      Math.min(96, talentBase + (87 - ratings.overall) + 2),
+      position,
+      rawAge
+    );
+  }
   // Keep rookies in line with the retirement criteria (no 21+ player below the
   // minimum rating for his age); a low-rated roll becomes a younger prospect.
   const age = Math.min(rawAge, maxAgeForOverall(ratings.overall));
-  // Rookies have higher ceiling potential
-  ratings.potential = Math.round(clamp(ratings.overall + randInt(5, 16), ratings.overall, 99));
+  // Generational prospects carry a near-maximum ceiling; other rookies keep
+  // the usual upside roll.
+  ratings.potential = generational
+    ? Math.round(clamp(Math.max(ratings.overall + randInt(8, 12), 97), ratings.overall, 99))
+    : Math.round(clamp(ratings.overall + randInt(5, 16), ratings.overall, 99));
   const { firstName, lastName } = drawName(usedNames ?? new Set());
 
   return {
@@ -484,6 +609,7 @@ export function createRookiePlayer(id: string, talentMean = 70, usedNames?: Set<
     position,
     secondaryPosition: secondaryPositionFor(position, ratings),
     age,
+    yearsPro: 0,
     heightInches: heightForPosition(position),
     jerseyNumber: randInt(0, 99),
     fatigue: 0,
@@ -525,8 +651,13 @@ export function generateBellCurvePlayers(
   for (let i = 0; i < totalPlayers; i++) {
     const position = POSITIONS[i % POSITIONS.length];
     const rawAge = Math.round(clamp(gaussianRandom(26.5, 3.8), 19, 38));
-    const talentBase = clamp(gaussianRandom(72, 7.5), 48, 95);
-    const ratings = buildRatingsForTalent(talentBase, position, rawAge);
+    // Talent is drawn as the player's prime level (mean 74 keeps the league
+    // average steady once the age shifts are applied), then adjusted by age:
+    // young players start below their prime, veterans near their prime slip a
+    // little, so most high overalls sit in the 26-33 window.
+    const primeTalent = clamp(gaussianRandom(74, 7.5), 48, 95);
+    const talentBase = primeTalent + ageTalentOffset(rawAge);
+    const ratings = buildRatingsForTalent(talentBase, position, rawAge, primeTalent);
     // A player must meet the league's retirement criteria for his age, so a
     // low-rated player cannot be old (no 30-year-old 63 OVR). Old low-rated
     // rolls become younger players instead.
@@ -546,6 +677,9 @@ export function generateBellCurvePlayers(
       position,
       secondaryPosition: secondaryPositionFor(position, ratings),
       age,
+      // Rookies enter at 20-22; yearsPro follows from age. Deterministic (no
+      // random draw) so seeded leagues keep their random stream.
+      yearsPro: Math.max(0, age - (20 + (i % 3))),
       heightInches: heightForPosition(position),
       jerseyNumber: 0, // assigned below
       fatigue: 0,
@@ -650,7 +784,7 @@ export function generateBellCurvePlayers(
       p.rotationMinutes =
         idx < 5 ? randInt(28, 36) : idx < 10 ? randInt(12, 22) : randInt(0, 10);
       p.jerseyNumber = ((idx * 7 + t * 13) % 99) + 1;
-      p.contract = buildContractForOverall(p.ratings.overall, p.age, false, capScale);
+      p.contract = buildContractForPlayer(p, false, capScale);
     });
     teams[t].startingLineupIds = starters.map((p) => p.id);
   });
@@ -660,7 +794,7 @@ export function generateBellCurvePlayers(
     if (p.teamId === null) {
       p.rotationMinutes = 0;
       p.jerseyNumber = randInt(0, 99);
-      p.contract = buildContractForOverall(p.ratings.overall, p.age, true, capScale);
+      p.contract = buildContractForPlayer(p, true, capScale);
     }
   }
 

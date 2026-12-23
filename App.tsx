@@ -24,6 +24,11 @@ import {
   updatePlayerMinutes,
 } from './src/engine/gmActions';
 import type { TradeFinderPackage } from './src/engine/gmActions';
+import { executeThreeTeamTrade } from './src/engine/threeTeamTrades';
+import type {
+  ThreeTeamLeg,
+  ThreeTeamTradeFinderPackage,
+} from './src/engine/threeTeamTrades';
 import { optimizeTeamLineupAndRotation } from './src/engine/cpuAI';
 import { draftProspect, simulateDraftStep } from './src/engine/draft';
 import {
@@ -120,6 +125,14 @@ export default function App() {
     userPickIds?: string[];
     partnerPickIds?: string[];
     pickSwaps?: Record<string, string>;
+    pickProtections?: Record<string, PickProtection>;
+    /** Three-team Trade Finder package opened in the Trade screen */
+    threeTeam?: {
+      teamIds: [string, string, string];
+      legs: ThreeTeamLeg[];
+      pickProtections?: Record<string, PickProtection>;
+      pickSwaps?: Record<string, string>;
+    };
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [simulating, setSimulating] = useState(false);
@@ -603,9 +616,28 @@ export default function App() {
       userPickIds: [...pkg.userPickIds, ...userSwapPicks],
       partnerPickIds: [...pkg.partnerPickIds, ...partnerSwapPicks],
       pickSwaps: pkg.pickSwaps,
+      pickProtections: pkg.pickProtections,
     });
     setActiveTab('trade');
   }, []);
+
+  const handleUseThreeTeamTradePackage = useCallback(
+    (pkg: ThreeTeamTradeFinderPackage) => {
+      if (!snapshot || !pkg.teamIds.includes(snapshot.userTeamId)) return;
+      setTradeTarget({
+        teamId: pkg.partnerTeamIds[0],
+        playerIds: [],
+        threeTeam: {
+          teamIds: pkg.teamIds,
+          legs: pkg.legs,
+          pickProtections: pkg.pickProtections,
+          pickSwaps: pkg.pickSwaps,
+        },
+      });
+      setActiveTab('trade');
+    },
+    [snapshot]
+  );
 
   const handleSelectUserTeam = useCallback(
     async (teamId: string) => {
@@ -1010,6 +1042,72 @@ export default function App() {
     [snapshot, persist, withNews, playerName]
   );
 
+  const handleExecuteThreeTeamTrade = useCallback(
+    (pkg: {
+      teamIds: [string, string, string];
+      legs: ThreeTeamLeg[];
+      pickProtections?: Record<string, PickProtection>;
+      pickSwaps?: Record<string, string>;
+    }) => {
+      if (!snapshot) return { ok: false, error: 'League not loaded.' };
+      if (!pkg.teamIds.includes(snapshot.userTeamId)) {
+        return { ok: false, error: 'This trade does not include your team.' };
+      }
+      if (isPastTradeDeadline(snapshot.league, snapshot.schedule)) {
+        return { ok: false, error: 'The trade deadline has passed.' };
+      }
+      const res = executeThreeTeamTrade(
+        {
+          teamIds: pkg.teamIds,
+          legs: pkg.legs,
+          ...(pkg.pickProtections ? { pickProtections: pkg.pickProtections } : {}),
+          ...(pkg.pickSwaps ? { pickSwaps: pkg.pickSwaps } : {}),
+        },
+        snapshot.players,
+        snapshot.teams,
+        snapshot.futurePicks ?? [],
+        snapshot.league.seasonYear,
+        snapshot.league.salaryCap,
+        snapshot.userTeamId
+      );
+      if (res.ok && res.data) {
+        const abbr = (id: string) => {
+          if (id === snapshot.userTeamId) return 'You';
+          return snapshot.teams.find((t) => t.id === id)?.abbreviation ?? id;
+        };
+        const assetNames = (playerIds: string[], pickIds: string[]) =>
+          [
+            ...playerIds.map((id) => playerName(snapshot.players, id)),
+            ...pickIds.map((id) => {
+              const fp = (snapshot.futurePicks ?? []).find((x) => x.id === id);
+              return fp ? `${fp.seasonYear} R${fp.round} pick` : 'pick';
+            }),
+          ].join(', ');
+        const summary = pkg.legs
+          .map(
+            (leg) =>
+              `${abbr(leg.fromTeamId)} send ${assetNames(leg.playerIds, leg.pickIds)} to ${abbr(
+                leg.toTeamId
+              )}`
+          )
+          .join('; ');
+        persist(
+          withNews(
+            {
+              ...snapshot,
+              players: res.data.players,
+              teams: res.data.teams,
+              futurePicks: res.data.futurePicks,
+            },
+            [`Three-team trade: ${summary}`]
+          )
+        );
+      }
+      return { ok: res.ok, error: res.error };
+    },
+    [snapshot, persist, withNews, playerName]
+  );
+
   const handleRespondToTradeOffer = useCallback(
     (accept: boolean) => {
       if (!snapshot?.pendingTradeOffer) {
@@ -1299,6 +1397,8 @@ export default function App() {
               futurePicks={snapshot.futurePicks ?? []}
               seasonYear={snapshot.league.seasonYear}
               onUseTradePackage={handleUseTradePackage}
+              onExecuteThreeTeamTrade={handleExecuteThreeTeamTrade}
+              onUseThreeTeamTradePackage={handleUseThreeTeamTradePackage}
               watchlistIds={snapshot.watchlistIds ?? []}
               onToggleWatchlist={handleToggleWatchlist}
             />
@@ -1348,7 +1448,10 @@ export default function App() {
                       .map(([pickId]) => pickId)
                   : undefined
               }
+              initialPartnerPickProtections={tradeTarget?.pickProtections}
+              initialThreeTeamTrade={tradeTarget?.threeTeam}
               onExecuteTrade={handleExecuteTrade}
+              onExecuteThreeTeamTrade={handleExecuteThreeTeamTrade}
             />
           )}
         </View>

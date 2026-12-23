@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-nati
 import { GameSimulationResult } from '../engine/simulateGame';
 import { LeagueSnapshot } from '../engine/types';
 import { Theme, useTheme } from '../theme';
+import { DraftScreen } from './DraftScreen';
 import { HistoryScreen } from './HistoryScreen';
 import { NewsScreen } from './NewsScreen';
 import { PlayoffsScreen } from './PlayoffsScreen';
@@ -23,17 +24,18 @@ interface LeagueScreenProps {
   onNewsViewed?: () => void;
 }
 
-type Seg = 'news' | 'history' | 'standings' | 'playoffs' | 'schedule';
+type Seg = 'news' | 'draft' | 'standings' | 'playoffs' | 'schedule';
+type NewsTab = 'news' | 'history';
 
 const SEGMENTS: { id: Seg; label: string }[] = [
   { id: 'news', label: 'News' },
-  { id: 'history', label: 'History' },
+  { id: 'draft', label: 'Draft' },
   { id: 'standings', label: 'Standings' },
   { id: 'playoffs', label: 'Playoffs' },
   { id: 'schedule', label: 'Schedule' },
 ];
 
-/** League tab: news wire, history/HoF, standings, playoffs, and schedule. */
+/** League tab: news wire (with history/HoF), draft scouting, standings, playoffs, and schedule. */
 export function LeagueScreen({
   snapshot,
   boxScores,
@@ -45,11 +47,12 @@ export function LeagueScreen({
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [seg, setSeg] = useState<Seg>('news');
+  const [newsTab, setNewsTab] = useState<NewsTab>('news');
 
-  // Viewing the News segment marks the wire as read
+  // Viewing the News feed marks the wire as read
   useEffect(() => {
-    if (seg === 'news') onNewsViewed?.();
-  }, [seg, onNewsViewed]);
+    if (seg === 'news' && newsTab === 'news') onNewsViewed?.();
+  }, [seg, newsTab, onNewsViewed]);
 
   return (
     <View style={styles.wrap}>
@@ -79,8 +82,29 @@ export function LeagueScreen({
         ))}
       </ScrollView>
       <View style={styles.body}>
-        {seg === 'news' && <NewsScreen snapshot={snapshot} />}
-        {seg === 'history' && <HistoryScreen snapshot={snapshot} />}
+        {seg === 'news' && (
+          <View style={styles.newsWrap}>
+            <View style={styles.subRow}>
+              {(['news', 'history'] as const).map((t) => (
+                <TouchableOpacity
+                  key={t}
+                  style={[styles.subChip, newsTab === t && styles.subChipActive]}
+                  onPress={() => setNewsTab(t)}
+                >
+                  <Text style={[styles.subChipText, newsTab === t && styles.subChipTextActive]}>
+                    {t === 'news' ? 'News' : 'History'}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            {newsTab === 'news' ? (
+              <NewsScreen snapshot={snapshot} />
+            ) : (
+              <HistoryScreen snapshot={snapshot} />
+            )}
+          </View>
+        )}
+        {seg === 'draft' && <DraftScreen snapshot={snapshot} />}
         {seg === 'standings' && (
           <StandingsScreen
             teams={snapshot.teams}
@@ -145,5 +169,23 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   badgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
   segText: { color: t.textMuted, fontSize: 13, fontWeight: '700' },
   segTextActive: { color: t.accentText },
+  newsWrap: { flex: 1 },
+  subRow: {
+    flexDirection: 'row',
+    marginHorizontal: 12,
+    marginTop: 8,
+    gap: 6,
+  },
+  subChip: {
+    backgroundColor: t.card,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: t.borderSoft,
+  },
+  subChipActive: { backgroundColor: t.accentSoft, borderColor: t.accentBorder },
+  subChipText: { color: t.textMuted, fontSize: 12, fontWeight: '700' },
+  subChipTextActive: { color: t.accentText },
   body: { flex: 1 },
 });

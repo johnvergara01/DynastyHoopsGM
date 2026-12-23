@@ -8,7 +8,7 @@ import {
   getTeamPayroll,
   MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
-  MIN_VETERAN_SALARY,
+  minimumSalaryFor,
   secondApronLine,
   waivePlayer,
 } from './gmActions';
@@ -114,7 +114,7 @@ function claimedContract(player: Player, capScale: number): Player['contract'] {
 /**
  * The user claims a player off the wire. Regular season only. The claim must
  * fit under the cap like any signing: payroll within 115% of the cap, a
- * veteran-minimum deal, or a traded-player / mid-level exception that covers
+ * minimum deal, or a traded-player / mid-level exception that covers
  * the salary (TPE is reduced by the used amount; the MLE is one per season).
  */
 export function claimWaiverPlayer(
@@ -151,12 +151,12 @@ export function claimWaiverPlayer(
   let usedException: 'mle' | 'tpe' | null = null;
   const payroll = getTeamPayroll(snapshot.userTeamId, snapshot.players, snapshot.teams);
   const fitsUnderApron =
-    charge <= MIN_VETERAN_SALARY ||
+    charge <= minimumSalaryFor(player) ||
     payroll + charge <= firstApronLine(snapshot.league.salaryCap);
   if (!fitsUnderApron && payroll > secondApronLine(snapshot.league.salaryCap)) {
     return {
       ok: false,
-      error: 'Second apron: your team can only claim veteran-minimum contracts.',
+      error: 'Second apron: your team can only claim minimum contracts.',
     };
   }
   if (!fitsUnderApron) {
@@ -229,7 +229,7 @@ export function claimWaiverPlayer(
  *   an entry while the user still holds claim priority on it — the player
  *   stays on the wire for the user (or expires to free agency).
  * CPU claims must have a roster spot and fit the cap like any signing (under
- * the 115% apron, the veteran minimum, a covering TPE, or the MLE); they inherit
+ * the 115% apron, a minimum deal, a covering TPE, or the MLE); they inherit
  * the waived contract and clear the former team's dead money.
  */
 export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult {
@@ -280,11 +280,11 @@ export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult
 
       const contract = claimedContract(player, capScale);
       // CPU claims follow the same cap rules as a signing: true setup under the
-      // 115% apron, the veteran minimum, a covering TPE, or the MLE.
+      // 115% apron, a minimum deal, a covering TPE, or the MLE.
       const charge = getContractCapHit(contract);
       const teamPayroll = getTeamPayroll(team.id, players, teams);
       const fitsUnderApron =
-        charge <= MIN_VETERAN_SALARY || teamPayroll + charge <= firstApronLine(cap);
+        charge <= minimumSalaryFor(player) || teamPayroll + charge <= firstApronLine(cap);
       // Second apron teams cannot use the MLE or a TPE.
       if (!fitsUnderApron && teamPayroll > secondApronLine(cap)) continue;
       let usedException: 'mle' | 'tpe' | null = null;

@@ -23,6 +23,12 @@ import {
   playerTradeValueForTeam,
   validateTrade,
 } from '../src/engine/gmActions';
+import {
+  executeThreeTeamTrade,
+  findThreeTeamPackages,
+  validateThreeTeamTrade,
+  type ThreeTeamTradeInput,
+} from '../src/engine/threeTeamTrades';
 import { runCpuRosterManagement } from '../src/engine/cpuAI';
 import { generateFutureDraftPicks } from '../src/engine/draft';
 import { generateBellCurveLeague } from '../src/engine/generateLeague';
@@ -1264,7 +1270,9 @@ test('pick swaps: acquired firsts can carry swap rights and a granted swap is an
 });
 
 test('findTradePackages: returns realistic valid packages and keeps ripoffs out', () => {
-  const world = withSeededRandom(424242, () => {
+  // Seed 424242 no longer yields a protected CPU first with the age-based
+  // overall distribution; 424243 covers every selling and buying shape.
+  const world = withSeededRandom(424243, () => {
     const gen = generateBellCurveLeague(30, 9, 24);
     const ai = runCpuRosterManagement(
       gen.teams.map((t) => ({ ...t, ownerUserId: null })),
@@ -1295,11 +1303,15 @@ test('findTradePackages: returns realistic valid packages and keeps ripoffs out'
           pkg.userPickIds,
           pkg.partnerPickIds,
           CAP,
-          {},
+          pkg.pickProtections ?? {},
           pkg.pickSwaps ?? {}
         ),
         null,
         'package must be a legal trade'
+      );
+      // Partner valuation sees the new protections on its own picks.
+      const accPicks = picks.map((fp) =>
+        pkg.pickProtections?.[fp.id] ? { ...fp, protection: { ...pkg.pickProtections[fp.id] } } : fp
       );
       const partnerAcc = evaluateTradeAcceptance(
         pkg.partnerTeamId,
@@ -1309,13 +1321,24 @@ test('findTradePackages: returns realistic valid packages and keeps ripoffs out'
         pkg.partnerPickIds,
         players,
         teams,
-        picks,
+        accPicks,
         2026,
         CAP,
         undefined,
         pkg.pickSwaps ?? {}
       );
       assert.ok(partnerAcc.accepted, 'partner accepts: ' + partnerAcc.reasons.join('; '));
+      // Protections only sit on the partner's own outgoing first-round picks.
+      for (const [pickId, prot] of Object.entries(pkg.pickProtections ?? {})) {
+        const fp = picks.find((x) => x.id === pickId);
+        assert.ok(fp, 'protected pick exists');
+        assert.ok(pkg.partnerPickIds.includes(pickId), 'protected pick is sent by the partner');
+        assert.ok(!pkg.userPickIds.includes(pickId), 'user pick is not protected here');
+        assert.equal(fp?.originalTeamId, pkg.partnerTeamId, 'partner protects its own first');
+        assert.equal(fp?.protection, undefined, 'pick had no earlier protection');
+        assert.ok(prot.topN !== undefined || prot.lottery === true);
+        assert.equal(prot.throughYear, fp?.seasonYear);
+      }
       // Swap rights: the granted pick stays with its owner and is not a sent asset.
       for (const [pickId, holder] of Object.entries(pkg.pickSwaps ?? {})) {
         const fp = picks.find((x) => x.id === pickId);
@@ -1342,10 +1365,19 @@ test('findTradePackages: returns realistic valid packages and keeps ripoffs out'
   const selling = findTradePackages(userTeamId, shopped.id, teams, players, picks, 2026, CAP);
   checkPackages(selling);
   for (const pkg of selling) {
-    assert.deepEqual(pkg.userPlayerIds, [shopped.id]);
-    assert.equal(pkg.userPickIds.length, 0);
+    assert.ok(pkg.userPlayerIds.includes(shopped.id), 'package sends the shopped player');
     assert.ok(pkg.partnerPlayerIds.length + pkg.partnerPickIds.length > 0);
   }
+  // Other user assets can go out alongside the shopped player.
+  assert.ok(
+    selling.some((p) => p.userPlayerIds.length + p.userPickIds.length > 1),
+    'expected a selling package with other user assets alongside the shopped player'
+  );
+  // The CPU can protect its own outgoing firsts in selling packages.
+  assert.ok(
+    selling.some((p) => p.pickProtections && Object.keys(p.pickProtections).length > 0),
+    'expected at least one package with a protected CPU first'
+  );
 
   // Target on another team: packages bring him in by sending a fair bundle.
   const others = players
@@ -1370,6 +1402,7 @@ test('findTradePackages: returns realistic valid packages and keeps ripoffs out'
     assert.deepEqual(pkg.partnerPlayerIds, [target!.id]);
     assert.equal(pkg.partnerPickIds.length, 0);
     assert.ok(pkg.userPlayerIds.length + pkg.userPickIds.length > 0);
+    assert.equal(pkg.pickProtections, undefined, 'buying packages do not protect user picks');
   }
 
   // Unknown or free-agent players have no packages.
@@ -1377,6 +1410,332 @@ test('findTradePackages: returns realistic valid packages and keeps ripoffs out'
   const freeAgent = makePlayer({ id: 'fa', teamId: null, ovr: 75, age: 26, salaryM: 0, years: 0 });
   assert.deepEqual(
     findTradePackages(userTeamId, freeAgent.id, teams, [...players, freeAgent], picks, 2026, CAP),
+    []
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Three-team trades
+// ---------------------------------------------------------------------------
+
+function threeTeamWorld() {
+  const teams = [
+    makeTeam('AAA', { city: 'Alpha' }),
+    makeTeam('BBB', { city: 'Beta' }),
+    makeTeam('CCC', { city: 'Gamma' }),
+  ];
+  const players: Player[] = [];
+  const positions = ['PG', 'SG', 'SF', 'PF', 'C'] as const;
+  for (const [prefix, teamId] of [
+    ['a', 'AAA'],
+    ['b', 'BBB'],
+    ['c', 'CCC'],
+  ] as const) {
+    for (let i = 0; i < 10; i++) {
+      players.push(
+        makePlayer({
+          id: `${prefix}${i}`,
+          teamId,
+          pos: positions[i % 5],
+          ovr: 68 + (i % 5),
+          age: 26,
+          salaryM: 5,
+          years: 3,
+        })
+      );
+    }
+  }
+  const picks = picksFor(['AAA', 'BBB', 'CCC'], [2027, 2028, 2029]);
+  return { teams, players, picks };
+}
+
+test('three-team trade: validate and execute move each asset along its leg', () => {
+  const { teams, players, picks } = threeTeamWorld();
+  // Claim B and C by other GMs so the CPU acceptance check is skipped here.
+  const claimed = teams.map((t) =>
+    t.id === 'AAA' ? t : { ...t, ownerUserId: `gm-${t.id}` }
+  );
+  const input: ThreeTeamTradeInput = {
+    teamIds: ['AAA', 'BBB', 'CCC'],
+    legs: [
+      { fromTeamId: 'AAA', toTeamId: 'BBB', playerIds: ['a9'], pickIds: [] },
+      { fromTeamId: 'BBB', toTeamId: 'AAA', playerIds: [], pickIds: ['bbb-2027-1'] },
+      { fromTeamId: 'CCC', toTeamId: 'AAA', playerIds: ['c8'], pickIds: [] },
+      { fromTeamId: 'BBB', toTeamId: 'CCC', playerIds: [], pickIds: ['bbb-2029-1'] },
+    ],
+  };
+  const before = JSON.stringify({ teams: claimed, players, picks });
+  assert.equal(validateThreeTeamTrade(input, players, claimed, picks, CAP), null);
+
+  const res = executeThreeTeamTrade(input, players, claimed, picks, 2026, CAP, 'AAA');
+  assert.ok(res.ok, res.error);
+  const out = res.data!;
+  assert.equal(out.players.find((p) => p.id === 'a9')?.teamId, 'BBB');
+  assert.equal(out.players.find((p) => p.id === 'c8')?.teamId, 'AAA');
+  assert.equal(out.players.find((p) => p.id === 'b9')?.teamId, 'BBB');
+  assert.equal(out.futurePicks.find((fp) => fp.id === 'bbb-2027-1')?.ownerTeamId, 'AAA');
+  assert.equal(out.futurePicks.find((fp) => fp.id === 'bbb-2029-1')?.ownerTeamId, 'CCC');
+  assert.equal(out.futurePicks.find((fp) => fp.id === 'bbb-2028-1')?.ownerTeamId, 'BBB');
+  assert.equal(JSON.stringify({ teams: claimed, players, picks }), before, 'inputs are not mutated');
+
+  // Every team must send and receive at least one asset.
+  const oneSided: ThreeTeamTradeInput = {
+    teamIds: ['AAA', 'BBB', 'CCC'],
+    legs: [
+      { fromTeamId: 'AAA', toTeamId: 'BBB', playerIds: ['a9'], pickIds: [] },
+      { fromTeamId: 'BBB', toTeamId: 'AAA', playerIds: [], pickIds: ['bbb-2027-1'] },
+      { fromTeamId: 'CCC', toTeamId: 'AAA', playerIds: ['c8'], pickIds: [] },
+    ],
+  };
+  assert.match(
+    validateThreeTeamTrade(oneSided, players, claimed, picks, CAP) ?? '',
+    /send and receive/i
+  );
+  // Duplicate assets are rejected.
+  const dup: ThreeTeamTradeInput = {
+    teamIds: ['AAA', 'BBB', 'CCC'],
+    legs: [
+      ...input.legs,
+      { fromTeamId: 'AAA', toTeamId: 'CCC', playerIds: ['a9'], pickIds: [] },
+    ],
+  };
+  assert.match(validateThreeTeamTrade(dup, players, claimed, picks, CAP) ?? '', /Duplicate assets/i);
+  // Ownership is checked per sending team.
+  const wrongOwner: ThreeTeamTradeInput = {
+    teamIds: ['AAA', 'BBB', 'CCC'],
+    legs: [
+      { fromTeamId: 'AAA', toTeamId: 'BBB', playerIds: ['b9'], pickIds: [] },
+      { fromTeamId: 'BBB', toTeamId: 'AAA', playerIds: [], pickIds: ['bbb-2027-1'] },
+      { fromTeamId: 'CCC', toTeamId: 'AAA', playerIds: ['c8'], pickIds: [] },
+      { fromTeamId: 'BBB', toTeamId: 'CCC', playerIds: [], pickIds: ['bbb-2029-1'] },
+    ],
+  };
+  assert.match(
+    validateThreeTeamTrade(wrongOwner, players, claimed, picks, CAP) ?? '',
+    /expected roster/i
+  );
+  // The Stepien rule applies to each team across its legs.
+  const stepien: ThreeTeamTradeInput = {
+    teamIds: ['AAA', 'BBB', 'CCC'],
+    legs: [
+      { fromTeamId: 'AAA', toTeamId: 'BBB', playerIds: ['a9'], pickIds: [] },
+      { fromTeamId: 'BBB', toTeamId: 'AAA', playerIds: [], pickIds: ['bbb-2027-1'] },
+      { fromTeamId: 'CCC', toTeamId: 'AAA', playerIds: ['c8'], pickIds: [] },
+      { fromTeamId: 'BBB', toTeamId: 'CCC', playerIds: [], pickIds: ['bbb-2028-1'] },
+    ],
+  };
+  assert.match(validateThreeTeamTrade(stepien, players, claimed, picks, CAP) ?? '', /Stepien/i);
+});
+
+test('three-team trade: a CPU team declines a lopsided deal', () => {
+  const { teams, players, picks } = threeTeamWorld();
+  // B is claimed by another GM; C stays CPU-controlled.
+  const mixed = teams.map((t) =>
+    t.id === 'BBB' ? { ...t, ownerUserId: 'gm-b' } : t
+  );
+  const lopsided: ThreeTeamTradeInput = {
+    teamIds: ['AAA', 'BBB', 'CCC'],
+    legs: [
+      { fromTeamId: 'AAA', toTeamId: 'BBB', playerIds: ['a9'], pickIds: [] },
+      { fromTeamId: 'BBB', toTeamId: 'AAA', playerIds: [], pickIds: ['bbb-2027-1'] },
+      { fromTeamId: 'CCC', toTeamId: 'AAA', playerIds: ['c9'], pickIds: [] },
+      { fromTeamId: 'BBB', toTeamId: 'CCC', playerIds: [], pickIds: ['bbb-2029-2'] },
+    ],
+  };
+  const res = executeThreeTeamTrade(lopsided, players, mixed, picks, 2026, CAP, 'AAA');
+  assert.equal(res.ok, false);
+  assert.match(res.error ?? '', /declined/i);
+});
+
+test('three-team Trade Finder: packages are legal, accepted by both CPU teams and fair', () => {
+  // Seed 424242 no longer produces a three-asset package with the star-salary
+  // scale (all 86+ OVR vets near the max); 424246 exercises every package shape.
+  const world = withSeededRandom(424246, () => {
+    const gen = generateBellCurveLeague(30, 9, 24);
+    const ai = runCpuRosterManagement(
+      gen.teams.map((t) => ({ ...t, ownerUserId: null })),
+      gen.players,
+      CAP,
+      '__none__'
+    );
+    const picks = generateFutureDraftPicks(ai.teams, 2026);
+    return { teams: ai.teams, players: ai.players, picks };
+  });
+  const { teams, players, picks } = world;
+  const userTeamId = teams[0].id;
+
+  const checkThreePackages = (packages: ReturnType<typeof findThreeTeamPackages>) => {
+    assert.ok(packages.length > 0, 'expected at least one three-team package');
+    assert.ok(packages.length <= 3, 'results are capped at 3');
+    for (const pkg of packages) {
+      assert.equal(pkg.teamIds[0], userTeamId);
+      assert.equal(new Set(pkg.teamIds).size, 3);
+      for (const pid of pkg.partnerTeamIds) {
+        assert.notEqual(pid, userTeamId);
+        const team = teams.find((t) => t.id === pid);
+        assert.ok(team && !team.ownerUserId, 'partners are CPU teams');
+      }
+      const input: ThreeTeamTradeInput = {
+        teamIds: pkg.teamIds,
+        legs: pkg.legs,
+        ...(pkg.pickProtections ? { pickProtections: pkg.pickProtections } : {}),
+        ...(pkg.pickSwaps ? { pickSwaps: pkg.pickSwaps } : {}),
+      };
+      assert.equal(
+        validateThreeTeamTrade(input, players, teams, picks, CAP),
+        null,
+        'package must be a legal three-team trade'
+      );
+      // Terms: protections only on a CPU team's own outgoing first, swap
+      // picks stay with their owner and are not part of the traded legs.
+      const tradedPickIds = pkg.legs.flatMap((l) => l.pickIds);
+      for (const [pickId, prot] of Object.entries(pkg.pickProtections ?? {})) {
+        const fp = picks.find((x) => x.id === pickId);
+        assert.ok(fp && fp.ownerTeamId !== userTeamId, 'protected pick is a CPU first');
+        assert.equal(fp.originalTeamId, fp.ownerTeamId, 'only an own first is protected');
+        assert.equal(fp.round, 1);
+        assert.ok(tradedPickIds.includes(pickId), 'protected pick is sent in the deal');
+        assert.ok(prot.topN !== undefined || prot.lottery === true);
+      }
+      for (const [pickId, holderId] of Object.entries(pkg.pickSwaps ?? {})) {
+        const fp = picks.find((x) => x.id === pickId);
+        assert.ok(fp, 'swap pick exists');
+        assert.ok(!tradedPickIds.includes(pickId), 'swap pick is not traded in the deal');
+        assert.ok(pkg.teamIds.includes(holderId) && holderId !== fp.ownerTeamId);
+      }
+      for (const leg of pkg.legs) {
+        for (const id of leg.playerIds) {
+          assert.equal(players.find((p) => p.id === id)?.teamId, leg.fromTeamId);
+        }
+        for (const id of leg.pickIds) {
+          assert.equal(picks.find((fp) => fp.id === id)?.ownerTeamId, leg.fromTeamId);
+        }
+      }
+      // Both CPU teams accept the whole deal under the shared rule.
+      for (const teamId of pkg.partnerTeamIds) {
+        const incomingPlayers = pkg.legs
+          .filter((l) => l.toTeamId === teamId)
+          .flatMap((l) => l.playerIds);
+        const incomingPicks = pkg.legs
+          .filter((l) => l.toTeamId === teamId)
+          .flatMap((l) => l.pickIds);
+        const outgoingPlayers = pkg.legs
+          .filter((l) => l.fromTeamId === teamId)
+          .flatMap((l) => l.playerIds);
+        const outgoingPicks = pkg.legs
+          .filter((l) => l.fromTeamId === teamId)
+          .flatMap((l) => l.pickIds);
+        const accPicks = pkg.pickProtections
+          ? picks.map((fp) =>
+              pkg.pickProtections![fp.id]
+                ? { ...fp, protection: { ...pkg.pickProtections![fp.id] } }
+                : fp
+            )
+          : picks;
+        const acc = evaluateTradeAcceptance(
+          teamId,
+          incomingPlayers,
+          incomingPicks,
+          outgoingPlayers,
+          outgoingPicks,
+          players,
+          teams,
+          accPicks,
+          2026,
+          CAP,
+          undefined,
+          pkg.pickSwaps ?? {}
+        );
+        assert.ok(acc.accepted, `partner ${teamId} accepts: ${acc.reasons.join('; ')}`);
+      }
+  
+      // Fair neutral market value for the user (no ripoffs in either direction).
+      assert.ok(
+        pkg.userIncomingValue + 0.01 >= pkg.userOutgoingValue * 0.95,
+        `user value ${pkg.userIncomingValue} vs ${pkg.userOutgoingValue}`
+      );
+      assert.ok(pkg.userIncomingValue <= pkg.userOutgoingValue * 2.2 + 5.01);
+      // The package executes cleanly on a fresh copy of the world.
+      const res = executeThreeTeamTrade(input, players, teams, picks, 2026, CAP, userTeamId);
+      assert.ok(res.ok, res.error);
+    }
+  };
+
+  // Selling the best player on the user's team.
+  const roster = players
+    .filter((p) => p.teamId === userTeamId)
+    .sort((a, b) => b.ratings.overall - a.ratings.overall);
+  const shopped = roster[0];
+  const selling = findThreeTeamPackages(userTeamId, shopped.id, teams, players, picks, 2026, CAP);
+  checkThreePackages(selling);
+  for (const pkg of selling) {
+    const moves = pkg.legs.filter((l) => l.fromTeamId === userTeamId);
+    assert.ok(moves.some((l) => l.playerIds.includes(shopped.id)), 'user sends the shopped player');
+  }
+
+  // Buying a star from another team (the target's team is the primary partner).
+  const others = players
+    .filter(
+      (p) =>
+        p.teamId &&
+        p.teamId !== userTeamId &&
+        p.ratings.overall >= 84 &&
+        p.ratings.overall <= 90
+    )
+    .sort((a, b) => b.ratings.overall - a.ratings.overall);
+  let target: Player | undefined;
+  let buying: ReturnType<typeof findThreeTeamPackages> = [];
+  for (const p of others) {
+    const pkgs = findThreeTeamPackages(userTeamId, p.id, teams, players, picks, 2026, CAP);
+    if (pkgs.length > 0) {
+      target = p;
+      buying = pkgs;
+      break;
+    }
+  }
+  assert.ok(target, 'expected a realistic three-team target to acquire');
+  checkThreePackages(buying);
+  for (const pkg of buying) {
+    assert.equal(pkg.partnerTeamIds[0], target!.teamId, 'target team is the primary partner');
+    const moves = pkg.legs.filter((l) => l.toTeamId === userTeamId);
+    assert.ok(moves.some((l) => l.playerIds.includes(target!.id)), 'user receives the target');
+  }
+
+  // Terms and multi-asset payments: across the top of the user's roster some
+  // three-team packages carry a protected CPU pick or swap rights, and some
+  // pay with a two- or three-asset package.
+  let termPackages = 0;
+  let multiAssetPackages = 0;
+  let tripleAssetPackages = 0;
+  let extraUserPackages = 0;
+  for (const p of roster.slice(0, 8)) {
+    for (const pkg of findThreeTeamPackages(userTeamId, p.id, teams, players, picks, 2026, CAP)) {
+      if (pkg.pickProtections || pkg.pickSwaps) termPackages += 1;
+      if (pkg.legs.some((l) => l.playerIds.length + l.pickIds.length >= 2)) {
+        multiAssetPackages += 1;
+      }
+      if (pkg.legs.some((l) => l.playerIds.length + l.pickIds.length >= 3)) {
+        tripleAssetPackages += 1;
+      }
+      const userOutCount = pkg.legs
+        .filter((l) => l.fromTeamId === userTeamId)
+        .reduce((s, l) => s + l.playerIds.length + l.pickIds.length, 0);
+      if (userOutCount > 1) extraUserPackages += 1;
+    }
+  }
+  assert.ok(termPackages > 0, 'expected protected-pick or swap three-team packages');
+  assert.ok(multiAssetPackages > 0, 'expected multi-asset three-team packages');
+  assert.ok(tripleAssetPackages > 0, 'expected three-asset three-team packages');
+  assert.ok(extraUserPackages > 0, 'expected three-team packages with extra user assets');
+
+  // Unknown or free-agent players have no three-team packages.
+  assert.deepEqual(
+    findThreeTeamPackages(userTeamId, 'missing', teams, players, picks, 2026, CAP),
+    []
+  );
+  const freeAgent = makePlayer({ id: 'fa', teamId: null, ovr: 75, age: 26, salaryM: 0, years: 0 });
+  assert.deepEqual(
+    findThreeTeamPackages(userTeamId, freeAgent.id, teams, [...players, freeAgent], picks, 2026, CAP),
     []
   );
 });

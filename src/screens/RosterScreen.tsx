@@ -8,10 +8,10 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { PlayerFilterModal } from '../components/PlayerFilterModal';
 import { TeamLogo } from '../components/TeamLogo';
 import { getPlayerArchetype } from '../engine/archetype';
 import {
@@ -25,12 +25,14 @@ import {
   getSalaryFloor,
   apronTierLabel,
   getTeamPayroll,
-  MIN_VETERAN_SALARY,
+  minimumSalaryFor,
 } from '../engine/gmActions';
 import { isFreeAgent } from '../engine/generateLeague';
 import { getWaiverPriorityOrder } from '../engine/waivers';
 import type { TradeFinderPackage } from '../engine/gmActions';
-import { DefensiveSchemeStyle, FutureDraftPick, Player, Position, Team, TeamStrategy } from '../engine/types';
+import { findThreeTeamPackages } from '../engine/threeTeamTrades';
+import type { ThreeTeamTradeFinderPackage } from '../engine/threeTeamTrades';
+import { DefensiveSchemeStyle, FutureDraftPick, PickProtection, Player, Position, Team, TeamStrategy } from '../engine/types';
 import { ratingGrade, ratingGradeColor } from '../utils/grades';
 import {
   DEF_PRESETS,
@@ -46,6 +48,14 @@ import {
   suggestedStrategy,
 } from '../engine/teamStyle';
 import { Theme, useTheme } from '../theme';
+import {
+  AttributeFilterKey,
+  countActiveFilters,
+  DEFAULT_PLAYER_FILTERS,
+  filterPlayersByFilters,
+  PlayerFilterState,
+  playerFilterKey,
+} from '../utils/playerFilters';
 
 type RatingCategory = 'all' | 'overview' | 'offense' | 'defense' | 'athleticism';
 
@@ -142,10 +152,10 @@ const COLUMNS: ColumnDef[] = [
   { key: 'durability', label: 'DUR', group: 'athleticism', getValue: (p) => p.ratings.durability, isRating: true },
 ];
 
-/** The 21 individual attributes usable as filter criteria. */
-const ATTRIBUTE_FILTERS = COLUMNS.filter((c) => c.isRating && c.group !== 'overview');
-
-const ATTRIBUTE_MIN_OPTIONS = [60, 70, 75, 80, 85, 90];
+/** Attributes usable as filters, with display labels for the filter window. */
+const ATTRIBUTE_FILTER_OPTIONS = COLUMNS.filter(
+  (c) => c.isRating && c.group !== 'overview'
+).map((c) => ({ key: c.key as AttributeFilterKey, label: c.label }));
 
 function ratingColor(val: number, t: Theme): string {
   if (val >= 88) return t.success;
@@ -177,6 +187,10 @@ interface RosterScreenProps {
   seasonYear?: number;
   /** Opens the Trade screen with a Trade Finder package's assets selected. */
   onUseTradePackage?: (pkg: TradeFinderPackage) => void;
+  /** Executes a three-team Trade Finder package (both CPU teams already accept it). */
+  onExecuteThreeTeamTrade?: (pkg: ThreeTeamTradeFinderPackage) => { ok: boolean; error?: string };
+  /** Opens the Trade screen in three-team mode with a package's legs pre-filled. */
+  onUseThreeTeamTradePackage?: (pkg: ThreeTeamTradeFinderPackage) => void;
   /** Starred players for the watchlist scope */
   watchlistIds?: string[];
   onToggleWatchlist?: (playerId: string) => void;
@@ -199,38 +213,37 @@ export function RosterScreen({
   futurePicks = [],
   seasonYear = 2026,
   onUseTradePackage,
+  onExecuteThreeTeamTrade,
+  onUseThreeTeamTradePackage,
   watchlistIds = EMPTY_WATCHLIST,
   onToggleWatchlist,
 }: RosterScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [selectedScope, setSelectedScope] = useState<string>(userTeamId || teams[0]?.id || 'FREE_AGENTS');
-  const [posFilter, setPosFilter] = useState<Position | 'ALL'>('ALL');
+  const [filters, setFilters] = useState<PlayerFilterState>(DEFAULT_PLAYER_FILTERS);
   const [category, setCategory] = useState<RatingCategory>('all');
   const [sortKey, setSortKey] = useState<SortKey>('overall');
   const [sortAsc, setSortAsc] = useState<boolean>(false);
   const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
   const [finderPlayerId, setFinderPlayerId] = useState<string | null>(null);
   const [finderPackages, setFinderPackages] = useState<TradeFinderPackage[]>([]);
+  const [finderThreePackages, setFinderThreePackages] = useState<
+    ThreeTeamTradeFinderPackage[]
+  >([]);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [teamPickerOpen, setTeamPickerOpen] = useState(false);
-  const [searchText, setSearchText] = useState('');
-  const [minOvr, setMinOvr] = useState<number | null>(null);
-  const [ageFilter, setAgeFilter] = useState<'ANY' | 'U25' | 'P2530' | 'V31'>('ANY');
-  const [teamFilter, setTeamFilter] = useState<string | null>(null);
-  const [attrFilter, setAttrFilter] = useState<{ key: SortKey; min: number } | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [extendOpen, setExtendOpen] = useState(false);
   const [extendYears, setExtendYears] = useState(1);
   const [extendSalary, setExtendSalary] = useState(0);
-  const [filterView, setFilterView] = useState<'main' | 'team' | 'attr'>('main');
   const [lineupEditOpen, setLineupEditOpen] = useState(false);
   const [stylePickerAxis, setStylePickerAxis] = useState<'offense' | 'defense' | null>(null);
   const [styleGuideOpen, setStyleGuideOpen] = useState(false);
   // Render window keyed to the current filter/sort — auto-resets on change
   // without an effect (react-hooks/set-state-in-effect).
-  const filterKey = `${selectedScope}|${posFilter}|${sortKey}|${sortAsc}|${searchText}|${minOvr}|${ageFilter}|${teamFilter}|${attrFilter ? `${attrFilter.key}:${attrFilter.min}` : ''}`;
+  const filterKey = `${selectedScope}|${playerFilterKey(filters)}|${sortKey}|${sortAsc}`;
 
   const comparePlayers = useMemo(
     () => compareIds.map((id) => players.find((p) => p.id === id)).filter(Boolean) as Player[],
@@ -245,13 +258,8 @@ export function RosterScreen({
     });
   };
 
-  const activeFilterCount =
-    (searchText.trim() ? 1 : 0) +
-    (posFilter !== 'ALL' ? 1 : 0) +
-    (minOvr !== null ? 1 : 0) +
-    (ageFilter !== 'ANY' ? 1 : 0) +
-    (teamFilter ? 1 : 0) +
-    (attrFilter ? 1 : 0);
+  const allowTeamFilter = selectedScope === 'ALL_PLAYERS' || selectedScope === 'WATCHLIST';
+  const activeFilterCount = countActiveFilters(filters);
 
   const inspectedPlayer = useMemo(
     () => players.find((p) => p.id === inspectedPlayerId) ?? null,
@@ -264,16 +272,29 @@ export function RosterScreen({
   );
 
   const runTradeFinder = (player: Player) => {
-    setFinderPackages(
-      findTradePackages(
-        userTeamId,
-        player.id,
-        teams,
-        players,
-        futurePicks,
-        seasonYear,
-        salaryCap
-      )
+    const direct = findTradePackages(
+      userTeamId,
+      player.id,
+      teams,
+      players,
+      futurePicks,
+      seasonYear,
+      salaryCap
+    );
+    setFinderPackages(direct);
+    // Three-team deals are the fallback when no two-team package fills the list.
+    setFinderThreePackages(
+      direct.length < 5
+        ? findThreeTeamPackages(
+            userTeamId,
+            player.id,
+            teams,
+            players,
+            futurePicks,
+            seasonYear,
+            salaryCap
+          )
+        : []
     );
     setFinderPlayerId(player.id);
     // Hide the player card while the finder window is open (no nested modals).
@@ -283,9 +304,14 @@ export function RosterScreen({
   const closeTradeFinder = () => {
     setFinderPlayerId(null);
     setFinderPackages([]);
+    setFinderThreePackages([]);
   };
 
-  const finderAssetLabel = (playerIds: string[], pickIds: string[]): string => {
+  const finderAssetLabel = (
+    playerIds: string[],
+    pickIds: string[],
+    protections?: Record<string, PickProtection>
+  ): string => {
     const playerNames = playerIds.map((id) => {
       const p = players.find((x) => x.id === id);
       return p ? `${p.firstName} ${p.lastName}` : id;
@@ -293,15 +319,45 @@ export function RosterScreen({
     const pickNames = pickIds.map((id) => {
       const fp = futurePicks.find((x) => x.id === id);
       if (!fp) return 'pick';
-      const prot = fp.protection
-        ? ` (${fp.protection.lottery ? 'Lottery' : `Top ${fp.protection.topN}`} protected)`
+      const prot = protections?.[id] ?? fp.protection;
+      const protLabel = prot
+        ? ` (${prot.lottery ? 'Lottery' : `Top ${prot.topN}`} protected thru ${prot.throughYear}, then ${
+            prot.fallback === 'second' ? '2nd' : '1st'
+          })`
         : '';
-      return `${fp.seasonYear} R${fp.round}${prot}`;
+      return `${fp.seasonYear} R${fp.round}${protLabel}`;
     });
     return [...playerNames, ...pickNames].join(', ') || 'nothing';
   };
 
-  const finderSwapLabel = (pkg: TradeFinderPackage): string => {
+  const confirmThreeTeamTrade = (pkg: ThreeTeamTradeFinderPackage) => {
+    const summary = [
+      ...pkg.legs.map((leg) => {
+        const from = teams.find((t) => t.id === leg.fromTeamId)?.abbreviation ?? leg.fromTeamId;
+        const to = teams.find((t) => t.id === leg.toTeamId)?.abbreviation ?? leg.toTeamId;
+        return `${from} → ${to}: ${finderAssetLabel(leg.playerIds, leg.pickIds, pkg.pickProtections)}`;
+      }),
+      ...(pkg.pickSwaps && Object.keys(pkg.pickSwaps).length > 0
+        ? [`Swap: ${finderSwapLabel(pkg)}`]
+        : []),
+    ].join('\n');
+    Alert.alert('Execute three-team trade?', summary, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Trade',
+        onPress: () => {
+          const res = onExecuteThreeTeamTrade?.(pkg);
+          if (res?.ok) {
+            closeTradeFinder();
+          } else {
+            Alert.alert('Trade rejected', res?.error ?? 'The trade could not be completed.');
+          }
+        },
+      },
+    ]);
+  };
+
+  const finderSwapLabel = (pkg: { pickSwaps?: Record<string, string> }): string => {
     if (!pkg.pickSwaps) return '';
     return Object.entries(pkg.pickSwaps)
       .map(([pickId, holderId]) => {
@@ -318,6 +374,11 @@ export function RosterScreen({
 
   const openFinderPackage = (pkg: TradeFinderPackage) => {
     onUseTradePackage?.(pkg);
+    closeTradeFinder();
+  };
+
+  const openThreeTeamPackage = (pkg: ThreeTeamTradeFinderPackage) => {
+    onUseThreeTeamTradePackage?.(pkg);
     closeTradeFinder();
   };
 
@@ -375,57 +436,24 @@ export function RosterScreen({
       : cols.filter((c) => c.key !== 'rotationMinutes');
   }, [category, selectedScope, userTeamId]);
 
+  const scopePlayers = useMemo(() => {
+    if (selectedScope === 'FREE_AGENTS') return players.filter(isFreeAgent);
+    if (selectedScope === 'ALL_PLAYERS') return players;
+    if (selectedScope === 'WATCHLIST') {
+      const watched = new Set(watchlistIds);
+      return players.filter((p) => watched.has(p.id));
+    }
+    return players.filter((p) => p.teamId === selectedScope);
+  }, [players, selectedScope, watchlistIds]);
+
   const filteredPlayers = useMemo(() => {
-    const watched = new Set(watchlistIds);
-    const base =
-      selectedScope === 'FREE_AGENTS'
-        ? players.filter(isFreeAgent)
-        : selectedScope === 'ALL_PLAYERS'
-          ? players
-          : selectedScope === 'WATCHLIST'
-            ? players.filter((p) => watched.has(p.id))
-            : players.filter((p) => p.teamId === selectedScope);
-
-    const byPos =
-      posFilter === 'ALL'
-        ? base
-        : base.filter(
-            (p) => p.position === posFilter || p.secondaryPosition === posFilter
-          );
-
-    const q = searchText.trim().toLowerCase();
-    const bySearch = q
-      ? byPos.filter((p) => `${p.firstName} ${p.lastName}`.toLowerCase().includes(q))
-      : byPos;
-    const byOvr =
-      minOvr === null ? bySearch : bySearch.filter((p) => p.ratings.overall >= minOvr);
-    const byAge =
-      ageFilter === 'ANY'
-        ? byOvr
-        : byOvr.filter((p) =>
-            ageFilter === 'U25'
-              ? p.age <= 24
-              : ageFilter === 'P2530'
-                ? p.age >= 25 && p.age <= 30
-                : p.age >= 31
-          );
-    const byTeam =
-      selectedScope === 'ALL_PLAYERS' && teamFilter
-        ? byAge.filter((p) => p.teamId === teamFilter)
-        : byAge;
-    const byAttr =
-      attrFilter === null
-        ? byTeam
-        : byTeam.filter(
-            (p) => p.ratings[attrFilter.key as keyof typeof p.ratings] >= attrFilter.min
-          );
-
+    const matched = filterPlayersByFilters(scopePlayers, teams, filters, allowTeamFilter);
     const colDef = COLUMNS.find((c) => c.key === sortKey) ?? COLUMNS[0];
-    return [...byAttr].sort((a, b) => {
+    return [...matched].sort((a, b) => {
       const diff = colDef.getValue(a) - colDef.getValue(b);
       return sortAsc ? diff : -diff;
     });
-  }, [players, selectedScope, posFilter, sortKey, sortAsc, searchText, minOvr, ageFilter, teamFilter, attrFilter, watchlistIds]);
+  }, [scopePlayers, teams, filters, allowTeamFilter, sortKey, sortAsc]);
 
   const payroll = useMemo(() => {
     if (
@@ -791,10 +819,7 @@ export function RosterScreen({
 
       <TouchableOpacity
         style={[styles.filterBtn, activeFilterCount > 0 && styles.filterBtnActive]}
-        onPress={() => {
-          setFilterView('main');
-          setFilterOpen(true);
-        }}
+        onPress={() => setFilterOpen(true)}
       >
         <Text style={styles.filterBtnText}>
           {activeFilterCount > 0 ? `FILTERS (${activeFilterCount} active)` : 'FILTERS'}
@@ -965,237 +990,20 @@ export function RosterScreen({
         </Pressable>
       </Modal>
 
-      {/* Player filters — name search, position, OVR, age, team */}
-      <Modal
-        visible={filterOpen}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setFilterOpen(false)}
-      >
-        <Pressable style={styles.modalOverlay} onPress={() => setFilterOpen(false)}>
-          <Pressable style={styles.modalCard} onPress={() => {}}>
-            <View style={styles.modalHeader}>
-              {filterView !== 'main' ? (
-                <TouchableOpacity onPress={() => setFilterView('main')}>
-                  <Text style={styles.backText}>‹ Back</Text>
-                </TouchableOpacity>
-              ) : (
-                <Text style={styles.modalTitle}>
-                  Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
-                </Text>
-              )}
-              <TouchableOpacity onPress={() => setFilterOpen(false)}>
-                <Text style={styles.closeText}>Done</Text>
-              </TouchableOpacity>
-            </View>
-            {filterView === 'attr' ? (
-              <ScrollView style={styles.filterModalScroll}>
-                <Text style={styles.filterLabel}>ATTRIBUTE</Text>
-                <View style={styles.teamPickerGrid}>
-                  {ATTRIBUTE_FILTERS.map((col) => {
-                    const active = attrFilter?.key === col.key;
-                    return (
-                      <TouchableOpacity
-                        key={col.key}
-                        style={[styles.teamPickChip, active && styles.teamPickChipActive]}
-                        onPress={() =>
-                          setAttrFilter((prev) => ({
-                            key: col.key,
-                            min: prev?.key === col.key ? prev.min : 80,
-                          }))
-                        }
-                      >
-                        <Text
-                          style={[
-                            styles.teamPickText,
-                            active && styles.teamPickTextActive,
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {col.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                {attrFilter !== null && (
-                  <>
-                    <Text style={styles.filterLabel}>MIN RATING</Text>
-                    <View style={styles.filterChipWrap}>
-                      {ATTRIBUTE_MIN_OPTIONS.map((v) => (
-                        <TouchableOpacity
-                          key={v}
-                          style={[
-                            styles.filterChip,
-                            attrFilter.min === v && styles.chipActive,
-                          ]}
-                          onPress={() => setAttrFilter({ key: attrFilter.key, min: v })}
-                        >
-                          <Text style={styles.chipText}>{v}+</Text>
-                        </TouchableOpacity>
-                      ))}
-                    </View>
-                    <TouchableOpacity
-                      style={styles.clearAllBtn}
-                      onPress={() => setAttrFilter(null)}
-                    >
-                      <Text style={styles.clearAllBtnText}>Clear Attribute Filter</Text>
-                    </TouchableOpacity>
-                  </>
-                )}
-              </ScrollView>
-            ) : filterView === 'team' ? (
-              <ScrollView style={styles.teamPickerScroll}>
-                <View style={styles.teamPickerGrid}>
-                  <TouchableOpacity
-                    style={[styles.teamPickChip, teamFilter === null && styles.teamPickChipActive]}
-                    onPress={() => setTeamFilter(null)}
-                  >
-                    <Text
-                      style={[
-                        styles.teamPickText,
-                        teamFilter === null && styles.teamPickTextActive,
-                      ]}
-                    >
-                      All Teams
-                    </Text>
-                  </TouchableOpacity>
-                  {teams.map((t) => {
-                    const active = t.id === teamFilter;
-                    return (
-                      <TouchableOpacity
-                        key={t.id}
-                        style={[styles.teamPickChip, active && styles.teamPickChipActive]}
-                        onPress={() => setTeamFilter(t.id)}
-                      >
-                        <TeamLogo logo={t.logo} size={18} />
-                        <Text
-                          style={[
-                            styles.teamPickText,
-                            active && styles.teamPickTextActive,
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {t.city} {t.name}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              </ScrollView>
-            ) : (
-              <ScrollView
-                style={styles.filterModalScroll}
-                keyboardShouldPersistTaps="handled"
-              >
-                <Text style={styles.filterLabel}>NAME</Text>
-                <TextInput
-                  style={styles.searchInput}
-                  placeholder="Search players by name..."
-                  placeholderTextColor={theme.textDim}
-                  value={searchText}
-                  onChangeText={setSearchText}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-
-                <Text style={styles.filterLabel}>POSITION</Text>
-                <View style={styles.filterChipWrap}>
-                  {(['ALL', 'PG', 'SG', 'SF', 'PF', 'C'] as const).map((pos) => (
-                    <TouchableOpacity
-                      key={pos}
-                      style={[styles.filterChip, posFilter === pos && styles.chipActive]}
-                      onPress={() => setPosFilter(pos)}
-                    >
-                      <Text style={styles.chipText}>{pos === 'ALL' ? 'Any' : pos}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                <Text style={styles.filterLabel}>MIN OVR</Text>
-                <View style={styles.filterChipWrap}>
-                  {[null, 70, 75, 80, 85].map((v) => (
-                    <TouchableOpacity
-                      key={String(v)}
-                      style={[styles.filterChip, minOvr === v && styles.chipActive]}
-                      onPress={() => setMinOvr(v)}
-                    >
-                      <Text style={styles.chipText}>{v === null ? 'Any' : `${v}+`}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                <Text style={styles.filterLabel}>AGE</Text>
-                <View style={styles.filterChipWrap}>
-                  {(
-                    [
-                      ['ANY', 'Any'],
-                      ['U25', '≤24'],
-                      ['P2530', '25-30'],
-                      ['V31', '31+'],
-                    ] as const
-                  ).map(([v, label]) => (
-                    <TouchableOpacity
-                      key={v}
-                      style={[styles.filterChip, ageFilter === v && styles.chipActive]}
-                      onPress={() => setAgeFilter(v)}
-                    >
-                      <Text style={styles.chipText}>{label}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                <Text style={styles.filterLabel}>ATTRIBUTE</Text>
-                <TouchableOpacity
-                  style={[styles.filterRowBtn, attrFilter !== null && styles.filterRowBtnActive]}
-                  onPress={() => setFilterView('attr')}
-                >
-                  <Text style={styles.filterRowBtnText}>
-                    {attrFilter
-                      ? `${COLUMNS.find((c) => c.key === attrFilter.key)?.label ?? ''} ${attrFilter.min}+`
-                      : 'Any Attribute'}
-                  </Text>
-                  <Text style={styles.filterRowBtnChevron}>›</Text>
-                </TouchableOpacity>
-
-                {selectedScope === 'ALL_PLAYERS' && (
-                  <>
-                    <Text style={styles.filterLabel}>TEAM</Text>
-                    <TouchableOpacity
-                      style={[styles.filterRowBtn, teamFilter !== null && styles.filterRowBtnActive]}
-                      onPress={() => setFilterView('team')}
-                    >
-                      <Text style={styles.filterRowBtnText}>
-                        {teamFilter
-                          ? teams.find((t) => t.id === teamFilter)?.abbreviation ?? '—'
-                          : 'All Teams'}
-                      </Text>
-                      <Text style={styles.filterRowBtnChevron}>›</Text>
-                    </TouchableOpacity>
-                  </>
-                )}
-
-                {activeFilterCount > 0 && (
-                  <TouchableOpacity
-                    style={styles.clearAllBtn}
-                    onPress={() => {
-                      setSearchText('');
-                      setPosFilter('ALL');
-                      setMinOvr(null);
-                      setAgeFilter('ANY');
-                      setTeamFilter(null);
-                      setAttrFilter(null);
-                    }}
-                  >
-                    <Text style={styles.clearAllBtnText}>Clear All Filters</Text>
-                  </TouchableOpacity>
-                )}
-              </ScrollView>
-            )}
-          </Pressable>
-        </Pressable>
-      </Modal>
+      {/* Player filters — edits stay in a draft until Apply or close */}
+      {filterOpen && (
+        <PlayerFilterModal
+          initial={filters}
+          scopePlayers={scopePlayers}
+          teams={teams}
+          allowTeamFilter={allowTeamFilter}
+          attributeOptions={ATTRIBUTE_FILTER_OPTIONS}
+          onApply={(next) => {
+            setFilters(next);
+            setFilterOpen(false);
+          }}
+        />
+      )}
 
       {/* Player Detail & GM Action Modal */}
       <Modal
@@ -1403,7 +1211,7 @@ export function RosterScreen({
                             <TouchableOpacity
                               style={styles.extChip}
                               onPress={() =>
-                                setExtendSalary((v) => Math.max(MIN_VETERAN_SALARY, v - 500_000))
+                                setExtendSalary((v) => Math.max(minimumSalaryFor(inspectedPlayer), v - 500_000))
                               }
                             >
                               <Text style={styles.extChipText}>−$0.5M</Text>
@@ -1673,7 +1481,11 @@ export function RosterScreen({
                             You send: {finderAssetLabel(pkg.userPlayerIds, pkg.userPickIds)}
                           </Text>
                           <Text style={styles.finderLine}>
-                            You get: {finderAssetLabel(pkg.partnerPlayerIds, pkg.partnerPickIds)}
+                            You get: {finderAssetLabel(
+                              pkg.partnerPlayerIds,
+                              pkg.partnerPickIds,
+                              pkg.pickProtections
+                            )}
                           </Text>
                           {pkg.pickSwaps && Object.keys(pkg.pickSwaps).length > 0 && (
                             <Text style={styles.finderLine}>Swap: {finderSwapLabel(pkg)}</Text>
@@ -1689,6 +1501,59 @@ export function RosterScreen({
                         </View>
                       );
                     })}
+                  </>
+                )}
+                {finderThreePackages.length > 0 && (
+                  <>
+                    <Text style={styles.finderHint}>
+                      Three-team deals: both CPU teams accept these as-is.
+                    </Text>
+                    {finderThreePackages.map((pkg, idx) => (
+                      <View key={`three-${idx}`} style={styles.finderCard}>
+                        <Text style={styles.finderPartner}>
+                          Three-team deal ·{' '}
+                          {pkg.partnerTeamIds
+                            .map((id) => {
+                              const t = teams.find((x) => x.id === id);
+                              return t ? t.abbreviation : id;
+                            })
+                            .join(' + ')}
+                        </Text>
+                        {pkg.legs.map((leg, legIdx) => {
+                          const from = teams.find((t) => t.id === leg.fromTeamId);
+                          const to = teams.find((t) => t.id === leg.toTeamId);
+                          const fromLabel = leg.fromTeamId === userTeamId ? 'You' : from?.abbreviation ?? leg.fromTeamId;
+                          const toLabel = leg.toTeamId === userTeamId ? 'you' : to?.abbreviation ?? leg.toTeamId;
+                          return (
+                            <Text key={legIdx} style={styles.finderLine}>
+                              {fromLabel} send to {toLabel}:{' '}
+                              {finderAssetLabel(leg.playerIds, leg.pickIds, pkg.pickProtections)}
+                            </Text>
+                          );
+                        })}
+                        {pkg.pickSwaps && Object.keys(pkg.pickSwaps).length > 0 && (
+                          <Text style={styles.finderLine}>Swap: {finderSwapLabel(pkg)}</Text>
+                        )}
+                        <View style={styles.finderBtnRow}>
+                          {onUseThreeTeamTradePackage && (
+                            <TouchableOpacity
+                              style={[styles.finderAcceptBtn, styles.finderBtnFlex]}
+                              onPress={() => openThreeTeamPackage(pkg)}
+                            >
+                              <Text style={styles.finderAcceptText}>Open in Trade Screen</Text>
+                            </TouchableOpacity>
+                          )}
+                          {onExecuteThreeTeamTrade && (
+                            <TouchableOpacity
+                              style={[styles.finderAcceptBtn, styles.finderBtnFlex]}
+                              onPress={() => confirmThreeTeamTrade(pkg)}
+                            >
+                              <Text style={styles.finderAcceptText}>Execute Now</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      </View>
+                    ))}
                   </>
                 )}
               </ScrollView>
@@ -2197,6 +2062,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     marginTop: 2,
   },
   teamPickerScroll: {
+    flexShrink: 1,
     maxHeight: 420,
   },
   teamPickerGrid: {
@@ -2261,7 +2127,59 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontSize: 14,
     marginBottom: 14,
   },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  searchInputRow: {
+    flex: 1,
+    marginBottom: 0,
+  },
+  searchClearBtn: {
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+  },
+  searchClearText: {
+    color: t.accentText,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  filterCount: {
+    color: t.textBody,
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 8,
+  },
+  filterToggleRow: {
+    marginTop: 6,
+  },
+  filterHint: {
+    color: t.textMuted,
+    fontSize: 12,
+    marginTop: 6,
+  },
+  chipDisabled: {
+    opacity: 0.4,
+  },
+  attrFilterBlock: {
+    marginTop: 12,
+  },
+  attrFilterHead: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  attrRemoveText: {
+    color: t.danger,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  filterModalCard: {
+    maxHeight: '88%',
+  },
   filterModalScroll: {
+    flexShrink: 1,
     paddingHorizontal: 14,
     paddingBottom: 20,
   },
@@ -2614,6 +2532,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     gap: 4,
   },
   finderPartner: { color: t.text, fontSize: 13, fontWeight: '800' },
+  finderBtnRow: { flexDirection: 'row', gap: 8 },
+  finderBtnFlex: { flex: 1 },
   finderLine: { color: t.textBody, fontSize: 12, lineHeight: 15 },
   finderAcceptBtn: {
     backgroundColor: t.successSoft,

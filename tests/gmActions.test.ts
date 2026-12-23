@@ -20,9 +20,12 @@ import {
   getApronTier,
   secondApronLine,
   MID_LEVEL_EXCEPTION_RATIO,
+  MAX_SALARY,
   MIN_ROSTER_SIZE,
+  MIN_SALARY,
   MIN_VETERAN_SALARY,
   SALARY_FLOOR_RATIO,
+  VETERAN_MINIMUM_YEARS,
   buildContract,
   capScaleFor,
   estimateFreeAgentSalary,
@@ -37,8 +40,10 @@ import {
   getExtensionOffer,
   getSalaryFloor,
   getTeamPayroll,
+  getYearsInLeague,
   maxAgeForOverall,
   midLevelExceptionAmount,
+  minimumSalaryFor,
   minOverallForAge,
   retirementChance,
   shouldPlayerRetire,
@@ -48,8 +53,9 @@ import {
   updatePlayerMinutes,
   waivePlayer,
 } from '../src/engine/gmActions';
+import { generateBellCurveLeague } from '../src/engine/generateLeague';
 import type { Player, Position, Team } from '../src/engine/types';
-import { makePlayer, makeTeam } from './helpers';
+import { makePlayer, makeTeam, withSeededRandom } from './helpers';
 
 const CAP = 140_000_000;
 const NO_CONTRACT = { annualSalary: 0, yearsRemaining: 0, playerOption: false };
@@ -130,6 +136,121 @@ test('cap math: salary floor, mid-level exception, cap scaling, payroll and mark
   const youngFlat = makePlayer({ id: 'y1', teamId: null, ovr: 75, pot: 75, age: 22, salaryM: 0, years: 0 });
   const youngUpside = makePlayer({ id: 'y2', teamId: null, ovr: 75, pot: 90, age: 22, salaryM: 0, years: 0 });
   assert.ok(estimateFreeAgentSalary(youngUpside) > estimateFreeAgentSalary(youngFlat));
+});
+
+test('minimum salary: $1M for players under 3 years in the league, veteran minimum $2.1M at 3+ years', () => {
+  const youngMin = makePlayer({ id: 'young-min', teamId: null, pos: 'SG', ovr: 64, age: 21, salaryM: 0, years: 0, yearsPro: 2 });
+  const veteranMin = makePlayer({ id: 'vet-min', teamId: null, pos: 'SG', ovr: 64, age: 23, salaryM: 0, years: 0, yearsPro: 3 });
+  assert.equal(minimumSalaryFor(youngMin), MIN_SALARY);
+  assert.equal(minimumSalaryFor(veteranMin), MIN_VETERAN_SALARY);
+  assert.equal(estimateFreeAgentSalary(youngMin), MIN_SALARY);
+  assert.equal(estimateFreeAgentSalary(veteranMin), MIN_VETERAN_SALARY);
+  assert.equal(getContractAsk(youngMin), MIN_SALARY);
+  assert.equal(getContractAsk(veteranMin), MIN_VETERAN_SALARY);
+
+  // 12 players x $15M = $180M: over 115% of the $140M cap ($161M), under the 130% apron.
+  const roster = makeRoster('AA', 12, { salaryM: 15 });
+  const teams = [makeTeam('AA')];
+  const pool = [...roster, youngMin, veteranMin];
+
+  // Each player's own minimum deal fits over the apron without an exception.
+  const signedYoung = signFreeAgent('young-min', 'AA', pool, teams, CAP);
+  assert.ok(signedYoung.ok && signedYoung.data, signedYoung.error);
+  assert.equal(signedYoung.data.players.find((p) => p.id === 'young-min')?.contract.annualSalary, MIN_SALARY);
+  const signedVet = signFreeAgent('vet-min', 'AA', pool, teams, CAP);
+  assert.ok(signedVet.ok && signedVet.data, signedVet.error);
+  assert.equal(signedVet.data.players.find((p) => p.id === 'vet-min')?.contract.annualSalary, MIN_VETERAN_SALARY);
+
+  // A veteran cannot be signed below the $2.1M veteran minimum.
+  const lowVet = signFreeAgent('vet-min', 'AA', pool, teams, CAP, 2, false, MIN_SALARY);
+  assert.equal(lowVet.ok, false);
+  assert.match(lowVet.error ?? '', /veteran minimum \(\$2\.1M\/yr\)/);
+  // Nobody can be signed below the $1M minimum.
+  const lowYoung = signFreeAgent('young-min', 'AA', pool, teams, CAP, 2, false, 500_000);
+  assert.equal(lowYoung.ok, false);
+  assert.match(lowYoung.error ?? '', /minimum \(\$1\.0M\/yr\)/);
+  // Above a non-veteran's minimum is not a minimum deal: over the apron it needs cap room.
+  const overMinYoung = signFreeAgent('young-min', 'AA', pool, teams, CAP, 2, false, MIN_VETERAN_SALARY);
+  assert.equal(overMinYoung.ok, false);
+  assert.match(overMinYoung.error ?? '', /cap space/i);
+});
+
+test('generated league contracts: young players get rookie scale, low-rated veterans get the $2.1M veteran minimum', () => {
+  const { teams, players } = withSeededRandom(424242, () => generateBellCurveLeague(30, 15, 50));
+  assert.equal(teams.length, 30);
+  let young = 0;
+  let youngOnScale = 0;
+  let vetMinimum = 0;
+  for (const p of players) {
+    const salary = p.contract.annualSalary;
+    if (getYearsInLeague(p) < VETERAN_MINIMUM_YEARS) {
+      young += 1;
+      // Rookie scale: #1 pick money down to the $1M minimum, never the $2.1M veteran minimum.
+      assert.ok(salary >= MIN_SALARY && salary <= 12_500_000, `${p.id} young salary ${salary}`);
+      assert.notEqual(salary, MIN_VETERAN_SALARY, `${p.id} young on veteran minimum`);
+      if (p.ratings.overall >= 73 && p.ratings.overall <= 77) {
+        // Late first-round scale: $2.5M (pick 30) to $4.3M (pick 15).
+        assert.ok(salary >= 2_500_000 && salary <= 4_300_000, `${p.id} 73-77 OVR rookie salary ${salary}`);
+      }
+      if (p.ratings.overall <= 72) assert.equal(salary, MIN_SALARY, `${p.id} low-rated young gets $1M`);
+      if (salary > MIN_SALARY) youngOnScale += 1;
+    } else {
+      assert.ok(salary >= MIN_VETERAN_SALARY, `${p.id} veteran salary ${salary} below veteran minimum`);
+      if (p.ratings.overall <= 72) {
+        assert.equal(salary, MIN_VETERAN_SALARY, `${p.id} low-rated veteran gets the veteran minimum`);
+        vetMinimum += 1;
+      }
+      if (p.ratings.overall >= 86) {
+        // Stars all get max or close-to-max contracts: $38M at 86 up to $44M at 90+.
+        assert.ok(salary >= 38_000_000 && salary <= MAX_SALARY, `${p.id} star salary ${salary}`);
+      }
+    }
+  }
+  assert.ok(young > 0 && youngOnScale > 0, `young ${young}, on scale ${youngOnScale}`);
+  assert.ok(vetMinimum > 0, 'some older players get the veteran minimum');
+});
+
+test('generated league age curve: high overalls sit in prime and veteran years, very few young standouts', () => {
+  const { players } = withSeededRandom(424242, () => generateBellCurveLeague(30, 15, 50));
+  const roster = players.filter((p) => p.teamId !== null);
+  const avgOvr = (list: Player[]) =>
+    list.reduce((s, p) => s + p.ratings.overall, 0) / Math.max(1, list.length);
+  const young = roster.filter((p) => p.age <= 23);
+  const prime = roster.filter((p) => p.age >= 26 && p.age <= 31);
+  const vets = roster.filter((p) => p.age >= 32);
+  // Young players start below their prime: age 23 or lower averages several
+  // points under the 26-31 prime group.
+  assert.ok(
+    avgOvr(young) <= avgOvr(prime) - 4,
+    `young ${avgOvr(young).toFixed(1)} vs prime ${avgOvr(prime).toFixed(1)}`
+  );
+  // Very few young standouts: no 85+ player aged 23 or lower, and at most a
+  // handful at 80+.
+  assert.equal(young.filter((p) => p.ratings.overall >= 85).length, 0, 'no 85+ young players');
+  const young80 = young.filter((p) => p.ratings.overall >= 80).length;
+  assert.ok(young80 <= 6, `young 80+ count ${young80}`);
+  // Almost all 80+ players are in prime or veteran years (25-34).
+  const stars = roster.filter((p) => p.ratings.overall >= 80);
+  const starsPrimeVet = stars.filter((p) => p.age >= 25 && p.age <= 34).length;
+  assert.ok(starsPrimeVet / stars.length >= 0.85, `${starsPrimeVet}/${stars.length} in 25-34`);
+  // Veteran stars still exist, and young players keep high ceilings.
+  assert.ok(vets.some((p) => p.ratings.overall >= 85), 'expected a veteran star');
+  const youngGap =
+    young.reduce((s, p) => s + (p.ratings.potential - p.ratings.overall), 0) / young.length;
+  assert.ok(youngGap >= 8, `young potential gap ${youngGap.toFixed(1)}`);
+});
+
+test('star salaries: 86+ OVR all get max or close-to-max contracts', () => {
+  const star = (ovr: number) =>
+    makePlayer({ id: `star-${ovr}`, teamId: null, pos: 'SF', ovr, pot: ovr, age: 27, salaryM: 0, years: 0 });
+  assert.ok(estimateFreeAgentSalary(star(85)) < 25_000_000);
+  const asks = [86, 87, 88, 89, 90, 92, 95, 99].map((o) => estimateFreeAgentSalary(star(o)));
+  for (const ask of asks) assert.ok(ask >= 38_000_000 && ask <= MAX_SALARY, `star ask ${ask}`);
+  assert.equal(estimateFreeAgentSalary(star(90)), MAX_SALARY);
+  assert.equal(estimateFreeAgentSalary(star(92)), MAX_SALARY);
+  assert.equal(estimateFreeAgentSalary(star(95)), MAX_SALARY);
+  // The max scales with the cap; no ask can go above it.
+  assert.equal(estimateFreeAgentSalary(star(99), capScaleFor(CAP * 1.5)), MAX_SALARY * 1.5);
 });
 
 // ---------------------------------------------------------------------------
@@ -509,7 +630,8 @@ test('extendPlayerContract: only 2-or-fewer-year deals are eligible and the apro
   assert.ok(oldPref.preferredYears >= 2, `preferred ${oldPref.preferredYears}`);
   assert.equal(oldOffer.newTotalYears, Math.min(5, oldHorizon, 2 + oldPref.preferredYears));
   assert.ok(oldOffer.yearsToAdd >= 1, 'veteran with a long horizon can add years');
-  const cheap = makeRoster('AA', 10, { salaryM: 5 });
+  // Keep enough apron room for the over-36 cap hit on the star's new deal.
+  const cheap = makeRoster('AA', 10, { salaryM: 1 });
   const oldOk = extendPlayerContract(oldLong.id, 'AA', [...cheap, oldLong], CAP);
   assert.ok(oldOk.ok && oldOk.data, oldOk.error);
   assert.equal(oldOk.data.find((p) => p.id === oldLong.id)?.contract.yearsRemaining, oldOffer.newTotalYears);

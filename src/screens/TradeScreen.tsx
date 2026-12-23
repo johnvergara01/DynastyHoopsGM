@@ -34,6 +34,11 @@ import {
   Player,
   Team,
 } from '../engine/types';
+import {
+  validateThreeTeamTrade,
+  type ThreeTeamLeg,
+  type ThreeTeamTradeInput,
+} from '../engine/threeTeamTrades';
 
 interface TradeScreenProps {
   teams: Team[];
@@ -56,6 +61,15 @@ interface TradeScreenProps {
   initialUserPickSwapIds?: string[];
   /** Pick ids that already carry a swap right for the user (partner grants) */
   initialPartnerPickSwapIds?: string[];
+  /** Protections the partner attaches to its own outgoing first-round picks */
+  initialPartnerPickProtections?: Record<string, PickProtection>;
+  /** Open in three-team mode with a Trade Finder package's legs pre-filled */
+  initialThreeTeamTrade?: {
+    teamIds: [string, string, string];
+    legs: ThreeTeamLeg[];
+    pickProtections?: Record<string, PickProtection>;
+    pickSwaps?: Record<string, string>;
+  };
   onExecuteTrade: (
     partnerTeamId: string,
     userOutgoingPlayerIds: string[],
@@ -65,6 +79,8 @@ interface TradeScreenProps {
     pickProtections?: Record<string, PickProtection>,
     pickSwaps?: Record<string, string>
   ) => { ok: boolean; error?: string };
+  /** Executes a three-team trade built on this screen (both CPU teams must accept it). */
+  onExecuteThreeTeamTrade?: (input: ThreeTeamTradeInput) => { ok: boolean; error?: string };
 }
 
 /** Draft-time protection choices for an eligible user first-round pick. */
@@ -115,7 +131,10 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   initialPartnerPickIds,
   initialUserPickSwapIds,
   initialPartnerPickSwapIds,
+  initialPartnerPickProtections,
+  initialThreeTeamTrade,
   onExecuteTrade,
+  onExecuteThreeTeamTrade,
 }) => {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -124,18 +143,98 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     [teams, userTeamId]
   );
 
+  // Three-team prefill from a three-team Trade Finder package. Derived once:
+  // the Trade tab mounts fresh whenever it opens from the roster.
+  const threePrefill = (() => {
+    const pkg = initialThreeTeamTrade;
+    if (!pkg) return null;
+    if (
+      !pkg.teamIds.includes(userTeamId) ||
+      pkg.teamIds[1] === userTeamId ||
+      pkg.teamIds[2] === userTeamId
+    ) {
+      return null;
+    }
+    const [u, a, b] = pkg.teamIds;
+    if (a === b || !otherTeams.some((t) => t.id === a) || !otherTeams.some((t) => t.id === b)) {
+      return null;
+    }
+    const state = {
+      userPlayers: [] as string[],
+      partnerPlayers: [] as string[],
+      thirdPlayers: [] as string[],
+      userPicks: [] as string[],
+      partnerPicks: [] as string[],
+      thirdPicks: [] as string[],
+      dest: {} as Record<string, string>,
+      protections: {} as Record<string, PickProtectionDraft>,
+      swaps: {} as Record<string, string>,
+    };
+    const slotOf = (teamId: string): 'user' | 'partner' | 'third' | null =>
+      teamId === u ? 'user' : teamId === a ? 'partner' : teamId === b ? 'third' : null;
+    const addPlayer = (slot: 'user' | 'partner' | 'third', id: string) => {
+      if (slot === 'user') state.userPlayers.push(id);
+      else if (slot === 'partner') state.partnerPlayers.push(id);
+      else state.thirdPlayers.push(id);
+    };
+    const addPick = (slot: 'user' | 'partner' | 'third', id: string) => {
+      if (slot === 'user') state.userPicks.push(id);
+      else if (slot === 'partner') state.partnerPicks.push(id);
+      else state.thirdPicks.push(id);
+    };
+    for (const leg of pkg.legs) {
+      const slot = slotOf(leg.fromTeamId);
+      if (!slot || !pkg.teamIds.includes(leg.toTeamId)) continue;
+      for (const id of leg.playerIds) addPlayer(slot, id);
+      for (const id of leg.pickIds) {
+        addPick(slot, id);
+        state.dest[id] = leg.toTeamId;
+      }
+    }
+    for (const [id, p] of Object.entries(pkg.pickProtections ?? {})) {
+      const fp = futurePicks.find((x) => x.id === id);
+      if (!fp) continue;
+      state.protections[id] = {
+        range: p.lottery ? 'lottery' : p.topN ?? null,
+        years: Math.max(1, Math.min(3, p.throughYear - fp.seasonYear + 1)),
+        fallback: p.fallback,
+      };
+    }
+    for (const [pickId, holder] of Object.entries(pkg.pickSwaps ?? {})) {
+      const fp = futurePicks.find((x) => x.id === pickId);
+      if (!fp) continue;
+      const slot = slotOf(fp.ownerTeamId);
+      if (!slot) continue;
+      state.swaps[pickId] = holder;
+      // Swap picks stay with their owner and are selected there so the chip shows.
+      const list =
+        slot === 'user'
+          ? state.userPicks
+          : slot === 'partner'
+            ? state.partnerPicks
+            : state.thirdPicks;
+      if (!list.includes(pickId)) list.push(pickId);
+    }
+    return state;
+  })();
   const [partnerId, setPartnerId] = useState<string>(
-    initialPartnerId && otherTeams.some((t) => t.id === initialPartnerId)
-      ? initialPartnerId
-      : otherTeams[0]?.id ?? ''
+    threePrefill
+      ? initialThreeTeamTrade!.teamIds[1]
+      : initialPartnerId && otherTeams.some((t) => t.id === initialPartnerId)
+        ? initialPartnerId
+        : otherTeams[0]?.id ?? ''
   );
-  const [userSelected, setUserSelected] = useState<string[]>(initialUserPlayerIds ?? []);
+  const [userSelected, setUserSelected] = useState<string[]>(
+    threePrefill ? threePrefill.userPlayers : initialUserPlayerIds ?? []
+  );
   const [partnerSelected, setPartnerSelected] = useState<string[]>(
-    initialPartnerPlayerIds ?? []
+    threePrefill ? threePrefill.partnerPlayers : initialPartnerPlayerIds ?? []
   );
-  const [userSelectedPicks, setUserSelectedPicks] = useState<string[]>(initialUserPickIds ?? []);
+  const [userSelectedPicks, setUserSelectedPicks] = useState<string[]>(
+    threePrefill ? threePrefill.userPicks : initialUserPickIds ?? []
+  );
   const [partnerSelectedPicks, setPartnerSelectedPicks] = useState<string[]>(
-    initialPartnerPickIds ?? []
+    threePrefill ? threePrefill.partnerPicks : initialPartnerPickIds ?? []
   );
   // Protection chosen for the user's own selected first-round picks.
   const [userPickProtections, setUserPickProtections] = useState<
@@ -147,7 +246,50 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   const [partnerPickSwaps, setPartnerPickSwaps] = useState<string[]>(
     initialPartnerPickSwapIds ?? []
   );
+  // Protection chosen for the partner's own selected first-round picks.
+  const [partnerPickProtections, setPartnerPickProtections] = useState<
+    Record<string, PickProtectionDraft>
+  >(() => {
+    const out: Record<string, PickProtectionDraft> = {};
+    for (const [id, p] of Object.entries(initialPartnerPickProtections ?? {})) {
+      const fp = futurePicks.find((x) => x.id === id);
+      if (!fp) continue;
+      out[id] = {
+        range: p.lottery ? 'lottery' : p.topN ?? null,
+        years: Math.max(1, Math.min(3, p.throughYear - fp.seasonYear + 1)),
+        fallback: p.fallback,
+      };
+    }
+    return out;
+  });
   const [partnerPickerOpen, setPartnerPickerOpen] = useState(false);
+  // Which partner slot the team picker modal is choosing for.
+  const [pickerTarget, setPickerTarget] = useState<'partner' | 'third'>('partner');
+  // Three-team mode: two partners, a third team's selection, and each selected
+  // asset's destination (the other team that receives it).
+  const [tradeMode, setTradeMode] = useState<'two' | 'three'>(threePrefill ? 'three' : 'two');
+  const [thirdPartnerId, setThirdPartnerId] = useState<string>(
+    threePrefill ? initialThreeTeamTrade!.teamIds[2] : ''
+  );
+  const [thirdSelected, setThirdSelected] = useState<string[]>(
+    threePrefill ? threePrefill.thirdPlayers : []
+  );
+  const [thirdSelectedPicks, setThirdSelectedPicks] = useState<string[]>(
+    threePrefill ? threePrefill.thirdPicks : []
+  );
+  const [threeAssetTeam, setThreeAssetTeam] = useState<'user' | 'partner' | 'third'>('user');
+  const [threeDest, setThreeDest] = useState<Record<string, string>>(
+    threePrefill ? threePrefill.dest : {}
+  );
+  // Three-team protections (sender's own first-round picks) and swap rights
+  // (a selected pick that stays with its owner in exchange for swap rights).
+  const [threePickProtections, setThreePickProtections] = useState<
+    Record<string, PickProtectionDraft>
+  >(threePrefill ? threePrefill.protections : {});
+  const [threePickSwaps, setThreePickSwaps] = useState<Record<string, string>>(
+    threePrefill ? threePrefill.swaps : {}
+  );
+  const [scoutOpen, setScoutOpen] = useState(false);
   const [quickViewPlayer, setQuickViewPlayer] = useState<Player | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -157,6 +299,27 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
 
   const userTeam = teams.find((t) => t.id === userTeamId);
   const partnerTeam = teams.find((t) => t.id === activePartnerId);
+
+  // Third team for three-team mode: must differ from the user and partner A.
+  const thirdCandidates = otherTeams.filter((t) => t.id !== activePartnerId);
+  const activeThirdId = thirdCandidates.some((t) => t.id === thirdPartnerId)
+    ? thirdPartnerId
+    : thirdCandidates[0]?.id ?? '';
+  const thirdTeam = teams.find((t) => t.id === activeThirdId);
+  const thirdRoster = useMemo(
+    () =>
+      players
+        .filter((p) => p.teamId === activeThirdId)
+        .sort((a, b) => b.ratings.overall - a.ratings.overall),
+    [players, activeThirdId]
+  );
+  const thirdOwnedPicks = useMemo(
+    () =>
+      futurePicks
+        .filter((fp) => fp.ownerTeamId === activeThirdId)
+        .sort((a, b) => a.seasonYear - b.seasonYear || a.round - b.round),
+    [futurePicks, activeThirdId]
+  );
   const scout = useMemo(
     () => scoutTeam(activePartnerId, teams, players),
     [activePartnerId, teams, players]
@@ -259,8 +422,26 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         fallback: draft.fallback,
       };
     }
+    // The partner can also protect its own first-round picks it sends.
+    for (const id of partnerSelectedPicks) {
+      const draft = partnerPickProtections[id];
+      if (!draft || draft.range === null) continue;
+      const fp = futurePicks.find((p) => p.id === id);
+      if (!fp) continue;
+      out[id] = {
+        ...(draft.range === 'lottery' ? { lottery: true } : { topN: draft.range }),
+        throughYear: fp.seasonYear + draft.years - 1,
+        fallback: draft.fallback,
+      };
+    }
     return out;
-  }, [userSelectedPicks, userPickProtections, futurePicks]);
+  }, [
+    userSelectedPicks,
+    userPickProtections,
+    partnerSelectedPicks,
+    partnerPickProtections,
+    futurePicks,
+  ]);
 
   const activeSwaps = useMemo(() => {
     const out: Record<string, string> = {};
@@ -279,10 +460,10 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   const activePartnerSwaps = useMemo(() => {
     const out: Record<string, string> = {};
     for (const id of partnerSelectedPicks) {
-      if (partnerPickSwaps.includes(id)) out[id] = userTeamId;
+      if (partnerPickSwaps.includes(id) && !activeProtections[id]) out[id] = userTeamId;
     }
     return out;
-  }, [partnerSelectedPicks, partnerPickSwaps, userTeamId]);
+  }, [partnerSelectedPicks, partnerPickSwaps, activeProtections, userTeamId]);
   const outgoingPartnerPicks = useMemo(
     () => partnerSelectedPicks.filter((id) => activePartnerSwaps[id] === undefined),
     [partnerSelectedPicks, activePartnerSwaps]
@@ -386,6 +567,31 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     setPartnerPickSwaps((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
+    // A pick cannot carry both a protection and a swap right.
+    setPartnerPickProtections((prev) => {
+      const out = { ...prev };
+      delete out[id];
+      return out;
+    });
+  };
+
+  const setPartnerPickProtection = (id: string, patch: Partial<PickProtectionDraft>) => {
+    setFeedback(null);
+    if (patch.range !== undefined && patch.range !== null) {
+      setPartnerPickSwaps((prev) => prev.filter((item) => item !== id));
+    }
+    setPartnerPickProtections((prev) => {
+      const current = prev[id] ?? {
+        range: null,
+        years: 1,
+        fallback: 'unprotected' as const,
+      };
+      const next = { ...current, ...patch };
+      const out = { ...prev };
+      if (next.range === null) delete out[id];
+      else out[id] = next;
+      return out;
+    });
   };
 
   const handleSelectPartner = (id: string) => {
@@ -394,6 +600,12 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     setPartnerSelectedPicks([]);
     setUserPickSwaps([]);
     setPartnerPickSwaps([]);
+    setPartnerPickProtections({});
+    setThirdSelected([]);
+    setThirdSelectedPicks([]);
+    setThreeDest({});
+    setThreePickProtections({});
+    setThreePickSwaps({});
     setFeedback(null);
   };
 
@@ -415,6 +627,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       setUserPickProtections({});
       setUserPickSwaps([]);
       setPartnerPickSwaps([]);
+      setPartnerPickProtections({});
       setFeedback({ type: 'ok', text: 'Trade completed! Rosters and draft picks updated.' });
     } else {
       setFeedback({ type: 'err', text: res.error ?? 'Trade rejected.' });
@@ -433,7 +646,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       .reduce((s, p) => s + playerTradeValue(p), 0) +
     userOwnedPicks
       .filter((fp) => outgoingUserPicks.includes(fp.id))
-      .reduce((s, fp) => s + pickValue(fp), 0) +
+      .reduce((s, fp) => s + pickValue(previewPicks.find((x) => x.id === fp.id) ?? fp), 0) +
     Object.keys(activeSwaps).reduce((s, pickId) => {
       const fp = futurePicks.find((x) => x.id === pickId);
       return (
@@ -451,7 +664,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       .reduce((s, p) => s + playerTradeValue(p), 0) +
     partnerOwnedPicks
       .filter((fp) => outgoingPartnerPicks.includes(fp.id))
-      .reduce((s, fp) => s + pickValue(fp), 0) +
+      .reduce((s, fp) => s + pickValue(previewPicks.find((x) => x.id === fp.id) ?? fp), 0) +
     Object.keys(activePartnerSwaps).reduce((s, pickId) => {
       const fp = futurePicks.find((x) => x.id === pickId);
       return s + (fp ? evaluatePickSwapValue(fp, userTeamId, previewPicks, teams, seasonYear) : 0);
@@ -560,6 +773,560 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       0 &&
     !tradeError;
 
+  // ---- Three-team mode -----------------------------------------------------
+  const threeTeamsValid =
+    Boolean(activePartnerId && activeThirdId) &&
+    activePartnerId !== activeThirdId &&
+    activePartnerId !== userTeamId &&
+    activeThirdId !== userTeamId;
+  const threeTeamIds = useMemo<[string, string, string]>(
+    () => [userTeamId, activePartnerId, activeThirdId],
+    [userTeamId, activePartnerId, activeThirdId]
+  );
+  // The other two teams an asset from `fromTeamId` can go to.
+  const threeDestinations = (fromTeamId: string) =>
+    threeTeamIds.filter((id) => id !== fromTeamId && id !== '');
+  const destFor = (id: string, fromTeamId: string): string => {
+    const others = threeDestinations(fromTeamId);
+    const chosen = threeDest[id];
+    return chosen && others.includes(chosen) ? chosen : others[0] ?? '';
+  };
+  const setDest = (id: string, toTeamId: string) => {
+    setFeedback(null);
+    setThreeDest((prev) => ({ ...prev, [id]: toTeamId }));
+  };
+  // Teams that can receive swap rights on a pick that stays with its owner:
+  // both must be in the deal and own an unprotected first in the same draft.
+  const threeSwapHoldersFor = (fp: FutureDraftPick, ownerTeamId: string): string[] => {
+    if (fp.round !== 1 || fp.protection !== undefined || fp.swap !== undefined) return [];
+    if (fp.ownerTeamId !== ownerTeamId) return [];
+    if (encumbered.has(pickKey(fp.seasonYear, 1, fp.originalTeamId))) return [];
+    return threeTeamIds.filter(
+      (id) =>
+        id !== '' &&
+        id !== ownerTeamId &&
+        futurePicks.some((own) => own.seasonYear === fp.seasonYear && eligibleOwnFirst(own, id))
+    );
+  };
+  const threeSelectedPicksAll = useMemo(
+    () => [...userSelectedPicks, ...partnerSelectedPicks, ...thirdSelectedPicks],
+    [userSelectedPicks, partnerSelectedPicks, thirdSelectedPicks]
+  );
+  const threeActiveProtections = useMemo(() => {
+    const out: Record<string, PickProtection> = {};
+    for (const id of threeSelectedPicksAll) {
+      const draft = threePickProtections[id];
+      if (!draft || draft.range === null) continue;
+      const fp = futurePicks.find((p) => p.id === id);
+      if (!fp) continue;
+      out[id] = {
+        ...(draft.range === 'lottery' ? { lottery: true } : { topN: draft.range }),
+        throughYear: fp.seasonYear + draft.years - 1,
+        fallback: draft.fallback,
+      };
+    }
+    return out;
+  }, [threeSelectedPicksAll, threePickProtections, futurePicks]);
+  const threeActiveSwaps = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const id of threeSelectedPicksAll) {
+      const holder = threePickSwaps[id];
+      if (holder && !threeActiveProtections[id]) out[id] = holder;
+    }
+    return out;
+  }, [threeSelectedPicksAll, threePickSwaps, threeActiveProtections]);
+  // Swap picks stay with their owner: they are not sent in the deal.
+  const outgoingUserPicksThree = useMemo(
+    () => userSelectedPicks.filter((id) => !threeActiveSwaps[id]),
+    [userSelectedPicks, threeActiveSwaps]
+  );
+  const outgoingPartnerPicksThree = useMemo(
+    () => partnerSelectedPicks.filter((id) => !threeActiveSwaps[id]),
+    [partnerSelectedPicks, threeActiveSwaps]
+  );
+  const outgoingThirdPicksThree = useMemo(
+    () => thirdSelectedPicks.filter((id) => !threeActiveSwaps[id]),
+    [thirdSelectedPicks, threeActiveSwaps]
+  );
+  const threePreviewPicks = useMemo(
+    () =>
+      futurePicks.map((fp) => {
+        const protection = threeActiveProtections[fp.id];
+        if (protection) return { ...fp, protection };
+        const swapHolder = threeActiveSwaps[fp.id];
+        if (swapHolder) return { ...fp, swap: { holderTeamId: swapHolder } };
+        return fp;
+      }),
+    [futurePicks, threeActiveProtections, threeActiveSwaps]
+  );
+  const threeLegs = useMemo<ThreeTeamLeg[]>(() => {
+    if (!threeTeamsValid) return [];
+    const sources = [
+      { teamId: userTeamId, playerIds: userSelected, pickIds: outgoingUserPicksThree },
+      { teamId: activePartnerId, playerIds: partnerSelected, pickIds: outgoingPartnerPicksThree },
+      { teamId: activeThirdId, playerIds: thirdSelected, pickIds: outgoingThirdPicksThree },
+    ];
+    const legs = new Map<string, ThreeTeamLeg>();
+    for (const src of sources) {
+      const others = threeTeamIds.filter((id) => id !== src.teamId);
+      const add = (kind: 'player' | 'pick', id: string) => {
+        const chosen = threeDest[id];
+        const dest = chosen && others.includes(chosen) ? chosen : others[0];
+        const key = `${src.teamId}>${dest}`;
+        let leg = legs.get(key);
+        if (!leg) {
+          leg = { fromTeamId: src.teamId, toTeamId: dest, playerIds: [], pickIds: [] };
+          legs.set(key, leg);
+        }
+        if (kind === 'player') leg.playerIds.push(id);
+        else leg.pickIds.push(id);
+      };
+      for (const id of src.playerIds) add('player', id);
+      for (const id of src.pickIds) add('pick', id);
+    }
+    return Array.from(legs.values());
+  }, [
+    threeTeamsValid,
+    threeTeamIds,
+    userTeamId,
+    activePartnerId,
+    activeThirdId,
+    userSelected,
+    outgoingUserPicksThree,
+    partnerSelected,
+    outgoingPartnerPicksThree,
+    thirdSelected,
+    outgoingThirdPicksThree,
+    threeDest,
+  ]);
+  const threeHasAny =
+    userSelected.length +
+      userSelectedPicks.length +
+      partnerSelected.length +
+      partnerSelectedPicks.length +
+      thirdSelected.length +
+      thirdSelectedPicks.length >
+    0;
+  const threeError = useMemo(() => {
+    if (!threeTeamsValid || !threeHasAny) return null;
+    return validateThreeTeamTrade(
+      {
+        teamIds: threeTeamIds,
+        legs: threeLegs,
+        ...(Object.keys(threeActiveProtections).length > 0
+          ? { pickProtections: threeActiveProtections }
+          : {}),
+        ...(Object.keys(threeActiveSwaps).length > 0 ? { pickSwaps: threeActiveSwaps } : {}),
+      },
+      players,
+      teams,
+      futurePicks,
+      salaryCap
+    );
+  }, [
+    threeTeamsValid,
+    threeHasAny,
+    threeTeamIds,
+    threeLegs,
+    threeActiveProtections,
+    threeActiveSwaps,
+    players,
+    teams,
+    futurePicks,
+    salaryCap,
+  ]);
+  // Acceptance verdicts for the two CPU partners (the shared engine rule).
+  const threeVerdicts = useMemo(() => {
+    if (!threeTeamsValid || !threeHasAny) return [];
+    const out: {
+      teamId: string;
+      accepted: boolean;
+      reasons: string[];
+      received: number;
+      sent: number;
+    }[] = [];
+    for (const teamId of [activePartnerId, activeThirdId]) {
+      const team = teams.find((t) => t.id === teamId);
+      if (!team || team.ownerUserId) continue;
+      const incomingPlayers = threeLegs
+        .filter((l) => l.toTeamId === teamId)
+        .flatMap((l) => l.playerIds);
+      const incomingPicks = threeLegs
+        .filter((l) => l.toTeamId === teamId)
+        .flatMap((l) => l.pickIds);
+      const outgoingPlayers = threeLegs
+        .filter((l) => l.fromTeamId === teamId)
+        .flatMap((l) => l.playerIds);
+      const outgoingPicks = threeLegs
+        .filter((l) => l.fromTeamId === teamId)
+        .flatMap((l) => l.pickIds);
+      const acc = evaluateTradeAcceptance(
+        teamId,
+        incomingPlayers,
+        incomingPicks,
+        outgoingPlayers,
+        outgoingPicks,
+        players,
+        teams,
+        threePreviewPicks,
+        seasonYear,
+        salaryCap,
+        undefined,
+        threeActiveSwaps
+      );
+      out.push({
+        teamId,
+        accepted: acc.accepted,
+        reasons: acc.reasons,
+        received: acc.incoming,
+        sent: acc.outgoing,
+      });
+    }
+    return out;
+  }, [
+    threeTeamsValid,
+    threeHasAny,
+    activePartnerId,
+    activeThirdId,
+    threeLegs,
+    teams,
+    players,
+    threePreviewPicks,
+    seasonYear,
+    salaryCap,
+    threeActiveSwaps,
+  ]);
+  const canProposeThree =
+    !tradeDeadlinePassed &&
+    threeTeamsValid &&
+    threeHasAny &&
+    !threeError &&
+    threeVerdicts.every((v) => v.accepted);
+
+  const toggleThirdPlayer = (id: string) => {
+    setFeedback(null);
+    setThreeDest((prev) => {
+      const out = { ...prev };
+      delete out[id];
+      return out;
+    });
+    setThirdSelected((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+  const toggleThirdPick = (id: string) => {
+    setFeedback(null);
+    setThreeDest((prev) => {
+      const out = { ...prev };
+      delete out[id];
+      return out;
+    });
+    setThirdSelectedPicks((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+  const handleSelectThirdPartner = (id: string) => {
+    setThirdPartnerId(id);
+    setThirdSelected([]);
+    setThirdSelectedPicks([]);
+    setThreeDest({});
+    setThreePickProtections({});
+    setThreePickSwaps({});
+    setFeedback(null);
+  };
+  const setThreePickProtection = (id: string, patch: Partial<PickProtectionDraft>) => {
+    setFeedback(null);
+    if (patch.range !== undefined && patch.range !== null) {
+      setThreePickSwaps((prev) => {
+        if (!(id in prev)) return prev;
+        const out = { ...prev };
+        delete out[id];
+        return out;
+      });
+    }
+    setThreePickProtections((prev) => {
+      const current = prev[id] ?? {
+        range: null,
+        years: 1,
+        fallback: 'unprotected' as const,
+      };
+      const next = { ...current, ...patch };
+      const out = { ...prev };
+      if (next.range === null) delete out[id];
+      else out[id] = next;
+      return out;
+    });
+  };
+  const toggleThreePickSwap = (id: string, holderId: string) => {
+    setFeedback(null);
+    setThreePickSwaps((prev) => {
+      const out = { ...prev };
+      if (out[id] === holderId) delete out[id];
+      else out[id] = holderId;
+      return out;
+    });
+    // A pick cannot carry both a protection and a swap right.
+    setThreePickProtections((prev) => {
+      if (!(id in prev)) return prev;
+      const out = { ...prev };
+      delete out[id];
+      return out;
+    });
+  };
+  const switchTradeMode = (mode: 'two' | 'three') => {
+    if (mode === tradeMode) return;
+    setTradeMode(mode);
+    setUserSelected([]);
+    setPartnerSelected([]);
+    setThirdSelected([]);
+    setUserSelectedPicks([]);
+    setPartnerSelectedPicks([]);
+    setThirdSelectedPicks([]);
+    setUserPickProtections({});
+    setUserPickSwaps([]);
+    setPartnerPickSwaps([]);
+    setPartnerPickProtections({});
+    setThreeDest({});
+    setThreePickProtections({});
+    setThreePickSwaps({});
+    setFeedback(null);
+  };
+  const handleSubmitThreeTeamTrade = () => {
+    if (!onExecuteThreeTeamTrade) return;
+    const res = onExecuteThreeTeamTrade({
+      teamIds: threeTeamIds,
+      legs: threeLegs,
+      ...(Object.keys(threeActiveProtections).length > 0
+        ? { pickProtections: threeActiveProtections }
+        : {}),
+      ...(Object.keys(threeActiveSwaps).length > 0 ? { pickSwaps: threeActiveSwaps } : {}),
+    });
+    if (res.ok) {
+      setUserSelected([]);
+      setPartnerSelected([]);
+      setThirdSelected([]);
+      setUserSelectedPicks([]);
+      setPartnerSelectedPicks([]);
+      setThirdSelectedPicks([]);
+      setThreeDest({});
+      setThreePickProtections({});
+      setThreePickSwaps({});
+      setFeedback({
+        type: 'ok',
+        text: 'Three-team trade completed! Rosters and draft picks updated.',
+      });
+    } else {
+      setFeedback({ type: 'err', text: res.error ?? 'Trade rejected.' });
+    }
+  };
+  // Names for one three-team leg line.
+  const threeLegLabel = (leg: ThreeTeamLeg): string => {
+    const names = [
+      ...leg.playerIds.map((id) => {
+        const p = players.find((x) => x.id === id);
+        return p ? `${p.firstName} ${p.lastName}` : id;
+      }),
+      ...leg.pickIds.map((id) => {
+        const fp = threePreviewPicks.find((x) => x.id === id);
+        return fp ? formatPickLabel(fp) : 'pick';
+      }),
+    ];
+    return names.join(', ');
+  };
+  const threeActiveSelectionCount = (slot: 'user' | 'partner' | 'third'): number => {
+    if (slot === 'user') return userSelected.length + userSelectedPicks.length;
+    if (slot === 'partner') return partnerSelected.length + partnerSelectedPicks.length;
+    return thirdSelected.length + thirdSelectedPicks.length;
+  };
+  const canSubmitTrade = tradeMode === 'two' ? canPropose : canProposeThree;
+  // Destination chips for a selected asset in three-team mode.
+  const renderDestChips = (assetId: string, fromTeamId: string) => {
+    const current = destFor(assetId, fromTeamId);
+    return (
+      <View style={styles.protectionRow}>
+        {threeDestinations(fromTeamId).map((id) => {
+          const active = current === id;
+          return (
+            <Pressable
+              key={id}
+              style={[styles.protectionChip, active && styles.protectionChipActive]}
+              onPress={() => setDest(assetId, id)}
+            >
+              <Text
+                style={[styles.protectionChipText, active && styles.protectionChipTextActive]}
+              >
+                To {id === userTeamId ? 'You' : teamAbbr(id)}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    );
+  };
+  const renderThreePlayer = (
+    p: Player,
+    fromTeamId: string,
+    selected: boolean,
+    onToggle: () => void
+  ) => (
+    <View key={p.id}>
+      <Pressable
+        style={[styles.playerCard, selected && styles.playerCardSelected]}
+        onPress={onToggle}
+        onLongPress={() => setQuickViewPlayer(p)}
+      >
+        <View style={styles.playerRowTop}>
+          <Text style={styles.playerName} numberOfLines={1}>
+            {p.firstName.charAt(0)}. {p.lastName}
+          </Text>
+          <Text style={styles.playerOvr}>{p.ratings.overall}</Text>
+        </View>
+        <Text style={styles.playerMeta}>
+          {p.position} · {fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~
+          {Math.round(playerTradeValue(p))}
+        </Text>
+      </Pressable>
+      {selected && renderDestChips(p.id, fromTeamId)}
+    </View>
+  );
+  const renderThreePick = (
+    fp: FutureDraftPick,
+    fromTeamId: string,
+    selected: boolean,
+    onToggle: () => void
+  ) => {
+    const previewPick = threePreviewPicks.find((x) => x.id === fp.id) ?? fp;
+    const swapHolder = threeActiveSwaps[fp.id];
+    const swapOn = swapHolder !== undefined;
+    const protectable = eligibleOwnFirst(fp, fromTeamId);
+    const swapHolders = threeSwapHoldersFor(fp, fromTeamId);
+    const draft = threePickProtections[fp.id];
+    const chosenRange = draft?.range ?? null;
+    const chosenYears = draft?.years ?? 1;
+    const chosenFallback = draft?.fallback ?? 'unprotected';
+    return (
+      <View key={fp.id}>
+        <Pressable
+          style={[styles.pickCard, selected && styles.pickCardSelected]}
+          onPress={onToggle}
+        >
+          <Text style={styles.pickName}>{formatPickLabel(previewPick)}</Text>
+          <Text style={styles.pickMeta}>
+            {fp.round === 1 ? '1st Round' : '2nd Round'} · ~{Math.round(pickValue(previewPick))}
+          </Text>
+        </Pressable>
+        {selected && !swapOn && renderDestChips(fp.id, fromTeamId)}
+        {selected && !swapOn && (protectable || swapHolders.length > 0) && (
+          <View>
+            <View style={styles.protectionRow}>
+              {protectable &&
+                PROTECTION_OPTIONS.filter(
+                  (opt) => !(opt.range === 12 && fp.seasonYear >= 2027)
+                ).map((opt) => {
+                  const active = chosenRange === opt.range;
+                  return (
+                    <Pressable
+                      key={opt.label}
+                      style={[styles.protectionChip, active && styles.protectionChipActive]}
+                      onPress={() => setThreePickProtection(fp.id, { range: opt.range })}
+                    >
+                      <Text
+                        style={[
+                          styles.protectionChipText,
+                          active && styles.protectionChipTextActive,
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              {swapHolders.map((holderId) => (
+                <Pressable
+                  key={`swap-${holderId}`}
+                  style={styles.protectionChip}
+                  onPress={() => toggleThreePickSwap(fp.id, holderId)}
+                >
+                  <Text style={styles.protectionChipText}>
+                    Swap to {holderId === userTeamId ? 'You' : teamAbbr(holderId)}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            {chosenRange !== null && (
+              <View style={styles.protectionRow}>
+                {PROTECTION_YEARS.map((years) => {
+                  const active = chosenYears === years;
+                  return (
+                    <Pressable
+                      key={years}
+                      style={[styles.protectionChip, active && styles.protectionChipActive]}
+                      onPress={() => setThreePickProtection(fp.id, { years })}
+                    >
+                      <Text
+                        style={[
+                          styles.protectionChipText,
+                          active && styles.protectionChipTextActive,
+                        ]}
+                      >
+                        thru {fp.seasonYear + years - 1}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                {PROTECTION_FALLBACKS.map((fb) => {
+                  const active = chosenFallback === fb.value;
+                  return (
+                    <Pressable
+                      key={fb.value}
+                      style={[styles.protectionChip, active && styles.protectionChipActive]}
+                      onPress={() => setThreePickProtection(fp.id, { fallback: fb.value })}
+                    >
+                      <Text
+                        style={[
+                          styles.protectionChipText,
+                          active && styles.protectionChipTextActive,
+                        ]}
+                      >
+                        {fb.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+          </View>
+        )}
+        {selected && swapOn && (
+          <View style={styles.protectionRow}>
+            {[
+              swapHolder,
+              ...swapHolders.filter((holderId) => holderId !== swapHolder),
+            ].map((holderId) => {
+              const active = swapHolder === holderId;
+              return (
+                <Pressable
+                  key={`swap-${holderId}`}
+                  style={[styles.protectionChip, active && styles.protectionChipActive]}
+                  onPress={() => toggleThreePickSwap(fp.id, holderId)}
+                >
+                  <Text
+                    style={[
+                      styles.protectionChipText,
+                      active && styles.protectionChipTextActive,
+                    ]}
+                  >
+                    Swap to {holderId === userTeamId ? 'You' : teamAbbr(holderId)}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
+      </View>
+    );
+  };
+
   // Only surface offers addressed to THIS device's team — in shared
   // leagues the offer may target another GM's franchise
   const visibleOffer =
@@ -650,8 +1417,34 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         </View>
       )}
 
+      {/* Trade mode toggle: two-team or three-team deal */}
+      <View style={styles.modeRow}>
+        {(['two', 'three'] as const).map((mode) => {
+          const active = tradeMode === mode;
+          return (
+            <Pressable
+              key={mode}
+              style={[styles.modeChip, active && styles.modeChipActive]}
+              onPress={() => switchTradeMode(mode)}
+            >
+              <Text style={[styles.modeChipText, active && styles.modeChipTextActive]}>
+                {mode === 'two' ? '2-Team Trade' : '3-Team Trade'}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {tradeMode === 'two' && (
+        <>
       <Text style={styles.sectionTitle}>SELECT TRADE PARTNER</Text>
-      <Pressable style={styles.partnerSelector} onPress={() => setPartnerPickerOpen(true)}>
+      <Pressable
+        style={styles.partnerSelector}
+        onPress={() => {
+          setPickerTarget('partner');
+          setPartnerPickerOpen(true);
+        }}
+      >
         {partnerTeam && <TeamLogo logo={partnerTeam.logo} size={30} />}
         <View style={styles.partnerSelectorInfo}>
           <Text style={styles.partnerSelectorName} numberOfLines={1}>
@@ -669,7 +1462,12 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
 
       {scout && (
         <View style={styles.scoutCard}>
-          <View style={styles.scoutHeader}>
+          <Pressable
+            style={[styles.scoutHeader, !scoutOpen && styles.scoutHeaderCollapsed]}
+            onPress={() => setScoutOpen((o) => !o)}
+            accessibilityRole="button"
+            accessibilityLabel={scoutOpen ? 'Hide scout report' : 'Show scout report'}
+          >
             <Text style={styles.scoutTitle}>
               SCOUT REPORT — {scout.team.city} {scout.team.name}
             </Text>
@@ -683,38 +1481,44 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             >
               <Text style={styles.scoutModeText}>{scout.modeLabel}</Text>
             </View>
-          </View>
-          <Text style={styles.scoutSummary}>{scout.summary}</Text>
+            <Text style={styles.scoutChevron}>{scoutOpen ? '▾' : '▸'}</Text>
+          </Pressable>
 
-          {scout.tradeBlock.length > 0 && (
+          {scoutOpen && (
             <>
-              <Text style={styles.scoutSection}>ON THE TRADE BLOCK</Text>
-              {scout.tradeBlock.map(({ player, reason }) => (
-                <View key={player.id} style={styles.scoutRow}>
-                  <Text style={styles.scoutName} numberOfLines={1}>
-                    {player.firstName} {player.lastName}
-                  </Text>
-                  <Text style={styles.scoutMeta}>
-                    {player.position} · {player.ratings.overall} OVR · {reason}
-                  </Text>
-                </View>
-              ))}
-            </>
-          )}
+              <Text style={styles.scoutSummary}>{scout.summary}</Text>
 
-          {scout.targets.length > 0 && (
-            <>
-              <Text style={styles.scoutSection}>LIKELY TARGETS</Text>
-              {scout.targets.map(({ player, fromTeamAbbr, reason }) => (
-                <View key={player.id} style={styles.scoutRow}>
-                  <Text style={styles.scoutName} numberOfLines={1}>
-                    {player.firstName} {player.lastName}
-                  </Text>
-                  <Text style={styles.scoutMeta}>
-                    {player.position} · {player.ratings.overall} OVR · from {fromTeamAbbr} · {reason}
-                  </Text>
-                </View>
-              ))}
+              {scout.tradeBlock.length > 0 && (
+                <>
+                  <Text style={styles.scoutSection}>ON THE TRADE BLOCK</Text>
+                  {scout.tradeBlock.map(({ player, reason }) => (
+                    <View key={player.id} style={styles.scoutRow}>
+                      <Text style={styles.scoutName} numberOfLines={1}>
+                        {player.firstName} {player.lastName}
+                      </Text>
+                      <Text style={styles.scoutMeta}>
+                        {player.position} · {player.ratings.overall} OVR · {reason}
+                      </Text>
+                    </View>
+                  ))}
+                </>
+              )}
+
+              {scout.targets.length > 0 && (
+                <>
+                  <Text style={styles.scoutSection}>LIKELY TARGETS</Text>
+                  {scout.targets.map(({ player, fromTeamAbbr, reason }) => (
+                    <View key={player.id} style={styles.scoutRow}>
+                      <Text style={styles.scoutName} numberOfLines={1}>
+                        {player.firstName} {player.lastName}
+                      </Text>
+                      <Text style={styles.scoutMeta}>
+                        {player.position} · {player.ratings.overall} OVR · from {fromTeamAbbr} · {reason}
+                      </Text>
+                    </View>
+                  ))}
+                </>
+              )}
             </>
           )}
         </View>
@@ -780,6 +1584,114 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           </Pressable>
         </View>
       )}
+        </>
+      )}
+
+      {tradeMode === 'three' && (
+        <>
+          <Text style={styles.sectionTitle}>SELECT TRADE PARTNERS</Text>
+          <Pressable
+            style={styles.partnerSelector}
+            onPress={() => {
+              setPickerTarget('partner');
+              setPartnerPickerOpen(true);
+            }}
+          >
+            {partnerTeam && <TeamLogo logo={partnerTeam.logo} size={30} />}
+            <View style={styles.partnerSelectorInfo}>
+              <Text style={styles.partnerSelectorName} numberOfLines={1}>
+                {partnerTeam ? `${partnerTeam.city} ${partnerTeam.name}` : 'Select a team'}
+              </Text>
+              {partnerTeam && (
+                <Text style={styles.partnerSelectorSub}>
+                  Partner 1 · {partnerTeam.wins}-{partnerTeam.losses} ·{' '}
+                  {TEAM_MODE_INFO[teamModeOf(partnerTeam, players)].label}
+                </Text>
+              )}
+            </View>
+            <Text style={styles.partnerSelectorChevron}>▾</Text>
+          </Pressable>
+          <Pressable
+            style={styles.partnerSelector}
+            onPress={() => {
+              setPickerTarget('third');
+              setPartnerPickerOpen(true);
+            }}
+          >
+            {thirdTeam && <TeamLogo logo={thirdTeam.logo} size={30} />}
+            <View style={styles.partnerSelectorInfo}>
+              <Text style={styles.partnerSelectorName} numberOfLines={1}>
+                {thirdTeam ? `${thirdTeam.city} ${thirdTeam.name}` : 'Select a team'}
+              </Text>
+              {thirdTeam && (
+                <Text style={styles.partnerSelectorSub}>
+                  Partner 2 · {thirdTeam.wins}-{thirdTeam.losses} ·{' '}
+                  {TEAM_MODE_INFO[teamModeOf(thirdTeam, players)].label}
+                </Text>
+              )}
+            </View>
+            <Text style={styles.partnerSelectorChevron}>▾</Text>
+          </Pressable>
+
+          <View style={styles.threeSummaryCard}>
+            <Text style={styles.summaryLabel}>THREE-TEAM TRADE</Text>
+            {threeLegs.length === 0 && Object.keys(threeActiveSwaps).length === 0 ? (
+              <Text style={styles.threeHint}>
+                Pick assets for at least two teams. Each team must send and receive at least one
+                asset. Tap a selected asset to choose where it goes.
+              </Text>
+            ) : (
+              <>
+                {threeLegs.map((leg, idx) => (
+                  <Text key={idx} style={styles.threeLegLine}>
+                    {leg.fromTeamId === userTeamId ? 'You' : teamAbbr(leg.fromTeamId)} →{' '}
+                    {leg.toTeamId === userTeamId ? 'You' : teamAbbr(leg.toTeamId)}:{' '}
+                    {threeLegLabel(leg)}
+                  </Text>
+                ))}
+                {Object.entries(threeActiveSwaps).map(([pickId, holderId]) => {
+                  const fp = futurePicks.find((x) => x.id === pickId);
+                  if (!fp) return null;
+                  return (
+                    <Text key={`swap-${pickId}`} style={styles.threeLegLine}>
+                      Swap: {holderId === userTeamId ? 'You' : teamAbbr(holderId)} can swap{' '}
+                      {`${teamAbbr(fp.ownerTeamId)}'s ${fp.seasonYear} 1st`}
+                    </Text>
+                  );
+                })}
+              </>
+            )}
+          </View>
+
+          {threeError && threeHasAny && (
+            <View style={[styles.verdictBanner, styles.verdictWarn]}>
+              <Text style={styles.verdictText}>⚠ {threeError}</Text>
+            </View>
+          )}
+          {!threeError &&
+            threeVerdicts.map((v) => (
+              <View
+                key={v.teamId}
+                style={[styles.verdictBanner, v.accepted ? styles.verdictOk : styles.verdictWarn]}
+              >
+                <Text style={styles.verdictText}>
+                  {v.accepted
+                    ? `${teamAbbr(v.teamId)} likely accepts this deal (they'd get ~${Math.round(
+                        v.received
+                      )}, give ~${Math.round(v.sent)})`
+                    : `${teamAbbr(v.teamId)} likely declines — ${
+                        v.reasons[0] ?? "they're asking for more than you're offering"
+                      } (they'd get ~${Math.round(v.received)}, give ~${Math.round(v.sent)})`}
+                </Text>
+              </View>
+            ))}
+          {!onExecuteThreeTeamTrade && (
+            <View style={[styles.verdictBanner, styles.verdictWarn]}>
+              <Text style={styles.verdictText}>Three-team trades are not available right now.</Text>
+            </View>
+          )}
+        </>
+      )}
 
       {feedback && (
         <View
@@ -793,15 +1705,21 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       )}
 
       <Pressable
-        style={[styles.proposeBtn, !canPropose && styles.proposeBtnDisabled]}
-        onPress={handleSubmitTrade}
-        disabled={!canPropose}
+        style={[styles.proposeBtn, !canSubmitTrade && styles.proposeBtnDisabled]}
+        onPress={tradeMode === 'two' ? handleSubmitTrade : handleSubmitThreeTeamTrade}
+        disabled={!canSubmitTrade}
       >
-        <Text style={[styles.proposeBtnText, !canPropose && styles.proposeBtnTextDisabled]}>
-          {tradeDeadlinePassed ? 'Trade Deadline Passed' : 'Propose & Execute Trade'}
+        <Text style={[styles.proposeBtnText, !canSubmitTrade && styles.proposeBtnTextDisabled]}>
+          {tradeDeadlinePassed
+            ? 'Trade Deadline Passed'
+            : tradeMode === 'three'
+              ? 'Propose & Execute Three-Team Trade'
+              : 'Propose & Execute Trade'}
         </Text>
       </Pressable>
 
+      {tradeMode === 'two' && (
+      <>
       {/* Two-column Asset Picker */}
       <View style={styles.columns}>
         <View style={styles.column}>
@@ -978,9 +1896,25 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             const selected = partnerSelectedPicks.includes(fp.id);
             const partnerSwapOn = partnerPickSwaps.includes(fp.id);
             const partnerSwapable = canPartnerSwapPick(fp);
+            const partnerProtectable = eligibleOwnFirst(fp, activePartnerId);
+            const partnerProtDraft = partnerPickProtections[fp.id];
+            const partnerChosenRange = partnerProtDraft?.range ?? null;
+            const partnerChosenYears = partnerProtDraft?.years ?? 1;
+            const partnerChosenFallback = partnerProtDraft?.fallback ?? 'unprotected';
             const displayPick = partnerSwapOn
               ? { ...fp, swap: { holderTeamId: userTeamId } }
-              : fp;
+              : partnerChosenRange !== null
+                ? {
+                    ...fp,
+                    protection: {
+                      ...(partnerChosenRange === 'lottery'
+                        ? { lottery: true }
+                        : { topN: partnerChosenRange }),
+                      throughYear: fp.seasonYear + partnerChosenYears - 1,
+                      fallback: partnerChosenFallback,
+                    },
+                  }
+                : fp;
             return (
               <View key={fp.id}>
                 <Pressable
@@ -989,24 +1923,92 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                 >
                   <Text style={styles.pickName}>{formatPickLabel(displayPick)}</Text>
                   <Text style={styles.pickMeta}>
-                    {fp.round === 1 ? '1st Round' : '2nd Round'} · ~{Math.round(pickValue(fp))}
+                    {fp.round === 1 ? '1st Round' : '2nd Round'} · ~{Math.round(pickValue(displayPick))}
                   </Text>
                 </Pressable>
-                {selected && partnerSwapable && (
-                  <View style={styles.protectionRow}>
-                    <Pressable
-                      style={[styles.protectionChip, partnerSwapOn && styles.protectionChipActive]}
-                      onPress={() => togglePartnerSwap(fp.id)}
-                    >
-                      <Text
-                        style={[
-                          styles.protectionChipText,
-                          partnerSwapOn && styles.protectionChipTextActive,
-                        ]}
-                      >
-                        Ask for swap rights
-                      </Text>
-                    </Pressable>
+                {selected && (partnerProtectable || partnerSwapable) && (
+                  <View>
+                    <View style={styles.protectionRow}>
+                      {partnerProtectable &&
+                        PROTECTION_OPTIONS.filter(
+                          (opt) => !(opt.range === 12 && fp.seasonYear >= 2027)
+                        ).map((opt) => {
+                          const active = partnerChosenRange === opt.range;
+                          return (
+                            <Pressable
+                              key={opt.label}
+                              style={[styles.protectionChip, active && styles.protectionChipActive]}
+                              onPress={() => setPartnerPickProtection(fp.id, { range: opt.range })}
+                            >
+                              <Text
+                                style={[
+                                  styles.protectionChipText,
+                                  active && styles.protectionChipTextActive,
+                                ]}
+                              >
+                                {opt.label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      {partnerSwapable && (
+                        <Pressable
+                          style={[styles.protectionChip, partnerSwapOn && styles.protectionChipActive]}
+                          onPress={() => togglePartnerSwap(fp.id)}
+                        >
+                          <Text
+                            style={[
+                              styles.protectionChipText,
+                              partnerSwapOn && styles.protectionChipTextActive,
+                            ]}
+                          >
+                            Ask for swap rights
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+                    {partnerChosenRange !== null && (
+                      <View style={styles.protectionRow}>
+                        {PROTECTION_YEARS.map((years) => {
+                          const active = partnerChosenYears === years;
+                          return (
+                            <Pressable
+                              key={years}
+                              style={[styles.protectionChip, active && styles.protectionChipActive]}
+                              onPress={() => setPartnerPickProtection(fp.id, { years })}
+                            >
+                              <Text
+                                style={[
+                                  styles.protectionChipText,
+                                  active && styles.protectionChipTextActive,
+                                ]}
+                              >
+                                thru {fp.seasonYear + years - 1}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                        {PROTECTION_FALLBACKS.map((fb) => {
+                          const active = partnerChosenFallback === fb.value;
+                          return (
+                            <Pressable
+                              key={fb.value}
+                              style={[styles.protectionChip, active && styles.protectionChipActive]}
+                              onPress={() => setPartnerPickProtection(fp.id, { fallback: fb.value })}
+                            >
+                              <Text
+                                style={[
+                                  styles.protectionChipText,
+                                  active && styles.protectionChipTextActive,
+                                ]}
+                              >
+                                {fb.label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    )}
                   </View>
                 )}
               </View>
@@ -1015,6 +2017,94 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           </ScrollView>
         </View>
       </View>
+      </>
+      )}
+
+      {tradeMode === 'three' && (
+        <View>
+          <View style={styles.modeRow}>
+            {(
+              [
+                { key: 'user', label: userTeam?.abbreviation ?? 'YOU' },
+                { key: 'partner', label: partnerTeam?.abbreviation ?? '—' },
+                { key: 'third', label: thirdTeam?.abbreviation ?? '—' },
+              ] as { key: 'user' | 'partner' | 'third'; label: string }[]
+            ).map((slot) => {
+              const active = threeAssetTeam === slot.key;
+              const count = threeActiveSelectionCount(slot.key);
+              return (
+                <Pressable
+                  key={slot.key}
+                  style={[styles.modeChip, active && styles.modeChipActive]}
+                  onPress={() => setThreeAssetTeam(slot.key)}
+                >
+                  <Text style={[styles.modeChipText, active && styles.modeChipTextActive]}>
+                    {slot.label}
+                    {count > 0 ? ` (${count})` : ''}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <ScrollView
+            nestedScrollEnabled
+            style={styles.columnScroll}
+            showsVerticalScrollIndicator={false}
+          >
+            {threeAssetTeam === 'user' && (
+              <>
+                {userRoster.map((p) =>
+                  renderThreePlayer(p, userTeamId, userSelected.includes(p.id), () =>
+                    toggleUserPlayer(p.id)
+                  )
+                )}
+                {userOwnedPicks.map((fp) =>
+                  renderThreePick(
+                    fp,
+                    userTeamId,
+                    userSelectedPicks.includes(fp.id),
+                    () => toggleUserPick(fp.id)
+                  )
+                )}
+              </>
+            )}
+            {threeAssetTeam === 'partner' && (
+              <>
+                {partnerRoster.map((p) =>
+                  renderThreePlayer(p, activePartnerId, partnerSelected.includes(p.id), () =>
+                    togglePartnerPlayer(p.id)
+                  )
+                )}
+                {partnerOwnedPicks.map((fp) =>
+                  renderThreePick(
+                    fp,
+                    activePartnerId,
+                    partnerSelectedPicks.includes(fp.id),
+                    () => togglePartnerPick(fp.id)
+                  )
+                )}
+              </>
+            )}
+            {threeAssetTeam === 'third' && (
+              <>
+                {thirdRoster.map((p) =>
+                  renderThreePlayer(p, activeThirdId, thirdSelected.includes(p.id), () =>
+                    toggleThirdPlayer(p.id)
+                  )
+                )}
+                {thirdOwnedPicks.map((fp) =>
+                  renderThreePick(
+                    fp,
+                    activeThirdId,
+                    thirdSelectedPicks.includes(fp.id),
+                    () => toggleThirdPick(fp.id)
+                  )
+                )}
+              </>
+            )}
+          </ScrollView>
+        </View>
+      )}
 
       {/* Trade partner picker — jump straight to any franchise */}
       <Modal
@@ -1026,22 +2116,28 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         <Pressable style={styles.modalOverlay} onPress={() => setPartnerPickerOpen(false)}>
           <Pressable style={styles.modalCard} onPress={() => {}}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Choose Trade Partner</Text>
+              <Text style={styles.modalTitle}>
+                {pickerTarget === 'third' ? 'Choose Third Team' : 'Choose Trade Partner'}
+              </Text>
               <Pressable onPress={() => setPartnerPickerOpen(false)}>
                 <Text style={styles.closeText}>Close</Text>
               </Pressable>
             </View>
             <ScrollView style={styles.teamPickerScroll}>
               <View style={styles.teamPickerGrid}>
-                {otherTeams.map((t) => {
-                  const active = t.id === activePartnerId;
+                {otherTeams
+                  .filter((t) => !(pickerTarget === 'third' && t.id === activePartnerId))
+                  .map((t) => {
+                  const active =
+                    pickerTarget === 'third' ? t.id === activeThirdId : t.id === activePartnerId;
                   const mode = teamModeOf(t, players);
                   return (
                     <Pressable
                       key={t.id}
                       style={[styles.teamPickChip, active && styles.teamPickChipActive]}
                       onPress={() => {
-                        handleSelectPartner(t.id);
+                        if (pickerTarget === 'third') handleSelectThirdPartner(t.id);
+                        else handleSelectPartner(t.id);
                         setPartnerPickerOpen(false);
                       }}
                     >
@@ -1468,6 +2564,14 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'center',
     marginBottom: 6,
   },
+  scoutHeaderCollapsed: {
+    marginBottom: 0,
+  },
+  scoutChevron: {
+    color: t.textMuted,
+    fontSize: 12,
+    marginLeft: 8,
+  },
   scoutTitle: {
     color: t.textBody,
     fontSize: 13,
@@ -1520,5 +2624,52 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     color: t.textMuted,
     fontSize: 11,
     fontVariant: ['tabular-nums'],
+  },
+  modeRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 12,
+  },
+  modeChip: {
+    flex: 1,
+    alignItems: 'center',
+    backgroundColor: t.inset,
+    borderWidth: 1,
+    borderColor: t.border,
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 8,
+  },
+  modeChipActive: {
+    backgroundColor: t.accentSoft,
+    borderColor: t.accentBorder,
+  },
+  modeChipText: {
+    color: t.textMuted,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  modeChipTextActive: {
+    color: t.accentText,
+  },
+  threeSummaryCard: {
+    backgroundColor: t.inset,
+    borderWidth: 1,
+    borderColor: t.borderSoft,
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 10,
+  },
+  threeLegLine: {
+    color: t.textBody,
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 4,
+  },
+  threeHint: {
+    color: t.textMuted,
+    fontSize: 12,
+    lineHeight: 16,
+    marginTop: 4,
   },
 });

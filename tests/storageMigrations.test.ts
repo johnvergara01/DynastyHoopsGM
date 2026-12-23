@@ -24,6 +24,7 @@ import type {
   ScheduledGame,
   Team,
 } from '../src/engine/types';
+import { draftClassSizeFor } from '../src/engine/draft';
 import { newsItemKey } from '../src/utils/news';
 import { makePlayer, makeSnapshotShell, makeTeam } from './helpers';
 
@@ -130,6 +131,7 @@ function syncedSnapshot(): LeagueSnapshot {
     seasonGoals: [
       { id: '2026-wins', kind: 'wins', target: 41, text: 'Win 41 games' },
     ],
+    draftPreview: { draftYear: 2027, prospects: players.slice(0, 1) },
   });
 }
 
@@ -144,7 +146,10 @@ test('migrateSnapshot: a legacy v0 save gets every backfill and the current sche
   const migrated = migrateSnapshot(before);
 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(CURRENT_SCHEMA_VERSION, 6);
+  assert.equal(CURRENT_SCHEMA_VERSION, 7);
+  // v6 -> v7: in-season saves get a preview of the next draft class.
+  assert.equal(migrated.draftPreview?.draftYear, 2027);
+  assert.equal(migrated.draftPreview?.prospects.length, draftClassSizeFor(16));
   // v2 -> v3: every team gets a dead-money ledger.
   for (const t of migrated.teams) assert.deepEqual(t.deadMoney, []);
   // v3 -> v4 -> v5: old contracts keep flat cap hits and gain no team options.
@@ -272,9 +277,40 @@ test('migrateSnapshot: a v5 save bumps to schemaVersion 6 with no lottery histor
   const migrated = migrateSnapshot(v5);
 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(migrated.schemaVersion, 6);
   assert.equal(migrated.lotteryHistory, undefined);
+  // v6 -> v7 also runs: the save has no offseason, so it gets a class preview.
+  assert.equal(migrated.draftPreview?.draftYear, 2027);
+  assert.equal(migrated.draftPreview?.prospects.length, draftClassSizeFor(16));
   assert.equal(JSON.stringify(v5), before, 'input snapshot is not mutated');
+});
+
+test('migrateSnapshot: a v6 save gets a draft class preview only before the draft', () => {
+  const { teams, players } = league16();
+  const inSeason: LeagueSnapshot = {
+    ...makeSnapshotShell(
+      teams.map((t) => ({ ...t, deadMoney: [] })),
+      players
+    ),
+    schemaVersion: 6,
+  };
+  const before = JSON.stringify(inSeason);
+  const migrated = migrateSnapshot(inSeason);
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal(migrated.draftPreview?.draftYear, 2027);
+  assert.equal(migrated.draftPreview?.prospects.length, draftClassSizeFor(16));
+  for (const p of migrated.draftPreview?.prospects ?? []) {
+    assert.equal(p.teamId, null, 'preview prospects start unassigned');
+    assert.ok(p.age >= 19 && p.age <= 22, `prospect age ${p.age}`);
+  }
+  assert.equal(JSON.stringify(inSeason), before, 'input snapshot is not mutated');
+
+  // A save in the draft or free-agency phase gets its preview when the new
+  // season starts instead (the class is already in offseason.prospects).
+  const drafting: LeagueSnapshot = {
+    ...inSeason,
+    offseason: { phase: 'draft' } as LeagueSnapshot['offseason'],
+  };
+  assert.equal(migrateSnapshot(drafting).draftPreview, undefined);
 });
 
 test('migrateSnapshot: current and future versions are returned unchanged', () => {
@@ -296,6 +332,7 @@ test('buildCloudStateJson: includes every snapshot field in the cloud payload', 
   // Adding a LeagueSnapshot field means adding it to this list and to
   // buildCloudStateJson / snapshotFromCloudRow (HANDOFF §2.4).
   assert.deepEqual(Object.keys(stateJson).sort(), [
+    'draftPreview',
     'futurePicks',
     'hallOfFame',
     'history',
@@ -328,6 +365,7 @@ test('buildCloudStateJson: includes every snapshot field in the cloud payload', 
   assert.equal(stateJson.playoffs, null);
   assert.equal(stateJson.offseason, null);
   assert.equal(stateJson.pendingTradeOffer, null);
+  assert.deepEqual(stateJson.draftPreview, snap.draftPreview);
 });
 
 test('buildCloudStateJson: a minimal snapshot fills defaults for optional fields', () => {
@@ -349,6 +387,7 @@ test('buildCloudStateJson: a minimal snapshot fills defaults for optional fields
   assert.equal(stateJson.pendingTradeOffer, null);
   assert.deepEqual(stateJson.waivers, []);
   assert.deepEqual(stateJson.seasonGoals, []);
+  assert.equal(stateJson.draftPreview, null);
 });
 
 test('cloud push then pull round-trips every field', () => {
@@ -393,6 +432,7 @@ test('cloud push then pull round-trips every field', () => {
   assert.equal(pulled.pendingTradeOffer, null);
   assert.deepEqual(pulled.waivers, snap.waivers);
   assert.deepEqual(pulled.seasonGoals, snap.seasonGoals);
+  assert.deepEqual(pulled.draftPreview, snap.draftPreview);
   assert.equal(pulled.userTeamId, 'W1');
   assert.equal(pulled.lastSyncedAt, syncedAt);
   assert.equal(pulled.cloudRev, 7);
@@ -427,12 +467,15 @@ test('snapshotFromCloudRow: missing optional fields get safe defaults', () => {
   assert.equal(pulled.futurePicks, undefined);
   assert.equal(pulled.lotteryHistory, undefined);
   assert.equal(pulled.seasonGoals, undefined);
+  assert.equal(pulled.draftPreview, null);
   assert.equal(pulled.cloudRev, 0);
 
   // Pulled old cloud saves go through the same migration as local saves.
   const migrated = migrateSnapshot(pulled);
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
   assert.equal((migrated.futurePicks ?? []).length, 16 * 2 * 7);
+  assert.equal(migrated.draftPreview?.draftYear, 2026, 'preview for the next draft after the pulled season');
+  assert.equal(migrated.draftPreview?.prospects.length, draftClassSizeFor(16));
   for (const t of migrated.teams) assert.deepEqual(t.deadMoney, []);
   for (const p of migrated.players) {
     assert.equal(typeof p.secondaryPosition, 'object');

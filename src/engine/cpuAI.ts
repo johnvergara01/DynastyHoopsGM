@@ -17,7 +17,8 @@ import {
   getTeamPayroll,
   MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
-  MIN_VETERAN_SALARY,
+  MIN_ROSTER_SIZE,
+  minimumSalaryFor,
   playerTradeValueForTeam,
   secondApronLine,
   TRADE_STAR_OVR,
@@ -135,10 +136,11 @@ export function runCpuRosterManagement(
     // Teams carry their exceptions through this function; they are reset each startNextSeason.
     const mle = midLevelExceptionAmount(salaryCap);
     let teamState = team;
-    // True cap room only (or the vet minimum) — over-cap signings must use an exception.
+    // True cap room only (or a minimum deal at the player's own minimum) —
+    // over-cap signings must use an exception.
     // `charge` is the first-season cap charge (over-36 deals charge early years more).
-    const fitsCapRoom = (charge: number, payroll: number) =>
-      charge <= MIN_VETERAN_SALARY || payroll + charge <= salaryCap;
+    const fitsCapRoom = (charge: number, payroll: number, player: Player) =>
+      charge <= minimumSalaryFor(player) || payroll + charge <= salaryCap;
     // Exception a team can use for a charge it cannot fit under the apron (mirrors signFreeAgent).
     // Second apron teams (payroll over 130% of the cap) cannot use an exception.
     const exceptionFor = (charge: number, payroll: number): 'tpe' | 'mle' | null => {
@@ -168,7 +170,7 @@ export function runCpuRosterManagement(
       for (const fa of freeAgents) {
         const sal = estimateFreeAgentSalary(fa, capScale);
         const years = cpuOfferYears(fa);
-        if (fitsCapRoom(firstYearCapHit(fa.age, sal, years), payroll)) {
+        if (fitsCapRoom(firstYearCapHit(fa.age, sal, years), payroll, fa)) {
           affordable = fa;
           affordableYears = years;
           break;
@@ -222,7 +224,7 @@ export function runCpuRosterManagement(
         const years = cpuOfferYears(fa);
         const charge = firstYearCapHit(fa.age, sal, years);
         const projected = payroll - getContractCapHit(worstPlayer.contract) + charge;
-        if (fitsCapRoom(charge, projected)) {
+        if (fitsCapRoom(charge, projected, fa)) {
           upgrade = fa;
           upgradeYears = years;
           break;
@@ -290,6 +292,10 @@ interface CpuTradePackage {
   buyerPlayers: string[];
   buyerPicks: string[];
   sellerPicks: string[];
+  /** Protections the buyer ties to its own outgoing first-round picks */
+  pickProtections?: Record<string, PickProtection>;
+  /** Swap right the seller grants the buyer on the seller's own first (pickId -> buyer) */
+  pickSwaps?: Record<string, string>;
 }
 
 /** Runs the shared trade acceptance check with a prebuilt context. */
@@ -334,6 +340,7 @@ function buildCpuPackages(
   const buyerDir = ctx.directionByTeam.get(buyerId);
   if (!sellerDir || !buyerDir) return [];
   const buyerRoster = ctx.rosterByTeam.get(buyerId) ?? [];
+  const sellerRosterCount = (ctx.rosterByTeam.get(sellerId) ?? []).length;
 
   // The buyer can offer non-untouchable players: its best bench players plus
   // two cheap contracts that can make the salaries work. For a star, one core
@@ -430,54 +437,218 @@ function buildCpuPackages(
   // used only to skip hopeless candidates before the full acceptance check.
   const minSellerValue = sellerChipValue * 0.96;
 
-  const candidates: { pkg: CpuTradePackage; cost: number; sellerValue: number }[] = [];
+  interface PackagePlan {
+    pkg: CpuTradePackage;
+    cost: number;
+    sellerValue: number;
+  }
+  // Picks as they would look with the plan's protections and swap rights.
+  const pickWithTerms = (
+    pickProtections?: Record<string, PickProtection>,
+    pickSwaps?: Record<string, string>
+  ): FutureDraftPick[] =>
+    ctx.picks.map((fp) => {
+      const protection = pickProtections?.[fp.id];
+      if (protection) return { ...fp, protection: { ...protection } };
+      const holder = pickSwaps?.[fp.id];
+      if (holder) return { ...fp, swap: { holderTeamId: holder } };
+      return fp;
+    });
+  const seenPlans = new Set<string>();
+  const checkPlans = (plans: PackagePlan[], maxAccepted = 5): CpuTradePackage[] => {
+    plans.sort((a, b) => a.cost - b.cost);
+    const accepted: CpuTradePackage[] = [];
+    let checked = 0;
+    for (const { pkg } of plans) {
+      // Keep the search bounded on slow phones (the list is cost-ordered).
+      if (checked >= 80) break;
+      const termKey = `${
+        pkg.pickProtections
+          ? Object.entries(pkg.pickProtections)
+              .map(([id, pr]) => `${id}:${pr.lottery ? 'L' : pr.topN}`)
+              .join(',')
+          : ''
+      }|${pkg.pickSwaps ? Object.keys(pkg.pickSwaps).join(',') : ''}`;
+      const key = `${pkg.buyerPlayers.join(',')}:${pkg.buyerPicks.join(',')}:${termKey}`;
+      if (seenPlans.has(key)) continue;
+      seenPlans.add(key);
+      checked += 1;
+      const validationError = validateTrade(
+        sellerId,
+        buyerId,
+        [chip.id],
+        pkg.buyerPlayers,
+        ctx.players,
+        ctx.teams,
+        ctx.picks,
+        pkg.sellerPicks,
+        pkg.buyerPicks,
+        ctx.salaryCap,
+        pkg.pickProtections ?? {},
+        pkg.pickSwaps ?? {}
+      );
+      if (validationError) continue;
+      const planCtx =
+        pkg.pickProtections || pkg.pickSwaps
+          ? {
+              ...ctx,
+              picks: pickWithTerms(pkg.pickProtections, pkg.pickSwaps),
+              pickValues: new Map<string, number>(),
+            }
+          : ctx;
+      if (
+        !acceptsWith(
+          planCtx,
+          sellerId,
+          pkg.buyerPlayers,
+          pkg.buyerPicks,
+          [chip.id],
+          pkg.sellerPicks,
+          pkg.pickSwaps ?? {}
+        ) ||
+        !acceptsWith(
+          planCtx,
+          buyerId,
+          [chip.id],
+          pkg.sellerPicks,
+          pkg.buyerPlayers,
+          pkg.buyerPicks,
+          pkg.pickSwaps ?? {}
+        )
+      ) {
+        continue;
+      }
+      accepted.push(pkg);
+      if (accepted.length >= maxAccepted) break;
+    }
+    return accepted;
+  };
+
+  // Protections on the buyer's own outgoing first-round picks and swap rights
+  // the seller grants the buyer on the seller's own first-round pick.
+  const encumbered = encumberedPickKeys(ctx.picks);
+  const eligibleOwnFirst = (fp: FutureDraftPick, teamId: string) =>
+    fp.round === 1 &&
+    fp.originalTeamId === teamId &&
+    fp.ownerTeamId === teamId &&
+    fp.protection === undefined &&
+    fp.swap === undefined &&
+    !encumbered.has(pickKey(fp.seasonYear, 1, teamId));
+  const protectionOptions = (fp: FutureDraftPick): PickProtection[] => [
+    { topN: 4, throughYear: fp.seasonYear, fallback: 'unprotected' },
+    { topN: 8, throughYear: fp.seasonYear, fallback: 'second' },
+    { lottery: true, throughYear: fp.seasonYear, fallback: 'second' },
+  ];
+  // Pick value for a team with a specific protection applied (no stale cache).
+  const pickValFor = (fp: FutureDraftPick, teamId: string) => {
+    const winNow = ctx.directionByTeam.get(teamId)?.winNowWeight ?? 0.5;
+    return evaluateDraftPickTradeValue(fp, ctx.teams, ctx.seasonYear, ctx.players) * (1 - 0.4 * winNow);
+  };
+  const sellerSwapPicks = ctx.picks
+    .filter(
+      (fp) =>
+        eligibleOwnFirst(fp, sellerId) &&
+        ctx.picks.some(
+          (own) => own.seasonYear === fp.seasonYear && eligibleOwnFirst(own, buyerId)
+        )
+    )
+    .sort((a, b) => a.seasonYear - b.seasonYear)
+    .slice(0, 2);
+  const swapValueFor = (fp: FutureDraftPick) =>
+    evaluatePickSwapValue(
+      fp,
+      buyerId,
+      pickWithTerms(undefined, { [fp.id]: buyerId }),
+      ctx.teams,
+      ctx.seasonYear,
+      ctx.players
+    );
+
+  const basePlans: PackagePlan[] = [];
+  const termPlans: PackagePlan[] = [];
   for (const pp of playerPlans) {
     const pc = playerCost(pp, buyerId);
     const ps = playerCost(pp, sellerId);
     for (const kp of pickPlans) {
-      const cost = pc + pickCost(kp, buyerId);
-      // The buyer must also accept the deal: the incoming chip value must cover the package.
-      if (cost > chipBuyerValue + 0.01) continue;
-      const sellerValue = ps + pickCost(kp, sellerId);
-      if (sellerValue + 0.01 < minSellerValue) continue;
-      candidates.push({
-        pkg: { buyerPlayers: pp, buyerPicks: kp, sellerPicks: [] },
-        cost,
-        sellerValue,
-      });
+      // Roster bounds: the buyer takes the chip in and the seller takes the
+      // buyer's players in (a trade may move a team toward a limit, not past it).
+      const buyerNew = buyerRoster.length + 1 - pp.length;
+      const sellerNew = sellerRosterCount - 1 + pp.length;
+      if (buyerNew > MAX_ROSTER_SIZE && buyerNew > buyerRoster.length) continue;
+      if (buyerNew < MIN_ROSTER_SIZE && buyerNew < buyerRoster.length) continue;
+      if (sellerNew > MAX_ROSTER_SIZE && sellerNew > sellerRosterCount) continue;
+      if (sellerNew < MIN_ROSTER_SIZE && sellerNew < sellerRosterCount) continue;
+      const baseCost = pc + pickCost(kp, buyerId);
+      const baseSeller = ps + pickCost(kp, sellerId);
+      // Plain package. The buyer must also accept the deal: the incoming
+      // chip value must cover the package.
+      if (baseCost <= chipBuyerValue + 0.01 && baseSeller + 0.01 >= minSellerValue) {
+        basePlans.push({
+          pkg: { buyerPlayers: pp, buyerPicks: kp, sellerPicks: [] },
+          cost: baseCost,
+          sellerValue: baseSeller,
+        });
+      }
+      // Term variants only for near-miss pairs (bounded search).
+      if (baseCost > chipBuyerValue * 1.15 + 5) continue;
+      // Protect the first unprotected buyer own first-round pick in the plan.
+      const protPick = kp
+        .map((id) => pickById.get(id))
+        .find((fp): fp is FutureDraftPick => fp !== undefined && eligibleOwnFirst(fp, buyerId));
+      if (protPick) {
+        const oldBuyerVal = pickValFor(protPick, buyerId);
+        const oldSellerVal = pickValFor(protPick, sellerId);
+        for (const protection of protectionOptions(protPick)) {
+          const protectedPick: FutureDraftPick = { ...protPick, protection: { ...protection } };
+          const cost = baseCost - oldBuyerVal + pickValFor(protectedPick, buyerId);
+          const sellerValue = baseSeller - oldSellerVal + pickValFor(protectedPick, sellerId);
+          if (cost > chipBuyerValue + 0.01 || sellerValue + 0.01 < minSellerValue) continue;
+          termPlans.push({
+            pkg: {
+              buyerPlayers: pp,
+              buyerPicks: kp,
+              sellerPicks: [],
+              pickProtections: { [protPick.id]: protection },
+            },
+            cost,
+            sellerValue,
+          });
+        }
+      }
+      // Swap rights: the seller grants the buyer a swap on the seller's own first.
+      for (const swapPick of sellerSwapPicks) {
+        const sv = swapValueFor(swapPick);
+        if (sv <= 0) continue;
+        const cost = baseCost - sv;
+        const sellerValue = baseSeller + sv * 0.8;
+        if (cost > chipBuyerValue + 0.01 || sellerValue + 0.01 < minSellerValue) continue;
+        termPlans.push({
+          pkg: {
+            buyerPlayers: pp,
+            buyerPicks: kp,
+            sellerPicks: [],
+            pickSwaps: { [swapPick.id]: buyerId },
+          },
+          cost,
+          sellerValue,
+        });
+      }
     }
   }
-  candidates.sort((a, b) => a.cost - b.cost);
-
-  const accepted: CpuTradePackage[] = [];
-  let checked = 0;
-  for (const { pkg } of candidates) {
-    // Keep the search bounded on slow phones (the list is cost-ordered).
-    if (checked >= 80) break;
-    checked += 1;
-    const validationError = validateTrade(
-      sellerId,
-      buyerId,
-      [chip.id],
-      pkg.buyerPlayers,
-      ctx.players,
-      ctx.teams,
-      ctx.picks,
-      pkg.sellerPicks,
-      pkg.buyerPicks,
-      ctx.salaryCap
-    );
-    if (validationError) continue;
-    if (
-      !acceptsWith(ctx, sellerId, pkg.buyerPlayers, pkg.buyerPicks, [chip.id], pkg.sellerPicks) ||
-      !acceptsWith(ctx, buyerId, [chip.id], pkg.sellerPicks, pkg.buyerPlayers, pkg.buyerPicks)
-    ) {
-      continue;
-    }
-    accepted.push(pkg);
-    if (accepted.length >= 5) break;
+  const protPlans = termPlans.filter((pl) => pl.pkg.pickProtections);
+  const swapPlans = termPlans.filter((pl) => pl.pkg.pickSwaps);
+  const baseAccepted = checkPlans(basePlans, 5);
+  if (baseAccepted.length > 0) {
+    // When plain deals work, also return a couple of accepted protection and
+    // swap variants so those terms show up in CPU trades (runCpuTrades picks
+    // one package at random).
+    return [
+      ...baseAccepted,
+      ...checkPlans(protPlans, 2),
+      ...checkPlans(swapPlans, 2),
+    ];
   }
-  return accepted;
+  return [...checkPlans(protPlans, 3), ...checkPlans(swapPlans, 3)];
 }
 
 /** Finds a near-even 1-for-1 swap, using second-round picks to cover small gaps. */
@@ -642,22 +813,26 @@ export function runCpuTrades(
       const chip = randOf(chips.slice(0, 8));
 
       const packages = buildCpuPackages(ctx, sellerId, buyerId, chip);
-      for (const pkg of packages) {
-        const res = executeTrade(
-          sellerId,
-          buyerId,
-          [chip.id],
-          pkg.buyerPlayers,
-          curPlayers,
-          curTeams,
-          curPicks,
-          pkg.sellerPicks,
-          pkg.buyerPicks,
-          seasonYear,
-          salaryCap
-        );
-        if (!applyResult(res)) continue;
-
+      if (packages.length === 0) continue;
+      // Pick one accepted package at random so protections and swap rights
+      // show up alongside plain player/pick deals.
+      const pkg = packages[Math.floor(Math.random() * packages.length)];
+      const res = executeTrade(
+        sellerId,
+        buyerId,
+        [chip.id],
+        pkg.buyerPlayers,
+        curPlayers,
+        curTeams,
+        curPicks,
+        pkg.sellerPicks,
+        pkg.buyerPicks,
+        seasonYear,
+        salaryCap,
+        pkg.pickProtections ?? {},
+        pkg.pickSwaps ?? {}
+      );
+      if (applyResult(res)) {
         const chipName = fullName(curPlayers.find((p) => p.id === chip.id) ?? chip);
         const returnNames = pkg.buyerPlayers
           .map((id) => curPlayers.find((p) => p.id === id))
@@ -665,16 +840,34 @@ export function runCpuTrades(
           .map(fullName)
           .join(', ');
         const pickCount = pkg.buyerPicks.length + pkg.sellerPicks.length;
+        const protectedCount = pkg.pickProtections
+          ? Object.keys(pkg.pickProtections).length
+          : 0;
+        const swapCount = pkg.pickSwaps ? Object.keys(pkg.pickSwaps).length : 0;
+        const termsNote = [
+          protectedCount > 0
+            ? `${protectedCount} protected pick${protectedCount === 1 ? '' : 's'}`
+            : '',
+          swapCount > 0 ? 'swap rights' : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
         const pickNote =
-          pickCount > 0
-            ? ` (with ${pickCount} draft pick${pickCount === 1 ? '' : 's'})`
+          pickCount > 0 || termsNote
+            ? ` (with ${[
+                pickCount > 0
+                  ? `${pickCount} draft pick${pickCount === 1 ? '' : 's'}`
+                  : '',
+                termsNote,
+              ]
+                .filter(Boolean)
+                .join(', ')})`
             : '';
         trades.push(
           `TRADE: ${teamName(buyerId)} acquires ${chipName} from ${teamName(
             sellerId
           )} for ${returnNames || 'draft picks'}${pickNote}`
         );
-        break;
       }
       continue;
     }

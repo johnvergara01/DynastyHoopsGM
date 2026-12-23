@@ -18,7 +18,7 @@ import {
   getTeamPayroll,
   MAX_ROSTER_SIZE,
   MIN_ROSTER_SIZE,
-  MIN_VETERAN_SALARY,
+  minimumSalaryFor,
 } from '../engine/gmActions';
 import { getUserExpiringPlayers, getUserTeamOptionPlayers } from '../engine/offseason';
 import {
@@ -377,7 +377,7 @@ export function OffseasonScreen({
                       <Chip
                         label="−$0.5M"
                         active={false}
-                        onPress={() => setResignSalary((v) => Math.max(MIN_VETERAN_SALARY, v - 500_000))}
+                        onPress={() => setResignSalary((v) => Math.max(minimumSalaryFor(p), v - 500_000))}
                       />
                       <Text style={styles.offerSalary}>{fmtM(resignSalary)}/yr</Text>
                       <Chip label="+$0.5M" active={false} onPress={() => setResignSalary((v) => v + 500_000)} />
@@ -734,7 +734,7 @@ export function OffseasonScreen({
                       <Chip
                         label="−$0.5M"
                         active={false}
-                        onPress={() => setOfferSalary((v) => Math.max(MIN_VETERAN_SALARY, v - 500_000))}
+                        onPress={() => setOfferSalary((v) => Math.max(minimumSalaryFor(p), v - 500_000))}
                       />
                       <Text style={styles.offerSalary}>{fmtM(offerSalary)}/yr</Text>
                       <Chip label="+$0.5M" active={false} onPress={() => setOfferSalary((v) => v + 500_000)} />

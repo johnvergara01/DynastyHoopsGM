@@ -67,6 +67,7 @@ export interface PlayerOpts {
   pos?: Position;
   ovr: number;
   age?: number;
+  yearsPro?: number;
   pot?: number;
   /** Salary in $M (converted to dollars, rounded) */
   salaryM?: number;
@@ -88,6 +89,7 @@ export function makePlayer(o: PlayerOpts): Player {
     position: o.pos ?? 'SG',
     secondaryPosition: o.secPos ?? null,
     age: o.age ?? 27,
+    ...(o.yearsPro !== undefined ? { yearsPro: o.yearsPro } : {}),
     heightInches: 78,
     jerseyNumber: o.jersey ?? 1,
     fatigue: 0,

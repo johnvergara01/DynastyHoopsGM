@@ -202,7 +202,7 @@ test('claimWaiverPlayer: moves the player to the user at a market deal and clear
 });
 
 test('claimWaiverPlayer: enforces cap/exception rules and the regular-season phase gate', () => {
-  const base = (ovr = 70): LeagueSnapshot =>
+  const base = (ovr = 75): LeagueSnapshot =>
     makeWorld({
       day: 1,
       entries: [entryFor('waivee', 5)],
@@ -218,7 +218,7 @@ test('claimWaiverPlayer: enforces cap/exception rules and the regular-season pha
         : p
     ),
   });
-  const salary = estimateFreeAgentSalary(waiverPlayer('waivee', 70), capScaleFor(CAP));
+  const salary = estimateFreeAgentSalary(waiverPlayer('waivee', 75), capScaleFor(CAP));
   const mle = midLevelExceptionAmount(CAP);
   assert.ok(salary <= mle, `market salary ${salary} vs MLE ${mle}`);
 

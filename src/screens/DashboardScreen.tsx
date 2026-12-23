@@ -784,7 +784,7 @@ export function DashboardScreen({
               <Text style={styles.helpBody}>
                 Win titles, reach the Finals, and develop players into Hall of
                 Famers. Your franchise milestones are tracked on the Dashboard.
-                Keep payroll above the salary floor or you&apos;ll pay penalties.
+                Keep payroll above the salary floor or the shortfall counts as dead money next season.
               </Text>
             </ScrollView>
           </Pressable>

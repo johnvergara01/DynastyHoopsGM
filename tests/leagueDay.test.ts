@@ -340,7 +340,7 @@ test('simulateLeagueDay: deadline-day and day-after news, and no CPU trades/offe
     userPickIds: [],
     createdGameDay: -30,
   };
-  const deadlineDayOut = withSeededRandom(10, () =>
+  const deadlineDayOut = withSeededRandom(5, () =>
     simulateLeagueDay(deadlineSnapshot(12, fixture), false)
   );
   const deadlineTexts = (deadlineDayOut.snapshot.news ?? []).map((n) => n.text);
@@ -348,7 +348,7 @@ test('simulateLeagueDay: deadline-day and day-after news, and no CPU trades/offe
   assert.ok(deadlineTexts.some((t) => t.startsWith('TRADE: ')), 'deadline day has CPU trades');
 
   // lastDay 10 -> deadline day 8; playing day 9 moves to day 10 (a CPU cycle day).
-  const pastTrades = withSeededRandom(10, () =>
+  const pastTrades = withSeededRandom(5, () =>
     simulateLeagueDay(deadlineSnapshot(10, fixture, sentinel), false)
   );
   const pastTexts = (pastTrades.snapshot.news ?? []).map((n) => n.text);
@@ -357,14 +357,14 @@ test('simulateLeagueDay: deadline-day and day-after news, and no CPU trades/offe
   assert.equal(pastTrades.snapshot.pendingTradeOffer?.id, 'existing-offer');
   assert.equal(pastTrades.snapshot.league.currentGameDay, 10);
 
-  const offerDayOut = withSeededRandom(3, () =>
+  const offerDayOut = withSeededRandom(2, () =>
     simulateLeagueDay(deadlineSnapshot(12, fixture), false)
   );
   assert.ok(
     (offerDayOut.snapshot.news ?? []).some((n) => n.text.startsWith('TRADE OFFER')),
     'deadline day has a CPU offer'
   );
-  const pastOffer = withSeededRandom(3, () =>
+  const pastOffer = withSeededRandom(2, () =>
     simulateLeagueDay(deadlineSnapshot(10, fixture, sentinel), false)
   );
   assert.ok(

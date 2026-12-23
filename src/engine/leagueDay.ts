@@ -18,7 +18,7 @@ import {
   getContractCapHit,
   MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
-  MIN_VETERAN_SALARY,
+  minimumSalaryFor,
 } from './gmActions';
 import { LeagueNewsItem, LeagueSnapshot, Player, Team } from './types';
 
@@ -89,7 +89,7 @@ function recoverInjuriesOneDay(players: Player[]): Player[] {
 /**
  * Playoff injury replacements: a CPU team still alive in the playoffs that has an
  * injured player and an open roster spot signs the best free agent it can pay for
- * (true cap room, vet minimum, the traded-player exception, or the mid-level
+ * (true cap room, a minimum deal, the traded-player exception, or the mid-level
  * exception — the same rules CPU teams use in free agency). No trades or waivers
  * run during the playoffs; this only fills injury holes. One signing per team per day.
  */
@@ -120,7 +120,8 @@ function signPlayoffInjuryReplacements(
 
     const payroll = roster.reduce((sum, p) => sum + getContractCapHit(p.contract), 0);
     const team = nextTeams.find((t) => t.id === baseTeam.id) ?? baseTeam;
-    const fitsCap = (sal: number) => sal <= MIN_VETERAN_SALARY || payroll + sal <= salaryCap;
+    const fitsCap = (sal: number, fa: Player) =>
+      sal <= minimumSalaryFor(fa) || payroll + sal <= salaryCap;
     const exceptionFor = (sal: number): 'tpe' | 'mle' | null => {
       if ((team.tradeExceptionAmount ?? 0) >= sal) return 'tpe';
       if (!team.usedMidLevelException && sal <= mle) return 'mle';
@@ -132,7 +133,7 @@ function signPlayoffInjuryReplacements(
     for (const fa of freeAgents) {
       if (fa.teamId !== null) continue;
       const sal = estimateFreeAgentSalary(fa, capScale);
-      if (fitsCap(sal)) {
+      if (fitsCap(sal, fa)) {
         target = fa;
         break;
       }

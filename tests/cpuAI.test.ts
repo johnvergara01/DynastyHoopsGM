@@ -19,6 +19,7 @@ import {
   runCpuTrades,
 } from '../src/engine/cpuAI';
 import { generateBellCurveLeague } from '../src/engine/generateLeague';
+import { generateFutureDraftPicks } from '../src/engine/draft';
 import {
   capScaleFor,
   estimateFreeAgentSalary,
@@ -594,7 +595,8 @@ test('generateCpuTradeOffer: real CPU offers are valid trades that respect owner
   let protectedOffers = 0;
   let swapOffers = 0;
 
-  for (let seed = 1; seed <= 25; seed++) {
+  // Seed range covers at least one offer with swap rights (seed 31+).
+  for (let seed = 1; seed <= 40; seed++) {
     const world = cloneTradeWorld(w);
     const offer = withSeededRandom(seed, () =>
       generateCpuTradeOffer(
@@ -724,7 +726,75 @@ test('generateCpuTradeOffer: real CPU offers are valid trades that respect owner
     }
   }
 
-  assert.ok(offers > 0, 'expected at least one CPU offer across 25 seeds');
+  assert.ok(offers > 0, 'expected at least one CPU offer across 40 seeds');
   assert.ok(protectedOffers > 0, 'expected at least one CPU offer with a protected pick');
   assert.ok(swapOffers > 0, 'expected at least one CPU offer with swap rights');
+});
+// ---------------------------------------------------------------------------
+// CPU trades with protected picks and swap rights
+// ---------------------------------------------------------------------------
+
+test('runCpuTrades: CPU deals can carry protected picks and swap rights', () => {
+  const world = withSeededRandom(424242, () => {
+    const gen = generateBellCurveLeague(30, 9, 24);
+    const ai = runCpuRosterManagement(
+      gen.teams.map((t) => ({ ...t, ownerUserId: null })),
+      gen.players,
+      CAP,
+      '__none__'
+    );
+    // A clear contender (team index 2) and a clear rebuilder (index 1) so the
+    // directional CPU trade path runs.
+    const teams = ai.teams.map((t, i) =>
+      i === 2
+        ? { ...t, wins: 20, losses: 5 }
+        : i === 1
+          ? { ...t, wins: 2, losses: 23 }
+          : t
+    );
+    const picks = generateFutureDraftPicks(teams, 2026);
+    return { teams, players: ai.players, picks };
+  });
+  const pristine = JSON.stringify(world);
+  const teamIds = new Set(world.teams.map((t) => t.id));
+  let trades = 0;
+  let protectedPicks = 0;
+  let swapRights = 0;
+
+  for (let seed = 1; seed <= 20; seed++) {
+    const w = JSON.parse(pristine) as typeof world;
+    const out = withSeededRandom(seed, () =>
+      runCpuTrades(w.teams, w.players, w.picks, w.teams[0].id, 2026, 2, CAP)
+    );
+    trades += out.trades.length;
+    for (const fp of out.futurePicks) {
+      if (fp.protection) {
+        protectedPicks += 1;
+        assert.equal(fp.round, 1, 'only first-round picks can be protected');
+        assert.equal(fp.protection.throughYear, fp.seasonYear, 'CPU protections cover the pick year');
+        assert.ok(
+          fp.protection.topN !== undefined || fp.protection.lottery === true,
+          'protection has a range'
+        );
+        assert.ok(
+          fp.protection.fallback === 'unprotected' || fp.protection.fallback === 'second',
+          'protection has a valid fallback'
+        );
+        assert.equal(fp.swap, undefined, 'a protected pick carries no swap right');
+        assert.notEqual(fp.originalTeamId, fp.ownerTeamId, 'protected pick was traded to another team');
+      }
+      if (fp.swap) {
+        swapRights += 1;
+        assert.equal(fp.round, 1);
+        assert.equal(fp.ownerTeamId, fp.originalTeamId, 'the granting team keeps its own pick');
+        assert.ok(teamIds.has(fp.swap.holderTeamId), 'swap holder is a league team');
+        assert.notEqual(fp.swap.holderTeamId, fp.ownerTeamId, 'holder is another team');
+        assert.equal(fp.protection, undefined, 'a swap pick carries no protection');
+      }
+    }
+  }
+  assert.equal(JSON.stringify(world), pristine, 'inputs are not mutated');
+  assert.ok(trades > 0, 'expected CPU trades');
+  assert.ok(protectedPicks > 0, 'expected at least one CPU trade with a protected pick');
+  assert.ok(swapRights > 0, 'expected at least one CPU trade with swap rights');
 });

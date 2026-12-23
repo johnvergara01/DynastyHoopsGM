@@ -4,6 +4,7 @@
  * imports, so unit tests can run it under Node.
  */
 import type {
+  DraftPreview,
   FutureDraftPick,
   HallOfFameEntry,
   LeagueNewsItem,
@@ -37,6 +38,7 @@ export interface CloudStateJson {
   pendingTradeOffer: PendingTradeOffer | null;
   waivers: WaiverEntry[];
   seasonGoals: SeasonGoal[];
+  draftPreview: DraftPreview | null;
 }
 
 /** Field list of the snapshot that travels in `leagues.state_json`. */
@@ -58,6 +60,7 @@ export function buildCloudStateJson(snapshot: LeagueSnapshot): CloudStateJson {
     pendingTradeOffer: snapshot.pendingTradeOffer ?? null,
     waivers: snapshot.waivers ?? [],
     seasonGoals: snapshot.seasonGoals ?? [],
+    draftPreview: snapshot.draftPreview ?? null,
   };
 }
 
@@ -107,6 +110,7 @@ export function snapshotFromCloudRow(
     pendingTradeOffer: stateJson.pendingTradeOffer ?? null,
     waivers: stateJson.waivers ?? [],
     seasonGoals: stateJson.seasonGoals,
+    draftPreview: stateJson.draftPreview ?? null,
     userTeamId,
     lastSyncedAt,
     cloudRev: row.rev ?? 0,

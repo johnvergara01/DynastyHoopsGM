@@ -1,6 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
+  draftClassSizeFor,
   FUTURE_DRAFT_YEARS,
+  generateDraftClass,
   generateFutureDraftPicks,
 } from '../engine/draft';
 import {
@@ -140,6 +142,12 @@ export function dealLeagueSnapshot(
     players,
     schedule: generateSeasonSchedule(shell.teams, 82, seasonYear),
     futurePicks: generateFutureDraftPicks(shell.teams, seasonYear, FUTURE_DRAFT_YEARS),
+    // The next rookie class is generated now so League > Draft can preview it
+    // all season; the draft later uses these exact prospects.
+    draftPreview: {
+      draftYear: seasonYear + 1,
+      prospects: generateDraftClass(seasonYear + 1, draftClassSizeFor(shell.teams.length)),
+    },
   };
 }
 
