@@ -71,8 +71,16 @@ export function PlayerQuickView({
       transparent
       onRequestClose={onClose}
     >
-      <Pressable style={styles.modalOverlay} onPress={onClose}>
-        <Pressable style={styles.modalCard} onPress={() => {}}>
+      <View style={styles.modalOverlay}>
+        {/* Backdrop is a sibling behind the card, so it never wraps the
+            ScrollView. A Pressable parent can block touch-drag scrolling
+            on Android (the wheel still works, dragging does not). */}
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+          accessibilityLabel="Close Player"
+        />
+        <View style={styles.modalCard}>
           {player && (() => {
             const p = player;
             const pTeam = teams.find((t) => t.id === p.teamId);
@@ -149,8 +157,8 @@ export function PlayerQuickView({
               </>
             );
           })()}
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }
@@ -187,6 +195,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontWeight: '700',
   },
   qvScroll: {
+    flexShrink: 1,
     paddingHorizontal: 2,
   },
   qvSub: {

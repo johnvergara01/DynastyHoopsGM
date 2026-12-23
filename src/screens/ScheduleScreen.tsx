@@ -125,6 +125,8 @@ export function ScheduleScreen({
             <TouchableOpacity
               style={styles.navArrow}
               onPress={() => setSelectedDay((d) => Math.max(1, d - 1))}
+              accessibilityRole="button"
+              accessibilityLabel="Previous day"
             >
               <Text style={styles.navArrowText}>◀</Text>
             </TouchableOpacity>
@@ -136,6 +138,8 @@ export function ScheduleScreen({
             <TouchableOpacity
               style={styles.navArrow}
               onPress={() => setSelectedDay((d) => Math.min(maxDay, d + 1))}
+              accessibilityRole="button"
+              accessibilityLabel="Next day"
             >
               <Text style={styles.navArrowText}>▶</Text>
             </TouchableOpacity>

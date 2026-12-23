@@ -10,6 +10,7 @@ import {
 import { PlayerQuickView } from '../components/PlayerQuickView';
 import { TeamLogo } from '../components/TeamLogo';
 import { bestAvailableProspect, getOnTheClock, prospectValue } from '../engine/draft';
+import { projectMockDraft } from '../engine/mockDraft';
 import {
   capScaleFor,
   getContractAsk,
@@ -42,7 +43,11 @@ interface OffseasonScreenProps {
   onSimDraft: (mode: 'to-user' | 'all') => void;
   onAdvanceToFreeAgency: () => void;
   onSimFreeAgency: (days: number) => void;
-  onOfferFreeAgent: (playerId: string, salary: number, years: number) => void;
+  onOfferFreeAgent: (
+    playerId: string,
+    salary: number,
+    years: number
+  ) => { ok: boolean; error?: string } | void;
   onWithdrawOffer: (playerId: string) => void;
   onStartSeason: () => void;
   onAutoOffseason: () => void;
@@ -131,7 +136,7 @@ export function OffseasonScreen({
   const [resignFor, setResignFor] = useState<string | null>(null);
   const [resignSalary, setResignSalary] = useState(0);
   const [resignYears, setResignYears] = useState(2);
-  const [draftView, setDraftView] = useState<'prospects' | 'board'>('prospects');
+  const [draftView, setDraftView] = useState<'prospects' | 'board' | 'mock'>('prospects');
   const [selectedProspectId, setSelectedProspectId] = useState<string | null>(null);
   const [posFilter, setPosFilter] = useState<Position | 'ALL'>('ALL');
   const [showReport, setShowReport] = useState(true);
@@ -146,7 +151,10 @@ export function OffseasonScreen({
   );
 
   const teamMap = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
-  const userTeam = teams.find((t) => t.id === userTeamId) ?? teams[0];
+  const userTeam = useMemo(
+    () => teams.find((t) => t.id === userTeamId) ?? teams[0],
+    [teams, userTeamId]
+  );
 
   const expiring = useMemo(() => getUserExpiringPlayers(snapshot), [snapshot]);
   const teamOptions = useMemo(() => getUserTeamOptionPlayers(snapshot), [snapshot]);
@@ -169,11 +177,6 @@ export function OffseasonScreen({
   );
 
   // One-line ask at the player's preferred length: "$21.7M/yr for 3 years".
-  const askingLine = (p: Player) => {
-    const pref = getContractLengthPreference(p);
-    return `${fmtM(getContractAsk(p, capScaleFor(league.salaryCap), pref.preferredYears))}/yr for ${fmtYears(pref.preferredYears)}`;
-  };
-
   const freeAgents = useMemo(
     () =>
       players
@@ -182,6 +185,85 @@ export function OffseasonScreen({
         .sort((a, b) => b.ratings.overall - a.ratings.overall)
         .slice(0, 50),
     [players, posFilter]
+  );
+
+  // Memoized lookups so each render does not rescan all players or reprice rows.
+  const askingLines = useMemo(() => {
+    const capScale = capScaleFor(league.salaryCap);
+    const out = new Map<string, string>();
+    const add = (p: Player) => {
+      if (out.has(p.id)) return;
+      const pref = getContractLengthPreference(p);
+      out.set(
+        p.id,
+        `${fmtM(getContractAsk(p, capScale, pref.preferredYears))}/yr for ${fmtYears(pref.preferredYears)}`
+      );
+    };
+    for (const p of teamOptions) add(p);
+    for (const p of expiring) add(p);
+    for (const p of freeAgents) add(p);
+    return out;
+  }, [teamOptions, expiring, freeAgents, league.salaryCap]);
+  const askingLine = (p: Player) => {
+    const cached = askingLines.get(p.id);
+    if (cached !== undefined) return cached;
+    const pref = getContractLengthPreference(p);
+    return `${fmtM(getContractAsk(p, capScaleFor(league.salaryCap), pref.preferredYears))}/yr for ${fmtYears(pref.preferredYears)}`;
+  };
+  const resignAsks = useMemo(() => {
+    const capScale = capScaleFor(league.salaryCap);
+    const out = new Map<string, number>();
+    for (const p of expiring) out.set(p.id, getContractAsk(p, capScale, resignYears));
+    return out;
+  }, [expiring, resignYears, league.salaryCap]);
+  const faPreferredAsks = useMemo(() => {
+    const capScale = capScaleFor(league.salaryCap);
+    const out = new Map<string, number>();
+    for (const p of freeAgents) {
+      out.set(
+        p.id,
+        getContractAsk(p, capScale, getContractLengthPreference(p).preferredYears)
+      );
+    }
+    return out;
+  }, [freeAgents, league.salaryCap]);
+  const faOfferAsks = useMemo(() => {
+    const capScale = capScaleFor(league.salaryCap);
+    const out = new Map<string, number>();
+    for (const p of freeAgents) out.set(p.id, getContractAsk(p, capScale, offerYears));
+    return out;
+  }, [freeAgents, offerYears, league.salaryCap]);
+  const playerMap = useMemo(() => new Map(players.map((p) => [p.id, p])), [players]);
+  const prospects = off?.prospects;
+  const bestProspect = useMemo(
+    () => (prospects ? bestAvailableProspect(prospects) : undefined),
+    [prospects]
+  );
+  const mockDraft = useMemo(
+    () =>
+      off && off.phase === 'draft'
+        ? projectMockDraft(
+            off,
+            teams,
+            players,
+            off.draftOrder.filter((slot) => slot.playerId === null).length
+          )
+        : [],
+    [off, teams, players]
+  );
+  const draftProspects = useMemo(
+    () => (off ? [...off.prospects].sort((a, b) => prospectValue(b) - prospectValue(a)) : []),
+    [off]
+  );
+  // News lines about the user's team (or the user's own actions) get highlighted.
+  const userNewsPattern = useMemo(
+    () =>
+      new RegExp(
+        `\\b(You|you|Your|your)\\b|\\bGoal (met|missed)\\b|\\b${escapeRegExp(
+          userTeam.abbreviation
+        )}\\b|${escapeRegExp(`${userTeam.city} ${userTeam.name}`)}`
+      ),
+    [userTeam]
   );
 
   if (!off) {
@@ -195,19 +277,16 @@ export function OffseasonScreen({
   const phaseIndex = PHASES.findIndex((p) => p.id === off.phase);
   const clock = getOnTheClock(off);
   const userOnClock = Boolean(clock && clock.teamId === userTeamId);
-  const userPick = off.draftOrder.find((p) => p.teamId === userTeamId);
+  // Prefer the user's highest remaining pick; fall back to any pick of his
+  // when all of his picks are already used.
+  const userPick =
+    off.draftOrder.find((p) => p.teamId === userTeamId && !p.playerId) ??
+    off.draftOrder.find((p) => p.teamId === userTeamId);
   const picksMade = off.draftOrder.filter((p) => p.playerId).length;
   const playerById = (id: string | null): Player | undefined =>
-    id ? players.find((p) => p.id === id) : undefined;
-  const bestProspect = bestAvailableProspect(off.prospects);
+    id ? playerMap.get(id) : undefined;
   const nextYear = league.seasonYear + 1;
   const faDaysLeft = off.freeAgencyDays - off.freeAgencyDay;
-  // News lines about the user's team (or the user's own actions) get highlighted.
-  const userNewsPattern = new RegExp(
-    `\\b(You|you|Your|your)\\b|\\bGoal (met|missed)\\b|\\b${escapeRegExp(
-      userTeam.abbreviation
-    )}\\b|${escapeRegExp(`${userTeam.city} ${userTeam.name}`)}`
-  );
 
   const confirm = (title: string, message: string, action: () => void, okLabel = 'Continue') =>
     Alert.alert(title, message, [
@@ -321,7 +400,8 @@ export function OffseasonScreen({
           expiring.map((p) => {
             const pref = getContractLengthPreference(p);
             const capScale = capScaleFor(league.salaryCap);
-            const askForYears = getContractAsk(p, capScale, resignYears);
+            const askForYears =
+              resignAsks.get(p.id) ?? getContractAsk(p, capScale, resignYears);
             const editing = resignFor === p.id;
             return (
               <React.Fragment key={p.id}>
@@ -449,8 +529,7 @@ export function OffseasonScreen({
   );
 
   const renderDraft = () => {
-    const prospects = [...off.prospects].sort((a, b) => prospectValue(b) - prospectValue(a));
-    const selected = prospects.find((p) => p.id === selectedProspectId);
+    const selected = draftProspects.find((p) => p.id === selectedProspectId);
     const clockTeam = clock ? teamMap.get(clock.teamId) : undefined;
 
     return (
@@ -518,13 +597,14 @@ export function OffseasonScreen({
         <View style={styles.chipRow}>
           <Chip label="Prospects" active={draftView === 'prospects'} onPress={() => setDraftView('prospects')} />
           <Chip label="Draft Board" active={draftView === 'board'} onPress={() => setDraftView('board')} />
+          <Chip label="Mock" active={draftView === 'mock'} onPress={() => setDraftView('mock')} />
         </View>
 
         {draftView === 'prospects' ? (
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>BEST AVAILABLE ({prospects.length})</Text>
-            {prospects.length === 0 && <Text style={styles.emptyText}>No prospects left.</Text>}
-            {prospects.map((p, i) => {
+            <Text style={styles.cardTitle}>BEST AVAILABLE ({draftProspects.length})</Text>
+            {draftProspects.length === 0 && <Text style={styles.emptyText}>No prospects left.</Text>}
+            {draftProspects.map((p, i) => {
               const isSel = p.id === selectedProspectId;
               return (
                 <TouchableOpacity
@@ -551,7 +631,7 @@ export function OffseasonScreen({
               );
             })}
           </View>
-        ) : (
+        ) : draftView === 'board' ? (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>DRAFT BOARD</Text>
             {off.draftOrder.map((slot) => {
@@ -574,6 +654,37 @@ export function OffseasonScreen({
                 </View>
               );
             })}
+          </View>
+        ) : (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>MOCK DRAFT</Text>
+            {mockDraft.length === 0 ? (
+              <Text style={styles.emptyText}>
+                {clock ? 'No prospects left to project.' : 'The draft is complete.'}
+              </Text>
+            ) : (
+              mockDraft.map((p) => {
+                const t = teamMap.get(p.teamId);
+                const isUser = p.teamId === userTeamId;
+                return (
+                  <View key={p.pick} style={[styles.boardRow, isUser && styles.userRow]}>
+                    <Text style={styles.rank}>{p.pick}</Text>
+                    {t && <TeamLogo logo={t.logo} size={20} />}
+                    <Text style={styles.boardTeam}>{t?.abbreviation ?? '???'}</Text>
+                    <Text style={styles.boardPlayer} numberOfLines={1}>
+                      {p.prospectName}
+                    </Text>
+                    {p.fillsNeed && <Text style={styles.needTag}>NEED</Text>}
+                    <Text style={styles.boardMeta}>
+                      {p.position} {p.overall}/{p.potential}
+                    </Text>
+                  </View>
+                );
+              })
+            )}
+            <Text style={styles.mutedText}>
+              Projected best available, leaning toward each team&apos;s top position need.
+            </Text>
           </View>
         )}
 
@@ -673,8 +784,11 @@ export function OffseasonScreen({
           {freeAgents.map((p) => {
             const pref = getContractLengthPreference(p);
             const capScale = capScaleFor(league.salaryCap);
-            const ask = getContractAsk(p, capScale, pref.preferredYears);
-            const askForYears = getContractAsk(p, capScale, offerYears);
+            const ask =
+              faPreferredAsks.get(p.id) ??
+              getContractAsk(p, capScale, pref.preferredYears);
+            const askForYears =
+              faOfferAsks.get(p.id) ?? getContractAsk(p, capScale, offerYears);
             const pending = pendingOffers.get(p.id);
             const editing = offerFor === p.id;
             return (
@@ -738,7 +852,7 @@ export function OffseasonScreen({
                       />
                       <Text style={styles.offerSalary}>{fmtM(offerSalary)}/yr</Text>
                       <Chip label="+$0.5M" active={false} onPress={() => setOfferSalary((v) => v + 500_000)} />
-                      {offerSalary > askForYears && (
+                      {offerSalary !== askForYears && (
                         <Chip
                           label={`Ask ${fmtM(askForYears)}`}
                           active={false}
@@ -755,6 +869,7 @@ export function OffseasonScreen({
                           active={offerYears === y}
                           onPress={() => {
                             setOfferYears(y);
+                            setOfferSalary(getContractAsk(p, capScale, y));
                           }}
                         />
                       ))}
@@ -775,7 +890,8 @@ export function OffseasonScreen({
                         style={[styles.smallBtn, styles.offerSubmit, isBusy && styles.disabled]}
                         disabled={isBusy}
                         onPress={() => {
-                          onOfferFreeAgent(p.id, offerSalary, offerYears);
+                          const res = onOfferFreeAgent(p.id, offerSalary, offerYears);
+                          if (res && !res.ok) return;
                           setOfferFor(null);
                         }}
                       >
@@ -1065,6 +1181,17 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   boardTeam: { color: t.textBody, fontSize: 13, fontWeight: '800', width: 38 },
   boardPlayer: { color: t.text, fontSize: 13, flex: 1 },
   boardMeta: { color: t.textMuted, fontSize: 12 },
+  needTag: {
+    color: t.goldLight,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+    backgroundColor: t.inset,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    borderRadius: 4,
+    overflow: 'hidden',
+  },
 
   newsLine: { color: t.textBody, fontSize: 12, lineHeight: 16 },
   newsLineUser: { color: t.accentText, fontWeight: '700' },

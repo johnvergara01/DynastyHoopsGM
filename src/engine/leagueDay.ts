@@ -14,11 +14,12 @@ import { processWaiversDay } from './waivers';
 import { GameInjuryEvent, GameSimulationResult } from './simulateGame';
 import {
   capScaleFor,
-  estimateFreeAgentSalary,
+  getContractAsk,
   getContractCapHit,
   MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
   minimumSalaryFor,
+  secondApronLine,
 } from './gmActions';
 import { LeagueNewsItem, LeagueSnapshot, Player, Team } from './types';
 
@@ -111,18 +112,38 @@ function signPlayoffInjuryReplacements(
     .sort((a, b) => b.ratings.overall - a.ratings.overall);
   if (freeAgents.length === 0) return { teams, players, news };
 
+  // One pass over the player pool builds the roster and payroll lookups the
+  // team loop needs; each signing updates the maps for the team it changes.
+  const rosterCountByTeam = new Map<string, number>();
+  const payrollByTeam = new Map<string, number>();
+  const injuredTeamIds = new Set<string>();
+  for (const p of nextPlayers) {
+    if (!p.teamId) continue;
+    rosterCountByTeam.set(p.teamId, (rosterCountByTeam.get(p.teamId) ?? 0) + 1);
+    payrollByTeam.set(p.teamId, (payrollByTeam.get(p.teamId) ?? 0) + getContractCapHit(p.contract));
+    if (p.injury && p.injury.daysRemaining > 0) injuredTeamIds.add(p.teamId);
+  }
+  for (const t of nextTeams) {
+    const dead = (t.deadMoney ?? []).reduce((sum, d) => sum + d.annualSalary, 0);
+    if (dead > 0) payrollByTeam.set(t.id, (payrollByTeam.get(t.id) ?? 0) + dead);
+  }
+  // Free agents are signed at most once per day. The `freeAgents` list above is a
+  // snapshot, so a signed player's stale entry still has teamId === null.
+  const signedPlayerIds = new Set<string>();
+
   for (const baseTeam of teams) {
     if (baseTeam.id === userTeamId || baseTeam.ownerUserId) continue;
     if (!aliveTeamIds.has(baseTeam.id)) continue;
-    const roster = nextPlayers.filter((p) => p.teamId === baseTeam.id);
-    if (roster.length >= MAX_ROSTER_SIZE) continue;
-    if (!roster.some((p) => p.injury && p.injury.daysRemaining > 0)) continue;
+    if ((rosterCountByTeam.get(baseTeam.id) ?? 0) >= MAX_ROSTER_SIZE) continue;
+    if (!injuredTeamIds.has(baseTeam.id)) continue;
 
-    const payroll = roster.reduce((sum, p) => sum + getContractCapHit(p.contract), 0);
+    const payroll = payrollByTeam.get(baseTeam.id) ?? 0;
     const team = nextTeams.find((t) => t.id === baseTeam.id) ?? baseTeam;
     const fitsCap = (sal: number, fa: Player) =>
       sal <= minimumSalaryFor(fa) || payroll + sal <= salaryCap;
+    const overSecondApron = payroll > secondApronLine(salaryCap);
     const exceptionFor = (sal: number): 'tpe' | 'mle' | null => {
+      if (overSecondApron) return null;
       if ((team.tradeExceptionAmount ?? 0) >= sal) return 'tpe';
       if (!team.usedMidLevelException && sal <= mle) return 'mle';
       return null;
@@ -131,8 +152,8 @@ function signPlayoffInjuryReplacements(
     let target: Player | undefined;
     let usedException: 'tpe' | 'mle' | null = null;
     for (const fa of freeAgents) {
-      if (fa.teamId !== null) continue;
-      const sal = estimateFreeAgentSalary(fa, capScale);
+      if (fa.teamId !== null || signedPlayerIds.has(fa.id)) continue;
+      const sal = getContractAsk(fa, capScale, 1);
       if (fitsCap(sal, fa)) {
         target = fa;
         break;
@@ -146,7 +167,7 @@ function signPlayoffInjuryReplacements(
     }
     if (!target) continue;
 
-    const sal = estimateFreeAgentSalary(target, capScale);
+    const sal = getContractAsk(target, capScale, 1);
     const signedId = target.id;
     if (usedException === 'tpe') {
       nextTeams = nextTeams.map((t) =>
@@ -169,6 +190,9 @@ function signPlayoffInjuryReplacements(
           }
         : p
     );
+    signedPlayerIds.add(signedId);
+    rosterCountByTeam.set(team.id, (rosterCountByTeam.get(team.id) ?? 0) + 1);
+    payrollByTeam.set(team.id, payroll + sal);
     const tag = usedException === 'mle' ? ' (MLE)' : usedException === 'tpe' ? ' (TPE)' : '';
     const fa = nextPlayers.find((p) => p.id === signedId) as Player;
     news.push(
@@ -287,15 +311,18 @@ export function simulateLeagueDay(
     let nextTeams = current.teams;
     let nextPlayers = withFatigue;
     if (!out.playoffs.championId) {
-      const eliminated = new Set<string>();
-      for (const s of out.playoffs.series) {
-        if (!s.winnerId) continue;
-        eliminated.add(s.winnerId === s.highSeedId ? s.lowSeedId : s.highSeedId);
-      }
+      // Teams still playing: everyone in a live series this round, plus the
+      // winners of decided series (they advance). A Play-In loser who wins
+      // Game C stays alive because Game C is in the current round.
       const alive = new Set<string>();
+      const currentRound = out.playoffs.round;
       for (const s of out.playoffs.series) {
-        for (const id of [s.highSeedId, s.lowSeedId]) {
-          if (!eliminated.has(id)) alive.add(id);
+        if (s.round !== currentRound) continue;
+        if (!s.winnerId) {
+          alive.add(s.highSeedId);
+          alive.add(s.lowSeedId);
+        } else {
+          alive.add(s.winnerId);
         }
       }
       const filled = signPlayoffInjuryReplacements(

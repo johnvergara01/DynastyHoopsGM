@@ -10,6 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  buildContract,
   buildTradeContext,
   buildTradeCounterOffer,
   draftPickTradeValueForTeam,
@@ -21,6 +22,8 @@ import {
   getTeamDirection,
   playerTradeValue,
   playerTradeValueForTeam,
+  signFreeAgent,
+  validateSwapRules,
   validateTrade,
 } from '../src/engine/gmActions';
 import {
@@ -1738,4 +1741,165 @@ test('three-team Trade Finder: packages are legal, accepted by both CPU teams an
     findThreeTeamPackages(userTeamId, freeAgent.id, teams, [...players, freeAgent], picks, 2026, CAP),
     []
   );
+});
+
+// ---------------------------------------------------------------------------
+// Audit fixes: swap safety, protection targets, over-36 matching, salary clamp
+// ---------------------------------------------------------------------------
+
+test('pick swaps: a swap pick and the holder’s own first cannot be traded away', () => {
+  const teams = [makeTeam('AA'), makeTeam('BB'), makeTeam('CC')];
+  const players: Player[] = [];
+  for (const id of ['AA', 'BB', 'CC']) {
+    for (let i = 0; i < 10; i++) {
+      players.push(makePlayer({ id: `${id}-p${i}`, teamId: id, ovr: 70, salaryM: 2, years: 2 }));
+    }
+  }
+  const picks = picksFor(['AA', 'BB', 'CC'], [2027, 2028]);
+  // BB holds a swap on AA's 2027 first.
+  const withSwap: FutureDraftPick[] = picks.map((fp) =>
+    fp.id === 'aa-2027-1' ? { ...fp, swap: { holderTeamId: 'BB' } } : fp
+  );
+  // AA cannot trade the pick that already carries the swap.
+  const tradeSwapPick = validateTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    players,
+    teams,
+    withSwap,
+    ['aa-2027-1'],
+    ['bb-2028-2'],
+    CAP
+  );
+  assert.match(tradeSwapPick ?? '', /swap rights cannot be traded/i);
+  // BB (the holder) cannot trade its own 2027 first while the swap is live.
+  const tradeOwnPick = validateTrade(
+    'BB',
+    'AA',
+    [],
+    [],
+    players,
+    teams,
+    withSwap,
+    ['bb-2027-1'],
+    ['aa-2028-2'],
+    CAP
+  );
+  assert.match(tradeOwnPick ?? '', /holding a swap right cannot trade its own/i);
+  // A team cannot hold two swap rights in the same draft.
+  const extra: FutureDraftPick[] = withSwap.map((fp) =>
+    fp.id === 'cc-2027-1' ? { ...fp, ownerTeamId: 'AA' } : fp
+  );
+  const twoSwaps = validateTrade('AA', 'BB', [], [], players, teams, extra, [], ['bb-2028-2'], CAP, {}, {
+    'cc-2027-1': 'BB',
+  });
+  assert.match(twoSwaps ?? '', /only one swap right/i);
+});
+
+test('pick protections: the rollover target cannot also leave in the same deal', () => {
+  const teams = [makeTeam('AA'), makeTeam('BB')];
+  const players: Player[] = [];
+  for (const id of ['AA', 'BB']) {
+    for (let i = 0; i < 10; i++) {
+      players.push(makePlayer({ id: `${id}-p${i}`, teamId: id, ovr: 70, salaryM: 2, years: 2 }));
+    }
+  }
+  const picks = picksFor(['AA', 'BB'], [2027, 2028]);
+  const protection: PickProtection = { topN: 4, throughYear: 2027, fallback: 'second' };
+  const err = validateTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    players,
+    teams,
+    picks,
+    ['aa-2027-1', 'aa-2028-2'],
+    ['bb-2028-2'],
+    CAP,
+    { 'aa-2027-1': protection }
+  );
+  assert.match(err ?? '', /rollover pick cannot also be traded/i);
+});
+
+test('trade salary matching uses the over-36 cap hit', () => {
+  const teams = [makeTeam('AA'), makeTeam('BB')];
+  const players: Player[] = [];
+  for (let i = 0; i < 9; i++) {
+    players.push(makePlayer({ id: `aa-${i}`, teamId: 'AA', ovr: 70, salaryM: 2, years: 2 }));
+    players.push(makePlayer({ id: `bb-${i}`, teamId: 'BB', ovr: 70, salaryM: 14, years: 2 }));
+  }
+  // AA's big man: age 37 on a 4-year, $10M deal -> $40M cap hit this season.
+  const veteran = makePlayer({ id: 'aa-vet', teamId: 'AA', ovr: 80, age: 37, salaryM: 10, years: 4 });
+  veteran.contract = buildContract(37, 10_000_000, 4);
+  assert.equal(veteran.contract.over36?.capHit, 40_000_000);
+  players.push(veteran);
+  // BB is over the cap and sends a $12M player back.
+  players.push(makePlayer({ id: 'bb-send', teamId: 'BB', ovr: 78, salaryM: 12, years: 2 }));
+  const err = validateTrade('AA', 'BB', ['aa-vet'], ['bb-send'], players, teams);
+  assert.match(err ?? '', /125%/i);
+});
+
+test('salary offers above the maximum salary are rejected', () => {
+  const teams = [makeTeam('AA')];
+  const players = [
+    ...Array.from({ length: 10 }, (_, i) =>
+      makePlayer({ id: `aa-${i}`, teamId: 'AA', ovr: 70, salaryM: 2, years: 2 })
+    ),
+    makePlayer({ id: 'fa-star', teamId: null, ovr: 95, age: 28, salaryM: 0, years: 0 }),
+  ];
+  // Max salary at the $140M cap is $44M.
+  const res = signFreeAgent('fa-star', 'AA', players, teams, CAP, 2, false, 45_000_000);
+  assert.equal(res.ok, false);
+  assert.match(res.error ?? '', /maximum salary/i);
+  const ok = signFreeAgent('fa-star', 'AA', players, teams, CAP, 2, false, 44_000_000);
+  assert.ok(ok.ok && ok.data, ok.error);
+});
+
+test('pick swaps: a team that holds a swap right in a draft cannot grant another swap (no chains)', () => {
+  const teams = [makeTeam('AA'), makeTeam('BB'), makeTeam('CC')];
+  const players: Player[] = [];
+  for (const id of ['AA', 'BB', 'CC']) {
+    for (let i = 0; i < 10; i++) {
+      players.push(makePlayer({ id: `${id}-p${i}`, teamId: id, ovr: 70, salaryM: 2, years: 2 }));
+    }
+  }
+  const picks = picksFor(['AA', 'BB', 'CC'], [2027, 2028]);
+  // Earlier deal: AA granted BB a swap on AA's 2027 first. BB now holds a swap
+  // in the 2027 draft, so BB cannot grant CC a swap on BB's own 2027 first.
+  const withHeldSwap: FutureDraftPick[] = picks.map((fp) =>
+    fp.id === 'aa-2027-1' ? { ...fp, swap: { holderTeamId: 'BB' } } : fp
+  );
+  const direct = validateSwapRules(['BB', 'CC'], [], { 'bb-2027-1': 'CC' }, withHeldSwap);
+  assert.match(direct ?? '', /holds a swap right.*cannot grant/i);
+
+  const viaTrade = validateTrade(
+    'BB',
+    'CC',
+    [],
+    [],
+    players,
+    teams,
+    withHeldSwap,
+    [],
+    ['cc-2027-2'],
+    CAP,
+    {},
+    { 'bb-2027-1': 'CC' }
+  );
+  assert.match(viaTrade ?? '', /holds a swap right.*cannot grant/i);
+
+  // A team with no swap rights can still grant one in that draft.
+  assert.equal(validateSwapRules(['BB', 'CC'], [], { 'bb-2027-1': 'CC' }, picks), null);
+
+  // The same rule blocks a chain created inside one multi-team deal.
+  const inDeal = validateSwapRules(
+    ['AA', 'BB', 'CC'],
+    [],
+    { 'aa-2027-1': 'BB', 'bb-2027-1': 'CC' },
+    picks
+  );
+  assert.match(inDeal ?? '', /holds a swap right.*cannot grant/i);
 });

@@ -420,7 +420,8 @@ test('newsItemKey and unreadNewsCount follow the seen watermark', () => {
   // Empty or missing inputs.
   assert.equal(unreadNewsCount([], 'x'), 0);
   assert.equal(unreadNewsCount(undefined, 'x'), 0);
-  assert.equal(unreadNewsCount(news, undefined), 0);
+  // No watermark yet (new league): every visible item counts as unread.
+  assert.equal(unreadNewsCount(news, undefined), 4);
 });
 
 // ---------------------------------------------------------------------------

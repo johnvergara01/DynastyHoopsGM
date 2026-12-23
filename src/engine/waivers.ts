@@ -58,6 +58,14 @@ export function waivePlayerToWire(
   snapshot: LeagueSnapshot,
   playerId: string
 ): ActionResult<LeagueSnapshot> {
+  // Waiver entries only process on regular-season days, so waiving in the
+  // playoffs or offseason would leave the player stuck on waivers.
+  if (snapshot.offseason || snapshot.playoffs) {
+    return {
+      ok: false,
+      error: 'Waivers are only processed during the regular season.',
+    };
+  }
   const res = waivePlayer(
     playerId,
     snapshot.userTeamId,

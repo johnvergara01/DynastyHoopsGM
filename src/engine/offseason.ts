@@ -19,6 +19,7 @@ import {
   getContractLengthPreference,
   getSalaryFloor,
   getTeamPayroll,
+  maxSalaryFor,
   getYearsInLeague,
   MAX_ROSTER_SIZE,
   MIN_ROSTER_SIZE,
@@ -153,8 +154,9 @@ function pickSeasonMvp(teams: Team[], players: Player[]): {
   statsLine: string;
 } {
   const teamWins = new Map(teams.map((t) => [t.id, t.wins]));
-  const eligible = players.filter((p) => p.seasonStats.gamesPlayed > 0);
-  const pool = eligible.length > 0 ? eligible : players;
+  const eligible = players.filter((p) => p.seasonStats.gamesPlayed >= 50);
+  const played = players.filter((p) => p.seasonStats.gamesPlayed > 0);
+  const pool = eligible.length > 0 ? eligible : played.length > 0 ? played : players;
 
   let best = pool[0];
   let bestScore = -1;
@@ -474,6 +476,12 @@ const abbrOf = (teams: Team[], id: string | null): string =>
 export function* beginOffseasonSteps(
   input: LeagueSnapshot
 ): Generator<OffseasonStep, { snapshot: LeagueSnapshot; summary: SeasonHistoryEntry }, void> {
+  if (input.offseason) {
+    // Already begun: never run awards, aging or the floor penalty twice.
+    yield { label: 'Offseason already started', snapshot: input };
+    const existing = input.history?.[0] as SeasonHistoryEntry;
+    return { snapshot: input, summary: existing };
+  }
   yield { label: 'Offseason: awards and season recap...', snapshot: input };
   // Make sure a champion exists (plays out anything the GM skipped)
   const snapshot = autoCompletePlayoffs(input);
@@ -934,6 +942,12 @@ export function resignPlayer(
     if (!Number.isFinite(offered) || offered < minimumSalaryFor(player)) {
       return { ok: false, error: minimumSalaryError(player) };
     }
+    if (offered > maxSalaryFor(snapshot.league.salaryCap)) {
+      return {
+        ok: false,
+        error: `Offers cannot exceed the maximum salary ($${(maxSalaryFor(snapshot.league.salaryCap) / 1_000_000).toFixed(1)}M).`,
+      };
+    }
     if (!acceptsContractOffer(player, offered, length, capScale, 0)) {
       return {
         ok: false,
@@ -948,7 +962,13 @@ export function resignPlayer(
       ...snapshot,
       players: snapshot.players.map((p) =>
         p.id === playerId
-          ? { ...p, contract: buildContract(player.age, salary, length) }
+          ? {
+              ...p,
+              contract: {
+                ...buildContract(player.age, salary, length),
+                signedThisOffseason: true,
+              },
+            }
           : p
       ),
       offseason: withNews(
@@ -1146,11 +1166,20 @@ export function* advanceToDraftSteps(
       const prefYears = getContractLengthPreference(p).preferredYears;
       // Teams sometimes re-sign a player to a shorter deal than he would prefer.
       const years = prefYears > 1 && Math.random() < 0.3 ? prefYears - 1 : prefYears;
-      const ask = Math.round((getContractAsk(p, capScaleFor(snapshot.league.salaryCap), years) * (1 + Math.random() * 0.05)) / 100_000) * 100_000;
+      const rawAsk =
+        Math.round(
+          (getContractAsk(p, capScaleFor(snapshot.league.salaryCap), years) *
+            (1 + Math.random() * 0.05)) /
+            100_000
+        ) * 100_000;
+      const ask = Math.min(maxSalaryFor(snapshot.league.salaryCap), rawAsk);
       if (p.ratings.overall >= 75) {
         news.push(`${abbrOf(snapshot.teams, p.teamId)} re-signs ${name} (${p.ratings.overall} OVR): ${years}y, ${fmtM(ask)}`);
       }
-      return { ...p, contract: buildContract(p.age, ask, years) };
+      return {
+        ...p,
+        contract: { ...buildContract(p.age, ask, years), signedThisOffseason: true },
+      };
     }
 
     if (p.ratings.overall >= 75) {
@@ -1329,7 +1358,10 @@ export function* startNextSeasonSteps(
     };
   });
 
-  const aiManaged = runCpuRosterManagement(resetTeams, players, league.salaryCap, userTeamId);
+  // The new league year starts with the raised cap, so roster moves and CPU
+  // trades use it (not the old cap and not the fixed base cap).
+  const nextSalaryCap = Math.round(league.salaryCap * 1.03);
+  const aiManaged = runCpuRosterManagement(resetTeams, players, nextSalaryCap, userTeamId);
   yield { label: 'Building the new season schedule...', snapshot };
   const nextSeasonYear = league.seasonYear + 1;
   const schedule = generateSeasonSchedule(aiManaged.teams, 82, nextSeasonYear);
@@ -1348,7 +1380,8 @@ export function* startNextSeasonSteps(
     rolledFuturePicks,
     userTeamId,
     nextSeasonYear,
-    3
+    3,
+    nextSalaryCap
   );
 
   // Bad leftover free agents retire instead of piling up in the free-agent pool
@@ -1364,7 +1397,7 @@ export function* startNextSeasonSteps(
       ...league,
       seasonYear: nextSeasonYear,
       currentGameDay: 1,
-      salaryCap: Math.round(league.salaryCap * 1.03),
+      salaryCap: nextSalaryCap,
       nextSimTimestamp: new Date(
         Date.now() + league.simIntervalHours * 60 * 60 * 1000
       ).toISOString(),
@@ -1372,27 +1405,35 @@ export function* startNextSeasonSteps(
     teams: cpuDeals.teams,
     // Standard-contract escalators (~3%/yr) keep payroll roughly in step with the
     // rising cap; minimum deals ($1M and the $2.1M veteran minimum) stay flat.
-    players: keptPlayers.map((p) => ({
-      ...p,
-      fatigue: 0,
-      contract:
-        p.contract.annualSalary > MIN_VETERAN_SALARY
-          ? {
-              ...p.contract,
-              annualSalary:
-                Math.round((p.contract.annualSalary * 1.03) / 10_000) * 10_000,
-              ...(p.contract.over36
-                ? {
-                    over36: {
-                      ...p.contract.over36,
-                      capHit:
-                        Math.round((p.contract.over36.capHit * 1.03) / 10_000) * 10_000,
-                    },
-                  }
-                : {}),
-            }
-          : p.contract,
-    })),
+    // Deals signed after the last season ended (offseason re-signs, free agency,
+    // draft picks, CPU signings) start at their agreed salary: the flag skips the
+    // escalator once, then it is cleared.
+    players: keptPlayers.map((p) => {
+      const { signedThisOffseason, ...strippedContract } = p.contract;
+      const contract = signedThisOffseason ? strippedContract : p.contract;
+      return {
+        ...p,
+        fatigue: 0,
+        onWaivers: false,
+        contract:
+          !signedThisOffseason && contract.annualSalary > MIN_VETERAN_SALARY
+            ? {
+                ...contract,
+                annualSalary:
+                  Math.round((contract.annualSalary * 1.03) / 10_000) * 10_000,
+                ...(contract.over36
+                  ? {
+                      over36: {
+                        ...contract.over36,
+                        capHit:
+                          Math.round((contract.over36.capHit * 1.03) / 10_000) * 10_000,
+                      },
+                    }
+                  : {}),
+              }
+            : contract,
+      };
+    }),
     schedule,
     futurePicks: cpuDeals.futurePicks,
     playoffs: null,

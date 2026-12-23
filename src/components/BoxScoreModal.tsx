@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { GameSimulationResult, PlayerBoxScore } from '../engine/simulateGame';
 import { Team } from '../engine/types';
 import { Theme, useTheme } from '../theme';
@@ -80,8 +80,16 @@ export function BoxScoreModal({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <Pressable style={styles.modalOverlay} onPress={onClose}>
-        <Pressable style={styles.modalCard} onPress={() => {}}>
+      <View style={styles.modalOverlay}>
+        {/* Backdrop is a sibling behind the card, so it never wraps the
+            ScrollView. A Pressable parent can block touch-drag scrolling
+            on Android (the wheel still works, dragging does not). */}
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+          accessibilityLabel="Close Box Score"
+        />
+        <View style={styles.modalCard}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>{title}</Text>
             <TouchableOpacity onPress={onClose}>
@@ -114,16 +122,18 @@ export function BoxScoreModal({
             pbpLines.length === 0 ? (
               <Text style={styles.emptyBox}>No play-by-play recorded for this game.</Text>
             ) : (
-              <ScrollView style={styles.pbpScroll}>
-                {pbpLines.map((line, i) => (
-                  <Text key={i} style={styles.pbpLine}>
-                    {line}
-                  </Text>
-                ))}
-              </ScrollView>
+              <FlatList
+                style={styles.pbpScroll}
+                data={pbpLines}
+                keyExtractor={(_, i) => String(i)}
+                renderItem={({ item }) => <Text style={styles.pbpLine}>{item}</Text>}
+                initialNumToRender={40}
+                maxToRenderPerBatch={40}
+                windowSize={7}
+              />
             )
           ) : box ? (
-            <ScrollView>
+            <ScrollView style={styles.boxScroll}>
               {teams.map((t) => {
                 const rows = Object.values(box.boxScores)
                   .filter((r) => r.teamId === t.id)
@@ -163,8 +173,8 @@ export function BoxScoreModal({
               Detailed player box score was archived for this game.
             </Text>
           )}
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }
@@ -238,7 +248,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   bSubLabel: { color: t.textDim, fontSize: 10, textAlign: 'left' },
   bName: { flex: 1, textAlign: 'left', color: t.text },
   bold: { fontWeight: '800', color: t.text },
-  pbpScroll: { maxHeight: 460 },
+  boxScroll: { flexShrink: 1 },
+  pbpScroll: { flexShrink: 1, maxHeight: 460 },
   pbpLine: {
     color: t.textBody,
     fontSize: 13,

@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { computeHistoryRecords } from '../engine/records';
 import { LeagueSnapshot } from '../engine/types';
 import { Theme, useTheme } from '../theme';
 
@@ -10,8 +11,18 @@ interface HistoryScreenProps {
 export function HistoryScreen({ snapshot }: HistoryScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
-  const history = [...(snapshot.history ?? [])].sort((a, b) => b.seasonYear - a.seasonYear);
-  const hof = [...(snapshot.hallOfFame ?? [])].sort((a, b) => b.retiredYear - a.retiredYear);
+  const history = useMemo(
+    () => [...(snapshot.history ?? [])].sort((a, b) => b.seasonYear - a.seasonYear),
+    [snapshot.history]
+  );
+  const hof = useMemo(
+    () => [...(snapshot.hallOfFame ?? [])].sort((a, b) => b.retiredYear - a.retiredYear),
+    [snapshot.hallOfFame]
+  );
+  const records = useMemo(
+    () => computeHistoryRecords(snapshot.history ?? []),
+    [snapshot.history]
+  );
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
@@ -143,6 +154,78 @@ export function HistoryScreen({ snapshot }: HistoryScreenProps) {
         ))
       )}
 
+      {history.length > 0 && (
+        <>
+          <Text style={styles.sectionTitle}>RECORDS</Text>
+          <View style={styles.recordsWrap}>
+            <View style={styles.recordCard}>
+              <Text style={styles.recordTitle}>MOST TITLES</Text>
+              {records.teamTitles.length === 0 ? (
+                <Text style={styles.recordEmpty}>No champions yet.</Text>
+              ) : (
+                records.teamTitles.slice(0, 5).map((row, i) => (
+                  <View key={`${row.name}-${i}`} style={styles.recordLine}>
+                    <Text style={styles.recordRank}>{i + 1}</Text>
+                    <Text style={styles.recordName} numberOfLines={1}>
+                      {row.name}
+                    </Text>
+                    <Text style={styles.recordValue}>{row.count}</Text>
+                  </View>
+                ))
+              )}
+            </View>
+            <View style={styles.recordCard}>
+              <Text style={styles.recordTitle}>MOST FINALS APPEARANCES</Text>
+              {records.finalsAppearances.length === 0 ? (
+                <Text style={styles.recordEmpty}>No Finals yet.</Text>
+              ) : (
+                records.finalsAppearances.slice(0, 5).map((row, i) => (
+                  <View key={`${row.name}-${i}`} style={styles.recordLine}>
+                    <Text style={styles.recordRank}>{i + 1}</Text>
+                    <Text style={styles.recordName} numberOfLines={1}>
+                      {row.name}
+                    </Text>
+                    <Text style={styles.recordValue}>{row.count}</Text>
+                  </View>
+                ))
+              )}
+            </View>
+            <View style={styles.recordCard}>
+              <Text style={styles.recordTitle}>MOST MVPS</Text>
+              {records.mvpAwards.length === 0 ? (
+                <Text style={styles.recordEmpty}>No MVP awards yet.</Text>
+              ) : (
+                records.mvpAwards.slice(0, 5).map((row, i) => (
+                  <View key={`${row.name}-${i}`} style={styles.recordLine}>
+                    <Text style={styles.recordRank}>{i + 1}</Text>
+                    <Text style={styles.recordName} numberOfLines={1}>
+                      {row.name}
+                    </Text>
+                    <Text style={styles.recordValue}>{row.count}</Text>
+                  </View>
+                ))
+              )}
+            </View>
+            <View style={styles.recordCard}>
+              <Text style={styles.recordTitle}>BEST USER SEASONS</Text>
+              {records.bestUserSeasons.length === 0 ? (
+                <Text style={styles.recordEmpty}>No season records yet.</Text>
+              ) : (
+                records.bestUserSeasons.map((row, i) => (
+                  <View key={`${row.seasonYear}-${i}`} style={styles.recordLine}>
+                    <Text style={styles.recordRank}>{i + 1}</Text>
+                    <Text style={styles.recordName} numberOfLines={1}>
+                      {row.seasonYear} season
+                    </Text>
+                    <Text style={styles.recordValue}>{row.record}</Text>
+                  </View>
+                ))
+              )}
+            </View>
+          </View>
+        </>
+      )}
+
       <Text style={styles.sectionTitle}>HALL OF FAME</Text>
       {hof.length === 0 ? (
         <Text style={styles.muted}>No inductees yet — legends take a while to earn it.</Text>
@@ -228,4 +311,24 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     paddingHorizontal: 7,
   },
   nameChipText: { color: t.textBody, fontSize: 11, fontWeight: '600' },
+  recordsWrap: { gap: 8 },
+  recordCard: {
+    backgroundColor: t.card,
+    borderRadius: 10,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: t.borderSoft,
+    gap: 4,
+  },
+  recordTitle: {
+    color: t.textMuted,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+  },
+  recordLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  recordRank: { color: t.textMuted, fontSize: 11, fontWeight: '700', width: 14 },
+  recordName: { color: t.textBody, fontSize: 13, flex: 1 },
+  recordValue: { color: t.accentText, fontSize: 13, fontWeight: '800' },
+  recordEmpty: { color: t.textMuted, fontSize: 12 },
 });

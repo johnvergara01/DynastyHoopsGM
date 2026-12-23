@@ -592,3 +592,18 @@ test('processWaiversDay: CPU claims inherit the contract and clear former-team d
   assert.equal(cleared.onWaivers, false);
   assert.deepEqual(cleared.contract, NO_CONTRACT);
 });
+
+test('waivePlayerToWire: rejected outside the regular season', () => {
+  const world = makeWorld({ day: 3 });
+  const inPlayoffs = {
+    ...world,
+    playoffs: { seasonYear: 2026, round: 1 as const, seeds: {}, series: [], championId: null },
+  };
+  const playoffRes = waivePlayerToWire(inPlayoffs, 'USR-0');
+  assert.equal(playoffRes.ok, false);
+  assert.match(playoffRes.error ?? '', /regular season/i);
+  const inOffseason = { ...world, offseason: {} as OffseasonState };
+  const offseasonRes = waivePlayerToWire(inOffseason, 'USR-0');
+  assert.equal(offseasonRes.ok, false);
+  assert.match(offseasonRes.error ?? '', /regular season/i);
+});

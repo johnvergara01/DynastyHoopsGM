@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -6,10 +6,12 @@ import {
   NativeSyntheticEvent,
   Pressable,
   ScrollView,
+  StyleProp,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
+  ViewStyle,
 } from 'react-native';
 import { PlayerFilterModal } from '../components/PlayerFilterModal';
 import { TeamLogo } from '../components/TeamLogo';
@@ -106,6 +108,12 @@ const formatSalary = (salary: number) => {
 
 /** Rows rendered per batch — keeps the league-wide view (470 players) smooth. */
 const ROW_BATCH = 60;
+/** Most rows mounted at once in the table body (a few batches). */
+const MAX_MOUNTED_ROWS = ROW_BATCH * 3;
+/** Rows kept mounted above/below the viewport before a batch is dropped. */
+const ROW_KEEP_BUFFER = 600;
+/** Height guess for rows that are not mounted yet (bottom spacer only). */
+const ROW_HEIGHT_FALLBACK = 48;
 
 /** Stable default so memoized row elements do not rebuild on every render. */
 const EMPTY_WATCHLIST: string[] = [];
@@ -170,11 +178,15 @@ interface RosterScreenProps {
   players: Player[];
   salaryCap: number;
   userTeamId: string;
-  onSignFreeAgent?: (playerId: string) => void;
-  onWaivePlayer?: (playerId: string) => void;
-  onClaimWaiver?: (playerId: string) => void;
+  onSignFreeAgent?: (
+    playerId: string
+  ) => { ok: boolean; error?: string; handled?: boolean } | void;
+  onWaivePlayer?: (playerId: string) => { ok: boolean; error?: string } | void;
+  onClaimWaiver?: (playerId: string) => { ok: boolean; error?: string } | void;
   onUpdateMinutes?: (playerId: string, minutes: number) => void;
-  onToggleStarter?: (playerId: string) => void;
+  onToggleStarter?: (playerId: string) => { ok: boolean; error?: string } | void;
+  /** Runs a heavy search behind the global busy overlay. */
+  onRunBusy?: (label: string, work: () => void | Promise<void>) => Promise<void>;
   onExtendPlayer?: (
     playerId: string,
     years: number,
@@ -215,12 +227,21 @@ export function RosterScreen({
   onUseTradePackage,
   onExecuteThreeTeamTrade,
   onUseThreeTeamTradePackage,
+  onRunBusy,
   watchlistIds = EMPTY_WATCHLIST,
   onToggleWatchlist,
 }: RosterScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
-  const [selectedScope, setSelectedScope] = useState<string>(userTeamId || teams[0]?.id || 'FREE_AGENTS');
+  // Column cell style objects are the same for every row; build them once.
+  const colStyles = useMemo(() => {
+    const result: Partial<Record<SortKey, StyleProp<ViewStyle>>> = {};
+    for (const col of COLUMNS) {
+      result[col.key] = [styles.cell, { width: col.width ?? 44 }];
+    }
+    return result as Record<SortKey, StyleProp<ViewStyle>>;
+  }, [styles]);
+  const [selectedScope, setSelectedScopeState] = useState<string>(userTeamId || teams[0]?.id || 'FREE_AGENTS');
   const [filters, setFilters] = useState<PlayerFilterState>(DEFAULT_PLAYER_FILTERS);
   const [category, setCategory] = useState<RatingCategory>('all');
   const [sortKey, setSortKey] = useState<SortKey>('overall');
@@ -272,33 +293,37 @@ export function RosterScreen({
   );
 
   const runTradeFinder = (player: Player) => {
-    const direct = findTradePackages(
-      userTeamId,
-      player.id,
-      teams,
-      players,
-      futurePicks,
-      seasonYear,
-      salaryCap
-    );
-    setFinderPackages(direct);
-    // Three-team deals are the fallback when no two-team package fills the list.
-    setFinderThreePackages(
-      direct.length < 5
-        ? findThreeTeamPackages(
-            userTeamId,
-            player.id,
-            teams,
-            players,
-            futurePicks,
-            seasonYear,
-            salaryCap
-          )
-        : []
-    );
-    setFinderPlayerId(player.id);
-    // Hide the player card while the finder window is open (no nested modals).
-    setInspectedPlayerId(null);
+    const search = () => {
+      const direct = findTradePackages(
+        userTeamId,
+        player.id,
+        teams,
+        players,
+        futurePicks,
+        seasonYear,
+        salaryCap
+      );
+      setFinderPackages(direct);
+      // Three-team deals are the fallback when no two-team package fills the list.
+      setFinderThreePackages(
+        direct.length < 5
+          ? findThreeTeamPackages(
+              userTeamId,
+              player.id,
+              teams,
+              players,
+              futurePicks,
+              seasonYear,
+              salaryCap
+            )
+          : []
+      );
+      setFinderPlayerId(player.id);
+      // Hide the player card while the finder window is open (no nested modals).
+      setInspectedPlayerId(null);
+    };
+    if (onRunBusy) void onRunBusy('Searching for trades...', async () => search());
+    else search();
   };
 
   const closeTradeFinder = () => {
@@ -392,6 +417,24 @@ export function RosterScreen({
     [teams, selectedScope]
   );
 
+  const teamMap = useMemo(() => {
+    const map = new Map<string, Team>();
+    for (const t of teams) map.set(t.id, t);
+    return map;
+  }, [teams]);
+
+  const watchlistSet = useMemo(() => new Set(watchlistIds), [watchlistIds]);
+
+  const selectedRosterCount = useMemo(
+    () =>
+      selectedTeam
+        ? players.reduce((count, p) => (p.teamId === selectedTeam.id ? count + 1 : count), 0)
+        : 0,
+    [players, selectedTeam]
+  );
+
+  const freeAgentCount = useMemo(() => players.filter(isFreeAgent).length, [players]);
+
   const userRosterSorted = useMemo(
     () =>
       players
@@ -404,6 +447,7 @@ export function RosterScreen({
     () => teams.find((t) => t.id === userTeamId)?.startingLineupIds ?? [],
     [teams, userTeamId]
   );
+  const starterSet = useMemo(() => new Set(userStarterIds), [userStarterIds]);
 
   const positionMinutes = useMemo(() => {
     const sums: Record<Position, number> = { PG: 0, SG: 0, SF: 0, PF: 0, C: 0 };
@@ -440,11 +484,10 @@ export function RosterScreen({
     if (selectedScope === 'FREE_AGENTS') return players.filter(isFreeAgent);
     if (selectedScope === 'ALL_PLAYERS') return players;
     if (selectedScope === 'WATCHLIST') {
-      const watched = new Set(watchlistIds);
-      return players.filter((p) => watched.has(p.id));
+      return players.filter((p) => watchlistSet.has(p.id));
     }
     return players.filter((p) => p.teamId === selectedScope);
-  }, [players, selectedScope, watchlistIds]);
+  }, [players, selectedScope, watchlistSet]);
 
   const filteredPlayers = useMemo(() => {
     const matched = filterPlayersByFilters(scopePlayers, teams, filters, allowTeamFilter);
@@ -476,13 +519,67 @@ export function RosterScreen({
     return (team?.deadMoney ?? []).reduce((sum, d) => sum + d.annualSalary, 0);
   }, [selectedScope, teams]);
 
-  const [renderWindow, setRenderWindow] = useState({ key: '', count: ROW_BATCH });
-  const visibleCount = renderWindow.key === filterKey ? renderWindow.count : ROW_BATCH;
+  // Sliding render window: keeps the mounted row count bounded while scrolling.
+  // Dropped top rows are replaced by a spacer with their measured height, so
+  // the layout above the viewport stays the same and visible rows do not jump.
+  const [rowWindow, setRowWindow] = useState({
+    key: '',
+    start: 0,
+    end: ROW_BATCH,
+    topHeight: 0,
+  });
+  const rowWindowRef = useRef(rowWindow);
+  const tableScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
+  // Clear the stored sliding window and jump the table to the top. Called from
+  // every scope/filter/sort handler so returning to an old filter never restores
+  // a stale scrolled window at scroll offset 0.
+  const resetTableWindow = () => {
+    const reset = { key: '', start: 0, end: ROW_BATCH, topHeight: 0 };
+    rowWindowRef.current = reset;
+    setRowWindow(reset);
+    tableScrollRef.current?.scrollTo({ y: 0, animated: false });
+  };
+  const rowHeightsRef = useRef<Map<string, number>>(new Map());
+  const rowHeightSumRef = useRef(0);
+  const rowHeightAvgRef = useRef(ROW_HEIGHT_FALLBACK);
+  const rowHeightVersionRef = useRef(0);
+  const heightPrefixRef = useRef<{
+    version: number;
+    filterKey: string;
+    total: number;
+    prefix: number[];
+  } | null>(null);
+
+  const recordRowHeight = useCallback((id: string, height: number) => {
+    if (!(height > 0)) return;
+    const heights = rowHeightsRef.current;
+    const prev = heights.get(id);
+    if (prev === height) return;
+    heights.set(id, height);
+    rowHeightSumRef.current += prev === undefined ? height : height - prev;
+    rowHeightAvgRef.current = rowHeightSumRef.current / heights.size;
+    rowHeightVersionRef.current += 1;
+  }, []);
+
+  const totalPlayers = filteredPlayers.length;
+  const activeWindow =
+    rowWindow.key === filterKey
+      ? rowWindow
+      : {
+          key: filterKey,
+          start: 0,
+          end: Math.min(ROW_BATCH, totalPlayers),
+          topHeight: 0,
+        };
+  const shownEnd = Math.min(activeWindow.end, totalPlayers);
   const shownPlayers = useMemo(
-    () => filteredPlayers.slice(0, visibleCount),
-    [filteredPlayers, visibleCount]
+    () => filteredPlayers.slice(activeWindow.start, activeWindow.end),
+    [filteredPlayers, activeWindow.start, activeWindow.end]
   );
+  const topSpacerHeight = activeWindow.start > 0 ? activeWindow.topHeight : 0;
+  const bottomSpacerHeight =
+    Math.max(0, totalPlayers - shownEnd) * ROW_HEIGHT_FALLBACK;
 
   // Frozen header: the column header lives in its own horizontal ScrollView
   // above the vertically-scrolling body. The two horizontal scrolls mirror
@@ -541,18 +638,94 @@ export function RosterScreen({
     nativeEvent: {
       layoutMeasurement: { height: number };
       contentOffset: { y: number };
-      contentSize: { height: number };
     };
   }) => {
-    const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
+    const { layoutMeasurement, contentOffset } = e.nativeEvent;
+    const total = filteredPlayers.length;
+    if (total === 0) return;
+    const stored = rowWindowRef.current;
+    const base =
+      stored.key === filterKey
+        ? stored
+        : {
+            key: filterKey,
+            start: 0,
+            end: Math.min(ROW_BATCH, total),
+            topHeight: 0,
+          };
+    let start = base.start;
+    let end = base.end;
+    let topHeight = base.topHeight;
+    const y = contentOffset.y;
+    const viewportH = layoutMeasurement.height;
+    const heights = rowHeightsRef.current;
+
+    // Cache prefix sums of row heights so each scroll event uses O(1) range
+    // sums instead of rescanning rows up to three times.
+    const version = rowHeightVersionRef.current;
+    let prefixCache = heightPrefixRef.current;
     if (
-      layoutMeasurement.height + contentOffset.y > contentSize.height - 500 &&
-      visibleCount < filteredPlayers.length
+      !prefixCache ||
+      prefixCache.version !== version ||
+      prefixCache.filterKey !== filterKey ||
+      prefixCache.total !== total
     ) {
-      setRenderWindow({
-        key: filterKey,
-        count: Math.min(visibleCount + ROW_BATCH, filteredPlayers.length),
-      });
+      const prefix = new Array<number>(total + 1);
+      prefix[0] = 0;
+      let running = 0;
+      for (let i = 0; i < total; i++) {
+        running += heights.get(filteredPlayers[i].id) ?? rowHeightAvgRef.current;
+        prefix[i + 1] = running;
+      }
+      prefixCache = { version, filterKey, total, prefix };
+      heightPrefixRef.current = prefixCache;
+    }
+    const prefix = prefixCache.prefix;
+    const sumHeights = (from: number, to: number) =>
+      prefix[Math.min(to, total)] - prefix[Math.min(from, total)];
+
+    // Load the next batch when the viewport nears the bottom of mounted rows.
+    if (end < total && y + viewportH > topHeight + sumHeights(start, end) - 500) {
+      end = Math.min(total, end + ROW_BATCH);
+    }
+
+    // Bring rows back above the window as the user scrolls up toward its top.
+    if (start > 0 && y - topHeight < viewportH) {
+      const nextStart = Math.max(0, start - ROW_BATCH);
+      topHeight = Math.max(0, topHeight - sumHeights(nextStart, start));
+      start = nextStart;
+    }
+
+    // Drop batches far above the viewport. Only trim when every dropped row
+    // has a measured height, so the spacer never changes the scroll height.
+    while (end - start > MAX_MOUNTED_ROWS && start + ROW_BATCH <= end) {
+      let batchHeight = 0;
+      let complete = true;
+      for (let i = start; i < start + ROW_BATCH; i++) {
+        const h = heights.get(filteredPlayers[i].id);
+        if (h === undefined) {
+          complete = false;
+          break;
+        }
+        batchHeight += h;
+      }
+      if (!complete || y - topHeight <= batchHeight + ROW_KEEP_BUFFER) break;
+      topHeight += batchHeight;
+      start += ROW_BATCH;
+    }
+
+    // Drop batches far below the viewport (no offset change needed).
+    while (end - start > MAX_MOUNTED_ROWS && start + ROW_BATCH < end) {
+      const newEnd = end - ROW_BATCH;
+      const batchTop = topHeight + sumHeights(start, newEnd);
+      if (batchTop <= y + viewportH + ROW_KEEP_BUFFER) break;
+      end = newEnd;
+    }
+
+    if (start !== base.start || end !== base.end || topHeight !== base.topHeight) {
+      const next = { key: filterKey, start, end, topHeight };
+      rowWindowRef.current = next;
+      setRowWindow(next);
     }
   };
 
@@ -562,13 +735,18 @@ export function RosterScreen({
   const tableRows = useMemo(
     () =>
       shownPlayers.map((item, index) => {
-        const isStarter = selectedTeam?.startingLineupIds?.includes(item.id) ?? false;
+        const rowNumber = activeWindow.start + index;
+        const isStarter = starterSet.has(item.id);
         const teamTag =
           selectedScope === 'ALL_PLAYERS'
-            ? `${item.teamId ? teams.find((t) => t.id === item.teamId)?.abbreviation ?? '—' : 'FA'} • `
+            ? `${item.teamId ? teamMap.get(item.teamId)?.abbreviation ?? '—' : 'FA'} • `
             : '';
         return (
-          <View key={item.id} style={[styles.row, index % 2 === 1 && styles.altRow]}>
+          <View
+            key={item.id}
+            style={[styles.row, rowNumber % 2 === 1 && styles.altRow]}
+            onLayout={(ev) => recordRowHeight(item.id, ev.nativeEvent.layout.height)}
+          >
             <TouchableOpacity
               style={styles.playerCol}
               onPress={() => {
@@ -578,7 +756,7 @@ export function RosterScreen({
             >
               <Text style={styles.playerName} numberOfLines={1}>
                 {isStarter ? '★ ' : ''}
-                {watchlistIds.includes(item.id) ? '☆ ' : ''}
+                {watchlistSet.has(item.id) ? '☆ ' : ''}
                 {item.firstName} {item.lastName}
               </Text>
               <Text style={styles.playerMeta}>
@@ -604,7 +782,7 @@ export function RosterScreen({
                   : null;
               const display = grade ?? (col.format ? col.format(item) : String(numVal));
               return (
-                <View key={col.key} style={[styles.cell, { width: col.width ?? 44 }]}>
+                <View key={col.key} style={colStyles[col.key]}>
                   <Text
                     style={[
                       styles.cellText,
@@ -622,8 +800,25 @@ export function RosterScreen({
           </View>
         );
       }),
-    [shownPlayers, selectedTeam, selectedScope, teams, watchlistIds, visibleColumns, styles, theme]
+    [
+      shownPlayers,
+      activeWindow.start,
+      starterSet,
+      selectedScope,
+      teamMap,
+      watchlistSet,
+      visibleColumns,
+      colStyles,
+      styles,
+      theme,
+      recordRowHeight,
+    ]
   );
+
+  const selectScope = (scope: string) => {
+    resetTableWindow();
+    setSelectedScopeState(scope);
+  };
 
   const cycleTeam = (dir: -1 | 1) => {
     const scopes = [
@@ -634,10 +829,11 @@ export function RosterScreen({
     ];
     const idx = scopes.indexOf(selectedScope);
     const nextIdx = (idx + dir + scopes.length) % scopes.length;
-    setSelectedScope(scopes[nextIdx]);
+    selectScope(scopes[nextIdx]);
   };
 
   const handleSort = (key: SortKey) => {
+    resetTableWindow();
     if (sortKey === key) {
       setSortAsc((prev) => !prev);
     } else {
@@ -654,7 +850,12 @@ export function RosterScreen({
           { backgroundColor: selectedTeam ? selectedTeam.logo.primaryColor : theme.border },
         ]}
       >
-        <TouchableOpacity style={styles.navArrow} onPress={() => cycleTeam(-1)}>
+        <TouchableOpacity
+          style={styles.navArrow}
+          onPress={() => cycleTeam(-1)}
+          accessibilityRole="button"
+          accessibilityLabel="Previous team or list"
+        >
           <Text style={styles.navArrowText}>◀</Text>
         </TouchableOpacity>
 
@@ -676,7 +877,7 @@ export function RosterScreen({
             </Text>
             <Text style={styles.bannerSub}>
               {selectedTeam
-                ? `${filteredPlayers.length}/15 Roster • Payroll: $${(payroll / 1_000_000).toFixed(1)}M / $${(salaryCap / 1_000_000).toFixed(0)}M${deadMoney > 0 ? ` • Dead $${(deadMoney / 1_000_000).toFixed(1)}M` : ''}${apronTierLabel(payroll, salaryCap) ? ` • ${apronTierLabel(payroll, salaryCap)}` : ''}${payroll < getSalaryFloor(salaryCap) ? ` (Floor: $${(getSalaryFloor(salaryCap) / 1_000_000).toFixed(0)}M)` : ''}${selectedTeam.id === userTeamId && selectedTeam.usedMidLevelException ? ' • MLE used' : ''}${selectedTeam.id === userTeamId && (selectedTeam.tradeExceptionAmount ?? 0) > 0 ? ` • TPE $${((selectedTeam.tradeExceptionAmount ?? 0) / 1_000_000).toFixed(1)}M` : ''}${waiverRank ? ` • Waiver priority #${waiverRank}` : ''}`
+                ? `${selectedRosterCount}/15 Roster • Payroll: $${(payroll / 1_000_000).toFixed(1)}M / $${(salaryCap / 1_000_000).toFixed(0)}M${deadMoney > 0 ? ` • Dead $${(deadMoney / 1_000_000).toFixed(1)}M` : ''}${apronTierLabel(payroll, salaryCap) ? ` • ${apronTierLabel(payroll, salaryCap)}` : ''}${payroll < getSalaryFloor(salaryCap) ? ` (Floor: $${(getSalaryFloor(salaryCap) / 1_000_000).toFixed(0)}M)` : ''}${selectedTeam.id === userTeamId && selectedTeam.usedMidLevelException ? ' • MLE used' : ''}${selectedTeam.id === userTeamId && (selectedTeam.tradeExceptionAmount ?? 0) > 0 ? ` • TPE $${((selectedTeam.tradeExceptionAmount ?? 0) / 1_000_000).toFixed(1)}M` : ''}${waiverRank ? ` • Waiver priority #${waiverRank}` : ''}`
                 : selectedScope === 'ALL_PLAYERS'
                   ? `${filteredPlayers.length} Players League-Wide`
                   : selectedScope === 'WATCHLIST'
@@ -686,7 +887,12 @@ export function RosterScreen({
           </View>
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.navArrow} onPress={() => cycleTeam(1)}>
+        <TouchableOpacity
+          style={styles.navArrow}
+          onPress={() => cycleTeam(1)}
+          accessibilityRole="button"
+          accessibilityLabel="Next team or list"
+        >
           <Text style={styles.navArrowText}>▶</Text>
         </TouchableOpacity>
       </View>
@@ -694,27 +900,27 @@ export function RosterScreen({
       <View style={styles.quickRow}>
         <TouchableOpacity
           style={[styles.chip, selectedScope === (userTeamId || teams[0]?.id) && styles.chipActive]}
-          onPress={() => setSelectedScope(userTeamId || teams[0]?.id || 'FREE_AGENTS')}
+          onPress={() => selectScope(userTeamId || teams[0]?.id || 'FREE_AGENTS')}
         >
           <Text style={styles.chipText}>My Team</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={[styles.chip, selectedScope === 'FREE_AGENTS' && styles.chipActive]}
-          onPress={() => setSelectedScope('FREE_AGENTS')}
+          onPress={() => selectScope('FREE_AGENTS')}
         >
           <Text style={styles.chipText}>
-            Free Agents ({players.filter(isFreeAgent).length})
+            Free Agents ({freeAgentCount})
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={[styles.chip, selectedScope === 'ALL_PLAYERS' && styles.chipActive]}
-          onPress={() => setSelectedScope('ALL_PLAYERS')}
+          onPress={() => selectScope('ALL_PLAYERS')}
         >
           <Text style={styles.chipText}>All Players ({players.length})</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={[styles.chip, selectedScope === 'WATCHLIST' && styles.chipActive]}
-          onPress={() => setSelectedScope('WATCHLIST')}
+          onPress={() => selectScope('WATCHLIST')}
         >
           <Text style={styles.chipText}>⭐ Watchlist ({watchlistIds.length})</Text>
         </TouchableOpacity>
@@ -739,6 +945,8 @@ export function RosterScreen({
               <TouchableOpacity
                 style={styles.strategyHelpBtn}
                 onPress={() => setStyleGuideOpen(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Open style guide"
               >
                 <Text style={styles.strategyHelpBtnText}>?</Text>
               </TouchableOpacity>
@@ -848,7 +1056,7 @@ export function RosterScreen({
               return (
                 <TouchableOpacity
                   key={col.key}
-                  style={[styles.cell, { width: col.width ?? 44 }]}
+                  style={colStyles[col.key]}
                   onPress={() => handleSort(col.key)}
                 >
                   <Text style={[styles.headerText, active && styles.sortedHeader]}>
@@ -862,9 +1070,10 @@ export function RosterScreen({
           </ScrollView>
 
           <ScrollView
+            ref={tableScrollRef}
             style={styles.tableScroll}
             onScroll={handleTableScroll}
-            scrollEventThrottle={100}
+            scrollEventThrottle={50}
           >
             <ScrollView
               ref={bodyHScrollRef}
@@ -874,11 +1083,15 @@ export function RosterScreen({
               scrollEventThrottle={16}
             >
               <View>
+            {topSpacerHeight > 0 && <View style={{ height: topSpacerHeight }} />}
             {tableRows}
-            {shownPlayers.length < filteredPlayers.length && (
-              <Text style={styles.loadMoreText}>
-                Showing {shownPlayers.length} of {filteredPlayers.length} — keep scrolling
-              </Text>
+            {shownEnd < totalPlayers && (
+              <>
+                <Text style={styles.loadMoreText}>
+                  Showing {shownEnd} of {totalPlayers} — keep scrolling
+                </Text>
+                <View style={{ height: bottomSpacerHeight }} />
+              </>
             )}
               </View>
             </ScrollView>
@@ -886,14 +1099,20 @@ export function RosterScreen({
       </View>
 
       {/* Team picker — jump straight to any franchise or free agency */}
+      {teamPickerOpen && (
       <Modal
         visible={teamPickerOpen}
         animationType="slide"
         transparent
         onRequestClose={() => setTeamPickerOpen(false)}
       >
-        <Pressable style={styles.modalOverlay} onPress={() => setTeamPickerOpen(false)}>
-          <Pressable style={styles.modalCard} onPress={() => {}}>
+        <View style={styles.modalOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setTeamPickerOpen(false)}
+            accessibilityLabel="Close team picker"
+          />
+          <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Choose Team</Text>
               <TouchableOpacity onPress={() => setTeamPickerOpen(false)}>
@@ -908,7 +1127,7 @@ export function RosterScreen({
                     selectedScope === 'ALL_PLAYERS' && styles.teamPickChipActive,
                   ]}
                   onPress={() => {
-                    setSelectedScope('ALL_PLAYERS');
+                    selectScope('ALL_PLAYERS');
                     setTeamPickerOpen(false);
                   }}
                 >
@@ -927,7 +1146,7 @@ export function RosterScreen({
                     selectedScope === 'FREE_AGENTS' && styles.teamPickChipActive,
                   ]}
                   onPress={() => {
-                    setSelectedScope('FREE_AGENTS');
+                    selectScope('FREE_AGENTS');
                     setTeamPickerOpen(false);
                   }}
                 >
@@ -946,7 +1165,7 @@ export function RosterScreen({
                     selectedScope === 'WATCHLIST' && styles.teamPickChipActive,
                   ]}
                   onPress={() => {
-                    setSelectedScope('WATCHLIST');
+                    selectScope('WATCHLIST');
                     setTeamPickerOpen(false);
                   }}
                 >
@@ -966,7 +1185,7 @@ export function RosterScreen({
                       key={t.id}
                       style={[styles.teamPickChip, active && styles.teamPickChipActive]}
                       onPress={() => {
-                        setSelectedScope(t.id);
+                        selectScope(t.id);
                         setTeamPickerOpen(false);
                       }}
                     >
@@ -986,9 +1205,10 @@ export function RosterScreen({
                 })}
               </View>
             </ScrollView>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
+      )}
 
       {/* Player filters — edits stay in a draft until Apply or close */}
       {filterOpen && (
@@ -999,6 +1219,7 @@ export function RosterScreen({
           allowTeamFilter={allowTeamFilter}
           attributeOptions={ATTRIBUTE_FILTER_OPTIONS}
           onApply={(next) => {
+            resetTableWindow();
             setFilters(next);
             setFilterOpen(false);
           }}
@@ -1006,15 +1227,21 @@ export function RosterScreen({
       )}
 
       {/* Player Detail & GM Action Modal */}
+      {inspectedPlayer && (
       <Modal
         visible={Boolean(inspectedPlayer)}
         animationType="slide"
         transparent
         onRequestClose={() => setInspectedPlayerId(null)}
       >
-        <Pressable style={styles.modalOverlay} onPress={() => setInspectedPlayerId(null)}>
+        <View style={styles.modalOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setInspectedPlayerId(null)}
+            accessibilityLabel="Close player details"
+          />
           {inspectedPlayer && (
-            <Pressable style={styles.modalCard} onPress={() => {}}>
+            <View style={[styles.modalCard, styles.playerModalCard]}>
               <View style={styles.modalHeader}>
                 <View>
                   <Text style={styles.modalTitle}>
@@ -1051,6 +1278,10 @@ export function RosterScreen({
                 </View>
               </View>
 
+              <ScrollView
+                style={styles.playerModalScroll}
+                contentContainerStyle={styles.playerModalScrollContent}
+              >
               <Text style={styles.modalSection}>SEASON AVERAGES</Text>
               <View style={styles.statGrid}>
                 {(() => {
@@ -1157,6 +1388,8 @@ export function RosterScreen({
                             inspectedPlayer.rotationMinutes - 2
                           )
                         }
+                        accessibilityRole="button"
+                        accessibilityLabel="Decrease rotation minutes by 2"
                       >
                         <Text style={styles.minBtnText}>-2</Text>
                       </TouchableOpacity>
@@ -1168,6 +1401,8 @@ export function RosterScreen({
                             inspectedPlayer.rotationMinutes + 2
                           )
                         }
+                        accessibilityRole="button"
+                        accessibilityLabel="Increase rotation minutes by 2"
                       >
                         <Text style={styles.minBtnText}>+2</Text>
                       </TouchableOpacity>
@@ -1299,7 +1534,12 @@ export function RosterScreen({
                   <View style={styles.gmBtnRow}>
                     <TouchableOpacity
                       style={styles.starterBtn}
-                      onPress={() => onToggleStarter?.(inspectedPlayer.id)}
+                      onPress={() => {
+                        const res = onToggleStarter?.(inspectedPlayer.id);
+                        if (res && !res.ok) {
+                          Alert.alert('Lineup', res.error ?? 'Could not change the starter.');
+                        }
+                      }}
                     >
                       <Text style={styles.gmBtnText}>
                         {teams
@@ -1312,7 +1552,11 @@ export function RosterScreen({
                     <TouchableOpacity
                       style={styles.waiveBtn}
                       onPress={() => {
-                        onWaivePlayer?.(inspectedPlayer.id);
+                        const res = onWaivePlayer?.(inspectedPlayer.id);
+                        if (res && !res.ok) {
+                          Alert.alert('Waivers', res.error ?? 'Could not waive the player.');
+                          return;
+                        }
                         setInspectedPlayerId(null);
                       }}
                     >
@@ -1358,7 +1602,11 @@ export function RosterScreen({
                   <TouchableOpacity
                     style={styles.signBtn}
                     onPress={() => {
-                      onClaimWaiver?.(inspectedPlayer.id);
+                      const res = onClaimWaiver?.(inspectedPlayer.id);
+                      if (res && !res.ok) {
+                        Alert.alert('Waivers', res.error ?? 'Could not claim the player.');
+                        return;
+                      }
                       setInspectedPlayerId(null);
                     }}
                   >
@@ -1370,7 +1618,14 @@ export function RosterScreen({
                 <TouchableOpacity
                   style={styles.signBtn}
                   onPress={() => {
-                    onSignFreeAgent?.(inspectedPlayer.id);
+                    const res = onSignFreeAgent?.(inspectedPlayer.id);
+                    if (res && !res.ok) {
+                      // A rival-offer Alert was already shown by App; do not stack another.
+                      if (!res.handled) {
+                        Alert.alert('Free Agency', res.error ?? 'Could not sign the player.');
+                      }
+                      return;
+                    }
                     setInspectedPlayerId(null);
                   }}
                 >
@@ -1420,12 +1675,15 @@ export function RosterScreen({
                   </Text>
                 </TouchableOpacity>
               </View>
-            </Pressable>
+              </ScrollView>
+            </View>
           )}
-        </Pressable>
+        </View>
       </Modal>
+      )}
 
       {/* Trade Finder results Modal */}
+      {finderPlayer && (
       <Modal
         visible={Boolean(finderPlayer)}
         animationType="slide"
@@ -1561,16 +1819,23 @@ export function RosterScreen({
           )}
         </View>
       </Modal>
+      )}
 
       {/* Offense / Defense Style Picker Modal */}
+      {stylePickerAxis !== null && (
       <Modal
         visible={stylePickerAxis !== null}
         animationType="slide"
         transparent
         onRequestClose={() => setStylePickerAxis(null)}
       >
-        <Pressable style={styles.modalOverlay} onPress={() => setStylePickerAxis(null)}>
-          <Pressable style={styles.modalCard} onPress={() => {}}>
+        <View style={styles.modalOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setStylePickerAxis(null)}
+            accessibilityLabel="Close style picker"
+          />
+          <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
                 {stylePickerAxis === 'offense' ? 'Select Offense Style' : 'Select Defense Style'}
@@ -1626,19 +1891,26 @@ export function RosterScreen({
                   );
                 })}
             </ScrollView>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
+      )}
 
       {/* Team Style Guide (?) Modal */}
+      {styleGuideOpen && (
       <Modal
         visible={styleGuideOpen}
         animationType="slide"
         transparent
         onRequestClose={() => setStyleGuideOpen(false)}
       >
-        <Pressable style={styles.modalOverlay} onPress={() => setStyleGuideOpen(false)}>
-          <Pressable style={styles.modalCard} onPress={() => {}}>
+        <View style={styles.modalOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setStyleGuideOpen(false)}
+            accessibilityLabel="Close style guide"
+          />
+          <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Team Style Guide</Text>
               <TouchableOpacity onPress={() => setStyleGuideOpen(false)}>
@@ -1671,19 +1943,26 @@ export function RosterScreen({
                 );
               })}
             </ScrollView>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
+      )}
 
       {/* Side-by-side player comparison */}
+      {compareOpen && comparePlayers.length === 2 && (
       <Modal
         visible={compareOpen && comparePlayers.length === 2}
         animationType="slide"
         transparent
         onRequestClose={() => setCompareOpen(false)}
       >
-        <Pressable style={styles.modalOverlay} onPress={() => setCompareOpen(false)}>
-          <Pressable style={styles.modalCard} onPress={() => {}}>
+        <View style={styles.modalOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setCompareOpen(false)}
+            accessibilityLabel="Close player comparison"
+          />
+          <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Player Comparison</Text>
               <TouchableOpacity onPress={() => setCompareOpen(false)}>
@@ -1744,18 +2023,25 @@ export function RosterScreen({
                 </View>
               </ScrollView>
             )}
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
+      )}
       {/* Lineup editor — starters + rotation minutes for the user team */}
+      {lineupEditOpen && (
       <Modal
         visible={lineupEditOpen}
         animationType="slide"
         transparent
         onRequestClose={() => setLineupEditOpen(false)}
       >
-        <Pressable style={styles.modalOverlay} onPress={() => setLineupEditOpen(false)}>
-          <Pressable style={styles.modalCard} onPress={() => {}}>
+        <View style={styles.modalOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setLineupEditOpen(false)}
+            accessibilityLabel="Close lineup editor"
+          />
+          <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <View>
                 <Text style={styles.modalTitle}>Edit Lineup</Text>
@@ -1807,6 +2093,13 @@ export function RosterScreen({
                       ]}
                       disabled={starterLocked}
                       onPress={() => onToggleStarter?.(p.id)}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        isStarter
+                          ? `Remove ${p.firstName} ${p.lastName} from starters`
+                          : `Set ${p.firstName} ${p.lastName} as starter`
+                      }
+                      accessibilityState={{ selected: isStarter, disabled: starterLocked }}
                     >
                       <Text style={styles.lineupStarText}>{isStarter ? '★' : '☆'}</Text>
                     </TouchableOpacity>
@@ -1828,6 +2121,12 @@ export function RosterScreen({
                             onPress={() =>
                               onUpdateMinutes?.(p.id, p.rotationMinutes + d)
                             }
+                            accessibilityRole="button"
+                            accessibilityLabel={
+                              d > 0
+                                ? `Increase ${p.firstName} ${p.lastName} minutes by ${d}`
+                                : `Decrease ${p.firstName} ${p.lastName} minutes by ${-d}`
+                            }
                           >
                             <Text style={styles.lineupMinBtnText}>
                               {d > 0 ? `+${d}` : d}
@@ -1845,9 +2144,10 @@ export function RosterScreen({
               Tap the star to set starters (max 5). Minutes are per-game rotation targets
               (0–42). Injured players stay listed — they return automatically.
             </Text>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
+      )}
     </View>
   );
 }
@@ -2373,6 +2673,16 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     backgroundColor: t.card,
     borderRadius: 12,
     padding: 16,
+    maxHeight: '88%',
+  },
+  playerModalCard: {
+    maxHeight: '88%',
+  },
+  playerModalScroll: {
+    flexShrink: 1,
+  },
+  playerModalScrollContent: {
+    paddingBottom: 8,
   },
   modalHeader: {
     flexDirection: 'row',
@@ -2580,6 +2890,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   extSubmitText: { color: t.onAccent, fontSize: 13, fontWeight: '800' },
   lineupScroll: {
     maxHeight: 460,
+    flexShrink: 1,
   },
   lineupRow: {
     flexDirection: 'row',

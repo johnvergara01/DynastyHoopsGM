@@ -280,13 +280,32 @@ function effectiveRating(base: number, iq: number, fatigue: number): number {
   return clamp(base - fatiguePenalty + iqConsistencyBonus, EFFECTIVE_RATING_MIN, EFFECTIVE_RATING_MAX);
 }
 
+interface LineupPrep {
+  healthy: Player[];
+  /** Whole roster stably sorted by rotation minutes (desc). */
+  sortedRoster: Player[];
+  startingIds: Set<string>;
+}
+
+function buildLineupPrep(roster: Player[], startingIds: string[]): LineupPrep {
+  const healthy = roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0);
+  // Rotation minutes and injuries do not change during a game. Filtering this
+  // stable order to an eligible subset gives the same order as sorting the
+  // subset, so the order is built once per game and reused every possession.
+  const sortedRoster = [...roster].sort((a, b) => b.rotationMinutes - a.rotationMinutes);
+  return { healthy, sortedRoster, startingIds: new Set(startingIds) };
+}
+
 function selectActiveLineup(
   roster: Player[],
   startingIds: string[],
   boxScores: Record<string, PlayerBoxScore>,
-  garbageTime = false
+  garbageTime = false,
+  prep?: LineupPrep
 ): Player[] {
-  const healthy = roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0);
+  const healthy = prep
+    ? prep.healthy
+    : roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0);
   // Foul-out rule: 6 personal fouls removes a player for the rest of the game
   const notFouledOut = healthy.filter((p) => (boxScores[p.id]?.fouls ?? 0) < FOUL_OUT_COUNT);
   const availableRoster =
@@ -299,11 +318,24 @@ function selectActiveLineup(
     : rotationPool.length >= 5
       ? rotationPool
       : availableRoster;
-  const sortedByTarget = [...eligible].sort((a, b) => b.rotationMinutes - a.rotationMinutes);
-  const starters = eligible.filter((p) => startingIds.includes(p.id));
+  let sortedByTarget: Player[];
+  if (prep) {
+    if (eligible === roster) {
+      sortedByTarget = prep.sortedRoster;
+    } else {
+      const eligibleIds = new Set(eligible.map((p) => p.id));
+      sortedByTarget = prep.sortedRoster.filter((p) => eligibleIds.has(p.id));
+    }
+  } else {
+    sortedByTarget = [...eligible].sort((a, b) => b.rotationMinutes - a.rotationMinutes);
+  }
+  const starters = eligible.filter((p) =>
+    prep ? prep.startingIds.has(p.id) : startingIds.includes(p.id)
+  );
   const pool = starters.length >= 5 ? starters : sortedByTarget.slice(0, 5);
+  const poolIds = new Set(pool.map((p) => p.id));
 
-  const scored: { item: Player; weight: number }[] = sortedByTarget.map((p) => {
+  const baseWeights = sortedByTarget.map((p) => {
     const minsPlayed = boxScores[p.id]?.minutes ?? 0;
     // Garbage time inverts the target: deep-bench minutes are favored so
     // starters can rest in decided games.
@@ -312,43 +344,52 @@ function selectActiveLineup(
       : p.rotationMinutes;
     const deficit = target - minsPlayed;
     const starterBoost =
-      !garbageTime && pool.some((s) => s.id === p.id) && minsPlayed < p.rotationMinutes
+      !garbageTime && poolIds.has(p.id) && minsPlayed < p.rotationMinutes
         ? LINEUP_STARTER_BOOST
         : 0;
     const fatiguePenalty =
       (boxScores[p.id]?.fatigueEnd ?? p.fatigue) * LINEUP_FATIGUE_WEIGHT;
-    const weight =
-      deficit <= LINEUP_DEFICIT_CUTOFF
-        ? LINEUP_OVER_MINUTES_WEIGHT
-        : Math.max(
-            LINEUP_WEIGHT_MIN,
-            deficit * LINEUP_DEFICIT_WEIGHT + starterBoost - fatiguePenalty
-          );
-    return {
-      item: p,
-      weight,
-    };
+    return deficit <= LINEUP_DEFICIT_CUTOFF
+      ? LINEUP_OVER_MINUTES_WEIGHT
+      : Math.max(
+          LINEUP_WEIGHT_MIN,
+          deficit * LINEUP_DEFICIT_WEIGHT + starterBoost - fatiguePenalty
+        );
   });
 
   const chosen: Player[] = [];
-  const available = [...scored];
+  const chosenPositions = new Set<string>();
+  const available: number[] = sortedByTarget.map((_, i) => i);
   while (chosen.length < 5 && available.length > 0) {
     // Positional fit: strongly prefer covering all five positions. A player who
     // duplicates an already-chosen position is still eligible (injury
     // emergencies and thin positional pools must always field a lineup) but at
-    // a big discount.
-    const adjusted = available.map((entry) => ({
-      item: entry.item,
-      weight:
-        entry.weight *
-        (chosen.some((c) => c.position === entry.item.position)
-          ? LINEUP_DUPLICATE_POSITION_WEIGHT
-          : 1),
-    }));
-    const picked: Player = weightedPick<Player>(adjusted);
+    // a big discount. Same pick order and one random roll per pick as before.
+    const pickWeights: number[] = [];
+    let total = 0;
+    for (const idx of available) {
+      const p = sortedByTarget[idx];
+      const weight =
+        baseWeights[idx] *
+        (chosenPositions.has(p.position) ? LINEUP_DUPLICATE_POSITION_WEIGHT : 1);
+      const w = Math.max(MIN_PICK_WEIGHT, weight);
+      pickWeights.push(w);
+      total += w;
+    }
+    let roll = Math.random() * total;
+    let pickedSlot = available.length - 1;
+    for (let slot = 0; slot < available.length; slot++) {
+      roll -= pickWeights[slot];
+      if (roll <= 0) {
+        pickedSlot = slot;
+        break;
+      }
+    }
+    const pickedIdx = available[pickedSlot];
+    const picked = sortedByTarget[pickedIdx];
     chosen.push(picked);
-    const idx = available.findIndex((entry) => entry.item.id === picked.id);
-    if (idx !== -1) available.splice(idx, 1);
+    chosenPositions.add(picked.position);
+    available.splice(pickedSlot, 1);
   }
   return chosen;
 }
@@ -811,9 +852,12 @@ export function simulateGame(
     POSSESSION_SHARE_MAX
   );
   const boxScores: Record<string, PlayerBoxScore> = {};
-  for (const p of [...homeRoster, ...awayRoster]) {
+  const allRoster = [...homeRoster, ...awayRoster];
+  for (const p of allRoster) {
     boxScores[p.id] = createEmptyBoxScore(p);
   }
+  const homeLineupPrep = buildLineupPrep(homeRoster, homeTeam.startingLineupIds);
+  const awayLineupPrep = buildLineupPrep(awayRoster, awayTeam.startingLineupIds);
 
   const playByPlay: string[] = [];
   let homeScore = 0;
@@ -821,6 +865,25 @@ export function simulateGame(
 
   // Each possession advances 48 game minutes / total possessions across both teams
   const minsPerPossession = REGULATION_MINUTES / gamePossessions;
+  const onCourtIds = new Set<string>();
+  const updateFatigue = (p: Player) => {
+    if (onCourtIds.has(p.id)) {
+      boxScores[p.id].minutes += minsPerPossession;
+      const staminaFactor = (STAMINA_BASELINE - p.ratings.stamina) / 100;
+      const hustleFactor = (p.ratings.hustle / 100) * FATIGUE_HUSTLE_WEIGHT;
+      const gain = clamp(
+        minsPerPossession * (FATIGUE_GAIN_BASE + staminaFactor + hustleFactor),
+        FATIGUE_GAIN_MIN,
+        FATIGUE_GAIN_MAX
+      );
+      boxScores[p.id].fatigueEnd = clamp(boxScores[p.id].fatigueEnd + gain, 0, 100);
+    } else {
+      const recovery =
+        minsPerPossession *
+        (FATIGUE_RECOVERY_BASE + (p.ratings.stamina / 100) * FATIGUE_RECOVERY_STAMINA_WEIGHT);
+      boxScores[p.id].fatigueEnd = clamp(boxScores[p.id].fatigueEnd - recovery, 0, 100);
+    }
+  };
 
   // A 5-minute overtime is ~5/48 of a regulation game. Keep it even so each side
   // gets the same number of possessions.
@@ -899,34 +962,21 @@ export function simulateGame(
       offenseRoster,
       offenseTeam.startingLineupIds,
       boxScores,
-      garbageTime
+      garbageTime,
+      homeHasBall ? homeLineupPrep : awayLineupPrep
     );
     const defLineup = selectActiveLineup(
       defenseRoster,
       defenseTeam.startingLineupIds,
       boxScores,
-      garbageTime
+      garbageTime,
+      homeHasBall ? awayLineupPrep : homeLineupPrep
     );
 
-    const onCourtIds = new Set([...offLineup, ...defLineup].map((p) => p.id));
-    for (const p of [...offenseRoster, ...defenseRoster]) {
-      if (onCourtIds.has(p.id)) {
-        boxScores[p.id].minutes += minsPerPossession;
-        const staminaFactor = (STAMINA_BASELINE - p.ratings.stamina) / 100;
-        const hustleFactor = (p.ratings.hustle / 100) * FATIGUE_HUSTLE_WEIGHT;
-        const gain = clamp(
-          minsPerPossession * (FATIGUE_GAIN_BASE + staminaFactor + hustleFactor),
-          FATIGUE_GAIN_MIN,
-          FATIGUE_GAIN_MAX
-        );
-        boxScores[p.id].fatigueEnd = clamp(boxScores[p.id].fatigueEnd + gain, 0, 100);
-      } else {
-        const recovery =
-          minsPerPossession *
-          (FATIGUE_RECOVERY_BASE + (p.ratings.stamina / 100) * FATIGUE_RECOVERY_STAMINA_WEIGHT);
-        boxScores[p.id].fatigueEnd = clamp(boxScores[p.id].fatigueEnd - recovery, 0, 100);
-      }
-    }
+    onCourtIds.clear();
+    for (const p of offLineup) onCourtIds.add(p.id);
+    for (const p of defLineup) onCourtIds.add(p.id);
+    for (const p of allRoster) updateFatigue(p);
 
     const offPlan = homeHasBall ? homePlan : awayPlan;
     const defPlan = homeHasBall ? awayPlan : homePlan;

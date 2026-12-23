@@ -33,6 +33,15 @@ export { CURRENT_SCHEMA_VERSION };
 const SNAPSHOT_KEY = 'dynastyhoopsgm:snapshot:v1';
 const HISTORY_PREFIX = 'dynastyhoopsgm:history:';
 const HISTORY_INDEX_KEY = 'dynastyhoopsgm:history:index';
+/** Rarely-changing parts live in their own keys so daily saves stay smaller. */
+const SCHEDULE_KEY = 'dynastyhoopsgm:schedule:v1';
+/** Copy of an unreadable schedule side key, kept for manual recovery. */
+const SCHEDULE_BACKUP_KEY = 'dynastyhoopsgm:schedule:corrupt-backup';
+const DRAFT_PREVIEW_KEY = 'dynastyhoopsgm:draftpreview:v1';
+/** Small personal fields; written alone when only the watchlist/news marker changed. */
+const PREFS_KEY = 'dynastyhoopsgm:prefs:v1';
+/** Cloud revision side key; lets a post-push save avoid rewriting the full snapshot. */
+const CLOUD_REV_KEY = 'dynastyhoopsgm:cloudrev:v1';
 /** Android AsyncStorage rows have a ~2MB CursorWindow limit; warn before we get there. */
 export const SNAPSHOT_SIZE_WARN_BYTES = 1_500_000;
 const BOXSCORES_KEY = 'dynastyhoopsgm:boxscores:v1'; // legacy single-blob key (migration only)
@@ -49,6 +58,14 @@ export interface SaveSnapshotResult {
   /** Estimated UTF-8 byte size of the stored snapshot (history excluded). */
   bytes: number;
   /** Set when the snapshot approaches the platform per-entry storage limit. */
+  warning?: string;
+}
+
+export interface LoadLocalSnapshotResult {
+  snapshot: LeagueSnapshot | null;
+  /** True when old layout/schema data was read and should be saved again once. */
+  needsResave?: boolean;
+  /** Set when part of the local save could not be read (data may be incomplete). */
   warning?: string;
 }
 
@@ -162,6 +179,9 @@ export function createFreshLeagueSnapshot(
   );
 }
 
+/** Non-ASCII characters can make the UTF-8 byte length larger than json.length. */
+const NON_ASCII_PATTERN = /[^\x00-\x7F]/;
+
 /** Estimates UTF-8 byte length of a string (Android AsyncStorage limits are in bytes). */
 function utf8ByteLength(str: string): number {
   let bytes = 0;
@@ -177,13 +197,100 @@ function utf8ByteLength(str: string): number {
   return bytes;
 }
 
+/** Last history array written this session (snapshots are treated as immutable). */
+let lastSavedHistory: SeasonHistoryEntry[] | null = null;
+/** Last snapshot fully saved this session, for the prefs-only fast path. */
+let lastSavedSnapshot: LeagueSnapshot | null = null;
+/** Last schedule/draft preview written to their own keys; null = not loaded/saved yet. */
+let lastSavedSchedule: LeagueSnapshot['schedule'] | null = null;
+let lastSavedDraftPreview: LeagueSnapshot['draftPreview'] | null = null;
+
+const EMPTY_STRING_LIST: readonly unknown[] = [];
+const sameRefList = (
+  a: readonly unknown[] | null | undefined,
+  b: readonly unknown[] | null | undefined
+): boolean => (a ?? EMPTY_STRING_LIST) === (b ?? EMPTY_STRING_LIST);
+
+/**
+ * True when every league-data field is reference-equal. Cloud rev is optional
+ * because the local storage fast path can also isolate a cloudRev-only change.
+ */
+function sameSnapshotData(
+  prev: LeagueSnapshot,
+  next: LeagueSnapshot,
+  includeCloudRev: boolean
+): boolean {
+  return !(
+    prev.league.id !== next.league.id ||
+    prev.league.name !== next.league.name ||
+    prev.league.seasonYear !== next.league.seasonYear ||
+    prev.league.currentGameDay !== next.league.currentGameDay ||
+    prev.league.nextSimTimestamp !== next.league.nextSimTimestamp ||
+    prev.league.simIntervalHours !== next.league.simIntervalHours ||
+    prev.league.salaryCap !== next.league.salaryCap ||
+    prev.userTeamId !== next.userTeamId ||
+    prev.lastSyncedAt !== next.lastSyncedAt ||
+    (includeCloudRev && prev.cloudRev !== next.cloudRev) ||
+    (prev.schemaVersion ?? CURRENT_SCHEMA_VERSION) !==
+      (next.schemaVersion ?? CURRENT_SCHEMA_VERSION) ||
+    prev.teams !== next.teams ||
+    prev.players !== next.players ||
+    prev.schedule !== next.schedule ||
+    !sameRefList(prev.news, next.news) ||
+    !sameRefList(prev.futurePicks, next.futurePicks) ||
+    !sameRefList(prev.lotteryHistory, next.lotteryHistory) ||
+    !sameRefList(prev.history, next.history) ||
+    !sameRefList(prev.hallOfFame, next.hallOfFame) ||
+    !sameRefList(prev.waivers, next.waivers) ||
+    !sameRefList(prev.seasonGoals, next.seasonGoals) ||
+    (prev.playoffs ?? null) !== (next.playoffs ?? null) ||
+    (prev.offseason ?? null) !== (next.offseason ?? null) ||
+    (prev.pendingTradeOffer ?? null) !== (next.pendingTradeOffer ?? null) ||
+    (prev.draftPreview ?? null) !== (next.draftPreview ?? null)
+  );
+}
+
+function prefsDiffer(prev: LeagueSnapshot, next: LeagueSnapshot): boolean {
+  return (
+    (prev.watchlistIds ?? EMPTY_STRING_LIST) !== (next.watchlistIds ?? EMPTY_STRING_LIST) ||
+    (prev.newsSeenKey ?? null) !== (next.newsSeenKey ?? null)
+  );
+}
+
+/**
+ * True when two snapshots carry the same league data and only the small
+ * convenience fields (watchlist, news read marker) can differ.
+ */
+export function onlyLocalPrefsDiffer(prev: LeagueSnapshot, next: LeagueSnapshot): boolean {
+  return sameSnapshotData(prev, next, true) && prefsDiffer(prev, next);
+}
+
+/** True when only local prefs and/or cloudRev changed (tiny side-key write). */
+function onlyPrefsOrCloudRevDiffer(prev: LeagueSnapshot, next: LeagueSnapshot): boolean {
+  return (
+    sameSnapshotData(prev, next, false) &&
+    (prefsDiffer(prev, next) || prev.cloudRev !== next.cloudRev)
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
 /**
  * Season history is stored one entry per season under its own key so the main
  * snapshot entry stays small. The index lists season years newest-first.
+ * Skips the write when the history array is unchanged since the last save.
  */
 async function saveLocalHistory(history: SeasonHistoryEntry[]): Promise<void> {
+  if (lastSavedHistory === history) return;
   if (history.length === 0) {
     await AsyncStorage.removeItem(HISTORY_INDEX_KEY);
+    lastSavedHistory = history;
     return;
   }
   const years: number[] = [];
@@ -195,6 +302,7 @@ async function saveLocalHistory(history: SeasonHistoryEntry[]): Promise<void> {
   }
   await AsyncStorage.multiSet(pairs);
   await AsyncStorage.setItem(HISTORY_INDEX_KEY, JSON.stringify(years));
+  lastSavedHistory = history;
 }
 
 async function loadLocalHistory(): Promise<SeasonHistoryEntry[]> {
@@ -224,18 +332,230 @@ async function loadLocalHistory(): Promise<SeasonHistoryEntry[]> {
   }
 }
 
-export async function loadLocalSnapshot(): Promise<LeagueSnapshot | null> {
+export async function loadLocalSnapshot(): Promise<LoadLocalSnapshotResult> {
   try {
     const raw = await AsyncStorage.getItem(SNAPSHOT_KEY);
-    if (!raw) return null;
+    if (!raw) return { snapshot: null };
     try {
       const parsed = JSON.parse(raw) as LeagueSnapshot;
+      const hadInlineHistory = parsed.history !== undefined;
+      const hadInlineSchedule = parsed.schedule !== undefined;
+      const hadInlineDraftPreview = parsed.draftPreview !== undefined;
+      const versionBefore = parsed.schemaVersion ?? 0;
+      let needsResave =
+        hadInlineHistory ||
+        hadInlineSchedule ||
+        hadInlineDraftPreview ||
+        versionBefore < CURRENT_SCHEMA_VERSION;
       // Old saves keep history inline; new saves use per-season keys.
-      const withHistory =
-        parsed.history === undefined
-          ? { ...parsed, history: await loadLocalHistory() }
-          : parsed;
-      return migrateSnapshot(withHistory);
+      const withHistory = hadInlineHistory
+        ? parsed
+        : { ...parsed, history: await loadLocalHistory() };
+      // New saves split schedule, draft preview, prefs and cloud rev into their
+      // own keys; old saves keep schedule/draft preview inline.
+      const side = new Map(
+        await AsyncStorage.multiGet([
+          SCHEDULE_KEY,
+          DRAFT_PREVIEW_KEY,
+          PREFS_KEY,
+          CLOUD_REV_KEY,
+        ])
+      );
+      let hydrated: LeagueSnapshot = withHistory;
+      const warnings: string[] = [];
+
+      // ---- Schedule side key (envelope, validated against the league) ----
+      let scheduleLoaded = false;
+      let scheduleEnvelopeLoaded = false;
+      let scheduleInvalid = false;
+      const scheduleRaw = side.get(SCHEDULE_KEY);
+      if (scheduleRaw) {
+        try {
+          const data: unknown = JSON.parse(scheduleRaw);
+          if (Array.isArray(data)) {
+            // Older raw-array format: accept, then rewrite as an envelope.
+            hydrated = { ...hydrated, schedule: data as LeagueSnapshot['schedule'] };
+            scheduleLoaded = true;
+            needsResave = true;
+          } else if (
+            isRecord(data) &&
+            typeof data.leagueId === 'string' &&
+            typeof data.seasonYear === 'number' &&
+            Array.isArray(data.schedule)
+          ) {
+            if (
+              data.leagueId === hydrated.league.id &&
+              data.seasonYear === hydrated.league.seasonYear
+            ) {
+              hydrated = {
+                ...hydrated,
+                schedule: data.schedule as LeagueSnapshot['schedule'],
+              };
+              scheduleLoaded = true;
+              scheduleEnvelopeLoaded = true;
+            } else {
+              scheduleInvalid = true;
+            }
+          } else {
+            scheduleInvalid = true;
+          }
+        } catch {
+          scheduleInvalid = true;
+        }
+      } else {
+        scheduleInvalid = true;
+      }
+      if (!scheduleLoaded) {
+        if (hadInlineSchedule) {
+          // Legacy inline schedule stays usable; the next save moves it out.
+          needsResave = true;
+        } else {
+          hydrated = { ...hydrated, schedule: [] };
+          needsResave = true;
+          if (scheduleInvalid && hydrated.players.length > 0) {
+            let keptBackup = false;
+            if (scheduleRaw) {
+              try {
+                await AsyncStorage.setItem(SCHEDULE_BACKUP_KEY, scheduleRaw);
+                keptBackup = true;
+              } catch (err) {
+                console.warn('[storage] failed to back up unreadable schedule:', err);
+              }
+            }
+            warnings.push(
+              keptBackup
+                ? 'The saved schedule could not be read, so games and standings may be incomplete. A copy of the unreadable schedule was kept for recovery.'
+                : 'The saved schedule could not be read, so games and standings may be incomplete.'
+            );
+          }
+        }
+      }
+
+      // ---- Draft preview side key (envelope, validated against the league) ----
+      let draftLoaded = false;
+      let draftEnvelopeLoaded = false;
+      let draftInvalid = false;
+      const draftRaw = side.get(DRAFT_PREVIEW_KEY);
+      if (draftRaw !== null && draftRaw !== undefined) {
+        try {
+          const data: unknown = JSON.parse(draftRaw);
+          const isValidDraft = (value: unknown): boolean =>
+            value === null ||
+            (isRecord(value) &&
+              typeof value.draftYear === 'number' &&
+              Array.isArray(value.prospects));
+          if (data === null) {
+            // Older raw-null format: accept, then rewrite as an envelope.
+            hydrated = { ...hydrated, draftPreview: null };
+            draftLoaded = true;
+            needsResave = true;
+          } else if (
+            isRecord(data) &&
+            typeof data.leagueId === 'string' &&
+            typeof data.draftYear === 'number' &&
+            'draftPreview' in data
+          ) {
+            const expectedDraftYear = hadInlineDraftPreview
+              ? parsed.draftPreview?.draftYear
+              : hydrated.league.seasonYear + 1;
+            if (
+              data.leagueId === hydrated.league.id &&
+              (expectedDraftYear === undefined || data.draftYear === expectedDraftYear) &&
+              isValidDraft(data.draftPreview)
+            ) {
+              hydrated = {
+                ...hydrated,
+                draftPreview: data.draftPreview as LeagueSnapshot['draftPreview'],
+              };
+              draftLoaded = true;
+              draftEnvelopeLoaded = true;
+            } else {
+              draftInvalid = true;
+            }
+          } else if (
+            isRecord(data) &&
+            typeof data.draftYear === 'number' &&
+            Array.isArray(data.prospects)
+          ) {
+            // Older raw draft-preview format: accept, then rewrite as an envelope.
+            hydrated = {
+              ...hydrated,
+              draftPreview: data as unknown as LeagueSnapshot['draftPreview'],
+            };
+            draftLoaded = true;
+            needsResave = true;
+          } else {
+            draftInvalid = true;
+          }
+        } catch {
+          draftInvalid = true;
+        }
+      }
+      if (!draftLoaded) {
+        if (hadInlineDraftPreview) {
+          needsResave = true;
+        } else if (draftInvalid) {
+          hydrated = { ...hydrated, draftPreview: null };
+          needsResave = true;
+          if (hydrated.players.length > 0) {
+            warnings.push('The saved draft preview could not be read.');
+          }
+        }
+      }
+
+      // ---- Personal prefs side key ----
+      const prefsRaw = side.get(PREFS_KEY);
+      if (prefsRaw) {
+        try {
+          const prefs: unknown = JSON.parse(prefsRaw);
+          if (isRecord(prefs) && prefs.leagueId === hydrated.league.id) {
+            if (isStringArray(prefs.watchlistIds)) {
+              hydrated = { ...hydrated, watchlistIds: prefs.watchlistIds };
+            }
+            if (
+              prefs.newsSeenKey === null ||
+              typeof prefs.newsSeenKey === 'string'
+            ) {
+              hydrated = {
+                ...hydrated,
+                newsSeenKey: prefs.newsSeenKey ?? undefined,
+              };
+            }
+          }
+        } catch {
+          // Ignore a corrupt prefs entry; the main snapshot still has its values.
+        }
+      }
+
+      // ---- Cloud revision side key ----
+      const revRaw = side.get(CLOUD_REV_KEY);
+      if (revRaw) {
+        try {
+          const rev: unknown = JSON.parse(revRaw);
+          if (
+            isRecord(rev) &&
+            rev.leagueId === hydrated.league.id &&
+            typeof rev.cloudRev === 'number'
+          ) {
+            hydrated = { ...hydrated, cloudRev: rev.cloudRev };
+          }
+        } catch {
+          // Ignore a corrupt cloud-rev entry; the main snapshot still has its value.
+        }
+      }
+
+      const migrated = migrateSnapshot(hydrated);
+      // Only trust the side-key caches when the key was in the current format:
+      // legacy inline/raw data must be written out again on the next full save.
+      lastSavedSchedule = scheduleEnvelopeLoaded ? migrated.schedule : null;
+      lastSavedDraftPreview = draftEnvelopeLoaded
+        ? migrated.draftPreview ?? null
+        : null;
+      return {
+        snapshot: migrated,
+        ...(needsResave ? { needsResave: true } : {}),
+        ...(warnings.length > 0 ? { warning: warnings.join(' ') } : {}),
+      };
     } catch (err) {
       // Corrupt save: stash it under a backup key before the app starts
       // fresh, so the data isn't silently destroyed.
@@ -245,11 +565,11 @@ export async function loadLocalSnapshot(): Promise<LeagueSnapshot | null> {
           console.warn('[storage] could not write corrupt-save backup:', backupErr);
         }
       );
-      return null;
+      return { snapshot: null };
     }
   } catch (err) {
     console.warn('[storage] failed to read local snapshot:', err);
-    return null;
+    return { snapshot: null };
   }
 }
 
@@ -261,19 +581,103 @@ export async function loadLocalSnapshot(): Promise<LeagueSnapshot | null> {
 export async function saveLocalSnapshot(
   snapshot: LeagueSnapshot
 ): Promise<SaveSnapshotResult> {
-  const main = { ...snapshot };
+  const prefsJson = JSON.stringify({
+    leagueId: snapshot.league.id,
+    watchlistIds: snapshot.watchlistIds ?? [],
+    newsSeenKey: snapshot.newsSeenKey ?? null,
+  });
+  // Nothing changed since the last successful save.
+  if (lastSavedSnapshot === snapshot) return { ok: true, bytes: 0 };
+  // Watchlist/news taps and post-push cloudRev updates: only write the tiny
+  // prefs/cloudrev entries instead of rewriting the full snapshot.
+  if (lastSavedSnapshot && onlyPrefsOrCloudRevDiffer(lastSavedSnapshot, snapshot)) {
+    const prefsChanged = prefsDiffer(lastSavedSnapshot, snapshot);
+    const cloudRevChanged = lastSavedSnapshot.cloudRev !== snapshot.cloudRev;
+    const pairs: [string, string][] = [];
+    if (prefsChanged) pairs.push([PREFS_KEY, prefsJson]);
+    if (cloudRevChanged && snapshot.cloudRev !== undefined) {
+      pairs.push([
+        CLOUD_REV_KEY,
+        JSON.stringify({ leagueId: snapshot.league.id, cloudRev: snapshot.cloudRev }),
+      ]);
+    }
+    try {
+      if (pairs.length > 0) await AsyncStorage.multiSet(pairs);
+      if (cloudRevChanged && snapshot.cloudRev === undefined) {
+        await AsyncStorage.removeItem(CLOUD_REV_KEY);
+      }
+      lastSavedSnapshot = snapshot;
+      const bytes = pairs.reduce((sum, [, value]) => sum + value.length, 0);
+      return { ok: true, bytes };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      console.warn('[storage] failed to save local prefs:', err);
+      return {
+        ok: false,
+        error,
+        bytes: pairs.reduce((sum, [, value]) => sum + value.length, 0),
+      };
+    }
+  }
+  // History, schedule and draft preview live in their own keys, so the main
+  // snapshot stays smaller and rarely-changing parts are only rewritten when
+  // their array/object is replaced.
+  const main: Partial<LeagueSnapshot> = { ...snapshot };
   delete main.history;
+  delete main.schedule;
+  delete main.draftPreview;
   let json = '';
   try {
     json = JSON.stringify(main);
-    const bytes = utf8ByteLength(json);
+    // Pure ASCII JSON is its own UTF-8 byte length. Also skip the scan when
+    // even the worst case (3 bytes per code unit) is below the warning limit.
+    const bytes =
+      json.length * 3 <= SNAPSHOT_SIZE_WARN_BYTES || !NON_ASCII_PATTERN.test(json)
+        ? json.length
+        : utf8ByteLength(json);
     let warning: string | undefined;
     if (bytes > SNAPSHOT_SIZE_WARN_BYTES) {
       warning = `Local save size is ${(bytes / 1_000_000).toFixed(2)}MB, close to the ~2MB per-entry storage limit.`;
       console.warn(`[storage] ${warning}`);
     }
-    await AsyncStorage.setItem(SNAPSHOT_KEY, json);
+    const pairs: [string, string][] = [
+      [SNAPSHOT_KEY, json],
+      [PREFS_KEY, prefsJson],
+    ];
+    if (snapshot.cloudRev !== undefined) {
+      pairs.push([
+        CLOUD_REV_KEY,
+        JSON.stringify({ leagueId: snapshot.league.id, cloudRev: snapshot.cloudRev }),
+      ]);
+    }
+    if (lastSavedSchedule !== snapshot.schedule) {
+      pairs.push([
+        SCHEDULE_KEY,
+        JSON.stringify({
+          leagueId: snapshot.league.id,
+          seasonYear: snapshot.league.seasonYear,
+          schedule: snapshot.schedule,
+        }),
+      ]);
+    }
+    if (lastSavedDraftPreview !== (snapshot.draftPreview ?? null)) {
+      pairs.push([
+        DRAFT_PREVIEW_KEY,
+        JSON.stringify({
+          leagueId: snapshot.league.id,
+          draftYear: snapshot.draftPreview?.draftYear ?? snapshot.league.seasonYear + 1,
+          draftPreview: snapshot.draftPreview ?? null,
+        }),
+      ]);
+    }
+    await AsyncStorage.multiSet(pairs);
+    if (snapshot.cloudRev === undefined) {
+      await AsyncStorage.removeItem(CLOUD_REV_KEY);
+    }
     await saveLocalHistory(snapshot.history ?? []);
+    lastSavedSnapshot = snapshot;
+    lastSavedSchedule = snapshot.schedule;
+    lastSavedDraftPreview = snapshot.draftPreview ?? null;
     return { ok: true, bytes, warning };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
@@ -355,13 +759,18 @@ export async function loadLocalBoxScore(
  */
 export async function saveLocalBoxScores(
   boxScores: Record<string, GameSimulationResult>
-): Promise<void> {
+): Promise<string[] | null> {
   try {
     const entries = Object.entries(boxScores);
 
     let index = await loadBoxScoreIndex();
+    let indexDirty = false;
     if (index.length === 0) {
-      index = await migrateLegacyBoxScores();
+      const migrated = await migrateLegacyBoxScores();
+      if (migrated.length > 0) {
+        index = migrated;
+        indexDirty = true;
+      }
     }
     const known = new Set(index);
 
@@ -373,16 +782,22 @@ export async function saveLocalBoxScores(
       const dropped = nextIndex.slice(0, nextIndex.length - MAX_STORED_BOX_SCORES);
       nextIndex = nextIndex.slice(-MAX_STORED_BOX_SCORES);
       await AsyncStorage.multiRemove(dropped.map((id) => BOXSCORE_PREFIX + id));
+      indexDirty = true;
     }
 
     if (toWrite.length > 0) {
       await AsyncStorage.multiSet(
         toWrite.map(([id, box]) => [BOXSCORE_PREFIX + id, JSON.stringify(box)] as [string, string])
       );
+      indexDirty = true;
     }
-    await AsyncStorage.setItem(BOXSCORE_INDEX_KEY, JSON.stringify(nextIndex));
+    if (indexDirty) {
+      await AsyncStorage.setItem(BOXSCORE_INDEX_KEY, JSON.stringify(nextIndex));
+    }
+    return nextIndex;
   } catch (err) {
     console.warn('[storage] failed to save box scores:', err);
+    return null;
   }
 }
 
@@ -418,7 +833,18 @@ export async function clearLocalData(): Promise<void> {
   } catch (err) {
     console.warn('[storage] failed to clear season history:', err);
   }
-  await AsyncStorage.removeItem(SNAPSHOT_KEY);
+  lastSavedHistory = null;
+  lastSavedSnapshot = null;
+  lastSavedSchedule = null;
+  lastSavedDraftPreview = null;
+  await AsyncStorage.multiRemove([
+    SNAPSHOT_KEY,
+    SCHEDULE_KEY,
+    SCHEDULE_BACKUP_KEY,
+    DRAFT_PREVIEW_KEY,
+    PREFS_KEY,
+    CLOUD_REV_KEY,
+  ]);
 }
 
 function buildCloudMeta(snapshot: LeagueSnapshot, stateJson: CloudStateJson) {
@@ -562,7 +988,13 @@ export async function forcePushSnapshotToCloud(
 export async function pullLeagueFromCloud(
   leagueId: string,
   userTeamId: string
-): Promise<{ snapshot?: LeagueSnapshot; error?: string }> {
+): Promise<{
+  snapshot?: LeagueSnapshot;
+  error?: string;
+  /** Local cache save failed after the cloud pull succeeded */
+  saveFailed?: boolean;
+  saveError?: string;
+}> {
   const supabase = getSupabaseClient();
   if (!supabase || !isSupabaseConfigured) {
     return { error: 'Supabase env vars not configured (running in local mode).' };
@@ -586,7 +1018,14 @@ export async function pullLeagueFromCloud(
     );
 
     const migrated = migrateSnapshot(snapshot);
-    await saveLocalSnapshot(migrated);
+    const saved = await saveLocalSnapshot(migrated);
+    if (!saved.ok) {
+      return {
+        snapshot: migrated,
+        saveFailed: true,
+        saveError: saved.error ?? 'Could not save the league on this device.',
+      };
+    }
     return { snapshot: migrated };
   } catch (err) {
     return {
@@ -603,7 +1042,9 @@ export async function pullLeagueFromCloud(
 export async function checkAndAdvanceServerDays(
   snapshot: LeagueSnapshot,
   existingBoxScores: Record<string, GameSimulationResult>,
-  onDay?: (label: string) => Promise<void> | void
+  onDay?: (label: string) => Promise<void> | void,
+  /** Reuse one server-time fetch across catch-up batches when provided. */
+  serverTimeOverride?: ServerTimeResult
 ): Promise<{
   snapshot: LeagueSnapshot;
   boxScores: Record<string, GameSimulationResult>;
@@ -613,8 +1054,11 @@ export async function checkAndAdvanceServerDays(
   cloudSynced?: boolean;
   /** Cloud state was newer than ours — snapshot was replaced with the pull */
   conflict?: boolean;
+  /** A local snapshot/box-score save failed after the advance */
+  saveFailed?: boolean;
+  saveError?: string;
 }> {
-  const serverTime = await fetchServerTime();
+  const serverTime = serverTimeOverride ?? (await fetchServerTime());
   const nextSimMs = Date.parse(snapshot.league.nextSimTimestamp);
 
   if (Number.isNaN(nextSimMs) || serverTime.ms < nextSimMs) {
@@ -661,15 +1105,21 @@ export async function checkAndAdvanceServerDays(
 
   let cloudSynced: boolean | undefined;
   let conflict = false;
+  let saveFailed = false;
+  let saveError: string | undefined;
   if (daysSimulated > 0) {
     const push = await pushSnapshotToCloud(current);
     cloudSynced = push.synced;
     if (push.synced && push.rev !== undefined) {
       current = { ...current, cloudRev: push.rev };
     }
+    let pulledFresh = false;
     if (push.conflict) {
-      // Cloud moved on — discard our simulated days and adopt the latest state
+      // Cloud moved on — discard our simulated days and adopt the latest state.
+      // Drop the discarded simulation's box scores too; they do not belong to
+      // the pulled snapshot.
       conflict = true;
+      mergedBoxes = { ...existingBoxScores };
       const pulled = await pullLeagueFromCloud(
         current.league.id,
         current.userTeamId
@@ -677,10 +1127,26 @@ export async function checkAndAdvanceServerDays(
       if (pulled.snapshot) {
         current = pulled.snapshot;
         cloudSynced = false;
+        // pullLeagueFromCloud already saved this snapshot locally.
+        pulledFresh = true;
+        if (pulled.saveFailed) {
+          saveFailed = true;
+          saveError = pulled.saveError ?? 'Could not save the league on this device.';
+        }
       }
     }
-    await saveLocalSnapshot(current);
-    await saveLocalBoxScores(mergedBoxes);
+    if (!pulledFresh) {
+      const saved = await saveLocalSnapshot(current);
+      if (!saved.ok) {
+        saveFailed = true;
+        saveError = saved.error ?? 'Could not save the league on this device.';
+      }
+    }
+    const boxIds = await saveLocalBoxScores(mergedBoxes);
+    if (boxIds === null) {
+      saveFailed = true;
+      saveError = saveError ?? 'Could not save box scores on this device.';
+    }
   }
 
   return {
@@ -690,5 +1156,6 @@ export async function checkAndAdvanceServerDays(
     serverTime,
     cloudSynced,
     conflict,
+    ...(saveFailed ? { saveFailed: true, saveError } : {}),
   };
 }

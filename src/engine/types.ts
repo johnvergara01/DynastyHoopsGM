@@ -466,6 +466,12 @@ export interface PlayerContract {
   /** Final season is a team option (the team decides whether to exercise it) */
   teamOption?: boolean;
   /**
+   * Set on deals signed after the previous season ended (offseason re-signs,
+   * free-agent signings, draft picks, CPU signings). Skips the next
+   * start-of-season salary escalator once, so new deals play at the agreed salary.
+   */
+  signedThisOffseason?: boolean;
+  /**
    * Over-36 rule terms (absent for normal contracts): when a 4+ year deal
    * includes seasons at age 37+, the salary for those late seasons is charged
    * against the cap in the earlier seasons instead (NBA deferred-compensation rule).

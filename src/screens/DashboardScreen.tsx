@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   Modal,
   Pressable,
   ScrollView,
@@ -144,6 +145,42 @@ export function DashboardScreen({
   const phase = getSeasonPhase(snapshot);
   const playoffs = snapshot.playoffs ?? null;
 
+  // Game-day banner: your team plays today. Regular season uses unplayed
+  // schedule games; playoffs use the live slate for the current round (playoff
+  // games are only stored after they are simulated, so series.games has no
+  // upcoming game to look for).
+  const gameDayBanner = useMemo(() => {
+    const today = league.currentGameDay;
+    const userId = snapshot.userTeamId;
+    const regGame = schedule.find(
+      (g) =>
+        g.gameDay === today &&
+        !g.played &&
+        (g.homeTeamId === userId || g.awayTeamId === userId)
+    );
+    if (regGame) {
+      const oppId = regGame.homeTeamId === userId ? regGame.awayTeamId : regGame.homeTeamId;
+      const opp = teamMap.get(oppId);
+      return {
+        isPlayoff: false,
+        isHome: regGame.homeTeamId === userId,
+        oppLabel: opp ? `${opp.city} ${opp.name}` : 'TBD',
+      };
+    }
+    if (!playoffs || playoffs.championId) return null;
+    const nextGame = getPlayoffSlate(playoffs, teams).find(
+      (g) => g.homeTeamId === userId || g.awayTeamId === userId
+    );
+    if (!nextGame) return null;
+    const oppId = nextGame.homeTeamId === userId ? nextGame.awayTeamId : nextGame.homeTeamId;
+    const opp = teamMap.get(oppId);
+    return {
+      isPlayoff: true,
+      isHome: nextGame.homeTeamId === userId,
+      oppLabel: opp ? `${opp.city} ${opp.name}` : 'TBD',
+    };
+  }, [schedule, playoffs, teams, league.currentGameDay, snapshot.userTeamId, teamMap]);
+
   const userPlayoffStatus = useMemo(
     () => getTeamPlayoffStatus(playoffs, userTeam.id, teams),
     [playoffs, userTeam.id, teams]
@@ -159,10 +196,11 @@ export function DashboardScreen({
       ? teamMap.get(playoffs.championId)
       : undefined;
 
-  // Last day's final scores: playoff games once the bracket exists, regular season before
+  // Last day's final scores: playoff games once the bracket exists, with a
+  // fallback to the final regular-season slate on the day the playoffs open.
   const recentRows = useMemo(() => {
     if (playoffs) {
-      return getPlayoffGamesOnDay(playoffs, league.currentGameDay - 1).map(
+      const playoffRows = getPlayoffGamesOnDay(playoffs, league.currentGameDay - 1).map(
         ({ series, game }) => ({
           key: game.gameId,
           away: teamMap.get(game.awayTeamId)?.abbreviation,
@@ -174,6 +212,7 @@ export function DashboardScreen({
           seriesLabel: series.conference === 'Finals' ? 'Finals' : series.conference,
         })
       );
+      if (playoffRows.length > 0) return playoffRows;
     }
     return recentGames.map((g) => ({
       key: g.id,
@@ -215,6 +254,8 @@ export function DashboardScreen({
             <TouchableOpacity
               style={styles.helpBtn}
               onPress={() => setHelpVisible(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Open How to Play guide"
             >
               <Text style={styles.helpBtnText}>?</Text>
             </TouchableOpacity>
@@ -229,40 +270,17 @@ export function DashboardScreen({
       </View>
 
       {/* Game-day banner: your team plays today */}
-      {(() => {
-        const today = league.currentGameDay;
-        const regGame = snapshot.schedule.find(
-          (g) =>
-            g.gameDay === today &&
-            !g.played &&
-            (g.homeTeamId === snapshot.userTeamId || g.awayTeamId === snapshot.userTeamId)
-        );
-        const playoffGame = playoffs?.series
-          .flatMap((s) => s.games)
-          .find(
-            (g) =>
-              g.gameDay === today &&
-              !g.winnerId &&
-              (g.homeTeamId === snapshot.userTeamId || g.awayTeamId === snapshot.userTeamId)
-          );
-        const g = regGame ?? playoffGame;
-        if (!g) return null;
-        const oppId =
-          g.homeTeamId === snapshot.userTeamId ? g.awayTeamId : g.homeTeamId;
-        const opp = snapshot.teams.find((t) => t.id === oppId);
-        const isHome = g.homeTeamId === snapshot.userTeamId;
-        return (
-          <View style={styles.gameDayBanner}>
-            <Text style={styles.gameDayText}>
-              {playoffGame ? 'PLAYOFF GAME DAY' : 'GAME DAY'} —{' '}
-              {isHome ? 'vs' : '@'} {opp ? `${opp.city} ${opp.name}` : 'TBD'}
-            </Text>
-            <Text style={styles.gameDaySub}>
-              Sim the day to play this game
-            </Text>
-          </View>
-        );
-      })()}
+      {gameDayBanner && (
+        <View style={styles.gameDayBanner}>
+          <Text style={styles.gameDayText}>
+            {gameDayBanner.isPlayoff ? 'PLAYOFF GAME DAY' : 'GAME DAY'} —{' '}
+            {gameDayBanner.isHome ? 'vs' : '@'} {gameDayBanner.oppLabel}
+          </Text>
+          <Text style={styles.gameDaySub}>
+            Sim the day to play this game
+          </Text>
+        </View>
+      )}
 
       {/* Server Time & Multiplayer Sync Card */}
       <View style={styles.card}>
@@ -641,8 +659,16 @@ export function DashboardScreen({
         transparent
         onRequestClose={() => setTeamPickerVisible(false)}
       >
-        <Pressable style={styles.modalOverlay} onPress={() => setTeamPickerVisible(false)}>
-          <Pressable style={styles.modalCard} onPress={() => {}}>
+        <View style={styles.modalOverlay}>
+          {/* Backdrop is a sibling behind the card, so it never wraps the
+              ScrollView. A Pressable parent can block touch-drag scrolling
+              on Android (the wheel still works, dragging does not). */}
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setTeamPickerVisible(false)}
+            accessibilityLabel="Close GM Setup"
+          />
+          <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>GM & Multiplayer Setup</Text>
               <TouchableOpacity onPress={() => setTeamPickerVisible(false)}>
@@ -725,14 +751,27 @@ export function DashboardScreen({
             <TouchableOpacity
               style={styles.resetBtn}
               onPress={() => {
-                setTeamPickerVisible(false);
-                onResetLeague();
+                Alert.alert(
+                  'Start New League',
+                  'This erases your current league, season history, and saved box scores on this device. This cannot be undone.',
+                  [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: 'Start New League',
+                      style: 'destructive',
+                      onPress: () => {
+                        setTeamPickerVisible(false);
+                        onResetLeague();
+                      },
+                    },
+                  ]
+                );
               }}
             >
               <Text style={styles.resetBtnText}>Start New Fresh League</Text>
             </TouchableOpacity>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
 
       {/* How to Play Modal */}
@@ -742,8 +781,16 @@ export function DashboardScreen({
         transparent
         onRequestClose={() => setHelpVisible(false)}
       >
-        <Pressable style={styles.modalOverlay} onPress={() => setHelpVisible(false)}>
-          <Pressable style={styles.modalCard} onPress={() => {}}>
+        <View style={styles.modalOverlay}>
+          {/* Backdrop is a sibling behind the card, so it never wraps the
+              ScrollView. A Pressable parent can block touch-drag scrolling
+              on Android (the wheel still works, dragging does not). */}
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setHelpVisible(false)}
+            accessibilityLabel="Close How to Play"
+          />
+          <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>How to Play</Text>
               <TouchableOpacity onPress={() => setHelpVisible(false)}>
@@ -787,8 +834,8 @@ export function DashboardScreen({
                 Keep payroll above the salary floor or the shortfall counts as dead money next season.
               </Text>
             </ScrollView>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
     </ScrollView>
   );
@@ -827,7 +874,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 6,
   },
   helpBtnText: { color: t.text, fontSize: 15, fontWeight: '800' },
-  helpScroll: { maxHeight: 420 },
+  helpScroll: { flexShrink: 1, maxHeight: 420 },
   helpHeading: {
     color: t.goldLight,
     fontSize: 12,
@@ -988,7 +1035,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 6,
   },
   joinBtnText: { color: t.onAccent, fontWeight: '700', fontSize: 13 },
-  teamList: { maxHeight: 300, marginBottom: 12 },
+  teamList: { flexShrink: 1, maxHeight: 300, marginBottom: 12 },
   teamOption: {
     flexDirection: 'row',
     alignItems: 'center',

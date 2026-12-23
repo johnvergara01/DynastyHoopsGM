@@ -806,3 +806,63 @@ test('generational prospects: about one draft class in ten has a 19-20 year old 
   );
   assert.ok(youngStars >= generationalClasses, 'every generational class has a 19-20 year old star');
 });
+
+test('computeDraftOrder: a swap is skipped when the holder no longer owns its own first', () => {
+  const teams = league30(); // T01 worst, T30 best
+  const picks = generateFutureDraftPicks(teams, 2026);
+  // T01 gave T30 swap rights on T01's 2027 first, then T30 traded its own 2027
+  // first to T29 (an old save could hold this state).
+  const stale: FutureDraftPick[] = picks.map((fp) => {
+    if (fp.id === 'pick-2027-r1-T01') return { ...fp, swap: { holderTeamId: 'T30' } };
+    if (fp.id === 'pick-2027-r1-T30') return { ...fp, ownerTeamId: 'T29' };
+    return fp;
+  });
+  const res = withSeededRandom(SEED, () =>
+    computeDraftOrder(teams, playoffsFor(idsOf(teams).slice(4)), stale, DRAFT_YEAR)
+  );
+  const t01Slot = res.order.find((p) => p.round === 1 && p.originalTeamId === 'T01');
+  const t30Slot = res.order.find((p) => p.round === 1 && p.originalTeamId === 'T30');
+  assert.equal(t01Slot?.teamId, 'T01', 'the granted pick is not handed to a team that lost its own pick');
+  assert.equal(t30Slot?.teamId, 'T29');
+  assert.ok(!(res.notes ?? []).some((n) => /pick swap/i.test(n)));
+});
+
+test('computeDraftOrder: a swap chain cannot move a slot that an earlier swap already moved', () => {
+  const teams = league30(); // T01 worst ... T30 best
+  const picks = generateFutureDraftPicks(teams, 2026);
+  // Old/bad save state: T01 granted T02 a swap on T01's 2027 first, and T02
+  // (while holding that swap) granted T03 a swap on T02's own 2027 first.
+  const chained: FutureDraftPick[] = picks.map((fp) => {
+    if (fp.id === 'pick-2027-r1-T01') return { ...fp, swap: { holderTeamId: 'T02' } };
+    if (fp.id === 'pick-2027-r1-T02') return { ...fp, swap: { holderTeamId: 'T03' } };
+    return fp;
+  });
+  // Ensure T01's pick is processed before T02's.
+  const ordered = [
+    ...chained.filter((fp) => fp.id === 'pick-2027-r1-T01'),
+    ...chained.filter((fp) => fp.id !== 'pick-2027-r1-T01'),
+  ];
+  const playoffTeams = playoffsFor(idsOf(teams).slice(2)); // only T01 and T02 miss the playoffs
+  let res: ReturnType<typeof computeDraftOrder> | undefined;
+  for (let salt = 0; salt < 60; salt++) {
+    const trial = withSeededRandom(SEED + salt, () =>
+      computeDraftOrder(teams, playoffTeams, ordered, DRAFT_YEAR)
+    );
+    const t01 = trial.order.find((p) => p.round === 1 && p.originalTeamId === 'T01');
+    const t02 = trial.order.find((p) => p.round === 1 && p.originalTeamId === 'T02');
+    if (t01 && t02 && t01.pick < t02.pick) {
+      res = trial;
+      break;
+    }
+  }
+  assert.ok(res, 'found a lottery seed where the first swap executes');
+  const t01Slot = res.order.find((p) => p.round === 1 && p.originalTeamId === 'T01');
+  const t02Slot = res.order.find((p) => p.round === 1 && p.originalTeamId === 'T02');
+  const t03Slot = res.order.find((p) => p.round === 1 && p.originalTeamId === 'T03');
+  // Swap 1 ran: T02 took T01's better slot and T01 got T02's slot.
+  assert.equal(t01Slot?.teamId, 'T02');
+  assert.equal(t02Slot?.teamId, 'T01');
+  // Swap 2 must be skipped: T02 no longer owns the granted slot, so T03 stays put.
+  assert.equal(t03Slot?.teamId, 'T03');
+  assert.ok(!(res.notes ?? []).some((n) => /T03 exercises/i.test(n)));
+});

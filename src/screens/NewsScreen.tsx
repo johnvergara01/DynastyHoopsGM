@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { FlatList, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { LeagueSnapshot } from '../engine/types';
 import { Theme, useTheme } from '../theme';
 
@@ -52,21 +52,27 @@ export function NewsScreen({ snapshot }: NewsScreenProps) {
         ))}
       </ScrollView>
 
-      <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
-        {items.length === 0 ? (
-          <Text style={styles.empty}>No news yet — simulate some days to generate the wire.</Text>
-        ) : (
-          items.map((n, i) => (
-            <View key={`${n.seasonYear}-${n.gameDay}-${i}`} style={styles.newsRow}>
-              <Text style={styles.newsMeta}>
-                {n.seasonYear}
-                {n.gameDay ? ` • G${n.gameDay}` : ''}
-              </Text>
-              <Text style={styles.newsText}>{n.text}</Text>
-            </View>
-          ))
+      <FlatList
+        style={styles.list}
+        contentContainerStyle={styles.listContent}
+        data={items}
+        keyExtractor={(n, i) => `${n.seasonYear}-${n.gameDay}-${i}`}
+        renderItem={({ item: n }) => (
+          <View style={styles.newsRow}>
+            <Text style={styles.newsMeta}>
+              {n.seasonYear}
+              {n.gameDay ? ` • G${n.gameDay}` : ''}
+            </Text>
+            <Text style={styles.newsText}>{n.text}</Text>
+          </View>
         )}
-      </ScrollView>
+        ListEmptyComponent={
+          <Text style={styles.empty}>No news yet — simulate some days to generate the wire.</Text>
+        }
+        initialNumToRender={20}
+        maxToRenderPerBatch={20}
+        windowSize={9}
+      />
     </View>
   );
 }

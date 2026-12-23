@@ -41,6 +41,7 @@ import {
   getContractLengthPreference,
   getSalaryFloor,
   getTeamPayroll,
+  maxSalaryFor,
   MIN_VETERAN_SALARY,
   shouldPlayerRetire,
   shouldRetire,
@@ -85,6 +86,18 @@ const POSITIONS_FOR_TEST: ('PG' | 'SG' | 'SF' | 'PF' | 'C')[] = ['PG', 'SG', 'SF
 function withFixedRandom<T>(value: number, action: () => T): T {
   const original = Math.random;
   Math.random = () => value;
+  try {
+    return action();
+  } finally {
+    Math.random = original;
+  }
+}
+
+/** Runs action with a fixed sequence of Math.random values, then falls back. */
+function withRandomSequence<T>(values: number[], action: () => T): T {
+  const original = Math.random;
+  let i = 0;
+  Math.random = () => (i < values.length ? values[i++] : original());
   try {
     return action();
   } finally {
@@ -797,8 +810,14 @@ test('resignPlayer: offers below the ask are rejected; an offer at or above it s
   assert.equal(tiny.ok, false);
   assert.match(tiny.error ?? '', /veteran minimum/i);
 
-  // Above the asking price: signs at the offered salary and length.
-  const offer = ask + 1_000_000;
+  // Above the asking price (but not above the maximum salary): signs at the
+  // offered salary and length.
+  const maxSalary = Math.round((44_000_000 * capScale) / 100_000) * 100_000;
+  const offer = Math.min(ask + 1_000_000, maxSalary);
+  // An offer over the maximum salary is rejected.
+  const overMax = resignPlayer(begun, p.id, pref.preferredYears, maxSalary + 500_000);
+  assert.equal(overMax.ok, false);
+  assert.match(overMax.error ?? '', /maximum salary/i);
   const high = resignPlayer(begun, p.id, pref.preferredYears, offer);
   assert.ok(high.ok && high.data, high.error);
   const signed = playerById(high.data, p.id);
@@ -1407,6 +1426,94 @@ test('free agency day: a higher rival bid takes the player at the rival terms', 
   );
 });
 
+test('advanceToDraft: a CPU re-sign with a 5% bump stays at the maximum salary', () => {
+  const star = makePlayer({
+    id: 'cpu-star',
+    teamId: 'CPU',
+    pos: 'SF',
+    ovr: 99,
+    pot: 99,
+    age: 27,
+    salaryM: 40,
+    years: 1,
+  });
+  const snap = makeSnapshotShell([makeTeam('ME'), makeTeam('CPU')], [star], {
+    offseason: {
+      seasonYear: 2026,
+      phase: 'resign',
+      report: { risers: [], fallers: [], userTeam: [], retired: [], retiredCount: 0 },
+      expiringPlayerIds: ['cpu-star'],
+      prospects: [],
+      draftOrder: [],
+      lottery: [],
+      freeAgencyDay: 0,
+      freeAgencyDays: 14,
+      news: [],
+    },
+  });
+  const cap = snap.league.salaryCap;
+  const prefYears = getContractLengthPreference(star).preferredYears;
+  assert.equal(getContractAsk(star, capScaleFor(cap), prefYears), maxSalaryFor(cap));
+
+  // 0 -> re-sign, 0.99 -> keep preferred years, 0.99 -> max 5% raise.
+  const res = withRandomSequence([0, 0.99, 0.99], () => advanceToDraft(snap));
+  assert.ok(res.ok && res.data);
+  const signed = playerById(res.data, 'cpu-star');
+  assert.equal(signed.teamId, 'CPU');
+  assert.equal(signed.contract.yearsRemaining, prefYears);
+  assert.equal(signed.contract.annualSalary, maxSalaryFor(cap));
+});
+
+test('free agency day: a CPU signing offers the player ask (not the base estimate)', () => {
+  const me = makeTeam('ME');
+  const cpu = makeTeam('CPU');
+  const players: Player[] = [];
+  for (let i = 0; i < 5; i++) {
+    players.push(makePlayer({ id: `me-${i}`, teamId: 'ME', ovr: 68, age: 27, salaryM: 2.1, years: 2 }));
+    players.push(makePlayer({ id: `cpu-${i}`, teamId: 'CPU', ovr: 68, age: 27, salaryM: 2.1, years: 2 }));
+  }
+  const fa = makePlayer({
+    id: 'young-upside',
+    teamId: null,
+    ovr: 80,
+    pot: 95,
+    age: 23,
+    salaryM: 0,
+    years: 0,
+  });
+  const snap = makeSnapshotShell([me, cpu], [...players, fa], {
+    userTeamId: 'ME',
+    offseason: {
+      seasonYear: 2026,
+      phase: 'freeAgency',
+      report: { risers: [], fallers: [], userTeam: [], retired: [], retiredCount: 0 },
+      expiringPlayerIds: [],
+      prospects: [],
+      draftOrder: [],
+      lottery: [],
+      freeAgencyDay: 0,
+      freeAgencyDays: 14,
+      userOffers: [],
+      news: [],
+    },
+  });
+
+  let signed: Player | undefined;
+  for (let seed = 1; seed <= 30 && !signed; seed++) {
+    const out = withSeededRandom(seed, () => simulateFreeAgencyDay(snap));
+    const after = out.players.find((p) => p.id === fa.id);
+    if (after?.teamId === 'CPU') signed = after;
+  }
+  assert.ok(signed, 'expected the CPU team to sign the young free agent');
+  assert.equal(signed.teamId, 'CPU');
+  const expectedAsk = getContractAsk(
+    fa,
+    capScaleFor(snap.league.salaryCap),
+    signed.contract.yearsRemaining
+  );
+  assert.equal(signed.contract.annualSalary, expectedAsk);
+});
+
 // ---------------------------------------------------------------------------
 // startNextSeason
 // ---------------------------------------------------------------------------
@@ -1443,6 +1550,51 @@ test('validateUserRosterForSeason: blocks rosters over 15 or under 8', () => {
   assert.equal(
     validateUserRosterForSeason(under),
     'Your roster has 7 players (min 8). Sign 1 more before starting the season.'
+  );
+});
+
+test('startNextSeason: new deals play at the agreed salary; older deals get the 3% escalator', () => {
+  const w = getFixture();
+  const base = makeUserRoom(w.postFa);
+  const eligible = base.players.filter((p) => p.teamId === w.userTeamId);
+  assert.ok(eligible.length >= 2, 'fixture has two user players');
+  const fresh = eligible[0];
+  const continuing = eligible[1];
+  const freshSalary = 8_000_000;
+  const continuingSalary = 6_000_000;
+  const room: LeagueSnapshot = {
+    ...base,
+    players: base.players.map((p) => {
+      if (p.id === fresh.id) {
+        return {
+          ...p,
+          contract: {
+            annualSalary: freshSalary,
+            yearsRemaining: 2,
+            playerOption: false,
+            signedThisOffseason: true,
+          },
+        };
+      }
+      if (p.id === continuing.id) {
+        return {
+          ...p,
+          contract: { annualSalary: continuingSalary, yearsRemaining: 2, playerOption: false },
+        };
+      }
+      return p;
+    }),
+  };
+  const res = withSeededRandom(SEED + 3, () => startNextSeason(room));
+  assert.ok(res.ok && res.data);
+  const nextFresh = res.data.players.find((p) => p.id === fresh.id);
+  const nextContinuing = res.data.players.find((p) => p.id === continuing.id);
+  assert.ok(nextFresh && nextContinuing, 'both players stay in the league');
+  assert.equal(nextFresh.contract.annualSalary, freshSalary);
+  assert.equal(nextFresh.contract.signedThisOffseason, undefined);
+  assert.equal(
+    nextContinuing.contract.annualSalary,
+    Math.round((continuingSalary * 1.03) / 10_000) * 10_000
   );
 });
 
@@ -1656,4 +1808,12 @@ test('beginOffseason: healthy veterans retire only on the yearly roll, not at a 
     retireSnap.offseason?.report.retired.some((r) => r.name === `${vetAId} Tester`),
     'the voluntary retiree is in the retirement report'
   );
+});
+
+test('beginOffseason: calling it again after the offseason started is a no-op', () => {
+  const w = getFixture();
+  const begun = w.begun;
+  const again = beginOffseason(begun);
+  assert.equal(again.snapshot, begun, 'the snapshot is returned unchanged');
+  assert.equal(again.snapshot.offseason?.report.retired.length, begun.offseason?.report.retired.length);
 });

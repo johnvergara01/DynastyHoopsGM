@@ -22,8 +22,8 @@ import { generateBellCurveLeague } from '../src/engine/generateLeague';
 import { generateFutureDraftPicks } from '../src/engine/draft';
 import {
   capScaleFor,
-  estimateFreeAgentSalary,
   evaluateTradeAcceptance,
+  getContractAsk,
   getContractLengthPreference,
   getTeamDirection,
   validateTrade,
@@ -295,7 +295,10 @@ test('runCpuRosterManagement: skips human teams, fills a CPU roster legally and 
   for (const signed of added) {
     const orig = fas.find((f) => f.id === signed.id);
     assert.ok(orig);
-    assert.equal(signed.contract.annualSalary, estimateFreeAgentSalary(orig, capScale));
+    assert.equal(
+      signed.contract.annualSalary,
+      getContractAsk(orig, capScale, signed.contract.yearsRemaining)
+    );
     const pref = getContractLengthPreference(orig);
     assert.ok(signed.contract.yearsRemaining >= 1);
     assert.ok(signed.contract.yearsRemaining <= pref.maxYears);
@@ -336,9 +339,13 @@ test('runCpuRosterManagement: over-cap signings use the mid-level exception once
     salaryM: 0,
     years: 0,
   });
-  const ask = estimateFreeAgentSalary(fa, capScaleFor(CAP));
+  const capScale = capScaleFor(CAP);
+  const pref = getContractLengthPreference(fa).preferredYears;
+  const maxAsk = Math.max(
+    ...Array.from({ length: pref }, (_, i) => getContractAsk(fa, capScale, i + 1))
+  );
   const mle = Math.round(CAP * 0.09);
-  assert.ok(ask <= mle, `ask ${ask} must fit inside the MLE ${mle}`);
+  assert.ok(maxAsk <= mle, `ask ${maxAsk} must fit inside the MLE ${mle}`);
 
   // MLE unused: the signing goes through on the exception.
   const first = overCapWorld('MLE');
@@ -369,16 +376,31 @@ test('runCpuRosterManagement: spends a traded-player exception, and swaps in a b
     salaryM: 0,
     years: 0,
   });
-  const ask = estimateFreeAgentSalary(faTpe, capScaleFor(CAP));
+  const tpeCapScale = capScaleFor(CAP);
+  const tpePref = getContractLengthPreference(faTpe).preferredYears;
+  const maxTpeAsk = Math.max(
+    ...Array.from({ length: tpePref }, (_, i) => getContractAsk(faTpe, tpeCapScale, i + 1))
+  );
+  const tpeAmount = maxTpeAsk + 1_000_000;
   const tpeWorld = overCapWorld('TPE', {
-    tradeExceptionAmount: ask + 1_000_000,
+    tradeExceptionAmount: tpeAmount,
     usedMidLevelException: false,
   });
   const tpeOut = runCpuRosterManagement([tpeWorld.team], [...tpeWorld.roster, faTpe], CAP, '__none__');
   assert.equal(tpeOut.players.filter((x) => x.teamId === 'TPE').length, 13);
-  assert.equal(tpeOut.teams[0].tradeExceptionAmount, 1_000_000, 'TPE is reduced by the salary used');
+  const signedTpe = tpeOut.players.find((x) => x.id === 'fa-tpe');
+  assert.ok(signedTpe);
+  assert.equal(signedTpe.teamId, 'TPE');
+  assert.equal(
+    signedTpe.contract.annualSalary,
+    getContractAsk(faTpe, tpeCapScale, signedTpe.contract.yearsRemaining)
+  );
+  assert.equal(
+    tpeOut.teams[0].tradeExceptionAmount,
+    tpeAmount - signedTpe.contract.annualSalary,
+    'TPE is reduced by the salary used'
+  );
   assert.equal(tpeOut.teams[0].usedMidLevelException ?? false, false, 'MLE stays unused');
-  assert.equal(tpeOut.players.find((x) => x.id === 'fa-tpe')?.teamId, 'TPE');
 
   // --- Upgrade: 13 players (above the floor), one weak bench piece, one +5 OVR FA.
   const team = makeTeam('UPG', { wins: 20, losses: 20 });

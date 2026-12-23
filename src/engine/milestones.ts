@@ -1,7 +1,9 @@
 import type { LeagueSnapshot, Milestone } from './types';
 
 const isPlayoffBerth = (result?: string) =>
-  !!result && result !== 'Missed the playoffs';
+  !!result &&
+  result !== 'Missed the playoffs' &&
+  !result.startsWith('Lost in the Play-In');
 
 /**
  * Derives the user's franchise milestones from season history, current

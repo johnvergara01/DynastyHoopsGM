@@ -54,7 +54,13 @@ import { isPastTradeDeadline } from './src/engine/schedule';
 import { ensureSeasonGoals } from './src/engine/seasonGoals';
 import { GameSimulationResult } from './src/engine/simulateGame';
 import { claimWaiverPlayer, waivePlayerToWire } from './src/engine/waivers';
-import { LeagueNewsItem, LeagueSnapshot, PickProtection, TeamStrategy } from './src/engine/types';
+import {
+  FutureDraftPick,
+  LeagueNewsItem,
+  LeagueSnapshot,
+  PickProtection,
+  TeamStrategy,
+} from './src/engine/types';
 import { DashboardScreen } from './src/screens/DashboardScreen';
 import { OffseasonScreen } from './src/screens/OffseasonScreen';
 import { LeagueScreen } from './src/screens/LeagueScreen';
@@ -73,6 +79,7 @@ import {
   listStoredBoxScoreIds,
   loadLocalBoxScore,
   loadLocalSnapshot,
+  onlyLocalPrefsDiffer,
   pullLeagueFromCloud,
   pushSnapshotToCloud,
   saveLocalBoxScores,
@@ -102,13 +109,57 @@ function pruneBoxScores(
   return Object.fromEntries(entries.slice(-MAX_STORED_BOX_SCORES));
 }
 
+/** One shared message for local-save failures after catch-up, pull or join. */
+function alertSaveFailed(error?: string) {
+  Alert.alert(
+    'Save Failed',
+    `${error ?? 'Could not save the league on this device.'} The league is open, but progress may be lost if you close the app.`
+  );
+}
+
+/** Stable empty defaults so memoized screens do not rebuild on every render. */
+const EMPTY_IDS: string[] = [];
+const EMPTY_FUTURE_PICKS: FutureDraftPick[] = [];
+
+/** Startup-only local fixes: claim the user's franchise and add season goals. */
+function applyStartupState(snap: LeagueSnapshot, pid: string): LeagueSnapshot {
+  let finalSnap = snap;
+  // Auto-claim your franchise so CPU teams and other GMs leave it alone
+  const userTeam = finalSnap.teams.find((t) => t.id === finalSnap.userTeamId);
+  if (userTeam && userTeam.ownerUserId === null) {
+    finalSnap = {
+      ...finalSnap,
+      teams: finalSnap.teams.map((t) =>
+        t.id === userTeam.id ? { ...t, ownerUserId: pid } : t
+      ),
+    };
+  }
+  // Old saves have no season goals yet: add them once the rosters exist
+  if (finalSnap.players.length > 0) finalSnap = ensureSeasonGoals(finalSnap);
+  return finalSnap;
+}
+
 export default function App() {
   const [snapshot, setSnapshot] = useState<LeagueSnapshot | null>(null);
   const [cloudOffline, setCloudOffline] = useState(false);
   const catchingUpRef = useRef(false);
+  const busyRef = useRef(false);
   const storageAlertedRef = useRef(false);
+  // Persist queue: saves and cloud pushes run one at a time, newest wins.
+  const persistChainRef = useRef<Promise<void>>(Promise.resolve());
+  const persistSeqRef = useRef(0);
+  const cloudRevRef = useRef<number | undefined>(undefined);
+  const latestSnapshotRef = useRef<LeagueSnapshot | null>(null);
+  // The snapshot data the cloud copy is known to match (last push or pull).
+  const lastCloudSyncedRef = useRef<LeagueSnapshot | null>(null);
+  const localOnlyPushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const snapshotRef = useRef<LeagueSnapshot | null>(null);
+  const boxScoresRef = useRef<Record<string, GameSimulationResult>>({});
   const [playerId, setPlayerId] = useState<string | null>(null);
   const [boxScores, setBoxScores] = useState<Record<string, GameSimulationResult>>({});
+  // Latest values for event handlers that should not re-subscribe on every change.
+  snapshotRef.current = snapshot;
+  boxScoresRef.current = boxScores;
   // Ids of every box score in local storage (full history isn't held in
   // memory — individual games are fetched on demand via handleLoadBoxScore)
   const [boxScoreIds, setBoxScoreIds] = useState<ReadonlySet<string>>(new Set());
@@ -161,104 +212,236 @@ export default function App() {
   const runWithBusy = useCallback(
     async (label: string, work: () => void | Promise<void>) => {
       setBusyLabel(label);
+      busyRef.current = true;
       await new Promise((r) => setTimeout(r, 80));
       try {
         await work();
       } finally {
+        busyRef.current = false;
         setBusyLabel(null);
       }
     },
     []
   );
 
-  const persist = useCallback(
-    async (next: LeagueSnapshot, nextBoxes?: Record<string, GameSimulationResult>) => {
-      setSnapshot(next);
-      const saved = await saveLocalSnapshot(next);
-      if (!storageAlertedRef.current && (!saved.ok || saved.warning)) {
-        storageAlertedRef.current = true;
-        if (!saved.ok) {
-          Alert.alert(
-            'Save Failed',
-            'This league could not be saved on this device — storage may be full. Your progress stays open, but it may be lost if you close the app.'
-          );
-        } else {
-          Alert.alert(
-            'Storage Nearly Full',
-            `${saved.warning} Free up device space or start a new league to keep saving.`
-          );
+  // Shows the sync-conflict choice (Keep Mine / Load Latest) for a snapshot
+  // that lost the cloud compare-and-swap.
+  const promptSyncConflict = useCallback((effective: LeagueSnapshot, seq: number) => {
+    setCloudOffline(false);
+    Alert.alert(
+      'Sync Conflict',
+      'This league was changed on another device. Keep your change (overwrites the cloud league) or load the latest cloud state (your last change is lost)?',
+      [
+        {
+          text: 'Load Latest',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              const pulled = await pullLeagueFromCloud(
+                effective.league.id,
+                effective.userTeamId
+              );
+              if (pulled.snapshot) {
+                latestSnapshotRef.current = pulled.snapshot;
+                lastCloudSyncedRef.current = pulled.snapshot;
+                cloudRevRef.current = pulled.snapshot.cloudRev;
+                setSnapshot(pulled.snapshot);
+                void listStoredBoxScoreIds().then((ids) => setBoxScoreIds(new Set(ids)));
+                if (pulled.saveFailed) alertSaveFailed(pulled.saveError);
+              } else {
+                setCloudOffline(true);
+                Alert.alert(
+                  'Sync Failed',
+                  pulled.error ?? 'Could not load the latest league state.'
+                );
+              }
+            })();
+          },
+        },
+        {
+          text: 'Keep Mine',
+          onPress: () => {
+            void (async () => {
+              // If a newer change arrived after the conflict prompt, push the
+              // newest snapshot instead of overwriting the cloud with old data.
+              const latest = latestSnapshotRef.current;
+              const latestSeq = persistSeqRef.current;
+              const base =
+                latest && latest.league.id === effective.league.id ? latest : effective;
+              const toPush =
+                base.cloudRev !== effective.cloudRev
+                  ? { ...base, cloudRev: effective.cloudRev }
+                  : base;
+              const forced = await forcePushSnapshotToCloud(toPush);
+              if (!forced.synced) {
+                setCloudOffline(true);
+                Alert.alert(
+                  'Sync Failed',
+                  `${forced.error ?? 'Could not overwrite the cloud league.'} Your change is saved on this device.`
+                );
+                return;
+              }
+              setCloudOffline(false);
+              if (forced.rev !== undefined) {
+                cloudRevRef.current = forced.rev;
+                const withRev = { ...toPush, cloudRev: forced.rev };
+                lastCloudSyncedRef.current = withRev;
+                const stillCurrent =
+                  latestSeq === persistSeqRef.current &&
+                  (latestSnapshotRef.current === null ||
+                    latestSnapshotRef.current === base);
+                if (stillCurrent) {
+                  latestSnapshotRef.current = withRev;
+                  setSnapshot((cur) => (cur === base ? withRev : cur));
+                  await saveLocalSnapshot(withRev);
+                }
+              }
+            })();
+          },
+        },
+      ],
+      { cancelable: false }
+    );
+  }, []);
+
+  // Watchlist / read-marker changes go to the cloud on a short delay so rapid
+  // taps do not upload the full snapshot once per tap.
+  const scheduleLocalOnlyCloudPush = useCallback(() => {
+    if (localOnlyPushTimerRef.current) clearTimeout(localOnlyPushTimerRef.current);
+    localOnlyPushTimerRef.current = setTimeout(() => {
+      localOnlyPushTimerRef.current = null;
+      const job = persistChainRef.current.then(async () => {
+        const snap = latestSnapshotRef.current;
+        if (!snap || lastCloudSyncedRef.current === snap) return;
+        const effective: LeagueSnapshot =
+          cloudRevRef.current !== undefined && cloudRevRef.current !== snap.cloudRev
+            ? { ...snap, cloudRev: cloudRevRef.current }
+            : snap;
+        const push = await pushSnapshotToCloud(effective);
+        if (!isSupabaseConfigured) return;
+        if (push.conflict) {
+          promptSyncConflict(effective, persistSeqRef.current);
+          return;
         }
-      }
-      if (nextBoxes) {
-        const pruned = pruneBoxScores(nextBoxes);
-        setBoxScores(pruned);
-        await saveLocalBoxScores(pruned);
-      }
-      const push = await pushSnapshotToCloud(next);
-      if (!isSupabaseConfigured) return;
-      if (push.conflict) {
-        // Cloud state is newer: let the GM choose between keeping this change
-        // (overwrite the cloud copy) and loading the latest cloud state.
-        setCloudOffline(false);
-        Alert.alert(
-          'Sync Conflict',
-          'This league was changed on another device. Keep your change (overwrites the cloud league) or load the latest cloud state (your last change is lost)?',
-          [
-            {
-              text: 'Load Latest',
-              style: 'destructive',
-              onPress: () => {
-                void (async () => {
-                  const pulled = await pullLeagueFromCloud(next.league.id, next.userTeamId);
-                  if (pulled.snapshot) {
-                    setSnapshot(pulled.snapshot);
-                    void listStoredBoxScoreIds().then((ids) => setBoxScoreIds(new Set(ids)));
-                  } else {
-                    setCloudOffline(true);
-                    Alert.alert(
-                      'Sync Failed',
-                      pulled.error ?? 'Could not load the latest league state.'
-                    );
-                  }
-                })();
-              },
-            },
-            {
-              text: 'Keep Mine',
-              onPress: () => {
-                void (async () => {
-                  const forced = await forcePushSnapshotToCloud(next);
-                  if (!forced.synced) {
-                    setCloudOffline(true);
-                    Alert.alert(
-                      'Sync Failed',
-                      `${forced.error ?? 'Could not overwrite the cloud league.'} Your change is saved on this device.`
-                    );
-                    return;
-                  }
-                  setCloudOffline(false);
-                  if (forced.rev !== undefined) {
-                    const withRev = { ...next, cloudRev: forced.rev };
-                    setSnapshot(withRev);
-                    await saveLocalSnapshot(withRev);
-                  }
-                })();
-              },
-            },
-          ],
-          { cancelable: false }
-        );
-        return;
-      }
-      setCloudOffline(!push.synced);
-      // Record the new cloud rev so the next push CASes correctly
-      if (push.synced && push.rev !== undefined && next.cloudRev !== push.rev) {
-        const withRev = { ...next, cloudRev: push.rev };
-        setSnapshot(withRev);
-        void saveLocalSnapshot(withRev);
-      }
+        setCloudOffline(!push.synced);
+        if (push.synced) {
+          const syncedSnap =
+            push.rev !== undefined ? { ...effective, cloudRev: push.rev } : effective;
+          lastCloudSyncedRef.current = syncedSnap;
+          if (push.rev !== undefined) {
+            cloudRevRef.current = push.rev;
+            if (latestSnapshotRef.current === snap && snap.cloudRev !== push.rev) {
+              latestSnapshotRef.current = syncedSnap;
+              setSnapshot((cur) => (cur === snap ? syncedSnap : cur));
+              await saveLocalSnapshot(syncedSnap);
+            }
+          }
+        }
+      });
+      persistChainRef.current = job.catch((err) => {
+        console.warn('[app] cloud push failed:', err);
+      });
+    }, 1200);
+  }, [promptSyncConflict]);
+
+  useEffect(
+    () => () => {
+      if (localOnlyPushTimerRef.current) clearTimeout(localOnlyPushTimerRef.current);
     },
     []
+  );
+
+  const persist = useCallback(
+    async (next: LeagueSnapshot, nextBoxes?: Record<string, GameSimulationResult>) => {
+      const seq = ++persistSeqRef.current;
+      latestSnapshotRef.current = next;
+      setSnapshot(next);
+      // Serialize local saves and cloud pushes. Two quick actions then never race
+      // on the same cloud revision (false conflict, or an older result winning).
+      const job = persistChainRef.current
+        .then(async () => {
+          // A newer persist already queued the newest state: skip the stale
+          // local save and cloud push (the newer job writes the newest data).
+          const stale = seq !== persistSeqRef.current;
+          let effective: LeagueSnapshot | undefined;
+          if (!stale) {
+            // A queued change may already have advanced the cloud rev: use the newest one.
+            effective =
+              cloudRevRef.current !== undefined && cloudRevRef.current !== next.cloudRev
+                ? { ...next, cloudRev: cloudRevRef.current }
+                : next;
+            const saved = await saveLocalSnapshot(effective);
+            if (!storageAlertedRef.current && (!saved.ok || saved.warning)) {
+              storageAlertedRef.current = true;
+              if (!saved.ok) {
+                Alert.alert(
+                  'Save Failed',
+                  'This league could not be saved on this device — storage may be full. Your progress stays open, but it may be lost if you close the app.'
+                );
+              } else {
+                Alert.alert(
+                  'Storage Nearly Full',
+                  `${saved.warning} Free up device space or start a new league to keep saving.`
+                );
+              }
+            }
+          }
+          // Box scores have their own merge index, so save them even from a
+          // superseded job: the newest job may not carry any box scores.
+          if (nextBoxes) {
+            const pruned = pruneBoxScores(nextBoxes);
+            setBoxScores(pruned);
+            const storedIds = await saveLocalBoxScores(pruned);
+            // Keep the known-id set in step with the stored index (old games drop at the cap).
+            if (storedIds) setBoxScoreIds(new Set(storedIds));
+          }
+          if (!effective) return;
+          // A newer change arrived while saving: let it do the cloud push.
+          if (seq !== persistSeqRef.current) return;
+          // Watchlist / read-marker changes: push after a short delay instead
+          // of uploading the full snapshot for every tap.
+          const lastSynced = lastCloudSyncedRef.current;
+          if (
+            isSupabaseConfigured &&
+            (cloudRevRef.current ?? effective.cloudRev) !== undefined &&
+            lastSynced !== null &&
+            lastSynced.league.id === effective.league.id &&
+            onlyLocalPrefsDiffer(lastSynced, effective)
+          ) {
+            scheduleLocalOnlyCloudPush();
+            return;
+          }
+          const push = await pushSnapshotToCloud(effective);
+          if (!isSupabaseConfigured) return;
+          if (push.conflict) {
+            // Cloud state is newer: let the GM choose between keeping this change
+            // (overwrite the cloud copy) and loading the latest cloud state.
+            promptSyncConflict(effective, seq);
+            return;
+          }
+          setCloudOffline(!push.synced);
+          // Record the new cloud rev so the next push CASes correctly
+          if (push.synced) {
+            const syncedSnap =
+              push.rev !== undefined ? { ...effective, cloudRev: push.rev } : effective;
+            lastCloudSyncedRef.current = syncedSnap;
+            if (push.rev !== undefined) {
+              cloudRevRef.current = push.rev;
+              if (seq === persistSeqRef.current && effective.cloudRev !== push.rev) {
+                latestSnapshotRef.current = syncedSnap;
+                setSnapshot(syncedSnap);
+                await saveLocalSnapshot(syncedSnap);
+              }
+            }
+          }
+        })
+        .catch((err) => {
+          console.warn('[app] persist failed:', err);
+        });
+      persistChainRef.current = job;
+      await job;
+    },
+    [promptSyncConflict, scheduleLocalOnlyCloudPush]
   );
 
   // Marks the news wire as read up to the newest item (drives the badge)
@@ -308,6 +491,8 @@ export default function App() {
       let cur = snap;
       let curBoxes = boxes;
       let daysSimulated = 0;
+      let saveFailed = false;
+      let saveError: string | undefined;
       let serverTime = await fetchServerTime();
       // 15 iterations x 5 days = 75 days max per call
       for (let i = 0; i < 15; i++) {
@@ -317,22 +502,44 @@ export default function App() {
             : 'Catching up...'
         );
         await new Promise((r) => setTimeout(r, 0));
-        const res = await checkAndAdvanceServerDays(cur, curBoxes, async (label) => {
-          onProgress?.(label);
-          await new Promise((r) => setTimeout(r, 0));
-        });
+        const res = await checkAndAdvanceServerDays(
+          cur,
+          curBoxes,
+          async (label) => {
+            onProgress?.(label);
+            await new Promise((r) => setTimeout(r, 0));
+          },
+          serverTime
+        );
         serverTime = res.serverTime;
         daysSimulated += res.daysSimulated;
         cur = res.snapshot;
         curBoxes = res.boxScores;
-        if (res.cloudSynced !== undefined && isSupabaseConfigured) {
-          setCloudOffline(!res.cloudSynced);
+        if (res.saveFailed) {
+          saveFailed = true;
+          saveError = res.saveError ?? saveError;
+        }
+        if (isSupabaseConfigured) {
+          if (res.conflict) setCloudOffline(false);
+          else if (res.cloudSynced !== undefined) setCloudOffline(!res.cloudSynced);
+        }
+        // Keep the cloud revision and synced snapshot in step with catch-up
+        // (push, pull-on-conflict, or an unchanged local mode snapshot).
+        if (cur.cloudRev !== undefined) cloudRevRef.current = cur.cloudRev;
+        if (res.cloudSynced === true || res.conflict) {
+          lastCloudSyncedRef.current = cur;
         }
         if (res.daysSimulated === 0) break;
         await new Promise((r) => setTimeout(r, 30));
       }
-      rememberBoxIds(curBoxes);
-      return { snapshot: cur, boxScores: curBoxes, daysSimulated, serverTime };
+      if (daysSimulated > 0) {
+        // Use the stored index so box-score ids dropped at the cap leave the set.
+        const storedIds = await listStoredBoxScoreIds();
+        setBoxScoreIds(new Set(storedIds));
+      } else {
+        rememberBoxIds(curBoxes);
+      }
+      return { snapshot: cur, boxScores: curBoxes, daysSimulated, serverTime, saveFailed, saveError };
     },
     [rememberBoxIds]
   );
@@ -340,64 +547,86 @@ export default function App() {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [storedSnap, storedBoxIds, pid, storedTheme] = await Promise.all([
+      const [loadResult, storedBoxIds, pid, storedTheme] = await Promise.all([
         loadLocalSnapshot(),
         listStoredBoxScoreIds(),
         getOrCreatePlayerId(),
         AsyncStorage.getItem(THEME_STORAGE_KEY),
       ]);
+      if (!mounted) return;
+      const storedSnap = loadResult.snapshot;
+      const needsResave = Boolean(loadResult.needsResave);
       if (storedTheme === 'light' || storedTheme === 'dark') {
         setThemeModeState(storedTheme);
       }
       setBoxScoreIds(new Set(storedBoxIds));
       setPlayerId(pid);
+      if (loadResult.warning) {
+        Alert.alert('Save Data Damaged', loadResult.warning);
+      }
       const initial = storedSnap ?? createLeagueShellSnapshot();
       if (!storedSnap || initial.players.length === 0) {
         setShowOnboarding(true);
         if (!storedSnap) await saveLocalSnapshot(initial);
       }
-      // An undealt shell (players: []) can't sim — skip server catch-up until
-      // the GM picks a franchise and rosters are dealt.
-      const checked =
-        initial.players.length > 0
-          ? await catchUpServerDays(initial, {})
-          : {
-              snapshot: initial,
-              boxScores: {},
-              daysSimulated: 0,
-              serverTime: await fetchServerTime(),
-            };
-      if (!mounted) return;
-      // Auto-claim your franchise so CPU teams and other GMs leave it alone
-      let finalSnap = checked.snapshot;
-      const userTeam = finalSnap.teams.find((t) => t.id === finalSnap.userTeamId);
-      if (userTeam && userTeam.ownerUserId === null) {
-        finalSnap = {
-          ...finalSnap,
-          teams: finalSnap.teams.map((t) =>
-            t.id === userTeam.id ? { ...t, ownerUserId: pid } : t
-          ),
-        };
+      // An undealt shell (players: []) can't sim — show it and skip server
+      // catch-up until the GM picks a franchise and rosters are dealt.
+      if (initial.players.length === 0) {
+        if (!mounted) return;
+        const shell = applyStartupState(initial, pid);
+        latestSnapshotRef.current = shell;
+        if (shell.cloudRev !== undefined) cloudRevRef.current = shell.cloudRev;
+        setSnapshot(shell);
+        setLoading(false);
+        if (shell !== initial) await saveLocalSnapshot(shell);
+        else if (needsResave && storedSnap) await saveLocalSnapshot(initial);
+        void fetchServerTime().then((time) => {
+          if (mounted) setServerTime(time);
+        });
+        return;
       }
-      // Old saves have no season goals yet: add them once the rosters exist
-      if (finalSnap.players.length > 0) finalSnap = ensureSeasonGoals(finalSnap);
-      setSnapshot(finalSnap);
-      setBoxScores(checked.boxScores);
-      setServerTime(checked.serverTime);
-      if (finalSnap !== checked.snapshot) {
-        // Never push an undealt shell to the cloud — deal first, then sync
-        if (finalSnap.players.length > 0) {
-          await persist(finalSnap);
-        } else {
-          await saveLocalSnapshot(finalSnap);
-        }
-      }
+      // Show the loaded league first; network catch-up must not hold the splash.
+      latestSnapshotRef.current = initial;
+      setSnapshot(initial);
       setLoading(false);
+      catchingUpRef.current = true;
+      try {
+        if (!mounted) return;
+        await runWithBusy('Catching up on game days...', async () => {
+          const checked = await catchUpServerDays(initial, {}, (label) => setBusyLabel(label));
+          if (!mounted) return;
+          // Auto-claim your franchise + add missing season goals.
+          const finalSnap = applyStartupState(checked.snapshot, pid);
+          latestSnapshotRef.current = finalSnap;
+          if (finalSnap.cloudRev !== undefined) cloudRevRef.current = finalSnap.cloudRev;
+          setSnapshot(finalSnap);
+          setBoxScores(checked.boxScores);
+          setServerTime(checked.serverTime);
+          if (checked.saveFailed) alertSaveFailed(checked.saveError);
+          if (finalSnap !== checked.snapshot) {
+            // Never push an undealt shell to the cloud — deal first, then sync
+            if (finalSnap.players.length > 0) {
+              await persist(finalSnap);
+            } else {
+              await saveLocalSnapshot(finalSnap);
+            }
+          } else {
+            // lastCloudSyncedRef/cloudRevRef are updated inside catchUpServerDays
+            // only when the cloud actually matched the snapshot.
+            // Save migrated/legacy layouts once when catch-up advanced nothing.
+            if (needsResave && checked.daysSimulated === 0) {
+              await saveLocalSnapshot(finalSnap);
+            }
+          }
+        });
+      } finally {
+        catchingUpRef.current = false;
+      }
     })();
     return () => {
       mounted = false;
     };
-  }, [catchUpServerDays, persist]);
+  }, [catchUpServerDays, persist, runWithBusy]);
 
   const handleSimDays = useCallback(
     async (days: number) => {
@@ -474,9 +703,11 @@ export default function App() {
     try {
       await runWithBusy('Syncing with server...', async () => {
       const checked = await catchUpServerDays(snapshot, boxScores, (label) => setBusyLabel(label));
+      latestSnapshotRef.current = checked.snapshot;
       setSnapshot(checked.snapshot);
       setBoxScores(checked.boxScores);
       setServerTime(checked.serverTime);
+      if (checked.saveFailed) alertSaveFailed(checked.saveError);
       if (checked.serverTime.source === 'local-clock' && isSupabaseConfigured) {
         Alert.alert(
           'Offline',
@@ -498,15 +729,26 @@ export default function App() {
   // keeps simulating on the clock while you're away.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
-      if (state !== 'active' || !snapshot || snapshot.players.length === 0 || catchingUpRef.current) return;
+      const snap = snapshotRef.current;
+      const boxes = boxScoresRef.current;
+      if (
+        state !== 'active' ||
+        !snap ||
+        snap.players.length === 0 ||
+        catchingUpRef.current ||
+        busyRef.current
+      )
+        return;
       catchingUpRef.current = true;
       void (async () => {
         try {
           await runWithBusy('Catching up on game days...', async () => {
-            const checked = await catchUpServerDays(snapshot, boxScores, (label) => setBusyLabel(label));
+            const checked = await catchUpServerDays(snap, boxes, (label) => setBusyLabel(label));
+            latestSnapshotRef.current = checked.snapshot;
             setSnapshot(checked.snapshot);
             setBoxScores(checked.boxScores);
             setServerTime(checked.serverTime);
+            if (checked.saveFailed) alertSaveFailed(checked.saveError);
             if (checked.daysSimulated > 0) {
               Alert.alert(
                 'Welcome back',
@@ -520,23 +762,34 @@ export default function App() {
       })();
     });
     return () => sub.remove();
-  }, [snapshot, boxScores, catchUpServerDays, runWithBusy]);
+  }, [catchUpServerDays, runWithBusy]);
 
   const handleJoinCloudLeague = useCallback(
     async (leagueId: string) => {
       if (!leagueId) return;
       await runWithBusy('Joining league...', async () => {
+        // Cancel queued saves/debounce and wait for in-flight jobs so they
+        // cannot write old league data after the join clears storage.
+        if (localOnlyPushTimerRef.current) {
+          clearTimeout(localOnlyPushTimerRef.current);
+          localOnlyPushTimerRef.current = null;
+        }
+        persistSeqRef.current += 1;
+        await persistChainRef.current.catch(() => {});
         const res = await pullLeagueFromCloud(leagueId, snapshot?.userTeamId ?? '');
         if (res.error || !res.snapshot) {
           Alert.alert('Join League Failed', res.error ?? 'Could not load league.');
           return;
         }
+        if (res.saveFailed) alertSaveFailed(res.saveError);
         // Game ids aren't league-scoped — drop the old league's box scores
         // so they can't collide with the joined league's games.
         await clearLocalBoxScores();
         setBoxScores({});
         setBoxScoreIds(new Set());
         let joined = res.snapshot;
+        cloudRevRef.current = res.snapshot.cloudRev;
+        lastCloudSyncedRef.current = res.snapshot;
         // If our previous team doesn't exist in this league, land on the
         // first unclaimed franchise
         if (!joined.teams.some((t) => t.id === joined.userTeamId)) {
@@ -570,6 +823,11 @@ export default function App() {
             ),
           };
         }
+        if (localOnlyPushTimerRef.current) {
+          clearTimeout(localOnlyPushTimerRef.current);
+          localOnlyPushTimerRef.current = null;
+        }
+        latestSnapshotRef.current = joined;
         setSnapshot(joined);
         await persist(joined);
         const time = await fetchServerTime();
@@ -584,7 +842,17 @@ export default function App() {
     await runWithBusy('Creating new league...', async () => {
       // Shell only — rosters are dealt when the GM picks a franchise in onboarding
       const fresh = createLeagueShellSnapshot();
+      // Invalidate queued saves and wait for in-flight jobs before clearing.
+      if (localOnlyPushTimerRef.current) {
+        clearTimeout(localOnlyPushTimerRef.current);
+        localOnlyPushTimerRef.current = null;
+      }
+      persistSeqRef.current += 1;
+      await persistChainRef.current.catch(() => {});
       await clearLocalData();
+      cloudRevRef.current = undefined;
+      lastCloudSyncedRef.current = null;
+      latestSnapshotRef.current = fresh;
       setSnapshot(fresh);
       await saveLocalSnapshot(fresh);
       setBoxScoreIds(new Set());
@@ -743,6 +1011,15 @@ export default function App() {
       const name = playerName(snapshot.players, playerId);
       const target = snapshot.players.find((p) => p.id === playerId);
 
+      // Outside the offseason free-agency phase, free agents cannot be signed
+      // at once (the re-sign phase is only for the user's own expiring players).
+      if (snapshot.offseason && snapshot.offseason.phase !== 'freeAgency') {
+        return {
+          ok: false,
+          error: 'Free agency opens during the free-agency phase of the offseason.',
+        };
+      }
+
       // Offseason free agency uses offers: the player decides when the next
       // free-agency day is simulated (see submitFreeAgentOffer).
       if (snapshot.offseason?.phase === 'freeAgency' && target) {
@@ -832,7 +1109,13 @@ export default function App() {
               },
             ]
           );
-          return { ok: false, error: 'Rival offer on the table — beat it to sign the player.' };
+          // The rival Alert above is the only prompt; tell the popup not to
+          // show a second error alert for this handled case.
+          return {
+            ok: false,
+            error: 'Rival offer on the table — beat it to sign the player.',
+            handled: true,
+          };
         }
       }
       return attempt();
@@ -842,10 +1125,11 @@ export default function App() {
 
   const handleOfferFreeAgent = useCallback(
     (playerId: string, salary: number, years: number) => {
-      if (!snapshot) return;
+      if (!snapshot) return { ok: false, error: 'League not loaded.' };
       const res = submitFreeAgentOffer(snapshot, playerId, salary, years);
       if (res.ok && res.data) persist(res.data);
       else if (res.error) Alert.alert('Offer', res.error);
+      return { ok: res.ok, error: res.error };
     },
     [snapshot, persist]
   );
@@ -876,10 +1160,11 @@ export default function App() {
 
   const handleClaimWaiver = useCallback(
     (playerId: string) => {
-      if (!snapshot) return;
+      if (!snapshot) return { ok: false, error: 'League not loaded.' };
       const res = claimWaiverPlayer(snapshot, playerId);
       if (res.ok && res.data) persist(res.data);
-      else if (res.error) Alert.alert('Waivers', res.error);
+      // RosterScreen shows the single error Alert for failed claims.
+      return { ok: res.ok, error: res.error };
     },
     [snapshot, persist]
   );
@@ -916,6 +1201,15 @@ export default function App() {
     },
     [snapshot, persist]
   );
+
+  const handleDismissOnboarding = useCallback(() => {
+    // Closing without a pick still needs a dealt league — deal a random draw
+    // for the default franchise.
+    if (snapshot && snapshot.players.length === 0) {
+      void persist(ensureSeasonGoals(dealLeagueSnapshot(snapshot)), {});
+    }
+    setShowOnboarding(false);
+  }, [snapshot, persist]);
 
   const handleAutoLineup = useCallback(() => {
     if (!snapshot) return;
@@ -1183,7 +1477,10 @@ export default function App() {
     [snapshot, persist, withNews, playerName]
   );
 
-  const themeCtx = { mode: themeMode, setMode: setThemeMode, theme };
+  const themeCtx = useMemo(
+    () => ({ mode: themeMode, setMode: setThemeMode, theme }),
+    [themeMode, setThemeMode, theme]
+  );
 
   if (loading || !snapshot) {
     return (
@@ -1394,12 +1691,13 @@ export default function App() {
               onAutoOptimizeTeam={handleAutoLineup}
               onUpdateStrategy={handleUpdateTeamStrategy}
               onTradeForPlayer={handleTradeForPlayer}
-              futurePicks={snapshot.futurePicks ?? []}
+              futurePicks={snapshot.futurePicks ?? EMPTY_FUTURE_PICKS}
               seasonYear={snapshot.league.seasonYear}
               onUseTradePackage={handleUseTradePackage}
               onExecuteThreeTeamTrade={handleExecuteThreeTeamTrade}
               onUseThreeTeamTradePackage={handleUseThreeTeamTradePackage}
-              watchlistIds={snapshot.watchlistIds ?? []}
+              onRunBusy={runWithBusy}
+              watchlistIds={snapshot.watchlistIds ?? EMPTY_IDS}
               onToggleWatchlist={handleToggleWatchlist}
             />
           )}
@@ -1474,6 +1772,13 @@ export default function App() {
                   if (tab.key !== 'trade') setTradeTarget(null);
                   setActiveTab(tab.key);
                 }}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={
+                  tab.key === 'league' && unreadNews > 0
+                    ? `${tab.label}, ${unreadNews} unread news`
+                    : tab.label
+                }
               >
                 <View style={styles.tabLabelWrap}>
                   <Text style={[styles.tabLabel, active && styles.tabLabelActive]}>
@@ -1510,16 +1815,11 @@ export default function App() {
           visible={showOnboarding}
           animationType="fade"
           transparent
-          onRequestClose={() => setShowOnboarding(false)}
+          onRequestClose={handleDismissOnboarding}
         >
           <Pressable
             style={styles.onboardingOverlay}
-            onPress={() => {
-              if (snapshot && snapshot.players.length === 0) {
-                void persist(ensureSeasonGoals(dealLeagueSnapshot(snapshot)), {});
-              }
-              setShowOnboarding(false);
-            }}
+            onPress={handleDismissOnboarding}
           >
             <Pressable style={styles.onboardingCard} onPress={() => {}}>
               <Text style={styles.onboardingTitle}>Welcome to Dynasty Hoops GM</Text>
@@ -1591,14 +1891,7 @@ export default function App() {
               </ScrollView>
               <Pressable
                 style={styles.onboardingBtn}
-                onPress={() => {
-                  // Closing without a pick still needs a dealt league —
-                  // deal a random draw for the default franchise.
-                  if (snapshot && snapshot.players.length === 0) {
-                    void persist(ensureSeasonGoals(dealLeagueSnapshot(snapshot)), {});
-                  }
-                  setShowOnboarding(false);
-                }}
+                onPress={handleDismissOnboarding}
               >
                 <Text style={styles.onboardingBtnText}>Start Managing</Text>
               </Pressable>

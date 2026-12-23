@@ -99,13 +99,37 @@ export function validateThreeTeamTrade(
       return 'A team cannot send assets to itself.';
     }
   }
+  const teamById = new Map(teams.map((t) => [t.id, t]));
   const teamLabel = (teamId: string) => {
-    const t = teams.find((x) => x.id === teamId);
+    const t = teamById.get(teamId);
     return t ? `${t.city} ${t.name}` : teamId;
   };
   const flows = collectThreeTeamFlows(teamIds, input.legs);
   const pickSwaps = input.pickSwaps ?? {};
   const pickProtections = input.pickProtections ?? {};
+
+  // One pass over the player pool collects each team's roster ids/count, cap
+  // hits (for salary matching) and payroll before the trade.
+  const teamIdSet = new Set(teamIds);
+  const rosterIdsByTeam = new Map(teamIds.map((id) => [id, new Set<string>()]));
+  const rosterCountByTeam = new Map(teamIds.map((id) => [id, 0]));
+  const payrollBeforeByTeam = new Map(teamIds.map((id) => [id, 0]));
+  const capHitById = new Map<string, number>();
+  for (const p of players) {
+    if (!p.teamId || !teamIdSet.has(p.teamId)) continue;
+    rosterIdsByTeam.get(p.teamId)!.add(p.id);
+    rosterCountByTeam.set(p.teamId, (rosterCountByTeam.get(p.teamId) ?? 0) + 1);
+    const hit = getContractCapHit(p.contract);
+    payrollBeforeByTeam.set(p.teamId, (payrollBeforeByTeam.get(p.teamId) ?? 0) + hit);
+    capHitById.set(p.id, hit);
+  }
+  for (const id of teamIds) {
+    const dead = (teamById.get(id)?.deadMoney ?? []).reduce(
+      (sum, d) => sum + d.annualSalary,
+      0
+    );
+    if (dead > 0) payrollBeforeByTeam.set(id, (payrollBeforeByTeam.get(id) ?? 0) + dead);
+  }
 
   // Every asset may move only once.
   const allOutPlayers = teamIds.flatMap((id) => flows.outPlayers.get(id) ?? []);
@@ -138,34 +162,44 @@ export function validateThreeTeamTrade(
   }
 
   // Ownership of every outgoing player and pick.
+  const ownedPickIdsByTeam = new Map(teamIds.map((id) => [id, new Set<string>()]));
+  for (const fp of futurePicks) {
+    ownedPickIdsByTeam.get(fp.ownerTeamId)?.add(fp.id);
+  }
   for (const id of teamIds) {
-    const rosterIds = new Set(players.filter((p) => p.teamId === id).map((p) => p.id));
+    const rosterIds = rosterIdsByTeam.get(id)!;
     if (!(flows.outPlayers.get(id) ?? []).every((pid) => rosterIds.has(pid))) {
       return 'One or more players are not on the expected roster.';
     }
-    const ownedPickIds = new Set(
-      futurePicks.filter((fp) => fp.ownerTeamId === id).map((fp) => fp.id)
-    );
+    const ownedPickIds = ownedPickIdsByTeam.get(id)!;
     if (!(flows.outPicks.get(id) ?? []).every((pid) => ownedPickIds.has(pid))) {
       return 'One or more draft picks are not owned by the sending team.';
     }
   }
 
   // Pick protections and pick swaps use the same rules as a two-team deal.
+  const encumbered = encumberedPickKeys(futurePicks);
   const protectionError = validateProtectionRules(
     teamIds.flatMap((id) =>
       (flows.outPicks.get(id) ?? []).map((pickId) => ({ pickId, senderId: id }))
     ),
     pickProtections,
-    futurePicks
+    futurePicks,
+    encumbered
   );
   if (protectionError) return protectionError;
-  const swapError = validateSwapRules(teamIds, allOutPicks, pickSwaps, futurePicks);
+  const swapError = validateSwapRules(
+    teamIds,
+    allOutPicks,
+    pickSwaps,
+    futurePicks,
+    encumbered
+  );
   if (swapError) return swapError;
 
   // Roster sizes: a trade may move a team back toward the limits, not past them.
   for (const id of teamIds) {
-    const rosterCount = players.filter((p) => p.teamId === id).length;
+    const rosterCount = rosterCountByTeam.get(id) ?? 0;
     const newCount =
       rosterCount -
       (flows.outPlayers.get(id)?.length ?? 0) +
@@ -182,21 +216,16 @@ export function validateThreeTeamTrade(
   // receives players and lands over the cap; hard cap over the second apron;
   // pick-only absorption needs cap room and/or a traded player exception.
   const secondApron = secondApronLine(salaryCap);
+  // Matching and absorption use the cap hit (over-36 deals charge early years more).
   const salaryOf = (ids: string[]) =>
-    players.filter((p) => ids.includes(p.id)).reduce((s, p) => s + p.contract.annualSalary, 0);
+    ids.reduce((s, pid) => s + (capHitById.get(pid) ?? 0), 0);
   for (const id of teamIds) {
     const outPlayers = flows.outPlayers.get(id) ?? [];
     const inPlayers = flows.inPlayers.get(id) ?? [];
     const outSalary = salaryOf(outPlayers);
     const inSalary = salaryOf(inPlayers);
-    const payrollBefore = getTeamPayroll(id, players, teams);
-    const sentCapHit = players
-      .filter((p) => outPlayers.includes(p.id))
-      .reduce((s, p) => s + getContractCapHit(p.contract), 0);
-    const recvCapHit = players
-      .filter((p) => inPlayers.includes(p.id))
-      .reduce((s, p) => s + getContractCapHit(p.contract), 0);
-    const payrollAfter = payrollBefore - sentCapHit + recvCapHit;
+    const payrollBefore = payrollBeforeByTeam.get(id) ?? 0;
+    const payrollAfter = payrollBefore - outSalary + inSalary;
     if (outPlayers.length > 0) {
       if (inSalary > 0) {
         if (payrollAfter > secondApron && inSalary > outSalary) {
@@ -211,25 +240,33 @@ export function validateThreeTeamTrade(
       const tpe =
         payrollBefore > secondApron
           ? 0
-          : (teams.find((t) => t.id === id)?.tradeExceptionAmount ?? 0);
+          : (teamById.get(id)?.tradeExceptionAmount ?? 0);
       if (inSalary > capRoom + tpe) {
         return `${teamLabel(id)} cannot absorb the incoming salary — no cap room or trade exception covers it.`;
       }
     }
   }
 
-  // Stepien rule per team on the post-trade pick ownership.
-  const updatedFuturePicks = futurePicks.map((fp) => {
-    for (const leg of input.legs) {
-      if (leg.pickIds.includes(fp.id)) return { ...fp, ownerTeamId: leg.toTeamId };
-    }
-    return fp;
-  });
-  for (const id of teamIds) {
-    if (
-      violatesStepienRule(id, updatedFuturePicks, flows.outPicks.get(id) ?? [], futurePicks)
-    ) {
-      return `Stepien Rule: ${teamLabel(id)} cannot trade consecutive future 1st-round picks.`;
+  // Stepien rule per team on the post-trade pick ownership. Build the moved-pick
+  // map only when a first-round pick actually changes hands.
+  const pickDestination = new Map<string, string>();
+  for (const leg of input.legs) {
+    for (const pickId of leg.pickIds) pickDestination.set(pickId, leg.toTeamId);
+  }
+  const hasOutgoingFirst = futurePicks.some(
+    (fp) => fp.round === 1 && pickDestination.has(fp.id)
+  );
+  if (hasOutgoingFirst) {
+    const updatedFuturePicks = futurePicks.map((fp) => {
+      const toTeamId = pickDestination.get(fp.id);
+      return toTeamId !== undefined ? { ...fp, ownerTeamId: toTeamId } : fp;
+    });
+    for (const id of teamIds) {
+      if (
+        violatesStepienRule(id, updatedFuturePicks, flows.outPicks.get(id) ?? [], futurePicks)
+      ) {
+        return `Stepien Rule: ${teamLabel(id)} cannot trade consecutive future 1st-round picks.`;
+      }
     }
   }
   return null;
@@ -337,11 +374,12 @@ export function executeThreeTeamTrade(
     const dest = pickDest.get(fp.id);
     if (dest) {
       const protection = protections[fp.id];
-      return {
-        ...fp,
-        ownerTeamId: dest,
-        ...(protection ? { protection: { ...protection } } : {}),
-      };
+      const nextPick: FutureDraftPick = { ...fp, ownerTeamId: dest };
+      delete nextPick.protection;
+      if (protection && dest !== fp.originalTeamId) {
+        nextPick.protection = { ...protection };
+      }
+      return nextPick;
     }
     const holder = pickSwaps[fp.id];
     if (holder) return { ...fp, swap: { holderTeamId: holder } };
@@ -352,7 +390,7 @@ export function executeThreeTeamTrade(
   const tpeCap = midLevelExceptionAmount(salaryCap);
   const secondApron = secondApronLine(salaryCap);
   const salaryFrom = (ids: string[]) =>
-    players.filter((p) => ids.includes(p.id)).reduce((s, p) => s + p.contract.annualSalary, 0);
+    players.filter((p) => ids.includes(p.id)).reduce((s, p) => s + getContractCapHit(p.contract), 0);
   const updatedTeams = teams.map((t) => {
     if (!teamIds.includes(t.id)) return t;
     const sent = flows.outPlayers.get(t.id) ?? [];
@@ -470,9 +508,23 @@ export function findThreeTeamPackages(
     playerTradeValueForTeam(p, teamId, players, teams, salaryCap, ctx);
   const pickVal = (fp: FutureDraftPick, teamId: string) =>
     draftPickTradeValueForTeam(fp, teamId, players, teams, seasonYear, salaryCap, ctx);
-  const neutralPickVal = (fp: FutureDraftPick) =>
-    evaluateDraftPickTradeValue(fp, teams, seasonYear, players);
-  const playerById = new Map(players.map((p) => [p.id, p]));
+  // Pick states differ by protection and swap, so cache on all of them.
+  const pickStateKey = (fp: FutureDraftPick): string =>
+    `${fp.id}|${
+      fp.protection
+        ? `${fp.protection.topN ?? ''}:${fp.protection.lottery ? 'L' : ''}:${fp.protection.throughYear}:${fp.protection.fallback}`
+        : ''
+    }|${fp.swap?.holderTeamId ?? ''}`;
+  const neutralPickCache = new Map<string, number>();
+  const neutralPickVal = (fp: FutureDraftPick): number => {
+    const key = pickStateKey(fp);
+    const cached = neutralPickCache.get(key);
+    if (cached !== undefined) return cached;
+    const value = evaluateDraftPickTradeValue(fp, teams, seasonYear, players);
+    neutralPickCache.set(key, value);
+    return value;
+  };
+  const playerById = ctx.playerById;
   const pickById = new Map(futurePicks.map((fp) => [fp.id, fp]));
   const encumbered = encumberedPickKeys(futurePicks);
   const eligibleOwnFirst = (fp: FutureDraftPick, teamId: string) =>
@@ -489,11 +541,17 @@ export function findThreeTeamPackages(
     { lottery: true, throughYear: fp.seasonYear, fallback: 'second' },
   ];
   // Neutral market value of a swap right for the holder.
+  const swapValueCache = new Map<string, number>();
   const swapNeutralValue = (fp: FutureDraftPick, holderId: string): number => {
+    const key = `${pickStateKey(fp)}|${holderId}`;
+    const cached = swapValueCache.get(key);
+    if (cached !== undefined) return cached;
     const picksWithSwap = futurePicks.map((x) =>
       x.id === fp.id ? { ...x, swap: { holderTeamId: holderId } } : x
     );
-    return evaluatePickSwapValue(fp, holderId, picksWithSwap, teams, seasonYear, players);
+    const value = evaluatePickSwapValue(fp, holderId, picksWithSwap, teams, seasonYear, players);
+    swapValueCache.set(key, value);
+    return value;
   };
   const sameBundle = (a: AssetBundle, b: AssetBundle) =>
     [...a.players].sort().join(',') === [...b.players].sort().join(',') &&
@@ -506,9 +564,20 @@ export function findThreeTeamPackages(
     b.players.reduce((s, id) => s + playerVal(playerById.get(id)!, teamId), 0) +
     b.picks.reduce((s, id) => s + pickVal(pickById.get(id)!, teamId), 0);
   const rosterOf = (teamId: string) => ctx.rosterByTeam.get(teamId) ?? [];
-  const picksOf = (teamId: string) => futurePicks.filter((fp) => fp.ownerTeamId === teamId);
+  const picksByTeam = new Map<string, FutureDraftPick[]>();
+  const picksOf = (teamId: string): FutureDraftPick[] => {
+    const cached = picksByTeam.get(teamId);
+    if (cached) return cached;
+    const picks = futurePicks.filter((fp) => fp.ownerTeamId === teamId);
+    picksByTeam.set(teamId, picks);
+    return picks;
+  };
   // Tradeable assets of a team: its non-untouchable players plus its picks.
+  const singlesCache = new Map<string, AssetBundle[]>();
   const tradableSingles = (teamId: string, forTeamId: string): AssetBundle[] => {
+    const cacheKey = `${teamId}:${forTeamId}`;
+    const cached = singlesCache.get(cacheKey);
+    if (cached) return cached;
     const dir = ctx.directionByTeam.get(teamId);
     const untouchable = new Set(dir?.untouchableIds ?? []);
     const pool = rosterOf(teamId).filter((p) => !untouchable.has(p.id));
@@ -528,13 +597,18 @@ export function findThreeTeamPackages(
     const singles: AssetBundle[] = [];
     for (const p of outP) singles.push({ players: [p.id], picks: [] });
     for (const fp of picks) singles.push({ players: [], picks: [fp.id] });
+    singlesCache.set(cacheKey, singles);
     return singles;
   };
   // Tradeable assets of a team as single assets, two-asset packages
   // (player + player, player + pick or pick + pick) and three-asset packages
   // (three players, two players + pick, player + two picks or three picks)
   // for multi-asset payments.
+  const bundlesCache = new Map<string, AssetBundle[]>();
   const tradableBundles = (teamId: string, forTeamId: string): AssetBundle[] => {
+    const cacheKey = `${teamId}:${forTeamId}`;
+    const cached = bundlesCache.get(cacheKey);
+    if (cached) return cached;
     const singles = tradableSingles(teamId, forTeamId);
     const dir = ctx.directionByTeam.get(teamId);
     const untouchable = new Set(dir?.untouchableIds ?? []);
@@ -587,6 +661,7 @@ export function findThreeTeamPackages(
     if (payPicks.length >= 3) {
       add({ players: [], picks: [payPicks[0].id, payPicks[1].id, payPicks[2].id] });
     }
+    bundlesCache.set(cacheKey, bundles);
     return bundles;
   };
   const disjoint = (a: AssetBundle, b: AssetBundle) =>

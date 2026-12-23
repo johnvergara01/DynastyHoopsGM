@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -11,6 +11,7 @@ import { PlayerQuickView } from '../components/PlayerQuickView';
 import { Theme, useTheme } from '../theme';
 import { TeamLogo } from '../components/TeamLogo';
 import {
+  buildTradeContext,
   buildTradeCounterOffer,
   encumberedPickKeys,
   evaluateDraftPickTradeValue,
@@ -487,6 +488,12 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     [futurePicks, activeProtections, activeSwaps, activePartnerSwaps]
   );
 
+  // Shared trade context for the acceptance check below (built once per preview).
+  const tradeCtx = useMemo(
+    () => buildTradeContext(teams, players, previewPicks, seasonYear, salaryCap),
+    [teams, players, previewPicks, seasonYear, salaryCap]
+  );
+
   const userOutgoingSalary = userRoster
     .filter((p) => userSelected.includes(p.id))
     .reduce((sum, p) => sum + p.contract.annualSalary, 0);
@@ -546,13 +553,6 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       delete out[id];
       return out;
     });
-  };
-
-  const applyCounter = () => {
-    if (!counter) return;
-    setFeedback(null);
-    setUserSelected(counter.userPlayerIds);
-    setUserSelectedPicks(counter.userPickIds);
   };
 
   const togglePartnerPick = (id: string) => {
@@ -634,41 +634,95 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     }
   };
 
-  const userPayroll = getTeamPayroll(userTeamId, players, teams);
-  const partnerPayroll = getTeamPayroll(activePartnerId, players, teams);
+  const userPayroll = useMemo(
+    () => getTeamPayroll(userTeamId, players, teams),
+    [userTeamId, players, teams]
+  );
+  const partnerPayroll = useMemo(
+    () => getTeamPayroll(activePartnerId, players, teams),
+    [activePartnerId, players, teams]
+  );
 
   // Estimated package values using the same math as the CPU acceptance check
-  const pickValue = (fp: FutureDraftPick) =>
-    evaluateDraftPickTradeValue(fp, teams, seasonYear);
-  const userValue =
-    userRoster
-      .filter((p) => userSelected.includes(p.id))
-      .reduce((s, p) => s + playerTradeValue(p), 0) +
-    userOwnedPicks
-      .filter((fp) => outgoingUserPicks.includes(fp.id))
-      .reduce((s, fp) => s + pickValue(previewPicks.find((x) => x.id === fp.id) ?? fp), 0) +
-    Object.keys(activeSwaps).reduce((s, pickId) => {
-      const fp = futurePicks.find((x) => x.id === pickId);
-      return (
-        s +
-        (fp ? evaluatePickSwapValue(fp, activePartnerId, previewPicks, teams, seasonYear) : 0)
-      );
-    }, 0) +
-    Object.keys(activePartnerSwaps).reduce((s, pickId) => {
-      const fp = futurePicks.find((x) => x.id === pickId);
-      return s + (fp ? evaluatePickSwapValue(fp, userTeamId, previewPicks, teams, seasonYear) : 0);
-    }, 0);
-  const partnerValue =
-    partnerRoster
-      .filter((p) => partnerSelected.includes(p.id))
-      .reduce((s, p) => s + playerTradeValue(p), 0) +
-    partnerOwnedPicks
-      .filter((fp) => outgoingPartnerPicks.includes(fp.id))
-      .reduce((s, fp) => s + pickValue(previewPicks.find((x) => x.id === fp.id) ?? fp), 0) +
-    Object.keys(activePartnerSwaps).reduce((s, pickId) => {
-      const fp = futurePicks.find((x) => x.id === pickId);
-      return s + (fp ? evaluatePickSwapValue(fp, userTeamId, previewPicks, teams, seasonYear) : 0);
-    }, 0);
+  const pickValue = useCallback(
+    (fp: FutureDraftPick) => evaluateDraftPickTradeValue(fp, teams, seasonYear),
+    [teams, seasonYear]
+  );
+  const previewPickById = useMemo(
+    () => new Map(previewPicks.map((fp) => [fp.id, fp])),
+    [previewPicks]
+  );
+  const futurePickById = useMemo(
+    () => new Map(futurePicks.map((fp) => [fp.id, fp])),
+    [futurePicks]
+  );
+  const userValue = useMemo(() => {
+    const selected = new Set(userSelected);
+    const pickIds = new Set(outgoingUserPicks);
+    return (
+      userRoster
+        .filter((p) => selected.has(p.id))
+        .reduce((s, p) => s + playerTradeValue(p), 0) +
+      userOwnedPicks
+        .filter((fp) => pickIds.has(fp.id))
+        .reduce((s, fp) => s + pickValue(previewPickById.get(fp.id) ?? fp), 0) +
+      Object.keys(activeSwaps).reduce((s, pickId) => {
+        const fp = futurePickById.get(pickId);
+        return (
+          s +
+          (fp ? evaluatePickSwapValue(fp, activePartnerId, previewPicks, teams, seasonYear) : 0)
+        );
+      }, 0) +
+      Object.keys(activePartnerSwaps).reduce((s, pickId) => {
+        const fp = futurePickById.get(pickId);
+        return s + (fp ? evaluatePickSwapValue(fp, userTeamId, previewPicks, teams, seasonYear) : 0);
+      }, 0)
+    );
+  }, [
+    userRoster,
+    userSelected,
+    userOwnedPicks,
+    outgoingUserPicks,
+    pickValue,
+    previewPickById,
+    futurePickById,
+    activeSwaps,
+    activePartnerSwaps,
+    activePartnerId,
+    previewPicks,
+    teams,
+    seasonYear,
+    userTeamId,
+  ]);
+  const partnerValue = useMemo(() => {
+    const selected = new Set(partnerSelected);
+    const pickIds = new Set(outgoingPartnerPicks);
+    return (
+      partnerRoster
+        .filter((p) => selected.has(p.id))
+        .reduce((s, p) => s + playerTradeValue(p), 0) +
+      partnerOwnedPicks
+        .filter((fp) => pickIds.has(fp.id))
+        .reduce((s, fp) => s + pickValue(previewPickById.get(fp.id) ?? fp), 0) +
+      Object.keys(activePartnerSwaps).reduce((s, pickId) => {
+        const fp = futurePickById.get(pickId);
+        return s + (fp ? evaluatePickSwapValue(fp, userTeamId, previewPicks, teams, seasonYear) : 0);
+      }, 0)
+    );
+  }, [
+    partnerRoster,
+    partnerSelected,
+    partnerOwnedPicks,
+    outgoingPartnerPicks,
+    pickValue,
+    previewPickById,
+    futurePickById,
+    activePartnerSwaps,
+    previewPicks,
+    teams,
+    seasonYear,
+    userTeamId,
+  ]);
   const hasOffer = userValue > 0 && partnerValue > 0;
   // Same acceptance function executeTrade uses (shared engine rule): value
   // in/out from the partner's perspective, core/star protection, contracts,
@@ -686,7 +740,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         previewPicks,
         seasonYear,
         salaryCap,
-        undefined,
+        tradeCtx,
         allSwaps
       ),
     [
@@ -700,6 +754,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       previewPicks,
       seasonYear,
       salaryCap,
+      tradeCtx,
       allSwaps,
     ]
   );
@@ -748,22 +803,46 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   );
   // A declined offer gets a counter: the cheapest user add-ons that make the
   // partner accept. Null when no simple add-on works (e.g. a core piece ask).
-  const counter =
-    tradeError || !hasOffer || likelyAccepted
-      ? null
-      : buildTradeCounterOffer(
-          userTeamId,
-          activePartnerId,
-          userSelected,
-          partnerSelected,
-          outgoingUserPicks,
-          outgoingPartnerPicks,
-          players,
-          teams,
-          previewPicks,
-          seasonYear,
-          salaryCap
-        );
+  const counter = useMemo(
+    () =>
+      tradeError || !hasOffer || likelyAccepted
+        ? null
+        : buildTradeCounterOffer(
+            userTeamId,
+            activePartnerId,
+            userSelected,
+            partnerSelected,
+            outgoingUserPicks,
+            outgoingPartnerPicks,
+            players,
+            teams,
+            previewPicks,
+            seasonYear,
+            salaryCap
+          ),
+    [
+      tradeError,
+      hasOffer,
+      likelyAccepted,
+      userTeamId,
+      activePartnerId,
+      userSelected,
+      partnerSelected,
+      outgoingUserPicks,
+      outgoingPartnerPicks,
+      players,
+      teams,
+      previewPicks,
+      seasonYear,
+      salaryCap,
+    ]
+  );
+  const applyCounter = () => {
+    if (!counter) return;
+    setFeedback(null);
+    setUserSelected(counter.userPlayerIds);
+    setUserSelectedPicks(counter.userPickIds);
+  };
   const canPropose =
     !tradeDeadlinePassed &&
     userSelected.length + outgoingUserPicks.length + Object.keys(activeSwaps).length > 0 &&
@@ -858,6 +937,10 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         return fp;
       }),
     [futurePicks, threeActiveProtections, threeActiveSwaps]
+  );
+  const threeTradeCtx = useMemo(
+    () => buildTradeContext(teams, players, threePreviewPicks, seasonYear, salaryCap),
+    [teams, players, threePreviewPicks, seasonYear, salaryCap]
   );
   const threeLegs = useMemo<ThreeTeamLeg[]>(() => {
     if (!threeTeamsValid) return [];
@@ -971,7 +1054,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         threePreviewPicks,
         seasonYear,
         salaryCap,
-        undefined,
+        threeTradeCtx,
         threeActiveSwaps
       );
       out.push({
@@ -994,6 +1077,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     threePreviewPicks,
     seasonYear,
     salaryCap,
+    threeTradeCtx,
     threeActiveSwaps,
   ]);
   const canProposeThree =
@@ -2113,8 +2197,16 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         transparent
         onRequestClose={() => setPartnerPickerOpen(false)}
       >
-        <Pressable style={styles.modalOverlay} onPress={() => setPartnerPickerOpen(false)}>
-          <Pressable style={styles.modalCard} onPress={() => {}}>
+        <View style={styles.modalOverlay}>
+          {/* Backdrop is a sibling behind the card, so it never wraps the
+              ScrollView. A Pressable parent can block touch-drag scrolling
+              on Android (the wheel still works, dragging does not). */}
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setPartnerPickerOpen(false)}
+            accessibilityLabel="Close Trade Partner Picker"
+          />
+          <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
                 {pickerTarget === 'third' ? 'Choose Third Team' : 'Choose Trade Partner'}
@@ -2162,8 +2254,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                 })}
               </View>
             </ScrollView>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
 
       {/* Player quick view — long-press any asset card */}
@@ -2256,6 +2348,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontWeight: '800',
   },
   teamPickerScroll: {
+    flexShrink: 1,
     paddingHorizontal: 12,
   },
   teamPickerGrid: {

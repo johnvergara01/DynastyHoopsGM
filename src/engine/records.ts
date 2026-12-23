@@ -1,0 +1,150 @@
+/**
+ * All-time records derived from completed season history. Pure and read-only:
+ * no snapshot field is needed, so old saves show records right away.
+ */
+import type { SeasonHistoryEntry } from './types';
+
+export interface NameCount {
+  name: string;
+  count: number;
+}
+
+export interface BestUserSeason {
+  seasonYear: number;
+  record: string;
+  wins: number;
+  losses: number;
+}
+
+export interface HistoryRecords {
+  teamTitles: NameCount[];
+  finalsAppearances: NameCount[];
+  mvpAwards: NameCount[];
+  bestUserSeasons: BestUserSeason[];
+}
+
+const USER_RECORD_PATTERN = /^(\d+)\s*-\s*(\d+)$/;
+
+function cleanText(value: string | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+interface GroupedCount {
+  count: number;
+  name: string;
+  nameYear: number;
+}
+
+/**
+ * Adds one count under a stable key. `displayName` is the latest non-empty name
+ * for the key by season year, so a renamed team keeps its old results but shows
+ * its newest name.
+ */
+function addGrouped(
+  map: Map<string, GroupedCount>,
+  key: string,
+  displayName: string,
+  seasonYear: number
+): void {
+  const current = map.get(key);
+  if (!current) {
+    map.set(key, { count: 1, name: displayName, nameYear: seasonYear });
+    return;
+  }
+  current.count += 1;
+  if (seasonYear >= current.nameYear) {
+    current.name = displayName;
+    current.nameYear = seasonYear;
+  }
+}
+
+function addNameCount(map: Map<string, number>, rawName: string | undefined): void {
+  const name = cleanText(rawName);
+  if (!name) return;
+  map.set(name, (map.get(name) ?? 0) + 1);
+}
+
+/** Code-unit compare so ties sort the same on every device (no locale rules). */
+function compareNames(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+/** Count desc, then name A-Z so ties are stable across renders and devices. */
+function sortCounts(entries: Iterable<[string, number | GroupedCount]>): NameCount[] {
+  const rows: NameCount[] = [];
+  for (const [key, value] of entries) {
+    if (typeof value === 'number') rows.push({ name: key, count: value });
+    else rows.push({ name: value.name, count: value.count });
+  }
+  return rows.sort((a, b) => b.count - a.count || compareNames(a.name, b.name));
+}
+
+export function computeHistoryRecords(history: SeasonHistoryEntry[]): HistoryRecords {
+  const titleGroups = new Map<string, GroupedCount>();
+  const finalsMap = new Map<string, number>();
+  const mvpGroups = new Map<string, GroupedCount>();
+  const userSeasons: (BestUserSeason & { winPct: number })[] = [];
+
+  for (const entry of history) {
+    const champion = cleanText(entry.championName);
+    const runnerUp = cleanText(entry.runnerUpName);
+    const mvp = cleanText(entry.mvpName);
+    const championId = cleanText(entry.championTeamId);
+    const mvpId = cleanText(entry.mvpPlayerId);
+
+    if (champion) {
+      // Prefer the stable team id; fall back to the name for legacy/blank ids.
+      const titleKey = championId ? `id:${championId}` : `name:${champion}`;
+      addGrouped(titleGroups, titleKey, champion, entry.seasonYear);
+    }
+    if (champion) addNameCount(finalsMap, champion);
+    // Runner-up has no id field; count a team once per Finals even on bad data.
+    if (runnerUp && runnerUp !== champion) addNameCount(finalsMap, runnerUp);
+
+    if (mvp) {
+      const mvpKey = mvpId ? `id:${mvpId}` : `name:${mvp}`;
+      addGrouped(mvpGroups, mvpKey, mvp, entry.seasonYear);
+    }
+
+    if (typeof entry.userRecord !== 'string') continue;
+    const record = entry.userRecord.trim();
+    const match = USER_RECORD_PATTERN.exec(record);
+    if (!match) continue;
+    const wins = Number(match[1]);
+    const losses = Number(match[2]);
+    const games = wins + losses;
+    if (!Number.isFinite(wins) || !Number.isFinite(losses) || games <= 0) continue;
+    userSeasons.push({
+      seasonYear: entry.seasonYear,
+      record,
+      wins,
+      losses,
+      winPct: wins / games,
+    });
+  }
+
+  userSeasons.sort(
+    (a, b) =>
+      b.winPct - a.winPct ||
+      b.wins - a.wins ||
+      b.seasonYear - a.seasonYear
+  );
+
+  return {
+    teamTitles: sortCounts(titleGroups),
+    finalsAppearances: sortCounts(finalsMap),
+    mvpAwards: sortCounts(mvpGroups),
+    bestUserSeasons: userSeasons
+      .slice(0, 5)
+      .map(({ seasonYear, record, wins, losses }) => ({
+        seasonYear,
+        record,
+        wins,
+        losses,
+      })),
+  };
+}

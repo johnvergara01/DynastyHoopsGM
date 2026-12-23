@@ -478,8 +478,16 @@ export function PlayoffsScreen({
         transparent
         onRequestClose={() => setSeriesId(null)}
       >
-        <Pressable style={styles.modalOverlay} onPress={() => setSeriesId(null)}>
-          <Pressable style={styles.modalCard} onPress={() => {}}>
+        <View style={styles.modalOverlay}>
+          {/* Backdrop is a sibling behind the card, so it never wraps the
+              ScrollView. A Pressable parent can block touch-drag scrolling
+              on Android (the wheel still works, dragging does not). */}
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setSeriesId(null)}
+            accessibilityLabel="Close Series"
+          />
+          <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>{title}</Text>
               <TouchableOpacity onPress={() => setSeriesId(null)}>
@@ -508,7 +516,7 @@ export function PlayoffsScreen({
             </View>
             <Text style={styles.modalStatus}>{statusFor(s)}</Text>
 
-            <ScrollView>
+            <ScrollView style={styles.modalScroll}>
               {s.games.map((g) => (
                 <TouchableOpacity
                   key={g.gameId}
@@ -543,8 +551,8 @@ export function PlayoffsScreen({
                 </View>
               )}
             </ScrollView>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
     );
   };
@@ -775,6 +783,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     padding: 14,
     maxHeight: '85%',
   },
+  modalScroll: { flexShrink: 1 },
   modalHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',

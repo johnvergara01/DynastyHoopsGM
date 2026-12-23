@@ -392,7 +392,11 @@ export function computeDraftOrder(
     const match = pickOf(originalTeamId, round);
     if (!match) return originalTeamId;
     const prot = match.protection;
-    if (!prot || match.ownerTeamId === match.originalTeamId) return match.ownerTeamId;
+    if (!prot || match.ownerTeamId === match.originalTeamId) {
+      // A protected pick sent back to its original team keeps no protection.
+      match.protection = undefined;
+      return match.ownerTeamId;
+    }
 
     // NBA lottery slots are the lottery picks at the top of round 1.
     const boundary = prot.lottery ? lotteryBoundary : (prot.topN ?? 0);
@@ -445,6 +449,11 @@ export function computeDraftOrder(
       const grantedSlot = round1Order.find((p) => p.originalTeamId === fp.originalTeamId);
       const ownSlot = round1Order.find((p) => p.originalTeamId === holderTeamId);
       if (!grantedSlot || !ownSlot || grantedSlot.pick >= ownSlot.pick) continue;
+      // The holder must still own its own first-round pick in this draft, and
+      // the granted slot must still belong to the granting team (an earlier
+      // swap may have moved it; no multi-team swap chains).
+      if (ownSlot.teamId !== holderTeamId) continue;
+      if (grantedSlot.teamId !== fp.ownerTeamId) continue;
       const betterPick = grantedSlot.pick;
       const worsePick = ownSlot.pick;
       const previousGrantorTeam = grantedSlot.teamId;
@@ -521,13 +530,16 @@ function makePick(ctx: DraftContext, slot: DraftPick, prospect: Player): void {
     teamId: slot.teamId,
     rotationMinutes: slot.pick <= 14 ? 14 : 6,
     // First-round picks sign rookie deals with a team option on the final season.
-    contract: buildContract(
-      prospect.age,
-      rookieSalary(slot.pick),
-      rookieContractYears(slot.pick),
-      false,
-      slot.round === 1
-    ),
+    contract: {
+      ...buildContract(
+        prospect.age,
+        rookieSalary(slot.pick),
+        rookieContractYears(slot.pick),
+        false,
+        slot.round === 1
+      ),
+      signedThisOffseason: true,
+    },
   });
   const abbr = ctx.teams.find((t) => t.id === slot.teamId)?.abbreviation ?? '???';
   const origAbbr =

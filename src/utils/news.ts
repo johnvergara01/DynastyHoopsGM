@@ -16,7 +16,9 @@ export function unreadNewsCount(
   seenKey: string | undefined
 ): number {
   const items = news ?? [];
-  if (!seenKey || items.length === 0) return 0;
+  if (items.length === 0) return 0;
+  // A brand-new league has never opened the news feed: every item is unread.
+  if (!seenKey) return Math.min(items.length, 30);
   const idx = items.findIndex((n) => newsItemKey(n) === seenKey);
   return idx === -1 ? Math.min(items.length, 30) : idx;
 }

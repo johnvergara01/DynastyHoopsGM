@@ -4,17 +4,16 @@ import {
   capScaleFor,
   draftPickTradeValueForTeam,
   encumberedPickKeys,
-  estimateFreeAgentSalary,
   evaluateDraftPickTradeValue,
   evaluatePickSwapValue,
   evaluateTradeAcceptance,
   pickKey,
   executeTrade,
   firstYearCapHit,
+  getContractAsk,
   getContractCapHit,
   getContractLengthPreference,
   getSalaryFloor,
-  getTeamPayroll,
   MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
   MIN_ROSTER_SIZE,
@@ -158,18 +157,24 @@ export function runCpuRosterManagement(
       } else if (ex === 'mle') teamState = { ...teamState, usedMidLevelException: true };
     };
 
-    // 1. Fill roster to at least 13 players (14 normally, full 15 while under the 90% salary floor)
+    // Payroll is computed once per team and kept in step with this team's
+    // signings, instead of re-scanning every player on each signing attempt.
     const salaryFloor = getSalaryFloor(salaryCap);
-    const underFloor = getTeamPayroll(team.id, currentPlayers) < salaryFloor;
+    let payroll =
+      currentPlayers.reduce(
+        (sum, p) => (p.teamId === team.id ? sum + getContractCapHit(p.contract) : sum),
+        0
+      ) + (team.deadMoney ?? []).reduce((sum, d) => sum + d.annualSalary, 0);
+    // 1. Fill roster to at least 13 players (14 normally, full 15 while under the 90% salary floor)
+    const underFloor = payroll < salaryFloor;
     const targetCount = underFloor ? MAX_ROSTER_SIZE : 13;
     while (roster.length < targetCount && freeAgents.length > 0) {
-      const payroll = getTeamPayroll(team.id, currentPlayers);
       let affordable: Player | undefined;
       let affordableYears = 1;
       let usedException: 'tpe' | 'mle' | null = null;
       for (const fa of freeAgents) {
-        const sal = estimateFreeAgentSalary(fa, capScale);
         const years = cpuOfferYears(fa);
+        const sal = getContractAsk(fa, capScale, years);
         if (fitsCapRoom(firstYearCapHit(fa.age, sal, years), payroll, fa)) {
           affordable = fa;
           affordableYears = years;
@@ -179,8 +184,8 @@ export function runCpuRosterManagement(
       if (!affordable) {
         // No cap room: fall back to the traded-player exception or the mid-level exception
         for (const fa of freeAgents) {
-          const sal = estimateFreeAgentSalary(fa, capScale);
           const years = cpuOfferYears(fa);
+          const sal = getContractAsk(fa, capScale, years);
           const ex = exceptionFor(firstYearCapHit(fa.age, sal, years), payroll);
           if (ex !== null) {
             affordable = fa;
@@ -194,14 +199,19 @@ export function runCpuRosterManagement(
 
       const picked = affordable;
       const pickedYears = affordableYears;
-      const sal = estimateFreeAgentSalary(picked, capScale);
-      consumeException(usedException, firstYearCapHit(picked.age, sal, pickedYears));
+      const sal = getContractAsk(picked, capScale, pickedYears);
+      const charge = firstYearCapHit(picked.age, sal, pickedYears);
+      consumeException(usedException, charge);
+      payroll += charge;
       currentPlayers = currentPlayers.map((p) =>
         p.id === picked.id
           ? {
               ...p,
               teamId: team.id,
-              contract: buildContract(picked.age, sal, pickedYears),
+              contract: {
+                ...buildContract(picked.age, sal, pickedYears),
+                signedThisOffseason: true,
+              },
             }
           : p
       );
@@ -214,14 +224,13 @@ export function runCpuRosterManagement(
     // 2. Opportunistic upgrade if an affordable FA is +5 OVR better than worst bench player
     if (roster.length >= 12 && freeAgents.length > 0) {
       const worstPlayer = roster[roster.length - 1];
-      const payroll = getTeamPayroll(team.id, currentPlayers);
       let upgrade: Player | undefined;
       let upgradeException: 'tpe' | 'mle' | null = null;
       let upgradeYears = 1;
       for (const fa of freeAgents) {
         if (fa.ratings.overall < worstPlayer.ratings.overall + 5) continue;
-        const sal = estimateFreeAgentSalary(fa, capScale);
         const years = cpuOfferYears(fa);
+        const sal = getContractAsk(fa, capScale, years);
         const charge = firstYearCapHit(fa.age, sal, years);
         const projected = payroll - getContractCapHit(worstPlayer.contract) + charge;
         if (fitsCapRoom(charge, projected, fa)) {
@@ -239,8 +248,8 @@ export function runCpuRosterManagement(
       }
 
       if (upgrade && roster.length <= MAX_ROSTER_SIZE) {
-        const sal = estimateFreeAgentSalary(upgrade, capScale);
         const years = upgradeYears;
+        const sal = getContractAsk(upgrade, capScale, years);
         consumeException(upgradeException, firstYearCapHit(upgrade.age, sal, years));
         currentPlayers = currentPlayers.map((p) => {
           if (p.id === worstPlayer.id) {
@@ -255,7 +264,10 @@ export function runCpuRosterManagement(
             return {
               ...p,
               teamId: team.id,
-              contract: buildContract(upgrade!.age, sal, years),
+              contract: {
+                ...buildContract(upgrade!.age, sal, years),
+                signedThisOffseason: true,
+              },
             };
           }
           return p;
@@ -361,8 +373,22 @@ function buildCpuPackages(
   }
   if (pool.length === 0) return [];
 
-  const pickValue = (fp: FutureDraftPick) =>
-    evaluateDraftPickTradeValue(fp, ctx.teams, ctx.seasonYear, ctx.players);
+  const pickStateKey = (fp: FutureDraftPick): string =>
+    `${fp.id}|${
+      fp.protection
+        ? `${fp.protection.topN ?? ''}:${fp.protection.lottery ? 'L' : ''}:${fp.protection.throughYear}:${fp.protection.fallback}`
+        : ''
+    }|${fp.swap?.holderTeamId ?? ''}`;
+  const rawPickCache = new Map<string, number>();
+  const pickValue = (fp: FutureDraftPick) => {
+    const key = pickStateKey(fp);
+    let value = rawPickCache.get(key);
+    if (value === undefined) {
+      value = evaluateDraftPickTradeValue(fp, ctx.teams, ctx.seasonYear, ctx.players);
+      rawPickCache.set(key, value);
+    }
+    return value;
+  };
   // Best picks first (first-rounders are the currency rebuilding sellers
   // want); candidate packages are still ordered by the buyer's cost.
   const buyerPicks = ctx.picks
@@ -455,6 +481,7 @@ function buildCpuPackages(
       return fp;
     });
   const seenPlans = new Set<string>();
+  const planCtxCache = new Map<string, TradeContext>();
   const checkPlans = (plans: PackagePlan[], maxAccepted = 5): CpuTradePackage[] => {
     plans.sort((a, b) => a.cost - b.cost);
     const accepted: CpuTradePackage[] = [];
@@ -488,14 +515,22 @@ function buildCpuPackages(
         pkg.pickSwaps ?? {}
       );
       if (validationError) continue;
-      const planCtx =
-        pkg.pickProtections || pkg.pickSwaps
-          ? {
-              ...ctx,
-              picks: pickWithTerms(pkg.pickProtections, pkg.pickSwaps),
-              pickValues: new Map<string, number>(),
-            }
-          : ctx;
+      let planCtx: TradeContext;
+      if (pkg.pickProtections || pkg.pickSwaps) {
+        const cachedCtx = planCtxCache.get(termKey);
+        if (cachedCtx) {
+          planCtx = cachedCtx;
+        } else {
+          planCtx = {
+            ...ctx,
+            picks: pickWithTerms(pkg.pickProtections, pkg.pickSwaps),
+            pickValues: new Map<string, number>(),
+          };
+          planCtxCache.set(termKey, planCtx);
+        }
+      } else {
+        planCtx = ctx;
+      }
       if (
         !acceptsWith(
           planCtx,
@@ -539,10 +574,18 @@ function buildCpuPackages(
     { topN: 8, throughYear: fp.seasonYear, fallback: 'second' },
     { lottery: true, throughYear: fp.seasonYear, fallback: 'second' },
   ];
-  // Pick value for a team with a specific protection applied (no stale cache).
+  // Pick value for a team with a specific protection applied; keyed by the
+  // full pick state so protected variants never collide with the base pick.
+  const teamPickCache = new Map<string, number>();
   const pickValFor = (fp: FutureDraftPick, teamId: string) => {
-    const winNow = ctx.directionByTeam.get(teamId)?.winNowWeight ?? 0.5;
-    return evaluateDraftPickTradeValue(fp, ctx.teams, ctx.seasonYear, ctx.players) * (1 - 0.4 * winNow);
+    const key = `${teamId}|${pickStateKey(fp)}`;
+    let value = teamPickCache.get(key);
+    if (value === undefined) {
+      const winNow = ctx.directionByTeam.get(teamId)?.winNowWeight ?? 0.5;
+      value = pickValue(fp) * (1 - 0.4 * winNow);
+      teamPickCache.set(key, value);
+    }
+    return value;
   };
   const sellerSwapPicks = ctx.picks
     .filter(
@@ -554,15 +597,20 @@ function buildCpuPackages(
     )
     .sort((a, b) => a.seasonYear - b.seasonYear)
     .slice(0, 2);
-  const swapValueFor = (fp: FutureDraftPick) =>
-    evaluatePickSwapValue(
+  // Swap values do not depend on the package loop, so compute them once.
+  const sellerSwapValues = sellerSwapPicks
+    .map((fp) => ({
       fp,
-      buyerId,
-      pickWithTerms(undefined, { [fp.id]: buyerId }),
-      ctx.teams,
-      ctx.seasonYear,
-      ctx.players
-    );
+      value: evaluatePickSwapValue(
+        fp,
+        buyerId,
+        pickWithTerms(undefined, { [fp.id]: buyerId }),
+        ctx.teams,
+        ctx.seasonYear,
+        ctx.players
+      ),
+    }))
+    .filter((entry) => entry.value > 0);
 
   const basePlans: PackagePlan[] = [];
   const termPlans: PackagePlan[] = [];
@@ -616,9 +664,7 @@ function buildCpuPackages(
         }
       }
       // Swap rights: the seller grants the buyer a swap on the seller's own first.
-      for (const swapPick of sellerSwapPicks) {
-        const sv = swapValueFor(swapPick);
-        if (sv <= 0) continue;
+      for (const { fp: swapPick, value: sv } of sellerSwapValues) {
         const cost = baseCost - sv;
         const sellerValue = baseSeller + sv * 0.8;
         if (cost > chipBuyerValue + 0.01 || sellerValue + 0.01 < minSellerValue) continue;
@@ -753,8 +799,14 @@ export function runCpuTrades(
   const randOf = <T>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
 
   let ctx = buildTradeContext(curTeams, curPlayers, curPicks, seasonYear, salaryCap);
+  // Deterministic package/swap lookups repeat across random attempts while the
+  // working state is unchanged; clear them whenever a trade rebuilds the state.
+  const packageCache = new Map<string, CpuTradePackage[]>();
+  const evenSwapCache = new Map<string, { aPicks: string[]; bPicks: string[] } | null>();
   const rebuild = () => {
     ctx = buildTradeContext(curTeams, curPlayers, curPicks, seasonYear, salaryCap);
+    packageCache.clear();
+    evenSwapCache.clear();
   };
   const rosterOf = (id: string) => ctx.rosterByTeam.get(id) ?? [];
   const dirOf = (id: string) => ctx.directionByTeam.get(id);
@@ -812,7 +864,12 @@ export function runCpuTrades(
       if (chips.length === 0) continue;
       const chip = randOf(chips.slice(0, 8));
 
-      const packages = buildCpuPackages(ctx, sellerId, buyerId, chip);
+      const packageKey = `${sellerId}|${buyerId}|${chip.id}`;
+      let packages = packageCache.get(packageKey);
+      if (!packages) {
+        packages = buildCpuPackages(ctx, sellerId, buyerId, chip);
+        packageCache.set(packageKey, packages);
+      }
       if (packages.length === 0) continue;
       // Pick one accepted package at random so protections and swap rights
       // show up alongside plain player/pick deals.
@@ -882,7 +939,12 @@ export function runCpuTrades(
     if (rosterA.length === 0 || rosterB.length === 0) continue;
     const pA = randOf(rosterA);
     const pB = randOf(rosterB);
-    const swap = findEvenSwap(ctx, aId, bId, pA, pB);
+    const swapKey = `${aId}|${bId}|${pA.id}|${pB.id}`;
+    let swap = evenSwapCache.get(swapKey);
+    if (swap === undefined) {
+      swap = findEvenSwap(ctx, aId, bId, pA, pB);
+      evenSwapCache.set(swapKey, swap);
+    }
     if (!swap) continue;
     const res = executeTrade(
       aId,
@@ -935,51 +997,124 @@ export function generateCpuTradeOffer(
   const userRoster = (ctx.rosterByTeam.get(userTeamId) ?? []).slice(0, 10);
   if (userRoster.length === 0) return null;
 
-  const pickValue = (fp: FutureDraftPick) =>
-    evaluateDraftPickTradeValue(fp, teams, seasonYear, players);
-  const pickForTeam = (fp: FutureDraftPick, teamId: string) =>
-    draftPickTradeValueForTeam(fp, teamId, players, teams, seasonYear, salaryCap, ctx);
-
-  // Swap-right offers are a second pass: a CPU only offers swap rights when no
-  // normal offer is found at all, so they never push out conventional offers.
-  const buildOffer = (allowSwaps: boolean): PendingTradeOffer | null => {
-  for (let attempt = 0; attempt < 40; attempt++) {
-    const cpu = cpuTeams[Math.floor(Math.random() * cpuTeams.length)];
+  const offerPickStateKey = (fp: FutureDraftPick): string =>
+    `${fp.id}|${
+      fp.protection
+        ? `${fp.protection.topN ?? ''}:${fp.protection.lottery ? 'L' : ''}:${fp.protection.throughYear}:${fp.protection.fallback}`
+        : ''
+    }|${fp.swap?.holderTeamId ?? ''}`;
+  const rawPickValues = new Map<string, number>();
+  const pickValue = (fp: FutureDraftPick): number => {
+    const key = offerPickStateKey(fp);
+    let value = rawPickValues.get(key);
+    if (value === undefined) {
+      value = evaluateDraftPickTradeValue(fp, teams, seasonYear, players);
+      rawPickValues.set(key, value);
+    }
+    return value;
+  };
+  // Team-relative value for a pick, keyed by full pick state (protection/swap)
+  // so protected and swap variants never collide in the cache.
+  const teamPickValues = new Map<string, number>();
+  const pickForTeam = (fp: FutureDraftPick, teamId: string): number => {
+    const key = `${teamId}|${offerPickStateKey(fp)}`;
+    let value = teamPickValues.get(key);
+    if (value === undefined) {
+      const winNow = ctx.directionByTeam.get(teamId)?.winNowWeight ?? 0.5;
+      value = pickValue(fp) * (1 - 0.4 * winNow);
+      teamPickValues.set(key, value);
+    }
+    return value;
+  };
+  const swapValues = new Map<string, number>();
+  const swapValueFor = (fp: FutureDraftPick, holderId: string): number => {
+    const key = `${holderId}|${offerPickStateKey(fp)}`;
+    let value = swapValues.get(key);
+    if (value === undefined) {
+      const picksWithSwap = futurePicks.map((x) =>
+        x.id === fp.id ? { ...x, swap: { holderTeamId: holderId } } : x
+      );
+      value = evaluatePickSwapValue(fp, holderId, picksWithSwap, teams, seasonYear, players);
+      swapValues.set(key, value);
+    }
+    return value;
+  };
+  // These depend only on the snapshot, not on the random attempt, so compute
+  // them once and reuse them across attempts and both passes.
+  const scoutByCpu = new Map<string, ReturnType<typeof scoutTeam>>();
+  const targetIdsByCpu = new Map<string, Set<string>>();
+  const targetIdsFor = (cpuId: string): Set<string> => {
+    let ids = targetIdsByCpu.get(cpuId);
+    if (!ids) {
+      if (!scoutByCpu.has(cpuId)) scoutByCpu.set(cpuId, scoutTeam(cpuId, teams, players));
+      const report = scoutByCpu.get(cpuId) ?? null;
+      ids = new Set(
+        (report?.targets ?? [])
+          .filter((t) => t.fromTeamId === userTeamId)
+          .map((t) => t.player.id)
+      );
+      targetIdsByCpu.set(cpuId, ids);
+    }
+    return ids;
+  };
+  const userPicks = futurePicks
+    .filter((fp) => fp.ownerTeamId === userTeamId)
+    .sort((a, b) => pickValue(a) - pickValue(b))
+    .slice(0, 2);
+  const encumbered = encumberedPickKeys(futurePicks);
+  interface OfferPlan {
+    cpu: string[];
+    user: string[];
+    protections?: Record<string, PickProtection>;
+    swaps?: Record<string, string>;
+    planPicks: FutureDraftPick[];
+    planCtx: TradeContext;
+  }
+  interface CpuOfferInfo {
+    wantPool: Player[];
+    givePool: Player[];
+    normalPlans: OfferPlan[];
+    swapPlans: OfferPlan[];
+  }
+  const protectionOptionsFor = (fp: FutureDraftPick): PickProtection[] => [
+    { topN: 4, throughYear: fp.seasonYear, fallback: 'unprotected' },
+    { topN: 8, throughYear: fp.seasonYear, fallback: 'second' },
+    { lottery: true, throughYear: fp.seasonYear, fallback: 'second' },
+  ];
+  const cpuOfferInfoCache = new Map<string, CpuOfferInfo | null>();
+  // Everything here depends only on the CPU team and the snapshot, not on the
+  // random attempt, so build it once per CPU and reuse it across attempts and
+  // both the normal and swap-right passes.
+  const getCpuOfferInfo = (cpu: Team): CpuOfferInfo | null => {
+    const cached = cpuOfferInfoCache.get(cpu.id);
+    if (cached !== undefined) return cached;
     const cpuDir = ctx.directionByTeam.get(cpu.id);
-    if (!cpuDir) continue;
+    if (!cpuDir) {
+      cpuOfferInfoCache.set(cpu.id, null);
+      return null;
+    }
     const cpuRoster = (ctx.rosterByTeam.get(cpu.id) ?? []).filter(
       (p) => !cpuDir.untouchableIds.includes(p.id)
     );
-    if (cpuRoster.length === 0) continue;
-
+    if (cpuRoster.length === 0) {
+      cpuOfferInfoCache.set(cpu.id, null);
+      return null;
+    }
     // Target a position of need: the scout report names user players who would
     // upgrade the CPU's weakest spots; fall back to any of the user's top 10.
-    const report = scoutTeam(cpu.id, teams, players);
-    const targetIds = new Set(
-      (report?.targets ?? [])
-        .filter((t) => t.fromTeamId === userTeamId)
-        .map((t) => t.player.id)
-    );
+    const targetIds = targetIdsFor(cpu.id);
     const wantPool = [
       ...userRoster.filter((p) => targetIds.has(p.id)),
       ...userRoster.filter((p) => !targetIds.has(p.id)),
     ].slice(0, 10);
     const givePool = cpuRoster.slice(0, 8);
-    const want = wantPool[Math.floor(Math.random() * wantPool.length)];
-    const give = givePool[Math.floor(Math.random() * givePool.length)];
-    if (!want || !give) continue;
 
-    const userPicks = futurePicks
-      .filter((fp) => fp.ownerTeamId === userTeamId)
-      .sort((a, b) => pickValue(a) - pickValue(b))
-      .slice(0, 2);
     // Cheapest CPU picks plus up to two of its own unprotected firsts, which
     // can be offered with an NBA-style protection attached.
     const allCpuPicks = futurePicks.filter((fp) => fp.ownerTeamId === cpu.id);
     const cheapestCpuPicks = [...allCpuPicks]
       .sort((a, b) => pickValue(a) - pickValue(b))
       .slice(0, 2);
-    const encumbered = encumberedPickKeys(futurePicks);
     const ownFirsts = allCpuPicks
       .filter(
         (fp) =>
@@ -995,17 +1130,12 @@ export function generateCpuTradeOffer(
     for (const fp of [...cheapestCpuPicks, ...ownFirsts]) {
       if (!cpuPickPool.some((x) => x.id === fp.id)) cpuPickPool.push(fp);
     }
-    const protectionOptions = (fp: FutureDraftPick): PickProtection[] => [
-      { topN: 4, throughYear: fp.seasonYear, fallback: 'unprotected' },
-      { topN: 8, throughYear: fp.seasonYear, fallback: 'second' },
-      { lottery: true, throughYear: fp.seasonYear, fallback: 'second' },
-    ];
     // Swap rights the CPU can grant the user on its own first: the user must
     // still own its own unprotected first in the same draft.
-    const userOwnFirst = (seasonYear: number) =>
+    const userOwnFirst = (draftYear: number) =>
       futurePicks.find(
         (fp) =>
-          fp.seasonYear === seasonYear &&
+          fp.seasonYear === draftYear &&
           fp.round === 1 &&
           fp.originalTeamId === userTeamId &&
           fp.ownerTeamId === userTeamId &&
@@ -1014,31 +1144,80 @@ export function generateCpuTradeOffer(
           !encumbered.has(pickKey(fp.seasonYear, 1, userTeamId))
       );
     const swapGrantFirsts = ownFirsts.filter((fp) => Boolean(userOwnFirst(fp.seasonYear)));
-    interface OfferPlan {
-      cpu: string[];
-      user: string[];
-      protections?: Record<string, PickProtection>;
-      swaps?: Record<string, string>;
-    }
-    const plans: OfferPlan[] = allowSwaps
-      ? [
-          ...swapGrantFirsts.map((fp) => ({ cpu: [], user: [], swaps: { [fp.id]: userTeamId } })),
-          ...swapGrantFirsts.flatMap((fp) =>
-            userPicks.map((up) => ({ cpu: [], user: [up.id], swaps: { [fp.id]: userTeamId } }))
-          ),
-        ]
-      : [
-          { cpu: [], user: [] },
-          ...cpuPickPool.map((fp) => ({ cpu: [fp.id], user: [] })),
-          ...ownFirsts.flatMap((fp) =>
-            protectionOptions(fp).map((protection) => ({
-              cpu: [fp.id],
-              user: [],
-              protections: { [fp.id]: protection },
-            }))
-          ),
-          ...userPicks.map((fp) => ({ cpu: [], user: [fp.id] })),
-        ];
+    // Plans that share the same pick terms share one pick array and context.
+    const termCache = new Map<
+      string,
+      { planPicks: FutureDraftPick[]; planCtx: TradeContext }
+    >();
+    const resolvePlan = (
+      base: Omit<OfferPlan, 'planPicks' | 'planCtx'>
+    ): OfferPlan => {
+      const { protections, swaps } = base;
+      if (!protections && !swaps) {
+        return { ...base, planPicks: futurePicks, planCtx: ctx };
+      }
+      const termKey = `${
+        protections
+          ? Object.entries(protections)
+              .map(
+                ([id, pr]) =>
+                  `${id}:${pr.lottery ? 'L' : pr.topN}:${pr.throughYear}:${pr.fallback}`
+              )
+              .join(',')
+          : ''
+      }|${
+        swaps ? Object.entries(swaps).map(([id, holder]) => `${id}:${holder}`).join(',') : ''
+      }`;
+      let term = termCache.get(termKey);
+      if (!term) {
+        const planPicks = futurePicks.map((fp) => {
+          if (protections?.[fp.id]) return { ...fp, protection: { ...protections[fp.id] } };
+          const holder = swaps?.[fp.id];
+          if (holder) return { ...fp, swap: { holderTeamId: holder } };
+          return fp;
+        });
+        term = {
+          planPicks,
+          planCtx: { ...ctx, picks: planPicks, pickValues: new Map<string, number>() },
+        };
+        termCache.set(termKey, term);
+      }
+      return { ...base, ...term };
+    };
+    const swapPlans = [
+      ...swapGrantFirsts.map((fp) => ({ cpu: [], user: [], swaps: { [fp.id]: userTeamId } })),
+      ...swapGrantFirsts.flatMap((fp) =>
+        userPicks.map((up) => ({ cpu: [], user: [up.id], swaps: { [fp.id]: userTeamId } }))
+      ),
+    ].map(resolvePlan);
+    const normalPlans = [
+      { cpu: [], user: [] },
+      ...cpuPickPool.map((fp) => ({ cpu: [fp.id], user: [] })),
+      ...ownFirsts.flatMap((fp) =>
+        protectionOptionsFor(fp).map((protection) => ({
+          cpu: [fp.id],
+          user: [],
+          protections: { [fp.id]: protection },
+        }))
+      ),
+      ...userPicks.map((fp) => ({ cpu: [], user: [fp.id] })),
+    ].map(resolvePlan);
+    const info: CpuOfferInfo = { wantPool, givePool, normalPlans, swapPlans };
+    cpuOfferInfoCache.set(cpu.id, info);
+    return info;
+  };
+
+  // Swap-right offers are a second pass: a CPU only offers swap rights when no
+  // normal offer is found at all, so they never push out conventional offers.
+  const buildOffer = (allowSwaps: boolean): PendingTradeOffer | null => {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const cpu = cpuTeams[Math.floor(Math.random() * cpuTeams.length)];
+    const info = getCpuOfferInfo(cpu);
+    if (!info) continue;
+    const want = info.wantPool[Math.floor(Math.random() * info.wantPool.length)];
+    const give = info.givePool[Math.floor(Math.random() * info.givePool.length)];
+    if (!want || !give) continue;
+    const plans = allowSwaps ? info.swapPlans : info.normalPlans;
 
     interface BestOffer {
       cpuPicks: string[];
@@ -1051,19 +1230,8 @@ export function generateCpuTradeOffer(
     const tryPlan = (plan: OfferPlan): void => {
       const protections = plan.protections;
       const swaps = plan.swaps;
-      const planPicks =
-        protections || swaps
-          ? futurePicks.map((fp) => {
-              if (protections?.[fp.id]) return { ...fp, protection: { ...protections[fp.id] } };
-              const holder = swaps?.[fp.id];
-              if (holder) return { ...fp, swap: { holderTeamId: holder } };
-              return fp;
-            })
-          : futurePicks;
-      const planCtx =
-        protections || swaps
-          ? { ...ctx, picks: planPicks, pickValues: new Map<string, number>() }
-          : ctx;
+      const planPicks = plan.planPicks;
+      const planCtx = plan.planCtx;
       if (
         !acceptsWith(planCtx, cpu.id, [want.id], plan.user, [give.id], plan.cpu, swaps ?? {})
       ) {
@@ -1091,17 +1259,12 @@ export function generateCpuTradeOffer(
         playerTradeValueForTeam(give, userTeamId, players, teams, salaryCap, ctx) +
         plan.cpu.reduce((s, id) => {
           const fp = planPicks.find((x) => x.id === id)!;
-          return (
-            s +
-            (protections || swaps
-              ? draftPickTradeValueForTeam(fp, userTeamId, players, teams, seasonYear, salaryCap)
-              : pickForTeam(fp, userTeamId))
-          );
+          return s + pickForTeam(fp, userTeamId);
         }, 0) +
         (swaps
           ? Object.keys(swaps).reduce((s, id) => {
               const fp = planPicks.find((x) => x.id === id)!;
-              return s + evaluatePickSwapValue(fp, userTeamId, planPicks, teams, seasonYear, players);
+              return s + swapValueFor(fp, userTeamId);
             }, 0)
           : 0);
       const userGive =
