@@ -212,7 +212,7 @@ export function validateThreeTeamTrade(
     const standardIn = (flows.inPlayers.get(id) ?? []).filter((pid) => !twoWayIds.has(pid)).length;
     const newCount = rosterCount - standardOut + standardIn;
     if (newCount > MAX_ROSTER_SIZE && newCount > rosterCount) {
-      return `Trade exceeds max roster size (${MAX_ROSTER_SIZE}) for ${teamLabel(id)}.`;
+      return `Trade exceeds max roster size (${MAX_ROSTER_SIZE}) for ${teamLabel(id)}. Two-way players do not count toward the limit.`;
     }
     if (newCount < MIN_ROSTER_SIZE && newCount < rosterCount) {
       return `Trade leaves ${teamLabel(id)} below ${MIN_ROSTER_SIZE} players.`;

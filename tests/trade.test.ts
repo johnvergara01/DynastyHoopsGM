@@ -34,6 +34,7 @@ import {
 } from '../src/engine/threeTeamTrades';
 import { runCpuRosterManagement } from '../src/engine/cpuAI';
 import { generateFutureDraftPicks } from '../src/engine/draft';
+import { standardRosterCount } from '../src/engine/twoWayRules';
 import { generateBellCurveLeague } from '../src/engine/generateLeague';
 import type { FutureDraftPick, PickProtection, Player, Team } from '../src/engine/types';
 import { makePick, makePlayer, makeTeam, picksFor, withSeededRandom } from './helpers';
@@ -209,7 +210,10 @@ test('validateTrade: roster min/max checks name the team and allow moves toward 
     players,
     teams
   );
-  assert.equal(overMax, 'Trade exceeds max roster size (15) for Full Squad.');
+  assert.equal(
+    overMax,
+    'Trade exceeds max roster size (15) for Full Squad. Two-way players do not count toward the limit.'
+  );
 
   // SML sends 2 and receives 1 -> 7 (below 8).
   const underMin = validateTrade('SML', 'OTH', ['sml-0', 'sml-1'], ['oth-2'], players, teams);
@@ -225,6 +229,39 @@ test('validateTrade: roster min/max checks name the team and allow moves toward 
     teams
   );
   assert.equal(backToward, null);
+
+  // A full team with two-way players (15 standard + 2 two-way) can still make
+  // a true 2-for-2 standard trade, but sending one standard + one two-way for
+  // two standard players would reach 16 standard players.
+  const fullWithTwoWay: Player[] = [
+    ...players,
+    {
+      ...makePlayer({ id: 'full-tw1', teamId: 'FULL', ovr: 68, age: 21, salaryM: 0.5, years: 1 }),
+      contract: { annualSalary: 500_000, yearsRemaining: 1, playerOption: false, twoWay: true },
+    },
+    {
+      ...makePlayer({ id: 'full-tw2', teamId: 'FULL', ovr: 68, age: 21, salaryM: 0.5, years: 1 }),
+      contract: { annualSalary: 500_000, yearsRemaining: 1, playerOption: false, twoWay: true },
+    },
+  ];
+  assert.equal(standardRosterCount(fullWithTwoWay, 'FULL'), 15);
+  assert.equal(
+    validateTrade('FULL', 'OTH', ['full-0', 'full-1'], ['oth-0', 'oth-1'], fullWithTwoWay, teams),
+    null,
+    'a 2-for-2 standard trade works with two-way players on the roster'
+  );
+  const mixed = validateTrade(
+    'FULL',
+    'OTH',
+    ['full-0', 'full-tw1'],
+    ['oth-0', 'oth-1'],
+    fullWithTwoWay,
+    teams
+  );
+  assert.equal(
+    mixed,
+    'Trade exceeds max roster size (15) for Full Squad. Two-way players do not count toward the limit.'
+  );
 });
 
 // ---------------------------------------------------------------------------

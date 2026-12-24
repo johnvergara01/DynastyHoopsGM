@@ -1292,7 +1292,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           </Text>
         </View>
         <Text style={styles.playerMeta}>
-          {p.position} · {fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~
+          {p.position} · {p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~
           {Math.round(playerTradeValue(p))}
         </Text>
       </Pressable>
@@ -1857,7 +1857,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           </Text>
                   </View>
                   <Text style={styles.playerMeta}>
-                    {p.position} · {fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~{Math.round(playerTradeValue(p))}
+                    {p.position} · {p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~{Math.round(playerTradeValue(p))}
                   </Text>
                 </Pressable>
               );
@@ -2001,7 +2001,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           </Text>
                   </View>
                   <Text style={styles.playerMeta}>
-                    {p.position} · {fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~{Math.round(playerTradeValue(p))}
+                    {p.position} · {p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~{Math.round(playerTradeValue(p))}
                   </Text>
                 </Pressable>
               );

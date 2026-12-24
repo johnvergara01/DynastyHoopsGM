@@ -1095,7 +1095,8 @@ export function RosterScreen({
               <Text style={styles.playerMeta}>
                 {teamTag}
                 {item.position}
-                {item.secondaryPosition ? `/${item.secondaryPosition}` : ''} •{' '}
+                {item.secondaryPosition ? `/${item.secondaryPosition}` : ''}
+                {item.contract.twoWay ? ' • 2W' : ''} •{' '}
                 {formatHeight(item.heightInches)} • #{item.jerseyNumber}
                 {item.injury && item.injury.daysRemaining > 0
                   ? item.injury.seasonEnding

@@ -98,6 +98,15 @@ describe('RosterScreen', () => {
     expect(screen.getByText('CONTRACT')).toBeTruthy();
   });
 
+  test('marks two-way players with 2W next to the player name', async () => {
+    const { props, snapshot } = renderRoster();
+    const players = snapshot.players.map((p, i) =>
+      i === 0 ? { ...p, contract: { ...p.contract, twoWay: true, yearsRemaining: 1 } } : p
+    );
+    await render(<RosterScreen {...props} players={players} />);
+    expect(screen.getByText(/• 2W •/)).toBeTruthy();
+  });
+
   test('Season Stats tab shows per-game averages', async () => {
     const { props } = renderRoster();
     await render(<RosterScreen {...props} />);

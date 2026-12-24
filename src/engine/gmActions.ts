@@ -2585,7 +2585,7 @@ export function validateTrade(
     ]
       .filter(Boolean)
       .join(' and ');
-    return `Trade exceeds max roster size (${MAX_ROSTER_SIZE}) for ${over}.`;
+    return `Trade exceeds max roster size (${MAX_ROSTER_SIZE}) for ${over}. Two-way players do not count toward the limit.`;
   }
   if (
     (newCountA < MIN_ROSTER_SIZE && newCountA < rosterCountA) ||
