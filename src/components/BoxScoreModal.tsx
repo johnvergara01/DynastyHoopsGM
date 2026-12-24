@@ -19,32 +19,158 @@ interface BoxScoreModalProps {
   onClose: () => void;
 }
 
+const HEADER_H = 30;
+const ROW_H = 38;
+const NAME_W = 120;
+const STAT_W = 46;
+
+// ESPN-style column order. PTS sits at the right end, so the stat area
+// scrolls sideways while the player name column stays fixed on the left.
+const STAT_COLUMNS = [
+  { key: 'minutes', label: 'MIN' },
+  { key: 'fg', label: 'FG' },
+  { key: 'threePt', label: '3PT' },
+  { key: 'ft', label: 'FT' },
+  { key: 'rebounds', label: 'REB' },
+  { key: 'assists', label: 'AST' },
+  { key: 'steals', label: 'STL' },
+  { key: 'blocks', label: 'BLK' },
+  { key: 'turnovers', label: 'TO' },
+  { key: 'fouls', label: 'PF' },
+  { key: 'points', label: 'PTS' },
+] as const;
+
+type StatKey = (typeof STAT_COLUMNS)[number]['key'];
+type StatLine = Record<StatKey, string>;
+
+function statLine(row: PlayerBoxScore): StatLine {
+  return {
+    minutes: row.minutes.toFixed(0),
+    fg: `${row.fgMade}/${row.fgAttempted}`,
+    threePt: `${row.threePtMade}/${row.threePtAttempted}`,
+    ft: `${row.ftMade}/${row.ftAttempted}`,
+    rebounds: String(row.rebounds),
+    assists: String(row.assists),
+    steals: String(row.steals),
+    blocks: String(row.blocks),
+    turnovers: String(row.turnovers),
+    fouls: String(row.fouls ?? 0),
+    points: String(row.points),
+  };
+}
+
+function totalsLine(rows: PlayerBoxScore[]): StatLine {
+  const sum = (pick: (r: PlayerBoxScore) => number) =>
+    rows.reduce((acc, r) => acc + pick(r), 0);
+  return {
+    minutes: String(Math.round(sum((r) => r.minutes))),
+    fg: `${sum((r) => r.fgMade)}/${sum((r) => r.fgAttempted)}`,
+    threePt: `${sum((r) => r.threePtMade)}/${sum((r) => r.threePtAttempted)}`,
+    ft: `${sum((r) => r.ftMade)}/${sum((r) => r.ftAttempted)}`,
+    rebounds: String(sum((r) => r.rebounds)),
+    assists: String(sum((r) => r.assists)),
+    steals: String(sum((r) => r.steals)),
+    blocks: String(sum((r) => r.blocks)),
+    turnovers: String(sum((r) => r.turnovers)),
+    fouls: String(sum((r) => r.fouls ?? 0)),
+    points: String(sum((r) => r.points)),
+  };
+}
+
 function otLabel(overtimes?: number): string {
   if (!overtimes) return '';
   return overtimes === 1 ? 'OT' : `${overtimes}OT`;
 }
 
-function PlayerLine({
-  row,
+function StatRow({
+  line,
+  totals = false,
   styles,
 }: {
-  row: PlayerBoxScore;
+  line: StatLine;
+  totals?: boolean;
   styles: ReturnType<typeof makeStyles>;
 }) {
   return (
-    <View style={styles.playerBlock}>
-      <View style={styles.playerRow}>
-        <Text style={styles.playerName} numberOfLines={1}>
-          {row.name}
+    <View style={[styles.statRow, totals && styles.totalsRow]}>
+      {STAT_COLUMNS.map((col) => (
+        <Text
+          key={col.key}
+          style={[
+            styles.statCell,
+            col.key === 'points' && styles.statPoints,
+            totals && styles.totalsText,
+          ]}
+        >
+          {line[col.key]}
         </Text>
-        <Text style={styles.statCell}>{row.minutes.toFixed(0)}</Text>
-        <Text style={[styles.statCell, styles.statPoints]}>{row.points}</Text>
-        <Text style={styles.statCell}>{row.rebounds}</Text>
-        <Text style={styles.statCell}>{row.assists}</Text>
+      ))}
+    </View>
+  );
+}
+
+function TeamBoxSection({
+  team,
+  rows,
+  styles,
+}: {
+  team: Team;
+  rows: PlayerBoxScore[];
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const totals = totalsLine(rows);
+  return (
+    <View style={styles.boxSection}>
+      <View style={styles.teamHeader}>
+        <View style={[styles.teamBar, { backgroundColor: team.logo.primaryColor }]} />
+        <Text style={styles.teamName}>
+          {team.city} {team.name}
+        </Text>
+        <Text style={styles.swipeHint}>SWIPE ↔</Text>
       </View>
-      <Text style={styles.playerDetail}>
-        {`FG ${row.fgMade}/${row.fgAttempted} · 3P ${row.threePtMade}/${row.threePtAttempted} · FT ${row.ftMade}/${row.ftAttempted} · STL ${row.steals} · BLK ${row.blocks} · TO ${row.turnovers} · PF ${row.fouls ?? 0}`}
-      </Text>
+      <View style={styles.table}>
+        {/* Frozen player column: stays put while the stats scroll sideways. */}
+        <View style={styles.nameCol}>
+          <View style={styles.headerNameCell}>
+            <Text style={styles.headerName}>PLAYER</Text>
+          </View>
+          {rows.map((row) => (
+            <View key={row.playerId} style={styles.nameCell}>
+              <Text style={styles.posTag}>{row.position}</Text>
+              <Text style={styles.playerName} numberOfLines={1}>
+                {row.name}
+              </Text>
+            </View>
+          ))}
+          <View style={[styles.nameCell, styles.totalsRow]}>
+            <Text style={styles.totalsName}>Team</Text>
+          </View>
+        </View>
+
+        <ScrollView
+          horizontal
+          style={styles.statsScroll}
+          showsHorizontalScrollIndicator
+          testID={`box-stats-${team.id}`}
+        >
+          <View style={styles.statsTable}>
+            <View style={styles.headerRow}>
+              {STAT_COLUMNS.map((col) => (
+                <Text
+                  key={col.key}
+                  style={[styles.headerStat, col.key === 'points' && styles.headerPoints]}
+                >
+                  {col.label}
+                </Text>
+              ))}
+            </View>
+            {rows.map((row) => (
+              <StatRow key={row.playerId} line={statLine(row)} styles={styles} />
+            ))}
+            <StatRow line={totals} totals styles={styles} />
+          </View>
+        </ScrollView>
+      </View>
     </View>
   );
 }
@@ -162,23 +288,7 @@ export function BoxScoreModal({
                 const rows = Object.values(box.boxScores)
                   .filter((r) => r.teamId === t.id)
                   .sort((a, b) => b.minutes - a.minutes);
-                return (
-                  <View key={t.id} style={styles.boxSection}>
-                    <Text style={styles.teamName}>
-                      {t.city} {t.name}
-                    </Text>
-                    <View style={styles.headerRow}>
-                      <Text style={styles.headerName}>PLAYER</Text>
-                      <Text style={styles.headerStat}>MIN</Text>
-                      <Text style={styles.headerStat}>PTS</Text>
-                      <Text style={styles.headerStat}>REB</Text>
-                      <Text style={styles.headerStat}>AST</Text>
-                    </View>
-                    {rows.map((r) => (
-                      <PlayerLine key={r.playerId} row={r} styles={styles} />
-                    ))}
-                  </View>
-                );
+                return <TeamBoxSection key={t.id} team={t} rows={rows} styles={styles} />;
               })}
             </ScrollView>
           ) : loading ? (
@@ -259,42 +369,115 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   tabText: { color: t.textMuted, fontSize: 13, fontWeight: '700' },
   tabTextActive: { color: t.accentText },
   boxSection: { marginBottom: 18 },
-  teamName: { color: t.text, fontSize: 14, fontWeight: '800', marginBottom: 6 },
-  headerRow: {
+  teamHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: t.inset,
-    borderRadius: 6,
-    paddingVertical: 6,
+    marginBottom: 6,
+  },
+  teamBar: {
+    width: 4,
+    height: 16,
+    borderRadius: 2,
+    marginRight: 7,
+  },
+  teamName: { flex: 1, color: t.text, fontSize: 14, fontWeight: '800' },
+  swipeHint: {
+    color: t.textMuted,
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+    marginLeft: 8,
+  },
+  table: {
+    flexDirection: 'row',
+    borderWidth: 1,
+    borderColor: t.border,
+    borderRadius: 8,
+    overflow: 'hidden',
+  },
+  nameCol: {
+    width: NAME_W,
+    flexShrink: 0,
+    borderRightWidth: 1,
+    borderRightColor: t.border,
+  },
+  headerNameCell: {
+    height: HEADER_H,
+    justifyContent: 'center',
     paddingHorizontal: 8,
+    backgroundColor: t.inset,
+    borderBottomWidth: 1,
+    borderBottomColor: t.border,
   },
   headerName: {
-    flex: 1,
     color: t.textMuted,
     fontSize: 10,
     fontWeight: '800',
     letterSpacing: 0.6,
-    textAlign: 'left',
   },
-  headerStat: {
-    width: 36,
-    color: t.textMuted,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.6,
-    textAlign: 'right',
-  },
-  playerBlock: {
-    paddingVertical: 7,
+  nameCell: {
+    height: ROW_H,
+    flexDirection: 'row',
+    alignItems: 'center',
     paddingHorizontal: 8,
     borderBottomWidth: 1,
     borderBottomColor: t.borderSoft,
   },
-  playerRow: { flexDirection: 'row', alignItems: 'center' },
-  playerName: { flex: 1, color: t.text, fontSize: 13, fontWeight: '700', paddingRight: 6 },
-  statCell: { width: 36, color: t.textBody, fontSize: 13, textAlign: 'right' },
+  posTag: {
+    width: 22,
+    color: t.textMuted,
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  playerName: {
+    flex: 1,
+    color: t.text,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  totalsName: {
+    color: t.text,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  statsScroll: { flex: 1 },
+  statsTable: { minWidth: STAT_COLUMNS.length * STAT_W },
+  headerRow: {
+    height: HEADER_H,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: t.inset,
+    borderBottomWidth: 1,
+    borderBottomColor: t.border,
+  },
+  headerStat: {
+    width: STAT_W,
+    color: t.textMuted,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+    textAlign: 'center',
+  },
+  headerPoints: { color: t.text },
+  statRow: {
+    height: ROW_H,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderBottomWidth: 1,
+    borderBottomColor: t.borderSoft,
+  },
+  totalsRow: {
+    backgroundColor: t.inset,
+    borderBottomWidth: 0,
+  },
+  statCell: {
+    width: STAT_W,
+    color: t.textBody,
+    fontSize: 12,
+    textAlign: 'center',
+  },
   statPoints: { color: t.text, fontWeight: '800' },
-  playerDetail: { color: t.textMuted, fontSize: 11, marginTop: 2 },
+  totalsText: { fontWeight: '800', color: t.text },
   boxScroll: { flexShrink: 1 },
   pbpScroll: { flexShrink: 1, maxHeight: 460 },
   pbpLine: {

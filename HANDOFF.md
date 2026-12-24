@@ -1453,3 +1453,9 @@ IDs are the original section numbers (§3–§90), kept so cross-references in s
 - **Fallbacks:** `Energy` (which used B-range hustle) was removed. With no A- attribute, the label falls back to `Upside`, `Balanced`, or `<tier> <Guard|Wing|Big>`.
 - **Tests:** `tests/misc.test.ts` rewrites the archetype tests for the A- rule: the passing/handling example, B+ (86) ignored for every attribute, each of the 21 attributes at 87 vs 86, merged labels, ordering, tiers, and fallbacks.
 - **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 336/336 pass.
+
+### §196 · 2026-12-24 — ESPN-style scrollable box score
+
+- **Box score table (`src/components/BoxScoreModal.tsx`):** each team now shows an ESPN-style table. The player column (position tag, name, `PLAYER` header, `Team` totals row) stays fixed on the left. The stats sit in a horizontal `ScrollView` (`testID="box-stats-<teamId>"`) so the user can swipe left and right for all columns. Column order: MIN, FG, 3PT, FT, REB, AST, STL, BLK, TO, PF, PTS. `PTS` is bold at the right end. Shooting stats split into made/attempted (`8/16`, `2/5`, `2/2`). A `Team` totals row sums every stat. Team header gets a color bar and a small `SWIPE ↔` hint.
+- **Tests:** `tests/ui/components.test.tsx` checks the new headers, split shooting values, totals rows, and the two horizontal stat scroll views. 36 UI tests pass.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run test:ui` 36/36 pass. The new layout was not viewed in a simulator or device.
