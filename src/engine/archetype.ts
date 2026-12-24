@@ -1,5 +1,5 @@
 import { overallTierLabel } from '../utils/grades';
-import { Player } from './types';
+import { Player, PlayerRatings } from './types';
 
 function isWingRole(p: Player): boolean {
   if (p.position === 'SF') return true;
@@ -13,16 +13,78 @@ function isBigRole(p: Player): boolean {
   return p.position === 'PF' || p.position === 'C';
 }
 
-const ELITE = 87; // A- threshold in grades.ts
-const GOOD = 82;  // Solid B supporting threshold
+const ELITE = 87; // A- or better in grades.ts
+
+/**
+ * Builds skill labels from the attributes that grade A- or better.
+ * Attributes below A- never add a label, so the archetype shows only what
+ * the player is actually elite at.
+ */
+function eliteStrengthLabels(r: PlayerRatings): string[] {
+  const out: string[] = [];
+  const elite = (value: number) => value >= ELITE;
+
+  // Inside scoring.
+  if (elite(r.finishing) && elite(r.closeRange)) out.push('Inside Scorer');
+  else if (elite(r.finishing)) out.push('Finisher');
+  else if (elite(r.closeRange)) out.push('Post Scorer');
+
+  // Jump shooting and perimeter defense. Three-point shooting plus perimeter
+  // defense or steals makes a 3&D label; both skills are elite by definition.
+  const three = elite(r.threePoint);
+  const perim = elite(r.perimeterDefense);
+  const steals = elite(r.steals);
+  const threeAndD = three && (perim || steals);
+  if (threeAndD) out.push('3&D');
+  else if (three) out.push('Sharpshooter');
+  if (elite(r.midRange)) out.push('Mid-Range Scorer');
+  if (elite(r.freeThrow)) out.push('Free-Throw Shooter');
+
+  // Playmaking.
+  if (elite(r.passing) && elite(r.ballHandling)) out.push('Floor General');
+  else if (elite(r.passing)) out.push('Passer');
+  else if (elite(r.ballHandling)) out.push('Ball Handler');
+  if (elite(r.offenseIQ)) out.push('High Offensive IQ');
+
+  // Defense.
+  if (!threeAndD) {
+    if (perim && steals) out.push('Lockdown Defender');
+    else if (perim) out.push('Perimeter Defender');
+    else if (steals) out.push('Ball Hawk');
+  }
+  if (elite(r.blocks)) out.push('Rim Protector');
+  else if (elite(r.interiorDefense)) out.push('Interior Defender');
+  if (elite(r.defenseIQ)) out.push('High Defensive IQ');
+
+  // Rebounding.
+  if (elite(r.defensiveRebounding) && elite(r.offensiveRebounding)) {
+    out.push('Dominant Rebounder');
+  } else if (elite(r.defensiveRebounding)) {
+    out.push('Glass Cleaner');
+  } else if (elite(r.offensiveRebounding)) {
+    out.push('Offensive Rebounder');
+  }
+
+  // Athleticism and motor.
+  if (elite(r.speed) && elite(r.vertical)) out.push('Athletic Freak');
+  else if (elite(r.speed)) out.push('Speedster');
+  else if (elite(r.vertical)) out.push('High Flyer');
+  if (elite(r.strength)) out.push('Enforcer');
+  if (elite(r.hustle)) out.push('Hustler');
+  if (elite(r.stamina)) out.push('Marathon Man');
+  if (elite(r.durability)) out.push('Iron Man');
+
+  return out;
+}
 
 /**
  * Derives a two-part NBA-style archetype label:
- *  1. Skill style from the player's main strengths (for example 2-Way,
- *     3&D, Sharpshooting, Floor General, Rim Protector).
+ *  1. Skill style built only from attributes graded A- or better (87+).
+ *     Every elite attribute contributes a skill label, and no sub-A-
+ *     attribute adds one. For example, passing and ball handling at A with
+ *     no other A- attributes reads "Floor General", without any other skill.
  *  2. Overall tier from the overall color band (97+ MVP, 90-96 Superstar,
  *     83-89 All-Star, 73-82 Starter, 66-72 Rotation, 65 and under Reserve).
- * A 98 overall scorer with strong defense reads "2-Way MVP".
  */
 export function getPlayerArchetype(player: Player): string {
   const r = player.ratings;
@@ -31,79 +93,11 @@ export function getPlayerArchetype(player: Player): string {
   const roleLabel = big ? 'Big' : wing ? 'Wing' : 'Guard';
   const tier = overallTierLabel(r.overall);
 
-  const scoringPeak = Math.max(r.finishing, r.closeRange, r.midRange, r.threePoint);
-  const perimDef = (r.perimeterDefense + r.steals) / 2;
-  const intDef = (r.interiorDefense + r.blocks) / 2;
+  const strengths = eliteStrengthLabels(r);
+  if (strengths.length > 0) return `${strengths.join(' & ')} ${tier}`;
 
-  let style: string | null = null;
-
-  // Elite two-way players: strong scoring plus strong defense.
-  if (r.overall >= ELITE && scoringPeak >= ELITE && (perimDef >= GOOD || intDef >= GOOD)) {
-    style = '2-Way';
-  } else if (big) {
-    if (r.threePoint >= GOOD && (r.blocks >= ELITE || r.interiorDefense >= ELITE)) {
-      style = 'Stretch Defender';
-    } else if (scoringPeak >= ELITE && (r.interiorDefense >= ELITE || r.blocks >= ELITE)) {
-      style = '2-Way';
-    } else if (r.threePoint >= ELITE) {
-      style = 'Stretch Big';
-    } else if (r.blocks >= ELITE || r.interiorDefense >= ELITE) {
-      style = 'Rim Protector';
-    } else if (r.defensiveRebounding >= ELITE || r.offensiveRebounding >= ELITE) {
-      style = 'Glass Cleaner';
-    } else if (r.closeRange >= ELITE && r.finishing >= GOOD) {
-      style = 'Post Scorer';
-    } else if (r.finishing >= ELITE && (r.vertical >= GOOD || r.speed >= 78)) {
-      style = 'Rim Runner';
-    } else if (r.interiorDefense >= GOOD && r.defensiveRebounding >= GOOD) {
-      style = 'Defensive Anchor';
-    }
-  } else if (wing) {
-    if (r.threePoint >= GOOD && r.perimeterDefense >= GOOD) {
-      style = '3&D';
-    } else if (scoringPeak >= ELITE && r.perimeterDefense >= ELITE) {
-      style = '2-Way';
-    } else if (r.finishing >= ELITE && r.perimeterDefense >= GOOD) {
-      style = '2-Way';
-    } else if (r.perimeterDefense >= ELITE || (r.perimeterDefense >= GOOD && r.steals >= ELITE)) {
-      style = 'Lockdown';
-    } else if (r.threePoint >= ELITE) {
-      style = 'Sharpshooting';
-    } else if (r.finishing >= ELITE && (r.speed >= GOOD || r.vertical >= GOOD)) {
-      style = 'Slasher';
-    } else if (r.midRange >= ELITE && r.ballHandling >= GOOD) {
-      style = 'Shot Creator';
-    } else if (r.threePoint >= GOOD) {
-      style = 'Spot-Up';
-    }
-  } else {
-    // Guards (PG / SG)
-    if (r.passing >= ELITE && r.ballHandling >= ELITE && perimDef >= GOOD) {
-      style = '2-Way';
-    } else if (r.threePoint >= GOOD && r.perimeterDefense >= GOOD) {
-      style = '3&D';
-    } else if (r.passing >= GOOD && r.ballHandling >= ELITE && (r.threePoint >= ELITE || r.midRange >= ELITE)) {
-      style = 'Playmaking';
-    } else if (r.passing >= ELITE && r.ballHandling >= GOOD) {
-      style = 'Floor General';
-    } else if (r.perimeterDefense >= ELITE || (r.perimeterDefense >= GOOD && r.steals >= ELITE)) {
-      style = 'Lockdown';
-    } else if (r.finishing >= ELITE && r.speed >= GOOD) {
-      style = 'Slasher';
-    } else if (r.threePoint >= ELITE) {
-      style = 'Sharpshooting';
-    } else if (r.ballHandling >= ELITE && (r.midRange >= GOOD || r.finishing >= GOOD)) {
-      style = 'Shot Creator';
-    } else if (r.threePoint >= GOOD) {
-      style = 'Spot-Up';
-    }
-  }
-
-  if (style) return `${style} ${tier}`;
-
-  // Honest fallbacks when no skill reaches GOOD/ELITE.
+  // Honest fallbacks when no attribute reaches A-.
   if (player.age <= 22 && r.potential >= ELITE) return `Upside ${tier}`;
-  if (r.hustle >= GOOD) return `Energy ${tier}`;
   if (r.overall >= 83) return `Balanced ${tier}`;
   return `${tier} ${roleLabel}`;
 }
