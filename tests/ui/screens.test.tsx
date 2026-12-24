@@ -13,7 +13,7 @@ import { LeagueScreen } from '../../src/screens/LeagueScreen';
 import { OffseasonScreen } from '../../src/screens/OffseasonScreen';
 import { RosterScreen } from '../../src/screens/RosterScreen';
 import { TradeScreen } from '../../src/screens/TradeScreen';
-import { makeOffseasonState, makeTestLeague, USER_TEAM_ID } from './fixtures';
+import { makeGameBox, makeOffseasonState, makeTestLeague, USER_TEAM_ID } from './fixtures';
 
 describe('DashboardScreen', () => {
   function renderDashboard(overrides: Partial<React.ComponentProps<typeof DashboardScreen>> = {}) {
@@ -66,6 +66,54 @@ describe('DashboardScreen', () => {
 
     await fireEvent.press(screen.getByText('Sim Day 1'));
     expect(onSimulateDays).toHaveBeenCalledWith(1);
+  });
+
+  test('auto-stop toggle shows its state and toggles', async () => {
+    const onToggleStopOnEvents = jest.fn();
+    const { props } = renderDashboard({ onToggleStopOnEvents, stopOnEvents: true });
+    await render(<DashboardScreen {...props} />);
+
+    expect(screen.getByText('Auto-stop long sims')).toBeTruthy();
+    expect(screen.getByText('ON')).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('Auto-stop long sims'));
+    expect(onToggleStopOnEvents).toHaveBeenCalledWith(false);
+
+    await render(<DashboardScreen {...props} stopOnEvents={false} />);
+    expect(screen.getByText('OFF')).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('Auto-stop long sims'));
+    expect(onToggleStopOnEvents).toHaveBeenLastCalledWith(true);
+  });
+
+  test('previous day results open the box score modal on tap', async () => {
+    const base = makeTestLeague();
+    const snapshot: LeagueSnapshot = {
+      ...base,
+      league: { ...base.league, currentGameDay: 2 },
+      schedule: [
+        {
+          id: 'g-1',
+          gameDay: 1,
+          homeTeamId: USER_TEAM_ID,
+          awayTeamId: 'T2',
+          played: true,
+          homeScore: 101,
+          awayScore: 98,
+        },
+      ],
+    };
+    const { props } = renderDashboard({
+      snapshot,
+      boxScores: { 'g-1': makeGameBox() },
+      onLoadBoxScore: jest.fn(async () => null),
+    });
+    await render(<DashboardScreen {...props} />);
+
+    expect(screen.getByText('DAY 1 FINAL SCORES')).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('View box score: T2 at T1'));
+
+    expect(screen.getByText('Day 1 Box Score')).toBeTruthy();
+    expect(screen.getByText('Marcus Reed')).toBeTruthy();
+    expect(screen.getByText('Eli Vance')).toBeTruthy();
   });
 });
 

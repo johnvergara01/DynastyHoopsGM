@@ -17,6 +17,7 @@ import {
   seasonPerformanceScore,
   statsLineFor,
 } from './awardRace';
+import { refusesContract } from './morale';
 import { isTwoWayPlayer } from './twoWayRules';
 import { FREE_AGENCY_DAYS, simulateFreeAgencyDay } from './freeAgency';
 import { emptyStats, recalculateOverall } from './generateLeague';
@@ -965,6 +966,9 @@ export function resignPlayer(
   if (isBlockedFromTeam(player, snapshot.userTeamId, snapshot.league.seasonYear)) {
     return { ok: false, error: 'You cannot re-sign a player you bought out this season.' };
   }
+  if (refusesContract(player)) {
+    return { ok: false, error: 'He refuses to re-sign because his morale is too low.' };
+  }
 
   const capScale = capScaleFor(snapshot.league.salaryCap);
   const length = clamp(Math.round(years), 1, 4);
@@ -1198,7 +1202,7 @@ function* drawDraftLotterySteps(
       return releaseToFreeAgency(p);
     }
 
-    if (Math.random() < aiResignProbability(p)) {
+    if (!refusesContract(p) && Math.random() < aiResignProbability(p)) {
       const prefYears = getContractLengthPreference(p).preferredYears;
       // Teams sometimes re-sign a player to a shorter deal than he would prefer.
       const years = prefYears > 1 && Math.random() < 0.3 ? prefYears - 1 : prefYears;

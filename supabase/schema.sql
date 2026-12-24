@@ -7,7 +7,7 @@ create table if not exists public.leagues (
   season_year integer not null default 2026,
   current_game_day integer not null default 1,
   next_sim_timestamp timestamptz not null,
-  sim_interval_hours integer not null default 24,
+  sim_interval_hours integer not null default 8,
   salary_cap bigint not null default 140000000,
   state_json jsonb not null,
   -- Optimistic-concurrency counter: pushes CAS on this value so two devices

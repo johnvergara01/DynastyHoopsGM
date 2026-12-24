@@ -9,7 +9,11 @@ import {
   FUTURE_DRAFT_YEARS,
   generateDraftClass,
 } from '../engine/draft';
-import { secondaryPositionFor } from '../engine/generateLeague';
+import {
+  LEAGUE_TEAM_COLORS,
+  LEAGUE_TEAM_NAMES,
+  secondaryPositionFor,
+} from '../engine/generateLeague';
 import { maybeStartPlayoffs } from '../engine/playoffs';
 import { newsItemKey } from '../utils/news';
 import type { LeagueSnapshot, Team, TeamStrategy } from '../engine/types';
@@ -19,7 +23,7 @@ import type { LeagueSnapshot, Team, TeamStrategy } from '../engine/types';
  * step to MIGRATION_STEPS whenever the snapshot shape changes. Saves without
  * a `schemaVersion` are version 0.
  */
-export const CURRENT_SCHEMA_VERSION = 10;
+export const CURRENT_SCHEMA_VERSION = 13;
 
 /**
  * v0 -> v1: all backfills that existed before schemaVersion was introduced
@@ -215,6 +219,57 @@ export function migrateV9ToV10(snapshot: LeagueSnapshot): LeagueSnapshot {
   };
 }
 
+/**
+ * v10 -> v11: the default sim interval changed from 24 hours to 8 hours.
+ * Saves on the old default move to 8; custom intervals stay as they are.
+ */
+export function migrateV10ToV11(snapshot: LeagueSnapshot): LeagueSnapshot {
+  if (snapshot.league.simIntervalHours !== 24) return snapshot;
+  return { ...snapshot, league: { ...snapshot.league, simIntervalHours: 8 } };
+}
+
+/**
+ * v11 -> v12: team logo colors now follow the real-life NBA team in each
+ * city. Standard generated teams (`team-01` .. `team-30`) get the new colors;
+ * custom team ids are left unchanged.
+ */
+export function migrateV11ToV12(snapshot: LeagueSnapshot): LeagueSnapshot {
+  let changed = false;
+  const teams = snapshot.teams.map((t) => {
+    const colors = LEAGUE_TEAM_COLORS[t.id];
+    if (!colors) return t;
+    if (t.logo.primaryColor === colors.primary && t.logo.secondaryColor === colors.secondary) {
+      return t;
+    }
+    changed = true;
+    return {
+      ...t,
+      logo: {
+        ...t.logo,
+        primaryColor: colors.primary,
+        secondaryColor: colors.secondary,
+      },
+    };
+  });
+  return changed ? { ...snapshot, teams } : snapshot;
+}
+
+/**
+ * v12 -> v13: team names were renamed to fit their cities (for example
+ * Dallas Dynamos -> Wranglers, Chicago Cobras -> Wind). Standard generated
+ * teams (`team-01` .. `team-30`) get the new name; custom team ids stay.
+ */
+export function migrateV12ToV13(snapshot: LeagueSnapshot): LeagueSnapshot {
+  let changed = false;
+  const teams = snapshot.teams.map((t) => {
+    const name = LEAGUE_TEAM_NAMES[t.id];
+    if (!name || t.name === name) return t;
+    changed = true;
+    return { ...t, name };
+  });
+  return changed ? { ...snapshot, teams } : snapshot;
+}
+
 export type SnapshotMigration = (snapshot: LeagueSnapshot) => LeagueSnapshot;
 
 /** Ordered migrations: MIGRATION_STEPS[i] upgrades version i to i + 1. */
@@ -229,6 +284,9 @@ export const MIGRATION_STEPS: SnapshotMigration[] = [
   migrateV7ToV8,
   migrateV8ToV9,
   migrateV9ToV10,
+  migrateV10ToV11,
+  migrateV11ToV12,
+  migrateV12ToV13,
 ];
 
 /**

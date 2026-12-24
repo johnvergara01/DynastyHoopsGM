@@ -1,6 +1,6 @@
 import { FutureDraftPick, PickProtection, Player, PlayerContract, Position, Team } from './types';
 import { pickStateKey } from './pickStateKey';
-import { moraleAskFactor } from './morale';
+import { moraleAskFactor, refusesContract } from './morale';
 import { isTwoWayPlayer } from './twoWayRules';
 import { sanitizeTradeBlock } from './tradeBlock';
 
@@ -479,6 +479,7 @@ export function acceptsContractOffer(
   capScale = 1,
   faDay = 0
 ): boolean {
+  if (refusesContract(player)) return false;
   return salary >= getAcceptableSalary(player, capScale, years, faDay);
 }
 
@@ -530,6 +531,9 @@ export function signFreeAgent(
   }
   if (isBlockedFromTeam(target, teamId, seasonYear)) {
     return { ok: false, error: 'You cannot re-sign a player you bought out this season.' };
+  }
+  if (refusesContract(target)) {
+    return { ok: false, error: 'He refuses to sign because his morale is too low.' };
   }
 
   const teamRoster = players.filter((p) => p.teamId === teamId);
@@ -2940,6 +2944,9 @@ export function extendPlayerContract(
       ok: false,
       error: 'Only players with 2 or fewer years remaining are extension-eligible.',
     };
+  }
+  if (refusesContract(target)) {
+    return { ok: false, error: 'He refuses to re-sign because his morale is too low.' };
   }
 
   const capScale = capScaleFor(salaryCap);

@@ -68,6 +68,7 @@ import {
   getSeasonPhase,
   simulatePlayoffDay,
 } from '../src/engine/playoffs';
+import { MORALE_REFUSAL_THRESHOLD } from '../src/engine/morale';
 import { generateSeasonGoals } from '../src/engine/seasonGoals';
 import type {
   LeagueSnapshot,
@@ -949,6 +950,69 @@ test('resignPlayer: offers below the ask are rejected; an offer at or above it s
   assert.ok(other.ok && other.data, other.error);
   assert.equal(playerById(other.data, p.id).contract.yearsRemaining, otherYears);
   assert.equal(playerById(other.data, p.id).contract.annualSalary, otherAsk);
+});
+
+test('resignPlayer: a player with morale too low refuses to re-sign', () => {
+  const w = getFixture();
+  const begun = w.begun;
+  const p = playerById(begun, w.ids.reSign);
+  const low: LeagueSnapshot = {
+    ...begun,
+    players: begun.players.map((x) =>
+      x.id === p.id ? { ...x, morale: MORALE_REFUSAL_THRESHOLD } : x
+    ),
+  };
+  const refused = resignPlayer(low, p.id, 2);
+  assert.equal(refused.ok, false);
+  assert.match(refused.error ?? '', /refuses to re-sign/i);
+  assert.equal(playerById(low, p.id).teamId, w.userTeamId);
+  assert.ok(low.offseason?.expiringPlayerIds.includes(p.id));
+
+  // One point above the threshold he signs as usual.
+  const above: LeagueSnapshot = {
+    ...begun,
+    players: begun.players.map((x) =>
+      x.id === p.id ? { ...x, morale: MORALE_REFUSAL_THRESHOLD + 1 } : x
+    ),
+  };
+  const ok = resignPlayer(above, p.id, 2);
+  assert.ok(ok.ok && ok.data, ok.error);
+});
+
+test('free agency: low-morale players refuse offers and drift back toward baseline', () => {
+  const w = getFixture();
+  const room = withExtraFas(makeUserRoom(w.postFa), [
+    makePlayer({ id: 'syn-low', teamId: null, ovr: 75, age: 27, pot: 75, salaryM: 0, years: 0 }),
+  ]);
+  const fa = playerById(room, 'syn-low');
+  const pref = getContractLengthPreference(fa);
+  const ask = getContractAsk(fa, capScaleFor(room.league.salaryCap), pref.preferredYears);
+  const low: LeagueSnapshot = {
+    ...room,
+    players: room.players.map((p) =>
+      p.id === fa.id ? { ...p, morale: MORALE_REFUSAL_THRESHOLD - 2 } : p
+    ),
+  };
+
+  const res = submitFreeAgentOffer(low, fa.id, ask, pref.preferredYears);
+  assert.equal(res.ok, false);
+  assert.match(res.error ?? '', /refuses to sign/i);
+  assert.equal(bestRivalOffer(low, fa.id), null);
+
+  // A pending offer already on the table is refused on the next free-agency day.
+  const withOffer: LeagueSnapshot = {
+    ...low,
+    offseason: {
+      ...(low.offseason as NonNullable<LeagueSnapshot['offseason']>),
+      userOffers: [{ playerId: fa.id, salary: ask, years: pref.preferredYears }],
+    },
+  };
+  const day1 = withSeededRandom(SEED + 21, () => simulateFreeAgencyDay(withOffer));
+  assert.equal(playerById(day1, fa.id).teamId, null);
+  assert.ok(day1.offseason?.news.some((line) => /refuses to sign/i.test(line)));
+  // Free agents drift toward 70 by at most one daily step; the input is not mutated.
+  assert.equal(playerById(low, fa.id).morale, MORALE_REFUSAL_THRESHOLD - 2);
+  assert.equal(playerById(day1, fa.id).morale, MORALE_REFUSAL_THRESHOLD);
 });
 
 test('team options: user picks up or declines; undecided options resolve in advanceToDraft', () => {

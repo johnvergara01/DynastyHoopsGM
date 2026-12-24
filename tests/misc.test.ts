@@ -19,7 +19,13 @@ import {
   roundName,
   seriesStatusText,
 } from '../src/engine/playoffs';
-import { RatingGrade, ratingGrade, ratingGradeColor, ratingValueColor } from '../src/utils/grades';
+import {
+  RatingGrade,
+  overallTierLabel,
+  ratingGrade,
+  ratingGradeColor,
+  ratingValueColor,
+} from '../src/utils/grades';
 import { newsItemKey, unreadNewsCount } from '../src/utils/news';
 import type {
   LeagueNewsItem,
@@ -82,98 +88,132 @@ function checkCases(pos: Position, cases: ArchCase[]) {
   }
 }
 
-test('getPlayerArchetype: guard labels follow skill thresholds', () => {
+test('getPlayerArchetype: guard labels combine skill style with overall tier', () => {
   checkCases('PG', [
     {
-      expected: 'Two-Way Superstar',
+      expected: '2-Way MVP',
+      skills: { finishing: 98, perimeterDefense: 96, steals: 96 },
+      opts: { overall: 98 },
+    },
+    {
+      expected: '2-Way Superstar',
       skills: { finishing: 88, perimeterDefense: 88, steals: 88 },
       opts: { overall: 90 },
     },
     {
-      expected: 'Two-Way Floor General',
+      expected: '2-Way Rotation',
       skills: { passing: 88, ballHandling: 88, perimeterDefense: 84, steals: 84 },
     },
-    { expected: '3&D Guard', skills: { threePoint: 84, perimeterDefense: 84 } },
+    { expected: '3&D Rotation', skills: { threePoint: 84, perimeterDefense: 84 } },
     {
-      expected: 'Playmaking Shot Creator',
+      expected: 'Playmaking Rotation',
       skills: { passing: 83, ballHandling: 88, threePoint: 88 },
     },
-    { expected: 'Floor General', skills: { passing: 88, ballHandling: 83 } },
-    { expected: 'Lockdown Guard', skills: { perimeterDefense: 88 } },
-    { expected: 'Slashing Guard', skills: { finishing: 88, speed: 83 } },
-    { expected: 'Sharpshooter', skills: { threePoint: 88 } },
-    { expected: 'Shot Creator', skills: { ballHandling: 88, midRange: 83 } },
-    { expected: '3PT Specialist', skills: { threePoint: 83 } },
+    { expected: 'Floor General Rotation', skills: { passing: 88, ballHandling: 83 } },
+    { expected: 'Lockdown Rotation', skills: { perimeterDefense: 88 } },
+    { expected: 'Slasher Rotation', skills: { finishing: 88, speed: 83 } },
+    { expected: 'Sharpshooting Rotation', skills: { threePoint: 88 } },
+    { expected: 'Shot Creator Rotation', skills: { ballHandling: 88, midRange: 83 } },
+    { expected: 'Spot-Up Rotation', skills: { threePoint: 83 } },
   ]);
 });
 
-test('getPlayerArchetype: wing labels follow skill thresholds', () => {
+test('getPlayerArchetype: wing labels combine skill style with overall tier', () => {
   checkCases('SF', [
-    { expected: '3&D Wing', skills: { threePoint: 84, perimeterDefense: 84 } },
+    { expected: '3&D Rotation', skills: { threePoint: 84, perimeterDefense: 84 } },
     {
-      expected: 'Two-Way Wing',
+      expected: '2-Way Starter',
       skills: { finishing: 88, perimeterDefense: 88, steals: 88 },
       opts: { overall: 80 },
     },
-    { expected: 'Two-Way Slasher', skills: { finishing: 88, perimeterDefense: 83 } },
-    { expected: 'Lockdown Wing', skills: { perimeterDefense: 88 } },
-    { expected: 'Sharpshooting Wing', skills: { threePoint: 88 } },
-    { expected: 'Slashing Wing', skills: { finishing: 88, speed: 83 } },
-    { expected: 'Shot-Creating Wing', skills: { midRange: 88, ballHandling: 83 } },
-    { expected: '3PT Wing', skills: { threePoint: 83 } },
+    { expected: '2-Way Rotation', skills: { finishing: 88, perimeterDefense: 83 } },
+    { expected: 'Lockdown Rotation', skills: { perimeterDefense: 88 } },
+    { expected: 'Sharpshooting Rotation', skills: { threePoint: 88 } },
+    { expected: 'Slasher Rotation', skills: { finishing: 88, speed: 83 } },
+    { expected: 'Shot Creator Rotation', skills: { midRange: 88, ballHandling: 83 } },
+    { expected: 'Spot-Up Rotation', skills: { threePoint: 83 } },
   ]);
 });
 
-test('getPlayerArchetype: big labels follow skill thresholds', () => {
+test('getPlayerArchetype: big labels combine skill style with overall tier', () => {
   checkCases('C', [
-    { expected: 'Stretch Rim Protector', skills: { threePoint: 84, blocks: 88 } },
+    { expected: 'Stretch Defender Rotation', skills: { threePoint: 84, blocks: 88 } },
     {
-      expected: 'Two-Way Big',
+      expected: '2-Way Starter',
       skills: { closeRange: 88, interiorDefense: 88 },
       opts: { overall: 80 },
     },
-    { expected: 'Stretch Big', skills: { threePoint: 88 } },
-    { expected: 'Rim Protector', skills: { blocks: 88 } },
-    { expected: 'Glass-Cleaning Big', skills: { defensiveRebounding: 88 } },
-    { expected: 'Post Scorer', skills: { closeRange: 88, finishing: 83 } },
-    { expected: 'Rim Runner', skills: { finishing: 88, vertical: 83 } },
-    { expected: 'Defensive Anchor', skills: { interiorDefense: 83, defensiveRebounding: 83 } },
+    { expected: 'Stretch Big Rotation', skills: { threePoint: 88 } },
+    { expected: 'Rim Protector Rotation', skills: { blocks: 88 } },
+    { expected: 'Glass Cleaner Rotation', skills: { defensiveRebounding: 88 } },
+    { expected: 'Post Scorer Rotation', skills: { closeRange: 88, finishing: 83 } },
+    { expected: 'Rim Runner Rotation', skills: { finishing: 88, vertical: 83 } },
+    { expected: 'Defensive Anchor Rotation', skills: { interiorDefense: 83, defensiveRebounding: 83 } },
     {
-      expected: 'Two-Way Superstar',
+      expected: '2-Way All-Star',
+      skills: { closeRange: 88, interiorDefense: 88, blocks: 88 },
+      opts: { overall: 87 },
+    },
+    {
+      expected: '2-Way Superstar',
       skills: { closeRange: 88, interiorDefense: 88, blocks: 88 },
       opts: { overall: 90 },
     },
   ]);
 });
 
-test('getPlayerArchetype: honest fallbacks and position-role detection', () => {
-  // Fallback ladder: upside -> energy -> balanced -> depth.
+test('getPlayerArchetype: overall tier follows the overall color bands', () => {
+  const tierCases: [number, string][] = [
+    [99, 'MVP'],
+    [97, 'MVP'],
+    [96, 'Superstar'],
+    [90, 'Superstar'],
+    [89, 'All-Star'],
+    [83, 'All-Star'],
+    [82, 'Starter'],
+    [73, 'Starter'],
+    [72, 'Rotation'],
+    [66, 'Rotation'],
+    [65, 'Reserve'],
+    [54, 'Reserve'],
+  ];
+  for (const [ovr, tier] of tierCases) {
+    assert.equal(overallTierLabel(ovr), tier, `overall ${ovr}`);
+    // A pure scorer shows the tier word at every band.
+    const p = archetypePlayer('SG', { threePoint: 88 }, { overall: ovr });
+    assert.equal(getPlayerArchetype(p), `Sharpshooting ${tier}`, `overall ${ovr}`);
+  }
+});
+
+test('getPlayerArchetype: honest fallbacks include the overall tier', () => {
+  // Fallback ladder: upside -> energy -> balanced -> tier + position role.
   checkCases('PG', [
-    { expected: 'Upside Guard', opts: { age: 20, potential: 88 } },
-    { expected: 'Energy Guard', skills: { hustle: 82 } },
-    { expected: 'Balanced Guard', opts: { overall: 76 } },
-    { expected: 'Depth Guard' },
+    { expected: 'Upside Rotation', opts: { age: 20, potential: 88 } },
+    { expected: 'Energy Rotation', skills: { hustle: 82 } },
+    { expected: 'Starter Guard', opts: { overall: 76 } },
+    { expected: 'Rotation Guard' },
+    { expected: 'Balanced Superstar', skills: { perimeterDefense: 60 }, opts: { overall: 92 } },
   ]);
   checkCases('SF', [
-    { expected: 'Upside Wing', opts: { age: 21, potential: 88 } },
-    { expected: 'Energy Wing', skills: { hustle: 82 } },
-    { expected: 'Balanced Wing', opts: { overall: 76 } },
-    { expected: 'Depth Wing' },
+    { expected: 'Upside Rotation', opts: { age: 21, potential: 88 } },
+    { expected: 'Energy Rotation', skills: { hustle: 82 } },
+    { expected: 'Starter Wing', opts: { overall: 76 } },
+    { expected: 'Rotation Wing' },
   ]);
   checkCases('PF', [
-    { expected: 'Upside Big', opts: { age: 22, potential: 87 } },
-    { expected: 'Depth Big' },
+    { expected: 'Upside Rotation', opts: { age: 22, potential: 87 } },
+    { expected: 'Rotation Big' },
   ]);
-  assert.equal(getPlayerArchetype(archetypePlayer('C')), 'Depth Big');
+  assert.equal(getPlayerArchetype(archetypePlayer('C')), 'Rotation Big');
 
   // SG role depends on height and secondary position.
-  assert.equal(getPlayerArchetype(archetypePlayer('SG', {}, { height: 76 })), 'Depth Guard');
-  assert.equal(getPlayerArchetype(archetypePlayer('SG', {}, { height: 78 })), 'Depth Wing');
+  assert.equal(getPlayerArchetype(archetypePlayer('SG', {}, { height: 76 })), 'Rotation Guard');
+  assert.equal(getPlayerArchetype(archetypePlayer('SG', {}, { height: 78 })), 'Rotation Wing');
   assert.equal(
     getPlayerArchetype(archetypePlayer('SG', {}, { height: 74, secondary: 'SF' })),
-    'Depth Wing'
+    'Rotation Wing'
   );
-  assert.equal(getPlayerArchetype(archetypePlayer('PG', {}, { height: 80 })), 'Depth Guard');
+  assert.equal(getPlayerArchetype(archetypePlayer('PG', {}, { height: 80 })), 'Rotation Guard');
 });
 
 // ---------------------------------------------------------------------------

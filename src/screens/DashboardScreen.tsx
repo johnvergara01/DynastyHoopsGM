@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -6,7 +6,9 @@ import {
   View,
 } from 'react-native';
 import { Text } from '../components/AppText';
+import { BoxScoreModal } from '../components/BoxScoreModal';
 import { TeamLogo } from '../components/TeamLogo';
+import { GameSimulationResult } from '../engine/simulateGame';
 import { apronTierLabel, getTeamPayroll } from '../engine/gmActions';
 import { computeMilestones } from '../engine/milestones';
 import {
@@ -42,7 +44,33 @@ interface DashboardScreenProps {
   onSyncServerTime: () => void;
   /** Opens the shared settings hub. */
   onOpenSettings: () => void;
+  /** Session cache of box scores (full history loads on demand) */
+  boxScores?: Record<string, GameSimulationResult>;
+  /** Ids of all stored box scores, for "has box" checks */
+  boxScoreIds?: ReadonlySet<string>;
+  /** Fetches a single game's box score from storage */
+  onLoadBoxScore?: (gameId: string) => Promise<GameSimulationResult | null>;
+  /** Auto-stop long sims on trade offers, deadline, playoffs or injuries. */
+  stopOnEvents?: boolean;
+  onToggleStopOnEvents?: (value: boolean) => void;
 }
+
+interface RecentRow {
+  key: string;
+  gameId: string;
+  title: string;
+  awayTeamId: string;
+  homeTeamId: string;
+  away: string;
+  home: string;
+  awayScore?: number;
+  homeScore?: number;
+  isUser: boolean;
+  tag: string;
+  seriesLabel: string;
+}
+
+const EMPTY_BOX_SCORES: Record<string, GameSimulationResult> = {};
 
 function formatCountdown(msRemaining: number): string {
   if (!Number.isFinite(msRemaining)) return '—';
@@ -67,11 +95,19 @@ export function DashboardScreen({
   onOpenOffseason,
   onSyncServerTime,
   onOpenSettings,
+  boxScores = EMPTY_BOX_SCORES,
+  onLoadBoxScore,
+  stopOnEvents = true,
+  onToggleStopOnEvents,
 }: DashboardScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const { league, teams, players, schedule, userTeamId } = snapshot;
   const [nowMs, setNowMs] = useState(() => Date.now() + serverOffsetMs);
+  const [inspectedRow, setInspectedRow] = useState<RecentRow | null>(null);
+  const [inspectedBox, setInspectedBox] = useState<GameSimulationResult | undefined>();
+  const [boxLoading, setBoxLoading] = useState(false);
+  const inspectSeq = useRef(0);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -186,26 +222,37 @@ export function DashboardScreen({
 
   // Last day's final scores: playoff games once the bracket exists, with a
   // fallback to the final regular-season slate on the day the playoffs open.
-  const recentRows = useMemo(() => {
+  const recentRows = useMemo<RecentRow[]>(() => {
     if (playoffs) {
       const playoffRows = getPlayoffGamesOnDay(playoffs, league.currentGameDay - 1).map(
-        ({ series, game }) => ({
-          key: game.gameId,
-          away: teamMap.get(game.awayTeamId)?.abbreviation,
-          home: teamMap.get(game.homeTeamId)?.abbreviation,
-          awayScore: game.awayScore,
-          homeScore: game.homeScore,
-          isUser: game.awayTeamId === userTeam.id || game.homeTeamId === userTeam.id,
-          tag: `G${game.gameNumber}${game.overtimes ? ' OT' : ''}`,
-          seriesLabel: series.conference === 'Finals' ? 'Finals' : series.conference,
-        })
+        ({ series, game }): RecentRow => {
+          const label = series.conference === 'Finals' ? 'Finals' : series.conference;
+          return {
+            key: game.gameId,
+            gameId: game.gameId,
+            title: `${label} • Game ${game.gameNumber}`,
+            awayTeamId: game.awayTeamId,
+            homeTeamId: game.homeTeamId,
+            away: teamMap.get(game.awayTeamId)?.abbreviation ?? '',
+            home: teamMap.get(game.homeTeamId)?.abbreviation ?? '',
+            awayScore: game.awayScore,
+            homeScore: game.homeScore,
+            isUser: game.awayTeamId === userTeam.id || game.homeTeamId === userTeam.id,
+            tag: `G${game.gameNumber}${game.overtimes ? ' OT' : ''}`,
+            seriesLabel: label,
+          };
+        }
       );
       if (playoffRows.length > 0) return playoffRows;
     }
-    return recentGames.map((g) => ({
+    return recentGames.map((g): RecentRow => ({
       key: g.id,
-      away: teamMap.get(g.awayTeamId)?.abbreviation,
-      home: teamMap.get(g.homeTeamId)?.abbreviation,
+      gameId: g.id,
+      title: `Day ${g.gameDay} Box Score`,
+      awayTeamId: g.awayTeamId,
+      homeTeamId: g.homeTeamId,
+      away: teamMap.get(g.awayTeamId)?.abbreviation ?? '',
+      home: teamMap.get(g.homeTeamId)?.abbreviation ?? '',
       awayScore: g.awayScore,
       homeScore: g.homeScore,
       isUser: g.awayTeamId === userTeam.id || g.homeTeamId === userTeam.id,
@@ -214,7 +261,42 @@ export function DashboardScreen({
     }));
   }, [playoffs, recentGames, teamMap, league.currentGameDay, userTeam.id]);
 
+  // Fetch the tapped game's box score on demand (history isn't in memory).
+  const inspectGame = (row: RecentRow) => {
+    setInspectedRow(row);
+    const cached = boxScores[row.gameId];
+    if (cached) {
+      setInspectedBox(cached);
+      setBoxLoading(false);
+      return;
+    }
+    setInspectedBox(undefined);
+    if (!onLoadBoxScore) {
+      setBoxLoading(false);
+      return;
+    }
+    setBoxLoading(true);
+    const seq = ++inspectSeq.current;
+    void onLoadBoxScore(row.gameId)
+      .then((box) => {
+        if (inspectSeq.current !== seq) return;
+        setInspectedBox(box ?? undefined);
+        setBoxLoading(false);
+      })
+      .catch(() => {
+        if (inspectSeq.current === seq) setBoxLoading(false);
+      });
+  };
+
+  const closeInspect = () => {
+    inspectSeq.current++;
+    setInspectedRow(null);
+    setInspectedBox(undefined);
+    setBoxLoading(false);
+  };
+
   return (
+    <>
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       {/* User Franchise Header */}
       <View style={styles.franchiseCard}>
@@ -428,6 +510,31 @@ export function DashboardScreen({
                 </Text>
               </TouchableOpacity>
             </View>
+
+            <View style={styles.autoStopRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.autoStopLabel}>Auto-stop long sims</Text>
+                <Text style={styles.autoStopHint}>
+                  Stops on trade offers, trade deadline, playoffs or season-ending injuries.
+                </Text>
+              </View>
+              <TouchableOpacity
+                accessibilityRole="switch"
+                accessibilityLabel="Auto-stop long sims"
+                accessibilityState={{ checked: stopOnEvents }}
+                onPress={() => onToggleStopOnEvents?.(!stopOnEvents)}
+                style={[styles.autoStopBtn, stopOnEvents && styles.autoStopBtnOn]}
+              >
+                <Text
+                  style={[
+                    styles.autoStopBtnText,
+                    stopOnEvents && styles.autoStopBtnTextOn,
+                  ]}
+                >
+                  {stopOnEvents ? 'ON' : 'OFF'}
+                </Text>
+              </TouchableOpacity>
+            </View>
           </>
         )}
       </View>
@@ -619,9 +726,12 @@ export function DashboardScreen({
             DAY {league.currentGameDay - 1} FINAL SCORES
           </Text>
           {recentRows.map((r) => (
-            <View
+            <TouchableOpacity
               key={r.key}
               style={[styles.gameRow, r.isUser && styles.userGameRow]}
+              onPress={() => inspectGame(r)}
+              accessibilityRole="button"
+              accessibilityLabel={`View box score: ${r.away} at ${r.home}`}
             >
               <Text style={styles.gameCellTeam}>{r.away}</Text>
               <Text style={styles.scoreVal}>{r.awayScore}</Text>
@@ -629,12 +739,26 @@ export function DashboardScreen({
               <Text style={styles.scoreVal}>{r.homeScore}</Text>
               <Text style={styles.gameCellTeam}>{r.home}</Text>
               {r.tag !== '' && <Text style={styles.gameStatus}>{r.tag}</Text>}
-            </View>
+              <Text style={styles.boxChevron}>›</Text>
+            </TouchableOpacity>
           ))}
         </View>
       )}
 
     </ScrollView>
+    <BoxScoreModal
+      visible={Boolean(inspectedRow)}
+      title={inspectedRow?.title ?? 'Box Score'}
+      awayTeam={inspectedRow ? teamMap.get(inspectedRow.awayTeamId) : undefined}
+      homeTeam={inspectedRow ? teamMap.get(inspectedRow.homeTeamId) : undefined}
+      awayScore={inspectedRow?.awayScore}
+      homeScore={inspectedRow?.homeScore}
+      overtimes={inspectedBox?.overtimes}
+      box={inspectedBox}
+      loading={boxLoading}
+      onClose={closeInspect}
+    />
+    </>
   );
 }
 
@@ -747,6 +871,31 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'center',
   },
   qolBtnText: { color: t.textBody, fontSize: 12, fontWeight: '700' },
+  autoStopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+    backgroundColor: t.inset,
+    borderWidth: 1,
+    borderColor: t.border,
+  },
+  autoStopLabel: { color: t.text, fontSize: 12, fontWeight: '700' },
+  autoStopHint: { color: t.textMuted, fontSize: 10, marginTop: 1 },
+  autoStopBtn: {
+    minWidth: 44,
+    paddingVertical: 5,
+    paddingHorizontal: 8,
+    borderRadius: 5,
+    alignItems: 'center',
+    backgroundColor: t.border,
+  },
+  autoStopBtnOn: { backgroundColor: t.accent },
+  autoStopBtnText: { color: t.textBody, fontSize: 11, fontWeight: '800' },
+  autoStopBtnTextOn: { color: t.onAccent },
   seasonEndBtn: {
     backgroundColor: t.success,
     paddingVertical: 12,
@@ -782,6 +931,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   gameCellAt: { color: t.textDim, fontSize: 12, marginHorizontal: 6 },
   gameStatus: { color: t.textMuted, fontSize: 12, fontWeight: '600' },
   scoreVal: { color: t.text, fontSize: 14, fontWeight: '800', width: 32, textAlign: 'center' },
+  boxChevron: { color: t.textDim, fontSize: 18, fontWeight: '700', marginLeft: 6 },
   emptyText: { color: t.textMuted, fontSize: 13, paddingVertical: 8 },
   statusPill: {
     borderRadius: 8,

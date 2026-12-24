@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { Text } from '../components/AppText';
 import { PlayerFilterModal } from '../components/PlayerFilterModal';
+import { PlayerPortrait } from '../components/PlayerPortrait';
 import { TeamLogo } from '../components/TeamLogo';
 import { getPlayerArchetype } from '../engine/archetype';
 import {
@@ -1660,7 +1661,13 @@ export function RosterScreen({
           {inspectedPlayer && (
             <View style={[styles.modalCard, styles.playerModalCard]}>
               <View style={styles.modalHeader}>
-                <View style={styles.modalHeaderInfo}>
+                <View style={styles.playerHero}>
+                  <PlayerPortrait
+                    player={inspectedPlayer}
+                    team={teams.find((t) => t.id === inspectedPlayer.teamId) ?? null}
+                    size={64}
+                  />
+                  <View style={styles.modalHeaderInfo}>
                   <Text style={styles.modalTitle}>
                     #{inspectedPlayer.jerseyNumber} {inspectedPlayer.firstName}{' '}
                     {inspectedPlayer.lastName}
@@ -1694,6 +1701,7 @@ export function RosterScreen({
                     <Text style={styles.archetypeBadgeText}>
                       {getPlayerArchetype(inspectedPlayer)}
                     </Text>
+                  </View>
                   </View>
                 </View>
                 <View style={styles.modalHeaderRight}>
@@ -3279,6 +3287,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'flex-start',
     marginBottom: 12,
   },
+  playerHero: { flex: 1, flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   modalHeaderInfo: { flex: 1, paddingRight: 10 },
   modalHeaderRight: { flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 4 },
   compareBtn: {

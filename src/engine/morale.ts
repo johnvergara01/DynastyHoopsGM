@@ -18,8 +18,18 @@ export const MORALE_MAX = 100;
 export const MORALE_DAILY_STEP = 2;
 /** Largest make-probability swing from chemistry (±1.5% around baseline). */
 export const CHEMISTRY_SIM_SWING = 0.015;
-/** Largest contract-ask swing from morale (±5% around baseline). */
-export const MORALE_ASK_SWING = 0.05;
+/** Largest contract-ask swing from morale (±30% around baseline). */
+export const MORALE_ASK_SWING = 0.3;
+/**
+ * Morale points from the baseline (70) that give the full ask swing: happy
+ * players at 100+ ask 30% less, unhappy players at 20 or below ask 30% more.
+ */
+export const MORALE_ASK_RANGE = 50;
+/**
+ * Morale at or below this value: the player refuses to sign or re-sign any
+ * contract (free agency, re-signing, extensions and two-way deals).
+ */
+export const MORALE_REFUSAL_THRESHOLD = 20;
 
 const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, value));
@@ -58,15 +68,23 @@ export function chemistrySimModifier(chemistry: number): number {
 }
 
 /**
- * Contract ask / acceptance multiplier from morale: happy players ask a bit
- * less (down to 0.95 at 100 morale), unhappy players a bit more (up to 1.05
- * at 40 or below). Exactly 1 at the baseline of 70.
+ * Contract ask / acceptance multiplier from morale: happy players ask less
+ * (down to 0.70 at 100 morale), unhappy players ask more (up to 1.30 at 20
+ * morale or below). Exactly 1 at the baseline of 70.
  */
 export function moraleAskFactor(player: Player): number {
   const morale = getMorale(player);
   if (morale === MORALE_BASELINE) return 1;
-  const delta = ((morale - MORALE_BASELINE) / 30) * MORALE_ASK_SWING;
+  const delta = ((morale - MORALE_BASELINE) / MORALE_ASK_RANGE) * MORALE_ASK_SWING;
   return Math.round(clamp(1 - delta, 1 - MORALE_ASK_SWING, 1 + MORALE_ASK_SWING) * 1000) / 1000;
+}
+
+/**
+ * Whether the player is too unhappy to sign or re-sign a contract. True when
+ * his morale is at or below MORALE_REFUSAL_THRESHOLD.
+ */
+export function refusesContract(player: Player): boolean {
+  return getMorale(player) <= MORALE_REFUSAL_THRESHOLD;
 }
 
 /**

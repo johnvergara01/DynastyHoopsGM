@@ -21,11 +21,7 @@ interface BoxScoreModalProps {
 
 function otLabel(overtimes?: number): string {
   if (!overtimes) return '';
-  return overtimes === 1 ? ' (OT)' : ` (${overtimes}OT)`;
-}
-
-function pct(made: number, att: number): string {
-  return att > 0 ? `${Math.round((made / att) * 100)}%` : '—';
+  return overtimes === 1 ? 'OT' : `${overtimes}OT`;
 }
 
 function PlayerLine({
@@ -36,31 +32,20 @@ function PlayerLine({
   styles: ReturnType<typeof makeStyles>;
 }) {
   return (
-    <>
-      <View style={styles.boxRow}>
-        <Text style={[styles.bCell, styles.bName]} numberOfLines={1}>
+    <View style={styles.playerBlock}>
+      <View style={styles.playerRow}>
+        <Text style={styles.playerName} numberOfLines={1}>
           {row.name}
         </Text>
-        <Text style={styles.bCell}>{row.minutes.toFixed(0)}</Text>
-        <Text style={[styles.bCell, styles.bold]}>{row.points}</Text>
-        <Text style={styles.bCell}>{row.rebounds}</Text>
-        <Text style={styles.bCell}>{row.assists}</Text>
-        <Text style={styles.bCell}>{row.steals}</Text>
-        <Text style={styles.bCell}>{row.blocks}</Text>
+        <Text style={styles.statCell}>{row.minutes.toFixed(0)}</Text>
+        <Text style={[styles.statCell, styles.statPoints]}>{row.points}</Text>
+        <Text style={styles.statCell}>{row.rebounds}</Text>
+        <Text style={styles.statCell}>{row.assists}</Text>
       </View>
-      <View style={[styles.boxRow, styles.splitsRow]}>
-        <Text style={[styles.bCell, styles.bSubLabel]}>FG%</Text>
-        <Text style={styles.bCell}>{pct(row.fgMade, row.fgAttempted)}</Text>
-        <Text style={[styles.bCell, styles.bSubLabel]}>3P%</Text>
-        <Text style={styles.bCell}>{pct(row.threePtMade, row.threePtAttempted)}</Text>
-        <Text style={[styles.bCell, styles.bSubLabel]}>FT%</Text>
-        <Text style={styles.bCell}>{pct(row.ftMade, row.ftAttempted)}</Text>
-        <Text style={[styles.bCell, styles.bSubLabel]}>TO</Text>
-        <Text style={styles.bCell}>{row.turnovers}</Text>
-        <Text style={[styles.bCell, styles.bSubLabel]}>PF</Text>
-        <Text style={styles.bCell}>{row.fouls ?? 0}</Text>
-      </View>
-    </>
+      <Text style={styles.playerDetail}>
+        {`FG ${row.fgMade}/${row.fgAttempted} · 3P ${row.threePtMade}/${row.threePtAttempted} · FT ${row.ftMade}/${row.ftAttempted} · STL ${row.steals} · BLK ${row.blocks} · TO ${row.turnovers} · PF ${row.fouls ?? 0}`}
+      </Text>
+    </View>
   );
 }
 
@@ -86,8 +71,12 @@ export function BoxScoreModal({
     onClose();
   };
   const teams = [awayTeam, homeTeam].filter((t): t is Team => Boolean(t));
-
   const pbpLines = box?.playByPlay ?? [];
+  const awayWon =
+    awayScore !== undefined && homeScore !== undefined && awayScore > homeScore;
+  const homeWon =
+    awayScore !== undefined && homeScore !== undefined && homeScore > awayScore;
+  const ot = otLabel(overtimes);
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={handleClose}>
@@ -103,15 +92,39 @@ export function BoxScoreModal({
         <View style={styles.modalCard}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>{title}</Text>
-            <TouchableOpacity onPress={handleClose}>
+            <TouchableOpacity style={styles.closeBtn} onPress={handleClose}>
               <Text style={styles.closeText}>Close</Text>
             </TouchableOpacity>
           </View>
 
-          <Text style={styles.modalScore}>
-            {awayTeam?.abbreviation} {awayScore} — {homeScore} {homeTeam?.abbreviation}
-            {otLabel(overtimes)}
-          </Text>
+          {awayScore !== undefined || homeScore !== undefined ? (
+            <View style={styles.scoreboard}>
+              <View style={styles.scoreSide}>
+                <Text style={styles.scoreAbbr}>{awayTeam?.abbreviation ?? 'AWAY'}</Text>
+                {awayTeam?.name ? (
+                  <Text style={styles.scoreTeam} numberOfLines={1}>
+                    {awayTeam.name}
+                  </Text>
+                ) : null}
+                <Text style={[styles.scoreNumber, awayWon && styles.scoreNumberWin]}>
+                  {awayScore ?? '—'}
+                </Text>
+              </View>
+              <Text style={styles.scoreDash}>–</Text>
+              <View style={[styles.scoreSide, styles.scoreSideRight]}>
+                <Text style={styles.scoreAbbr}>{homeTeam?.abbreviation ?? 'HOME'}</Text>
+                {homeTeam?.name ? (
+                  <Text style={styles.scoreTeam} numberOfLines={1}>
+                    {homeTeam.name}
+                  </Text>
+                ) : null}
+                <Text style={[styles.scoreNumber, homeWon && styles.scoreNumberWin]}>
+                  {homeScore ?? '—'}
+                </Text>
+              </View>
+            </View>
+          ) : null}
+          {ot !== '' ? <Text style={styles.scoreOt}>{ot}</Text> : null}
 
           {box && (
             <View style={styles.tabRow}>
@@ -151,24 +164,15 @@ export function BoxScoreModal({
                   .sort((a, b) => b.minutes - a.minutes);
                 return (
                   <View key={t.id} style={styles.boxSection}>
-                    <Text style={styles.boxTeamTitle}>
+                    <Text style={styles.teamName}>
                       {t.city} {t.name}
                     </Text>
-                    <View style={styles.boxHeaderRow}>
-                      <Text style={[styles.bCell, styles.bName]}>PLAYER</Text>
-                      <Text style={styles.bCell}>MIN</Text>
-                      <Text style={styles.bCell}>PTS</Text>
-                      <Text style={styles.bCell}>REB</Text>
-                      <Text style={styles.bCell}>AST</Text>
-                      <Text style={styles.bCell}>STL</Text>
-                      <Text style={styles.bCell}>BLK</Text>
-                    </View>
-                    <View style={styles.boxSubHeaderRow}>
-                      <Text style={[styles.bCell, styles.bSubLabel]}>FG%</Text>
-                      <Text style={[styles.bCell, styles.bSubLabel]}>3P%</Text>
-                      <Text style={[styles.bCell, styles.bSubLabel]}>FT%</Text>
-                      <Text style={[styles.bCell, styles.bSubLabel]}>TO</Text>
-                      <Text style={[styles.bCell, styles.bSubLabel]}>PF</Text>
+                    <View style={styles.headerRow}>
+                      <Text style={styles.headerName}>PLAYER</Text>
+                      <Text style={styles.headerStat}>MIN</Text>
+                      <Text style={styles.headerStat}>PTS</Text>
+                      <Text style={styles.headerStat}>REB</Text>
+                      <Text style={styles.headerStat}>AST</Text>
                     </View>
                     {rows.map((r) => (
                       <PlayerLine key={r.playerId} row={r} styles={styles} />
@@ -195,70 +199,102 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     flex: 1,
     backgroundColor: t.overlayHeavy,
     justifyContent: 'center',
-    padding: 14,
+    padding: 12,
   },
   modalCard: {
     backgroundColor: t.card,
-    borderRadius: 12,
-    padding: 14,
-    maxHeight: '85%',
+    borderRadius: 16,
+    padding: 16,
+    maxHeight: '88%',
+    borderWidth: 1,
+    borderColor: t.border,
   },
   modalHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 8,
+    marginBottom: 12,
   },
   modalTitle: { color: t.text, fontSize: 15, fontWeight: '800', flex: 1, paddingRight: 8 },
-  closeText: { color: t.accentText, fontSize: 14, fontWeight: '700' },
-  modalScore: {
-    color: t.success,
-    fontSize: 20,
-    fontWeight: '800',
-    textAlign: 'center',
-    marginBottom: 10,
+  closeBtn: {
+    backgroundColor: t.inset,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: t.border,
   },
+  closeText: { color: t.textBody, fontSize: 13, fontWeight: '700' },
+  scoreboard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: t.inset,
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    marginBottom: 8,
+  },
+  scoreSide: { flex: 1 },
+  scoreSideRight: { alignItems: 'flex-end' },
+  scoreAbbr: { color: t.textMuted, fontSize: 12, fontWeight: '800', letterSpacing: 1 },
+  scoreTeam: { color: t.textDim, fontSize: 11, marginTop: 1 },
+  scoreNumber: { color: t.textBody, fontSize: 30, fontWeight: '900', marginTop: 2 },
+  scoreNumberWin: { color: t.success },
+  scoreDash: { color: t.textDim, fontSize: 20, fontWeight: '800', marginHorizontal: 10 },
+  scoreOt: { color: t.textMuted, fontSize: 11, fontWeight: '700', textAlign: 'center', marginBottom: 8 },
   tabRow: {
     flexDirection: 'row',
     backgroundColor: t.inset,
-    borderRadius: 8,
+    borderRadius: 10,
     padding: 3,
-    marginBottom: 10,
+    marginBottom: 12,
   },
   tabBtn: {
     flex: 1,
     paddingVertical: 7,
-    borderRadius: 6,
+    borderRadius: 8,
     alignItems: 'center',
   },
   tabBtnActive: { backgroundColor: t.accentSoft },
   tabText: { color: t.textMuted, fontSize: 13, fontWeight: '700' },
   tabTextActive: { color: t.accentText },
-  boxSection: { marginBottom: 14 },
-  boxTeamTitle: { color: t.text, fontSize: 14, fontWeight: '800', marginBottom: 4 },
-  boxHeaderRow: {
+  boxSection: { marginBottom: 18 },
+  teamName: { color: t.text, fontSize: 14, fontWeight: '800', marginBottom: 6 },
+  headerRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     backgroundColor: t.inset,
-    paddingVertical: 5,
-    paddingHorizontal: 6,
+    borderRadius: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
   },
-  boxSubHeaderRow: {
-    flexDirection: 'row',
-    paddingVertical: 2,
-    paddingHorizontal: 6,
+  headerName: {
+    flex: 1,
+    color: t.textMuted,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    textAlign: 'left',
   },
-  boxRow: {
-    flexDirection: 'row',
-    paddingVertical: 5,
-    paddingHorizontal: 6,
+  headerStat: {
+    width: 36,
+    color: t.textMuted,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    textAlign: 'right',
+  },
+  playerBlock: {
+    paddingVertical: 7,
+    paddingHorizontal: 8,
     borderBottomWidth: 1,
     borderBottomColor: t.borderSoft,
   },
-  splitsRow: { paddingTop: 0, paddingBottom: 6 },
-  bCell: { color: t.textBody, fontSize: 12, width: 34, textAlign: 'right' },
-  bSubLabel: { color: t.textDim, fontSize: 10, textAlign: 'left' },
-  bName: { flex: 1, textAlign: 'left', color: t.text },
-  bold: { fontWeight: '800', color: t.text },
+  playerRow: { flexDirection: 'row', alignItems: 'center' },
+  playerName: { flex: 1, color: t.text, fontSize: 13, fontWeight: '700', paddingRight: 6 },
+  statCell: { width: 36, color: t.textBody, fontSize: 13, textAlign: 'right' },
+  statPoints: { color: t.text, fontWeight: '800' },
+  playerDetail: { color: t.textMuted, fontSize: 11, marginTop: 2 },
   boxScroll: { flexShrink: 1 },
   pbpScroll: { flexShrink: 1, maxHeight: 460 },
   pbpLine: {

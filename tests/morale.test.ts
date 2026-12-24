@@ -12,8 +12,10 @@ import {
   getMorale,
   MORALE_BASELINE,
   MORALE_DAILY_STEP,
+  MORALE_REFUSAL_THRESHOLD,
   moraleAskFactor,
   moraleTarget,
+  refusesContract,
   teamChemistryFromRoster,
 } from '../src/engine/morale';
 import { simulateGame } from '../src/engine/simulateGame';
@@ -67,14 +69,26 @@ test('chemistrySimModifier: exactly 1 at baseline and clamped to ±1.5%', () => 
   assert.ok(chemistrySimModifier(55) < 1);
 });
 
-test('moraleAskFactor: 1 at baseline, at most ±5%', () => {
+test('moraleAskFactor: 1 at baseline, at most ±30%, low morale asks more', () => {
   const base = makePlayer({ id: 'p1', teamId: 'T1', ovr: 75 });
   assert.equal(moraleAskFactor(base), 1);
-  assert.equal(moraleAskFactor({ ...base, morale: 100 }), 0.95);
-  assert.equal(moraleAskFactor({ ...base, morale: 40 }), 1.05);
-  assert.equal(moraleAskFactor({ ...base, morale: 0 }), 1.05);
+  assert.equal(moraleAskFactor({ ...base, morale: 100 }), 0.82);
+  assert.equal(moraleAskFactor({ ...base, morale: 20 }), 1.3);
+  assert.equal(moraleAskFactor({ ...base, morale: 0 }), 1.3);
   assert.ok(moraleAskFactor({ ...base, morale: 85 }) < 1);
   assert.ok(moraleAskFactor({ ...base, morale: 55 }) > 1);
+  // The penalty grows as morale falls: 40 asks more than 55, 25 more than 40.
+  assert.ok(moraleAskFactor({ ...base, morale: 40 }) > moraleAskFactor({ ...base, morale: 55 }));
+  assert.ok(moraleAskFactor({ ...base, morale: 25 }) > moraleAskFactor({ ...base, morale: 40 }));
+});
+
+test('refusesContract: true at or below the threshold, false above it', () => {
+  const base = makePlayer({ id: 'p1', teamId: 'T1', ovr: 75 });
+  assert.equal(refusesContract(base), false);
+  assert.equal(refusesContract({ ...base, morale: MORALE_REFUSAL_THRESHOLD + 1 }), false);
+  assert.equal(refusesContract({ ...base, morale: MORALE_REFUSAL_THRESHOLD }), true);
+  assert.equal(refusesContract({ ...base, morale: MORALE_REFUSAL_THRESHOLD - 1 }), true);
+  assert.equal(refusesContract({ ...base, morale: 0 }), true);
 });
 
 test('moraleTarget: winning helps, losing hurts, zero minutes hurts, free agents neutral', () => {

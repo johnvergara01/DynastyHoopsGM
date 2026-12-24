@@ -22,6 +22,7 @@ import {
   MIN_ROSTER_SIZE,
   minimumSalaryFor,
 } from '../engine/gmActions';
+import { getMorale, MORALE_REFUSAL_THRESHOLD, refusesContract } from '../engine/morale';
 import { getUserExpiringPlayers, getUserTeamOptionPlayers } from '../engine/offseason';
 import {
   countTwoWayPlayers,
@@ -407,8 +408,9 @@ export function OffseasonScreen({
         <Text style={styles.mutedText}>
           Re-signing can take you over the cap. Make an offer: the player signs when the salary
           meets his asking price for that length — the price rises the further the offer is from
-          the length he prefers. Players you don&apos;t re-sign become free agents and compete on
-          the open market.
+          the length he prefers. Unhappy players ask for more money, and at
+          {MORALE_REFUSAL_THRESHOLD} morale or below they refuse to re-sign. Players you
+          don&apos;t re-sign become free agents and compete on the open market.
         </Text>
 
         {expiring.length === 0 ? (
@@ -438,6 +440,11 @@ export function OffseasonScreen({
                       /{p.ratings.potential} • was {fmtM(p.contract.annualSalary)}
                     </Text>
                     <Text style={styles.askText}>Asking {askingLine(p)}</Text>
+                    {refusesContract(p) && (
+                      <Text style={styles.warnText}>
+                        Refuses to re-sign — morale too low ({getMorale(p)}/{MORALE_REFUSAL_THRESHOLD})
+                      </Text>
+                    )}
                   </View>
                   <View style={styles.btnCol}>
                     <TouchableOpacity
@@ -851,8 +858,10 @@ export function OffseasonScreen({
           <Text style={styles.mutedText}>
             Make an offer to a free agent — he decides when the next free-agency day is simulated,
             and signs with the higher of your offer and any rival offer. Players want a certain
-            contract length; the ask rises the further the offer is from it. Over the cap you can
-            only sign minimum-salary players (up to 115% of the cap for others).
+            contract length; the ask rises the further the offer is from it. Unhappy players ask
+            for more money, and at {MORALE_REFUSAL_THRESHOLD} morale or below they refuse to
+            sign. Over the cap you can only sign minimum-salary players (up to 115% of the cap
+            for others).
           </Text>
           <View style={styles.btnRow}>
             <TouchableOpacity
@@ -909,6 +918,11 @@ export function OffseasonScreen({
                     <Text style={styles.askText}>
                       Asking {askingLine(p)}
                     </Text>
+                    {refusesContract(p) && (
+                      <Text style={styles.warnText}>
+                        Refuses to sign — morale too low ({getMorale(p)}/{MORALE_REFUSAL_THRESHOLD})
+                      </Text>
+                    )}
                   </View>
                   <View style={styles.btnCol}>
                     {pending ? (

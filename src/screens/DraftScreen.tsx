@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Text } from '../components/AppText';
 import { PlayerQuickView } from '../components/PlayerQuickView';
+import { PlayerPortrait } from '../components/PlayerPortrait';
 import { getPlayerArchetype } from '../engine/archetype';
 import { prospectValue } from '../engine/draft';
 import { LeagueSnapshot, Player, Position } from '../engine/types';
@@ -136,6 +137,7 @@ export function DraftScreen({ snapshot }: DraftScreenProps) {
               onPress={() => setScouted(p)}
             >
               <Text style={styles.rank}>{rank}</Text>
+              <PlayerPortrait player={p} size={38} />
               <View style={styles.who}>
                 <Text style={styles.name} numberOfLines={1}>
                   {p.firstName} {p.lastName}

@@ -57,6 +57,20 @@ export function ratingGradeColor(grade: RatingGrade): string {
   }
 }
 
+/** Status title for an overall, matching the `ratingValueColor` bands:
+ * 97+ gold MVP, 90–96 green Superstar, 83–89 blue All-Star, 73–82 slate
+ * Starter, 66–72 purple Rotation, 65 and under red Reserve. */
+export type OverallTier = 'MVP' | 'Superstar' | 'All-Star' | 'Starter' | 'Rotation' | 'Reserve';
+
+export function overallTierLabel(value: number): OverallTier {
+  if (value >= 97) return 'MVP';
+  if (value >= 90) return 'Superstar';
+  if (value >= 83) return 'All-Star';
+  if (value >= 73) return 'Starter';
+  if (value >= 66) return 'Rotation';
+  return 'Reserve';
+}
+
 /** Color for numeric overalls/potentials, using the grade palette.
  * 97+ gold, 90–96 green, 83–89 blue, 73–82 slate, 66–72 purple, 65 and under red. */
 export function ratingValueColor(value: number): string {

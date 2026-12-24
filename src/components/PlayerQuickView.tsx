@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Text } from './AppText';
+import { PlayerPortrait } from './PlayerPortrait';
 import { playerTradeValue } from '../engine/gmActions';
 import { Player, PlayerRatings, Team } from '../engine/types';
 import { ratingGrade, ratingGradeColor, ratingValueColor } from '../utils/grades';
@@ -90,9 +91,12 @@ export function PlayerQuickView({
             return (
               <>
                 <View style={styles.modalHeader}>
-                  <Text style={styles.modalTitle} numberOfLines={1}>
-                    {p.firstName} {p.lastName}
-                  </Text>
+                  <View style={styles.qvHeaderIdentity}>
+                    <PlayerPortrait player={p} team={pTeam ?? null} size={58} />
+                    <Text style={styles.modalTitle} numberOfLines={2}>
+                      {p.firstName} {p.lastName}
+                    </Text>
+                  </View>
                   <Pressable onPress={onClose}>
                     <Text style={styles.closeText}>Close</Text>
                   </Pressable>
@@ -203,12 +207,18 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'center',
     marginBottom: 8,
   },
+  qvHeaderIdentity: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+    marginRight: 10,
+  },
   modalTitle: {
     color: t.text,
     fontSize: 17,
     fontWeight: '800',
     flex: 1,
-    marginRight: 10,
   },
   closeText: {
     color: t.accentText,

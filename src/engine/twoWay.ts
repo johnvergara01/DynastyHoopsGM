@@ -6,6 +6,7 @@ import {
   getYearsInLeague,
   isBlockedFromTeam,
 } from './gmActions';
+import { refusesContract } from './morale';
 import { isTwoWayPlayer } from './twoWayRules';
 import type { Player, Team } from './types';
 
@@ -78,6 +79,9 @@ export function signTwoWayContract(
   }
   if (isBlockedFromTeam(target, teamId, seasonYear)) {
     return { ok: false, error: 'You cannot re-sign a player you bought out this season.' };
+  }
+  if (refusesContract(target)) {
+    return { ok: false, error: 'He refuses to sign because his morale is too low.' };
   }
   if (!isTwoWayEligible(target)) {
     return {

@@ -146,7 +146,7 @@ test('migrateSnapshot: a legacy v0 save gets every backfill and the current sche
   const migrated = migrateSnapshot(before);
 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(CURRENT_SCHEMA_VERSION, 10);
+  assert.equal(CURRENT_SCHEMA_VERSION, 13);
   // v6 -> v7: in-season saves get a preview of the next draft class.
   assert.equal(migrated.draftPreview?.draftYear, 2027);
   assert.equal(migrated.draftPreview?.prospects.length, draftClassSizeFor(16));
@@ -392,6 +392,80 @@ test('migrateSnapshot: v9 -> v10 converts the legacy Rest focus to no focus + re
   assert.equal(migrated.teams[3].trainingFocus, undefined);
   assert.equal(migrated.teams[3].trainingIntensity, undefined);
   assert.equal(JSON.stringify(v9), before, 'input snapshot is not mutated');
+});
+
+test('migrateSnapshot: v10 -> v11 moves the 24-hour sim interval to 8 hours', () => {
+  const { teams, players } = league16();
+  const old: LeagueSnapshot = {
+    ...makeSnapshotShell(teams, players),
+    league: { ...makeSnapshotShell(teams, players).league, simIntervalHours: 24 },
+    schemaVersion: 10,
+  };
+  const custom: LeagueSnapshot = {
+    ...old,
+    league: { ...old.league, simIntervalHours: 12 },
+  };
+  const migrated = migrateSnapshot(old);
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal(migrated.league.simIntervalHours, 8);
+  assert.equal(old.league.simIntervalHours, 24, 'input snapshot is not mutated');
+  assert.equal(migrateSnapshot(custom).league.simIntervalHours, 12);
+});
+
+test('migrateSnapshot: v11 -> v12 applies the new team colors to standard teams only', () => {
+  const { teams, players } = league16();
+  const v11: LeagueSnapshot = {
+    ...makeSnapshotShell(
+      teams.map((t, i) =>
+        i === 0
+          ? { ...t, id: 'team-01', logo: { ...t.logo, primaryColor: '#0F4C81', secondaryColor: '#F59E0B' } }
+          : i === 1
+            ? { ...t, id: 'team-02', logo: { ...t.logo, primaryColor: '#111827', secondaryColor: '#10B981' } }
+            : t
+      ),
+      players
+    ),
+    schemaVersion: 11,
+  };
+  const before = JSON.stringify(v11);
+
+  const migrated = migrateSnapshot(v11);
+
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal(migrated.teams[0].logo.primaryColor, '#00538C');
+  assert.equal(migrated.teams[0].logo.secondaryColor, '#B8A26B');
+  assert.equal(migrated.teams[0].logo.shape, v11.teams[0].logo.shape);
+  assert.equal(migrated.teams[1].logo.primaryColor, '#CE1141');
+  assert.equal(migrated.teams[1].logo.secondaryColor, '#000000');
+  assert.equal(migrated.teams[2].logo.primaryColor, v11.teams[2].logo.primaryColor);
+  assert.equal(JSON.stringify(v11), before, 'input snapshot is not mutated');
+});
+
+test('migrateSnapshot: v12 -> v13 renames standard generated teams to the new names', () => {
+  const { teams, players } = league16();
+  const v12: LeagueSnapshot = {
+    ...makeSnapshotShell(
+      teams.map((t, i) =>
+        i === 0
+          ? { ...t, id: 'team-01', city: 'Dallas', name: 'Dynamos' }
+          : i === 1
+            ? { ...t, id: 'team-02', city: 'Chicago', name: 'Cobras' }
+            : t
+      ),
+      players
+    ),
+    schemaVersion: 12,
+  };
+  const before = JSON.stringify(v12);
+
+  const migrated = migrateSnapshot(v12);
+
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal(migrated.teams[0].name, 'Wranglers');
+  assert.equal(migrated.teams[1].name, 'Wind');
+  assert.equal(migrated.teams[2].name, v12.teams[2].name);
+  assert.equal(migrated.teams[0].abbreviation, v12.teams[0].abbreviation);
+  assert.equal(JSON.stringify(v12), before, 'input snapshot is not mutated');
 });
 
 test('migrateSnapshot: current and future versions are returned unchanged', () => {

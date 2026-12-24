@@ -24,7 +24,7 @@ import { CURRENT_SCHEMA_VERSION } from './migrations';
  * `dealLeagueSnapshot` fills in rosters once the GM picks a franchise. */
 export function createLeagueShellSnapshot(
   leagueName = 'Dynasty Hoops GM',
-  simIntervalHours = 24
+  simIntervalHours = 8
 ): LeagueSnapshot {
   const teams = generateLeagueTeams(30);
   const seasonYear = 2026;
@@ -91,7 +91,7 @@ export function dealLeagueSnapshot(
 
 export function createFreshLeagueSnapshot(
   leagueName = 'Dynasty Hoops GM',
-  simIntervalHours = 24,
+  simIntervalHours = 8,
   preferredTeam?: { teamIndex: number; quality: TeamQualityPreference }
 ): LeagueSnapshot {
   return dealLeagueSnapshot(

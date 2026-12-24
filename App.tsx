@@ -368,6 +368,14 @@ export default function App() {
     setBusyLabel,
     persist,
     rememberBoxIds,
+    stopOnEvents: appSettings.stopSimOnEvents,
+    onSimStopped: (reason, simulatedDays) => {
+      appAlert(
+        'Sim stopped',
+        `Stopped after ${simulatedDays} ${simulatedDays === 1 ? 'day' : 'days'} — ${reason.title}.\n\n${reason.message}`,
+        [{ text: 'OK' }]
+      );
+    },
   });
 
   const handleSyncServer = useCallback(async () => {
@@ -1414,6 +1422,9 @@ export default function App() {
           ) : activeTab === 'hub' ? (
             <DashboardScreen
               snapshot={snapshot}
+              boxScores={boxScores}
+              boxScoreIds={boxScoreIds}
+              onLoadBoxScore={handleLoadBoxScore}
               serverTimeSource={serverTime.source}
               serverOffsetMs={serverTime.ms - Date.now()}
               isCloudConfigured={isSupabaseConfigured}
@@ -1449,6 +1460,8 @@ export default function App() {
               onOpenOffseason={() => setActiveTab('hub')}
               onSyncServerTime={handleSyncServer}
               onOpenSettings={() => setSettingsOpen(true)}
+              stopOnEvents={appSettings.stopSimOnEvents}
+              onToggleStopOnEvents={(v) => updateAppSetting('stopSimOnEvents', v)}
             />
           ) : null}
 

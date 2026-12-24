@@ -558,6 +558,26 @@ test('waivePlayer: keeps the contract as dead money and waiver-flags the player;
 // Extensions
 // ---------------------------------------------------------------------------
 
+test('low morale blocks free-agent signings and contract extensions', () => {
+  const teams = [makeTeam('AA')];
+  const fa = {
+    ...makePlayer({ id: 'fa-low', teamId: null, ovr: 75, salaryM: 0, years: 0 }),
+    morale: 10,
+  };
+  const signing = signFreeAgent('fa-low', 'AA', [fa], teams, CAP, 2);
+  assert.equal(signing.ok, false);
+  assert.match(signing.error ?? '', /refuses to sign/i);
+
+  const ext = {
+    ...makePlayer({ id: 'ext-low', teamId: 'AA', ovr: 82, age: 27, salaryM: 10, years: 2 }),
+    morale: 10,
+  };
+  const players = [...makeRoster('AA', 10), ext];
+  const extension = extendPlayerContract('ext-low', 'AA', players, CAP);
+  assert.equal(extension.ok, false);
+  assert.match(extension.error ?? '', /refuses to re-sign/i);
+});
+
 test('getExtensionOffer: preferred length, discount from the ask, and the 5-year total cap', () => {
   const p = makePlayer({ id: 'ext', teamId: 'AA', pos: 'SG', ovr: 82, age: 27, salaryM: 20, years: 1 });
   const pref = getContractLengthPreference(p);

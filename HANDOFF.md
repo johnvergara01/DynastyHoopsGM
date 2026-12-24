@@ -1367,3 +1367,81 @@ IDs are the original section numbers (§3–§90), kept so cross-references in s
 - **UI (`src/screens/RosterScreen.tsx`):** the roster table meta line under the player name now shows ` • 2W` right after the position when the contract is two-way (for example `SF • 2W • 6'6" • #12`). The salary column stays money-only because it is narrow and `2W` is a roster status like `INJ` or `ON WAIVERS`.
 - **Tests:** `tests/ui/screens.test.tsx` adds a Roster test that marks a user player as two-way and finds the `• 2W •` meta text. 34 UI tests in 4 files; 318 Node tests unchanged.
 - **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run test:ui` 34/34 pass, `npm test` 318/318 pass. No engine or storage changes. The updated roster row was not viewed on a device.
+
+### §184 · 2026-12-24 — Low-morale contract refusals
+
+- **Rule (`src/engine/morale.ts`):** new `MORALE_REFUSAL_THRESHOLD = 40` and `refusesContract(player)` (true when morale is at or below the threshold, so absent morale 70 never refuses). A refusing player will not sign or re-sign any contract: `acceptsContractOffer` returns false, `signFreeAgent`, `extendPlayerContract`, `signTwoWayContract` and `resignPlayer` return `He refuses to sign/re-sign because his morale is too low.`, and CPU/offseason re-signs and free-agency signings skip him (best rival offers are null, CPU FA and two-way loops skip him). `resignPlayer` rejects before the salary checks. In free agency, a pending user offer for a refusing player stays unsigned with a `refuses to sign: his morale is too low` news line.
+- **Recovery (`src/engine/freeAgency.ts`):** `simulateFreeAgencyDay` drifts free agents' morale toward 70 by at most one daily step (`driftFreeAgentMorale`), so a low-morale free agent can recover during free agency instead of being blocked forever. Re-sign phase has no day drift; a refusing expiring player is let go or walks.
+- **UI (`src/screens/OffseasonScreen.tsx`):** expiring and free-agent rows show a warning line (`Refuses to re-sign/sign — morale too low (X/40)`) when the player refuses.
+- **Tests:** `tests/morale.test.ts` (refusesContract boundary), `tests/offseason.test.ts` (re-sign refusal + above-threshold signing; FA offer refusal, no rival offer, pending offer refused on the next day and morale drift), `tests/gmActions.test.ts` (signFreeAgent and extension refusal). 322 Node tests in 26 files.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 322/322 pass. The new warning lines were not viewed on a device.
+
+### §185 · 2026-12-24 — Stronger morale ask penalty, refusal only at very low morale
+
+- **Ask penalty (`src/engine/morale.ts`):** `MORALE_ASK_SWING` is now 0.30 (was 0.05) over `MORALE_ASK_RANGE = 50` points from the 70 baseline: asks are 0.82 at 100 morale, 1.0 at 70, about 1.18 at 40, and 1.30 at 20 or below. The penalty grows step by step as morale falls. `getContractAsk` already multiplies by `moraleAskFactor`, so re-sign, free-agency and extension asks all include it.
+- **Refusal only at very low morale:** `MORALE_REFUSAL_THRESHOLD` is now 20 (was 40), so players ask for more money first and refuse only at 20 morale or below. All refusal paths added in §184 are unchanged and use the constant.
+- **UI (`src/screens/OffseasonScreen.tsx`):** re-sign and free-agency card notes say unhappy players ask for more money and refuse at 20 morale or below; the refusal warning text uses the threshold constant.
+- **Tests:** `tests/morale.test.ts` updates the ask-factor bounds and checks the penalty grows as morale falls; `tests/gmActions.test.ts` refusal fixtures use morale 10. 322 Node tests in 26 files.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 322/322 pass. The updated notes were not viewed on a device.
+
+### §186 · 2026-12-24 — Sim interval changed from 24 hours to 8 hours
+
+- **Defaults (`src/storage/leagueFactory.ts`, `supabase/schema.sql`):** `createLeagueShellSnapshot` and `createFreshLeagueSnapshot` now default `simIntervalHours` to 8 (was 24); the Supabase `leagues.sim_interval_hours` column default is 8.
+- **Migration (`src/storage/migrations.ts`):** `CURRENT_SCHEMA_VERSION = 11`; new `migrateV10ToV11` moves saves with `simIntervalHours: 24` to 8 and keeps other custom intervals unchanged (input not mutated). Local saves and cloud pulls go through `migrateSnapshot`, so existing leagues also move to 8 hours.
+- **Tests:** `tests/storageMigrations.test.ts` updates the schema check to 11 and adds the v10 -> v11 interval test. 323 Node tests in 26 files.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 323/323 pass. No device or live Supabase check was run.
+
+### §187 · 2026-12-24 — Cleaner box score and tappable Hub results
+
+- **Box score layout (`src/components/BoxScoreModal.tsx`):** new score header (team abbreviations, team names, large scores with the winner in green, OT label), pill Close button, rounded card. Each team section now has one header row (PLAYER / MIN / PTS / REB / AST) and one row per player with the main stats on the first line and a muted second line for `FG x/y · 3P x/y · FT x/y · STL · BLK · TO · PF`. The old two-row grid with mismatched sub-headers and the unused `pct` helper were removed. Props and behaviour (tabs, loading, archived message) are unchanged.
+- **Hub results (`src/screens/DashboardScreen.tsx`, `App.tsx`):** `DashboardScreen` gains optional `boxScores`, `boxScoreIds` and `onLoadBoxScore` props (passed from `App.tsx`). Each row in `DAY N FINAL SCORES` is now a `TouchableOpacity` with a `›` chevron and accessibility label `View box score: AWAY at HOME`; tapping opens the shared `BoxScoreModal` (regular and playoff games), loading from the session cache or on-demand storage with a stale-response guard.
+- **Tests:** `tests/ui/components.test.tsx` checks the new score numbers, team names and detail line; `tests/ui/screens.test.tsx` adds a Hub test where pressing a final-score row opens the modal with the box score. 35 UI tests in 4 files; 323 Node tests unchanged.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run test:ui` 35/35 pass. The new box score look and Hub modal were not viewed on a device.
+
+### §188 · 2026-12-24 — GitHub Actions workflow to build the Android APK
+
+- **Workflow (`.github/workflows/build-android-apk.yml`, new):** runs on manual dispatch and on pushes to `main` that touch app code/config/assets. Steps: Node 22 + `npm ci`, JDK 17 (Temurin), Android SDK, `npx expo prebuild --platform android --clean --no-install`, `./gradlew assembleRelease --no-daemon`, then uploads `android/app/build/outputs/apk/release/*.apk` as the `dynasty-hoops-gm-release-apk` artifact (30-day retention). No Expo account or secrets are needed. The release APK is signed with the default debug keystore (fine for testing, not for Play Store upload).
+- **Checks:** workflow YAML parsed; the workflow itself has not run on GitHub yet (local environment has no Android SDK build check).
+
+### §189 · 2026-12-24 — Team colors inspired by real NBA teams
+
+- **Palette (`src/engine/generateLeague.ts`):** the 30 `CITIES` entries now use primary/secondary colors from the real-life NBA team in that city (for example Dallas `#00538C`/`#B8A26B`, Chicago `#CE1141`/`#000000`, Boston `#007A33`/`#BA9653`, Golden State `#1D428A`/`#FFC72C`, Lakers `#552583`/`#FDB927`, Miami `#98002E`/`#F9A01B`). Team names, shapes and city order are unchanged; `LEAGUE_TEAM_COLORS` maps `team-01`..`team-30` to the new colors.
+- **Migration (`src/storage/migrations.ts`):** `CURRENT_SCHEMA_VERSION = 12`; new `migrateV11ToV12` updates logo colors for standard generated team ids so existing saves get the new colors; custom team ids stay unchanged and the input is not mutated.
+- **Tests:** `tests/storageMigrations.test.ts` updates the schema check to 12 and adds the v11 -> v12 color test. 324 Node tests in 26 files.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 324/324 pass. The new colors were not viewed on a device.
+
+### §190 · 2026-12-24 — City-themed team renames
+
+- **Renamed teams (`src/engine/generateLeague.ts`):** 20 of 30 names now fit their city better: Dallas Wranglers, Chicago Wind, San Francisco Seals, Houston Roughnecks, Phoenix Firebirds, Los Angeles Stars, Memphis Blues, Philadelphia Liberty, Miami Tides, Milwaukee Brewmasters, Charlotte Speed, Cleveland Rockers, Inglewood Aviators, Brooklyn Bridges, Sacramento Gold, Washington Capitol, New York Empire, San Antonio Missions, Indianapolis Racers, Atlanta Phoenix. Denver Summit, Boston Forge, Toronto Towers, Minneapolis Frost, New Orleans Crescent, Oklahoma City Bison, Detroit Foundry, Portland Pioneers, Orlando Orbit and Salt Lake City Alpine keep their names. Abbreviations, colors and team ids did not change; `LEAGUE_TEAM_NAMES` maps `team-01`..`team-30` to the new names.
+- **Migration (`src/storage/migrations.ts`):** `CURRENT_SCHEMA_VERSION = 13`; new `migrateV12ToV13` renames standard generated teams (`team-01`..`team-30`) in existing saves; custom team ids stay unchanged and the input is not mutated.
+- **Tests:** `tests/storageMigrations.test.ts` updates the schema check to 13 and adds the v12 -> v13 rename test. 325 Node tests in 26 files.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 325/325 pass. The new names were not viewed on a device.
+
+### §191 · 2026-12-24 — Auto-stop multi-day sims on urgent events
+
+- **Detection (`src/engine/simStop.ts`):** new pure `simStopReason(before, after)` checks one simulated day for urgent events: a new incoming CPU trade offer for the user team (new `pendingTradeOffer.id`), the trade deadline just closing, the regular season ending and playoffs starting, or a new season-ending injury to a user player. Each returns a `{ kind, title, message }` reason. Pre-existing offers or injuries do not stop the sim again.
+- **Sim loop (`src/app/useSimHandlers.ts`, `App.tsx`):** `useSimHandlers` takes `stopOnEvents` (default true) and `onSimStopped`. When simulating more than one day with the toggle on, each day checks `simStopReason` and breaks on the first urgent event; the result is saved, then an alert shows how many days ran and why the sim stopped. Single-day sims are not checked.
+- **Toggle (`src/screens/DashboardScreen.tsx`, `src/app/appSettings.ts`):** Hub sim card has an "Auto-stop long sims" ON/OFF switch under the Sim Week / Sim Month / Sim Season buttons. It persists in `AppSettings.stopSimOnEvents` (AsyncStorage settings key), default ON.
+- **Tests:** new `tests/simStop.test.ts` covers trade offers (new, repeated, other team, replaced), trade deadline crossing, playoffs start, season-ending injuries (user, repeat, CPU) and normal days. `tests/ui/screens.test.tsx` adds a toggle test. 330 Node tests in 27 files, 36 UI tests.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 330/330 pass, `npm run test:ui` 36/36 pass. The toggle and stop alert were not viewed on a device.
+
+### §192 · 2026-12-24 — Auto-stop on the trade deadline day itself
+
+- **Deadline stop (`src/engine/simStop.ts`):** the deadline stop now fires when the sim reaches the deadline day (`after.league.currentGameDay === tradeDeadlineDay(schedule)` while the day before was earlier), not after the deadline has passed. The sim stops with the deadline day still unplayed so the user can make last-minute trades while trades are still open (trades stay open on the deadline day because `isPastTradeDeadline` only turns true on the next day). Message: "Trade deadline today (Day N). Make your last trades before you sim past it."
+- **Tests:** `tests/simStop.test.ts` updates the deadline test (stop on day 8 -> 9, no stop on 9 -> 10 or 10 -> 11) and the normal-day test (7 -> 8). 330 Node tests in 27 files.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 330/330 pass. The updated stop was not viewed on a device.
+
+### §193 · 2026-12-24 — Player archetypes use overall tiers
+
+- **Overall tiers (`src/utils/grades.ts`):** new `overallTierLabel(value)` and `OverallTier` type match the `ratingValueColor` bands: 97+ MVP (gold), 90–96 Superstar (green), 83–89 All-Star (blue), 73–82 Starter (slate), 66–72 Rotation (purple), 65 and under Reserve (red).
+- **Archetypes (`src/engine/archetype.ts`):** `getPlayerArchetype` now returns `<style> <tier>`, for example `2-Way MVP` for a 98 overall scorer with strong defense, `3&D All-Star`, `Sharpshooting Starter`, `Floor General Superstar`, `Rim Protector Rotation`. Skill styles replace the old role-specific nouns (`Two-Way Superstar` -> `2-Way`, `3&D Wing` -> `3&D`, `Sharpshooting Wing` -> `Sharpshooting`, `Glass-Cleaning Big` -> `Glass Cleaner`, `Stretch Rim Protector` -> `Stretch Defender`, `3PT Specialist` -> `Spot-Up`, etc.). Fallbacks now include the tier: `Upside Rotation`, `Energy Rotation`, `Balanced Superstar`, or `<tier> <Guard|Wing|Big>` (`Starter Guard`, `Rotation Big`). The skill thresholds and position-role logic are unchanged.
+- **Tests:** `tests/misc.test.ts` updates the archetype tests to the new labels and adds an `overallTierLabel` band test (including `2-Way MVP` at 98 overall and the 65/66 and 96/97 edges). 331 Node tests in 27 files.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 331/331 pass. The new labels were not viewed on a device.
+
+### §194 · 2026-12-24 — Auto-generated 2D player portraits
+
+- **Portrait generator (`src/engine/portrait.ts`):** new pure `getPlayerPortrait(player)` builds a stable cartoon look from the player's id and name, so old saves need no migration and get portraits too. `heritageForLastName` maps surnames to heritage groups (East Asian: Sato, Kim, Park, Chen, Nguyen, Zhang, Nakamura, Lee, Han and more; South Asian: Patel, Khan, Shah and more; Middle Eastern: Abdul, Osman, Asik and more; Black: Okafor, Acheampong, Antetokounmpo and more; Hispanic: Alvarez, De La Cruz, Rodriguez and more; otherwise white/European). The look has skin tone, hair style and color (short, wavy, buzz, fade, curly, afro, braids, bun, long, bald, mohawk, flat top), facial hair (stubble, mustache, goatee, full), eye shape/color, nose, mouth, head size, backdrop, and accessories (headband, glasses, earring left/right, chain). Older players (33+) can get gray hair, and 34+ can be bald or buzzed. `mixHex` blends colors.
+- **Portrait component (`src/components/PlayerPortrait.tsx`):** new SVG portrait using `react-native-svg` (`npx expo install react-native-svg`, SDK 58 compatible). Draws a cartoon bust with background shapes, team-colored jersey and number, collar, headband and other accessories, plus highlights. Works with no team (neutral slate colors) for draft prospects.
+- **Where shown:** Roster player details header, shared `PlayerQuickView` (Trade, Free Agency, Draft scouting card) and each Draft board row (small portrait). The jersey and headband use the team's primary/secondary colors.
+- **Tests:** new `tests/portrait.test.ts` covers surname-to-heritage mapping (including Asian names, case and compound names), determinism, valid fields, variety across players, accessories, older-player gray/bald, and `mixHex`. 336 Node tests in 28 files; 36 UI tests in 4 files.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 336/336 pass, `npm run test:ui` 36/36 pass. The portraits were not viewed on a device.

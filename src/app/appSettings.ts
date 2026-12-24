@@ -8,12 +8,15 @@ export interface AppSettings {
   haptics: boolean;
   highContrast: boolean;
   largeText: boolean;
+  /** Stops multi-day sims early on trade offers, deadline, playoffs or injuries. */
+  stopSimOnEvents: boolean;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   haptics: true,
   highContrast: false,
   largeText: false,
+  stopSimOnEvents: true,
 };
 
 export const SETTINGS_STORAGE_KEY = 'dynastyhoopsgm-settings';
@@ -32,6 +35,10 @@ export function parseAppSettings(raw: string | null): AppSettings {
           : DEFAULT_APP_SETTINGS.highContrast,
       largeText:
         typeof parsed.largeText === 'boolean' ? parsed.largeText : DEFAULT_APP_SETTINGS.largeText,
+      stopSimOnEvents:
+        typeof parsed.stopSimOnEvents === 'boolean'
+          ? parsed.stopSimOnEvents
+          : DEFAULT_APP_SETTINGS.stopSimOnEvents,
     };
   } catch {
     return DEFAULT_APP_SETTINGS;

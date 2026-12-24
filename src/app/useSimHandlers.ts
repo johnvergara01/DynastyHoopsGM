@@ -6,6 +6,7 @@ import { useCallback } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { simulateLeagueDay } from '../engine/leagueDay';
 import { getSeasonPhase, type PlayoffSimMode } from '../engine/playoffs';
+import { simStopReason, type SimStopReason } from '../engine/simStop';
 import type { GameSimulationResult } from '../engine/simulateGame';
 import type { LeagueSnapshot } from '../engine/types';
 import { hapticSuccess } from './haptics';
@@ -21,6 +22,10 @@ export interface SimHandlerDeps {
     nextBoxes?: Record<string, GameSimulationResult>
   ) => Promise<void>;
   rememberBoxIds: (record: Record<string, GameSimulationResult>) => void;
+  /** When true, multi-day sims stop on trade offers, deadline, playoffs or injuries. */
+  stopOnEvents?: boolean;
+  /** Called after a multi-day sim stopped early for an urgent event. */
+  onSimStopped?: (reason: SimStopReason, simulatedDays: number) => void;
 }
 
 export function useSimHandlers({
@@ -31,6 +36,8 @@ export function useSimHandlers({
   setBusyLabel,
   persist,
   rememberBoxIds,
+  stopOnEvents = true,
+  onSimStopped,
 }: SimHandlerDeps) {
   const handleSimDays = useCallback(
     async (days: number) => {
@@ -41,14 +48,25 @@ export function useSimHandlers({
       try {
         let current = snapshot;
         let mergedBoxes = { ...boxScores };
+        let stopReason: SimStopReason | null = null;
+        let simulatedDays = 0;
         for (let i = 0; i < days; i++) {
+          const before = current;
           const step = simulateLeagueDay(current, true);
           if (!step.simulated) {
             current = step.snapshot;
             break;
           }
           current = step.snapshot;
+          simulatedDays += 1;
           Object.assign(mergedBoxes, step.results);
+          if (days > 1 && stopOnEvents) {
+            const reason = simStopReason(before, current);
+            if (reason) {
+              stopReason = reason;
+              break;
+            }
+          }
           // Yield to the UI thread between game days so long sims stay responsive.
           if (i < days - 1) {
             setBusyLabel(`Simulating game day ${i + 2} of ${days}...`);
@@ -58,12 +76,23 @@ export function useSimHandlers({
         rememberBoxIds(mergedBoxes);
         await persist(current, mergedBoxes);
         hapticSuccess();
+        if (stopReason) onSimStopped?.(stopReason, simulatedDays);
       } finally {
         setSimulating(false);
         setBusyLabel(null);
       }
     },
-    [snapshot, boxScores, simulating, setSimulating, setBusyLabel, persist, rememberBoxIds]
+    [
+      snapshot,
+      boxScores,
+      simulating,
+      setSimulating,
+      setBusyLabel,
+      persist,
+      rememberBoxIds,
+      stopOnEvents,
+      onSimStopped,
+    ]
   );
 
   const handleSimPlayoffs = useCallback(

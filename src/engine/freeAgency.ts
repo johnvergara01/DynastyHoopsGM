@@ -23,6 +23,14 @@ import {
   isTwoWayEligible,
   twoWaySalaryFor,
 } from './twoWay';
+import {
+  getMorale,
+  MORALE_BASELINE,
+  MORALE_DAILY_STEP,
+  MORALE_MAX,
+  MORALE_MIN,
+  refusesContract,
+} from './morale';
 import { isTwoWayPlayer } from './twoWayRules';
 import { FreeAgentOffer, LeagueSnapshot, OffseasonState, Player, Team } from './types';
 
@@ -108,6 +116,8 @@ export function bestRivalOffer(
   if (!off || off.phase !== 'freeAgency') return null;
   const player = snapshot.players.find((p) => p.id === playerId);
   if (!player || player.teamId !== null || player.onWaivers) return null;
+  // A player who is too unhappy refuses every offer, rival offers included.
+  if (refusesContract(player)) return null;
   if (player.ratings.overall < RIVAL_INTEREST_OVR) return null;
 
   const cap = snapshot.league.salaryCap;
@@ -199,6 +209,9 @@ export function submitFreeAgentOffer(
   if (player.onWaivers) {
     return { ok: false, error: 'Player is on waivers and cannot be signed yet.' };
   }
+  if (refusesContract(player)) {
+    return { ok: false, error: 'He refuses to sign because his morale is too low.' };
+  }
 
   const cap = snapshot.league.salaryCap;
   const offerYears = Math.max(1, Math.min(4, Math.round(years)));
@@ -261,6 +274,25 @@ export function withdrawFreeAgentOffer(snapshot: LeagueSnapshot, playerId: strin
   };
 }
 
+/** Moves free agents' morale toward the baseline by at most one daily step. */
+function driftFreeAgentMorale(players: Player[]): Player[] {
+  let changed = false;
+  const next = players.map((p) => {
+    if (p.teamId !== null) return p;
+    const current = getMorale(p);
+    if (current === MORALE_BASELINE) return p;
+    const step = Math.max(
+      -MORALE_DAILY_STEP,
+      Math.min(MORALE_DAILY_STEP, MORALE_BASELINE - current)
+    );
+    const morale = Math.max(MORALE_MIN, Math.min(MORALE_MAX, Math.round(current + step)));
+    if (p.morale === undefined && morale === MORALE_BASELINE) return p;
+    changed = true;
+    return { ...p, morale };
+  });
+  return changed ? next : players;
+}
+
 /**
  * One day of free agency. First the user's pending offers are resolved: each
  * player picks the higher of the user's offer and the best rival offer for the
@@ -273,7 +305,9 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
   if (!off || off.phase !== 'freeAgency') return snapshot;
   if (off.freeAgencyDay >= off.freeAgencyDays) return snapshot;
 
-  let players = [...snapshot.players];
+  // Free agents drift back toward baseline morale each day, so a low-morale
+  // player who refuses offers can recover during free agency.
+  let players = driftFreeAgentMorale([...snapshot.players]);
   let teams = [...snapshot.teams];
   const news = [...off.news];
   const day = off.freeAgencyDay + 1;
@@ -297,6 +331,10 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     const player = players.find((p) => p.id === offer.playerId);
     if (!player || player.teamId !== null || player.onWaivers) continue;
     const name = `${player.firstName} ${player.lastName}`;
+    if (refusesContract(player)) {
+      news.unshift(`FA Day ${day} - ${name} refuses to sign: his morale is too low`);
+      continue;
+    }
     const pref = getContractLengthPreference(player);
     const demand = getAcceptableSalary(player, capScale, pref.preferredYears, off.freeAgencyDay);
     const userTerms = `${offer.years}y, $${(offer.salary / 1e6).toFixed(1)}M`;
@@ -531,6 +569,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     const overSecondApron = teamPayroll > secondApronLine(cap);
     const targetIdx = pool.findIndex((fa) => {
       if (isBlockedFromTeam(fa, baseTeam.id, snapshot.league.seasonYear)) return false;
+      if (refusesContract(fa)) return false;
       const years = yearsFor(fa);
       // CPU offers pay the player's ask (the same price acceptance checks),
       // so young/upside players and off-length deals are not undervalued.
@@ -612,6 +651,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
         fa.teamId === null &&
         !fa.onWaivers &&
         isTwoWayEligible(fa) &&
+        !refusesContract(fa) &&
         !isBlockedFromTeam(fa, team.id, snapshot.league.seasonYear)
     );
     if (idx === -1) continue;

@@ -141,37 +141,55 @@ const CITIES: {
   secondary: string;
   shape: 'shield' | 'circle' | 'diamond';
 }[] = [
-  { city: 'Dallas', name: 'Dynamos', abbr: 'DAL', conf: 'West', primary: '#0F4C81', secondary: '#F59E0B', shape: 'shield' },
-  { city: 'Chicago', name: 'Cobras', abbr: 'CHI', conf: 'East', primary: '#111827', secondary: '#10B981', shape: 'diamond' },
-  { city: 'Denver', name: 'Summit', abbr: 'DEN', conf: 'West', primary: '#065F46', secondary: '#34D399', shape: 'circle' },
-  { city: 'Boston', name: 'Forge', abbr: 'BOS', conf: 'East', primary: '#7C2D12', secondary: '#FBBF24', shape: 'shield' },
-  { city: 'San Francisco', name: 'Peaks', abbr: 'SFA', conf: 'West', primary: '#1E3A8A', secondary: '#93C5FD', shape: 'diamond' },
-  { city: 'Houston', name: 'Canyon', abbr: 'HOU', conf: 'West', primary: '#991B1B', secondary: '#FDE68A', shape: 'shield' },
-  { city: 'Toronto', name: 'Towers', abbr: 'TOR', conf: 'East', primary: '#4C1D95', secondary: '#FACC15', shape: 'circle' },
-  { city: 'Phoenix', name: 'Gulls', abbr: 'PHX', conf: 'West', primary: '#0369A1', secondary: '#E0F2FE', shape: 'diamond' },
-  { city: 'Los Angeles', name: 'Miners', abbr: 'LAM', conf: 'West', primary: '#92400E', secondary: '#FCD34D', shape: 'shield' },
-  { city: 'Memphis', name: 'Solstice', abbr: 'MEM', conf: 'West', primary: '#B45309', secondary: '#FEF08A', shape: 'circle' },
-  { city: 'Philadelphia', name: 'Sentinels', abbr: 'PHI', conf: 'East', primary: '#1F2937', secondary: '#60A5FA', shape: 'shield' },
-  { city: 'Minneapolis', name: 'Frost', abbr: 'MIN', conf: 'West', primary: '#0F766E', secondary: '#5EEAD4', shape: 'diamond' },
-  { city: 'Miami', name: 'Stags', abbr: 'MIA', conf: 'East', primary: '#3F6212', secondary: '#BEF264', shape: 'shield' },
-  { city: 'Milwaukee', name: 'Monarchs', abbr: 'MIL', conf: 'East', primary: '#581C87', secondary: '#E9D5FF', shape: 'circle' },
-  { city: 'New Orleans', name: 'Crescent', abbr: 'NOL', conf: 'West', primary: '#14532D', secondary: '#86EFAC', shape: 'diamond' },
-  { city: 'Charlotte', name: 'Surge', abbr: 'CHA', conf: 'East', primary: '#1D4ED8', secondary: '#38BDF8', shape: 'circle' },
-  { city: 'Cleveland', name: 'Keepers', abbr: 'CLE', conf: 'East', primary: '#374151', secondary: '#F97316', shape: 'shield' },
-  { city: 'Oklahoma City', name: 'Bison', abbr: 'OKC', conf: 'West', primary: '#7F1D1D', secondary: '#FCA5A5', shape: 'diamond' },
-  { city: 'Detroit', name: 'Foundry', abbr: 'DET', conf: 'East', primary: '#172554', secondary: '#EF4444', shape: 'shield' },
-  { city: 'Inglewood', name: 'Voyagers', abbr: 'ING', conf: 'West', primary: '#312E81', secondary: '#FBBF24', shape: 'circle' },
-  { city: 'Portland', name: 'Pioneers', abbr: 'POR', conf: 'West', primary: '#78350F', secondary: '#A7F3D0', shape: 'diamond' },
-  { city: 'Brooklyn', name: 'Foxes', abbr: 'BKN', conf: 'East', primary: '#9A3412', secondary: '#FED7AA', shape: 'circle' },
-  { city: 'Sacramento', name: 'Skyline', abbr: 'SAC', conf: 'West', primary: '#881337', secondary: '#FDA4AF', shape: 'shield' },
-  { city: 'Orlando', name: 'Orbit', abbr: 'ORL', conf: 'East', primary: '#27272A', secondary: '#F43F5E', shape: 'diamond' },
-  { city: 'Washington', name: 'Brigade', abbr: 'WAS', conf: 'East', primary: '#0C4A6E', secondary: '#FDE047', shape: 'shield' },
-  { city: 'New York', name: 'Corsairs', abbr: 'NYK', conf: 'East', primary: '#134E4A', secondary: '#2DD4BF', shape: 'circle' },
-  { city: 'San Antonio', name: 'Centurions', abbr: 'SAS', conf: 'West', primary: '#451A03', secondary: '#F59E0B', shape: 'shield' },
-  { city: 'Indianapolis', name: 'Founders', abbr: 'IND', conf: 'East', primary: '#1E40AF', secondary: '#67E8F9', shape: 'diamond' },
-  { city: 'Atlanta', name: 'Talons', abbr: 'ATL', conf: 'East', primary: '#18181B', secondary: '#EAB308', shape: 'shield' },
-  { city: 'Salt Lake City', name: 'Alpine', abbr: 'SLC', conf: 'West', primary: '#701A75', secondary: '#F0ABFC', shape: 'circle' },
+  // Colors are inspired by the real-life NBA team in each city.
+  { city: 'Dallas', name: 'Wranglers', abbr: 'DAL', conf: 'West', primary: '#00538C', secondary: '#B8A26B', shape: 'shield' },
+  { city: 'Chicago', name: 'Wind', abbr: 'CHI', conf: 'East', primary: '#CE1141', secondary: '#000000', shape: 'diamond' },
+  { city: 'Denver', name: 'Summit', abbr: 'DEN', conf: 'West', primary: '#0E2240', secondary: '#FEC524', shape: 'circle' },
+  { city: 'Boston', name: 'Forge', abbr: 'BOS', conf: 'East', primary: '#007A33', secondary: '#BA9653', shape: 'shield' },
+  { city: 'San Francisco', name: 'Seals', abbr: 'SFA', conf: 'West', primary: '#1D428A', secondary: '#FFC72C', shape: 'diamond' },
+  { city: 'Houston', name: 'Roughnecks', abbr: 'HOU', conf: 'West', primary: '#CE1141', secondary: '#000000', shape: 'shield' },
+  { city: 'Toronto', name: 'Towers', abbr: 'TOR', conf: 'East', primary: '#753BBD', secondary: '#CE1141', shape: 'circle' },
+  { city: 'Phoenix', name: 'Firebirds', abbr: 'PHX', conf: 'West', primary: '#1D1160', secondary: '#E56020', shape: 'diamond' },
+  { city: 'Los Angeles', name: 'Stars', abbr: 'LAM', conf: 'West', primary: '#552583', secondary: '#FDB927', shape: 'shield' },
+  { city: 'Memphis', name: 'Blues', abbr: 'MEM', conf: 'West', primary: '#5D76A9', secondary: '#F5B112', shape: 'circle' },
+  { city: 'Philadelphia', name: 'Liberty', abbr: 'PHI', conf: 'East', primary: '#006BB6', secondary: '#ED174C', shape: 'shield' },
+  { city: 'Minneapolis', name: 'Frost', abbr: 'MIN', conf: 'West', primary: '#0C2340', secondary: '#78BE20', shape: 'diamond' },
+  { city: 'Miami', name: 'Tides', abbr: 'MIA', conf: 'East', primary: '#98002E', secondary: '#F9A01B', shape: 'shield' },
+  { city: 'Milwaukee', name: 'Brewmasters', abbr: 'MIL', conf: 'East', primary: '#00471B', secondary: '#EEE1C6', shape: 'circle' },
+  { city: 'New Orleans', name: 'Crescent', abbr: 'NOL', conf: 'West', primary: '#0C2340', secondary: '#C8102E', shape: 'diamond' },
+  { city: 'Charlotte', name: 'Speed', abbr: 'CHA', conf: 'East', primary: '#00788C', secondary: '#1D1160', shape: 'circle' },
+  { city: 'Cleveland', name: 'Rockers', abbr: 'CLE', conf: 'East', primary: '#860038', secondary: '#FDBB30', shape: 'shield' },
+  { city: 'Oklahoma City', name: 'Bison', abbr: 'OKC', conf: 'West', primary: '#007AC1', secondary: '#EF3B24', shape: 'diamond' },
+  { city: 'Detroit', name: 'Foundry', abbr: 'DET', conf: 'East', primary: '#C8102E', secondary: '#1D42BA', shape: 'shield' },
+  { city: 'Inglewood', name: 'Aviators', abbr: 'ING', conf: 'West', primary: '#C8102E', secondary: '#1D428A', shape: 'circle' },
+  { city: 'Portland', name: 'Pioneers', abbr: 'POR', conf: 'West', primary: '#E03A3E', secondary: '#000000', shape: 'diamond' },
+  { city: 'Brooklyn', name: 'Bridges', abbr: 'BKN', conf: 'East', primary: '#000000', secondary: '#FFFFFF', shape: 'circle' },
+  { city: 'Sacramento', name: 'Gold', abbr: 'SAC', conf: 'West', primary: '#5A2D81', secondary: '#63727A', shape: 'shield' },
+  { city: 'Orlando', name: 'Orbit', abbr: 'ORL', conf: 'East', primary: '#0077C0', secondary: '#C4CED4', shape: 'diamond' },
+  { city: 'Washington', name: 'Capitol', abbr: 'WAS', conf: 'East', primary: '#002B5C', secondary: '#E31837', shape: 'shield' },
+  { city: 'New York', name: 'Empire', abbr: 'NYK', conf: 'East', primary: '#006BB6', secondary: '#F58426', shape: 'circle' },
+  { city: 'San Antonio', name: 'Missions', abbr: 'SAS', conf: 'West', primary: '#000000', secondary: '#C4CED4', shape: 'shield' },
+  { city: 'Indianapolis', name: 'Racers', abbr: 'IND', conf: 'East', primary: '#002D62', secondary: '#FDBB30', shape: 'diamond' },
+  { city: 'Atlanta', name: 'Phoenix', abbr: 'ATL', conf: 'East', primary: '#E03A3E', secondary: '#C1D32F', shape: 'shield' },
+  { city: 'Salt Lake City', name: 'Alpine', abbr: 'SLC', conf: 'West', primary: '#002B5C', secondary: '#F9A01B', shape: 'circle' },
 ];
+
+/**
+ * Team logo colors keyed by generated team id (`team-01` .. `team-30`, in
+ * CITIES order). The v11 -> v12 migration uses this so existing saves get the
+ * real-life-inspired colors too.
+ */
+export const LEAGUE_TEAM_COLORS: Record<string, { primary: string; secondary: string }> = {};
+/** Team names keyed by generated team id (used by the v12 -> v13 rename migration). */
+export const LEAGUE_TEAM_NAMES: Record<string, string> = {};
+CITIES.forEach((cfg, idx) => {
+  const id = `team-${String(idx + 1).padStart(2, '0')}`;
+  LEAGUE_TEAM_COLORS[id] = {
+    primary: cfg.primary,
+    secondary: cfg.secondary,
+  };
+  LEAGUE_TEAM_NAMES[id] = cfg.name.trim();
+});
 
 const clamp = (val: number, min: number, max: number) =>
   Math.max(min, Math.min(max, val));

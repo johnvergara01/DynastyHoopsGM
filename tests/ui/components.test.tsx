@@ -60,11 +60,13 @@ describe('BoxScoreModal', () => {
     );
 
     expect(screen.getByText('Dynamos vs Comets')).toBeTruthy();
-    expect(screen.getByText('T2 98 — 101 T1')).toBeTruthy();
+    expect(screen.getByText('98')).toBeTruthy();
+    expect(screen.getByText('101')).toBeTruthy();
     expect(screen.getByText('Marcus Reed')).toBeTruthy();
     expect(screen.getByText('Eli Vance')).toBeTruthy();
     expect(screen.getByText('Harbor Comets')).toBeTruthy();
     expect(screen.getByText('Metro Dynamos')).toBeTruthy();
+    expect(screen.getAllByText(/FG 8\/16/).length).toBe(2);
 
     await fireEvent.press(screen.getByText('Play-by-Play'));
     expect(screen.getByText('Q1 12:00 — Tip-off, Dynamos ball.')).toBeTruthy();
