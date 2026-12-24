@@ -19,7 +19,7 @@ import type { LeagueSnapshot, Team, TeamStrategy } from '../engine/types';
  * step to MIGRATION_STEPS whenever the snapshot shape changes. Saves without
  * a `schemaVersion` are version 0.
  */
-export const CURRENT_SCHEMA_VERSION = 9;
+export const CURRENT_SCHEMA_VERSION = 10;
 
 /**
  * v0 -> v1: all backfills that existed before schemaVersion was introduced
@@ -195,6 +195,26 @@ export function migrateV8ToV9(snapshot: LeagueSnapshot): LeagueSnapshot {
   };
 }
 
+/**
+ * v9 -> v10: `trainingFocus: 'balanced'` used to mean Rest. Now 'balanced' is
+ * a real training focus (small gains across offense, defense and athleticism)
+ * and Rest is only intensity 'rest' or no focus. Teams saved with focus
+ * 'balanced' move to no focus + intensity 'rest' so they keep resting.
+ */
+export function migrateV9ToV10(snapshot: LeagueSnapshot): LeagueSnapshot {
+  if (!snapshot.teams.some((t) => (t.trainingFocus as string | undefined) === 'balanced')) {
+    return snapshot;
+  }
+  return {
+    ...snapshot,
+    teams: snapshot.teams.map((t) =>
+      (t.trainingFocus as string | undefined) === 'balanced'
+        ? { ...t, trainingFocus: undefined, trainingIntensity: 'rest' }
+        : t
+    ),
+  };
+}
+
 export type SnapshotMigration = (snapshot: LeagueSnapshot) => LeagueSnapshot;
 
 /** Ordered migrations: MIGRATION_STEPS[i] upgrades version i to i + 1. */
@@ -208,6 +228,7 @@ export const MIGRATION_STEPS: SnapshotMigration[] = [
   migrateV6ToV7,
   migrateV7ToV8,
   migrateV8ToV9,
+  migrateV9ToV10,
 ];
 
 /**

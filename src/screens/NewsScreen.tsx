@@ -3,6 +3,7 @@ import { FlatList, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-
 import { Text } from '../components/AppText';
 import { LeagueSnapshot } from '../engine/types';
 import { Theme, useTheme } from '../theme';
+import { newsItemKey } from '../utils/news';
 
 interface NewsScreenProps {
   snapshot: LeagueSnapshot;
@@ -27,6 +28,17 @@ export function NewsScreen({ snapshot }: NewsScreenProps) {
     );
     return all.slice(0, MAX_SHOWN);
   }, [snapshot.news, seasonFilter]);
+  // Content-based keys stay stable when new items are prepended to the wire
+  // (an index key shifted every row and remounted the visible list).
+  const itemKeys = useMemo(() => {
+    const seen = new Map<string, number>();
+    return items.map((n) => {
+      const base = newsItemKey(n);
+      const count = seen.get(base) ?? 0;
+      seen.set(base, count + 1);
+      return count === 0 ? base : `${base}#${count}`;
+    });
+  }, [items]);
 
   return (
     <View style={styles.screen}>
@@ -57,7 +69,7 @@ export function NewsScreen({ snapshot }: NewsScreenProps) {
         style={styles.list}
         contentContainerStyle={styles.listContent}
         data={items}
-        keyExtractor={(n, i) => `${n.seasonYear}-${n.gameDay}-${i}`}
+        keyExtractor={(_, i) => itemKeys[i] ?? String(i)}
         renderItem={({ item: n }) => (
           <View style={styles.newsRow}>
             <Text style={styles.newsMeta}>

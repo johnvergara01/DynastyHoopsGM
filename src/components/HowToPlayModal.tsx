@@ -18,7 +18,7 @@ const HELP_SECTIONS: { heading: string; body: string }[] = [
   },
   {
     heading: 'OFFSEASON',
-    body: 'After the playoffs: re-sign expiring players, run the draft (you get a lottery pick if you miss the playoffs), then work free agency. Contracts, aging, and development all happen automatically — check the Season Recap for awards.',
+    body: 'After the playoffs: re-sign expiring players, run the draft (you get a lottery pick if you miss the playoffs), then work free agency. Contracts, aging, and development all happen automatically — check League → History for awards.',
   },
   {
     heading: 'GOALS',

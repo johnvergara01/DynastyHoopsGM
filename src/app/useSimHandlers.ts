@@ -48,7 +48,7 @@ export function useSimHandlers({
             break;
           }
           current = step.snapshot;
-          mergedBoxes = { ...mergedBoxes, ...step.results };
+          Object.assign(mergedBoxes, step.results);
           // Yield to the UI thread between game days so long sims stay responsive.
           if (i < days - 1) {
             setBusyLabel(`Simulating game day ${i + 2} of ${days}...`);
@@ -86,7 +86,7 @@ export function useSimHandlers({
             break;
           }
           current = step.snapshot;
-          mergedBoxes = { ...mergedBoxes, ...step.results };
+          Object.assign(mergedBoxes, step.results);
           if (mode === 'day' || getSeasonPhase(current) === 'finished') break;
           // Yield to the UI thread between playoff days so long sims stay responsive.
           setBusyLabel(`Simulating playoffs — day ${i + 2}...`);

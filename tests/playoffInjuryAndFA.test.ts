@@ -228,9 +228,9 @@ function findRivalScenario(cpuRosterSize: number): RivalScenario | null {
     const fa = makePlayer({
       id: `fa-rival-${i}`,
       teamId: null,
-      ovr: 78,
+      ovr: 83,
       age: 27,
-      pot: 78,
+      pot: 83,
       salaryM: 0,
       years: 0,
     });
@@ -426,4 +426,45 @@ test('free agency news: a rejected offer shows the user offer and the demand', (
   );
   assert.ok(line, (out.offseason?.news ?? []).join(' | '));
   assert.match(line, /rejected your offer \(your offer: \d+y, \$\d+\.\dM — he wants about \$\d+\.\dM\/yr for \d+y\)/);
+});
+
+test('free agency signing news: CPU signings are news only at 83 OVR or higher', () => {
+  const signWithCpu = (ovr: number) => {
+    const fa = makePlayer({
+      id: `fa-cpu-${ovr}`,
+      teamId: null,
+      ovr,
+      age: 27,
+      pot: ovr,
+      salaryM: 0,
+      years: 0,
+    });
+    const fillers: Player[] = [];
+    for (let i = 0; i < 10; i++) {
+      fillers.push(
+        makePlayer({
+          id: `me-fill-${i}`,
+          teamId: 'ME',
+          pos: POSITIONS[i % POSITIONS.length],
+          ovr: 65,
+          age: 27,
+          salaryM: 2.1,
+          years: 2,
+        })
+      );
+    }
+    const base = makeFaSnapshot([fa, ...fillers], 5);
+    for (let seed = 1; seed < 120; seed++) {
+      const out = withSeededRandom(seed, () => simulateFreeAgencyDay(base));
+      const signed = out.players.find((p) => p.id === fa.id);
+      if (signed?.teamId === 'CPU') return { fa, news: out.offseason?.news ?? [] };
+    }
+    return null;
+  };
+  const high = signWithCpu(83);
+  assert.ok(high, 'expected the CPU to sign the 83 OVR free agent');
+  assert.ok(high.news.some((line) => line.includes('CPU signs') && line.includes(high.fa.id)));
+  const low = signWithCpu(82);
+  assert.ok(low, 'expected the CPU to sign the 82 OVR free agent');
+  assert.ok(!low.news.some((line) => line.includes(' signs ') && line.includes(low.fa.id)));
 });

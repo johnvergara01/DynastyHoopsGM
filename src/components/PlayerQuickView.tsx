@@ -3,7 +3,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Text } from './AppText';
 import { playerTradeValue } from '../engine/gmActions';
 import { Player, PlayerRatings, Team } from '../engine/types';
-import { ratingGrade, ratingGradeColor } from '../utils/grades';
+import { ratingGrade, ratingGradeColor, ratingValueColor } from '../utils/grades';
 import { Theme, useTheme } from '../theme';
 
 const RATING_GROUPS: { title: string; rows: [keyof PlayerRatings, string][] }[] = [
@@ -105,11 +105,25 @@ export function PlayerQuickView({
                   </Text>
                   <View style={styles.qvTopRow}>
                     <View style={styles.qvStatBox}>
-                      <Text style={styles.qvStatNum}>{p.ratings.overall}</Text>
+                      <Text
+                        style={[
+                          styles.qvStatNum,
+                          { color: ratingValueColor(p.ratings.overall) },
+                        ]}
+                      >
+                        {p.ratings.overall}
+                      </Text>
                       <Text style={styles.qvStatLabel}>OVR</Text>
                     </View>
                     <View style={styles.qvStatBox}>
-                      <Text style={styles.qvStatNum}>{p.ratings.potential}</Text>
+                      <Text
+                        style={[
+                          styles.qvStatNum,
+                          { color: ratingValueColor(p.ratings.potential) },
+                        ]}
+                      >
+                        {p.ratings.potential}
+                      </Text>
                       <Text style={styles.qvStatLabel}>POT</Text>
                     </View>
                     <View style={styles.qvStatBox}>

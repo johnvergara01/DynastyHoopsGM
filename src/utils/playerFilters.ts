@@ -152,62 +152,82 @@ export function filterPlayersByFilters(
   f: PlayerFilterState,
   allowTeamFilter: boolean
 ): Player[] {
-  const byPos =
-    f.posFilters.length === 0
-      ? base
-      : base.filter((p) =>
-          f.posFilters.some((pos) =>
-            f.includeSecondaryPos
-              ? p.position === pos || p.secondaryPosition === pos
-              : p.position === pos
-          )
-        );
-
   // Every search word must appear in the player's name (any order, ignoring
   // punctuation), so "james le" and "o'neal" work as expected.
   const tokens = normalizeSearchText(f.searchText).split(' ').filter(Boolean);
-  const bySearch =
-    tokens.length === 0
-      ? byPos
-      : byPos.filter((p) => {
-          const full = normalizeSearchText(`${p.firstName} ${p.lastName}`);
-          return tokens.every((t) => full.includes(t));
-        });
-
-  const byOvr = bySearch.filter(
-    (p) => p.ratings.overall >= f.minOvr && p.ratings.overall <= f.maxOvr
-  );
-  const byPot = byOvr.filter((p) => p.ratings.potential >= f.minPot);
-  const byAge = byPot.filter(
-    (p) =>
-      (f.minAge <= AGE_SLIDER_MIN || p.age >= f.minAge) &&
-      (f.maxAge >= AGE_SLIDER_MAX || p.age <= f.maxAge)
-  );
-  const byHeight = byAge.filter(
-    (p) =>
-      (f.minHeight <= HEIGHT_SLIDER_MIN || p.heightInches >= f.minHeight) &&
-      (f.maxHeight >= HEIGHT_SLIDER_MAX || p.heightInches <= f.maxHeight)
-  );
-  const bySalary = byHeight.filter(
-    (p) =>
-      (f.minSalary <= SALARY_SLIDER_MIN ||
-        p.contract.annualSalary >= f.minSalary * 1_000_000) &&
-      (f.maxSalary >= SALARY_SLIDER_MAX ||
-        p.contract.annualSalary <= f.maxSalary * 1_000_000) &&
-      (!f.expiringOnly || p.contract.yearsRemaining <= 1)
-  );
-  const byInjury = bySalary.filter((p) => matchesInjuryFilter(p, f.injuryFilter));
-  const byTeam = allowTeamFilter
-    ? byInjury.filter((p) => {
-        if (f.teamFilter && p.teamId !== f.teamFilter) return false;
-        if (f.confFilter !== 'ALL') {
-          const team = teams.find((t) => t.id === p.teamId);
-          if (!team || team.conference !== f.confFilter) return false;
+  const posFilters = f.posFilters;
+  const includeSecondary = f.includeSecondaryPos;
+  const checkAgeMin = f.minAge > AGE_SLIDER_MIN;
+  const checkAgeMax = f.maxAge < AGE_SLIDER_MAX;
+  const checkHeightMin = f.minHeight > HEIGHT_SLIDER_MIN;
+  const checkHeightMax = f.maxHeight < HEIGHT_SLIDER_MAX;
+  const checkSalaryMin = f.minSalary > SALARY_SLIDER_MIN;
+  const checkSalaryMax = f.maxSalary < SALARY_SLIDER_MAX;
+  const minSalary = f.minSalary * 1_000_000;
+  const maxSalary = f.maxSalary * 1_000_000;
+  const teamFilter = allowTeamFilter ? f.teamFilter : null;
+  const confFilter = allowTeamFilter ? f.confFilter : 'ALL';
+  // Build the conference set once instead of scanning the team list per player.
+  const confTeamIds =
+    confFilter === 'ALL'
+      ? null
+      : new Set(teams.filter((t) => t.conference === confFilter).map((t) => t.id));
+  const attrFilters = f.attrFilters;
+  // One pass with early exits avoids allocating an array per filter group.
+  const out: Player[] = [];
+  for (const p of base) {
+    if (posFilters.length > 0) {
+      let posOk = false;
+      for (const pos of posFilters) {
+        if (p.position === pos || (includeSecondary && p.secondaryPosition === pos)) {
+          posOk = true;
+          break;
         }
-        return true;
-      })
-    : byInjury;
-  return f.attrFilters.length === 0
-    ? byTeam
-    : byTeam.filter((p) => f.attrFilters.every((a) => p.ratings[a.key] >= a.min));
+      }
+      if (!posOk) continue;
+    }
+    if (tokens.length > 0) {
+      const full = normalizeSearchText(`${p.firstName} ${p.lastName}`);
+      let searchOk = true;
+      for (const t of tokens) {
+        if (!full.includes(t)) {
+          searchOk = false;
+          break;
+        }
+      }
+      if (!searchOk) continue;
+    }
+    const r = p.ratings;
+    if (r.overall < f.minOvr || r.overall > f.maxOvr) continue;
+    if (r.potential < f.minPot) continue;
+    if ((checkAgeMin && p.age < f.minAge) || (checkAgeMax && p.age > f.maxAge)) continue;
+    if (
+      (checkHeightMin && p.heightInches < f.minHeight) ||
+      (checkHeightMax && p.heightInches > f.maxHeight)
+    ) {
+      continue;
+    }
+    if (
+      (checkSalaryMin && p.contract.annualSalary < minSalary) ||
+      (checkSalaryMax && p.contract.annualSalary > maxSalary) ||
+      (f.expiringOnly && p.contract.yearsRemaining > 1)
+    ) {
+      continue;
+    }
+    if (!matchesInjuryFilter(p, f.injuryFilter)) continue;
+    if (teamFilter && p.teamId !== teamFilter) continue;
+    if (confTeamIds && (!p.teamId || !confTeamIds.has(p.teamId))) continue;
+    if (attrFilters.length > 0) {
+      let attrsOk = true;
+      for (const a of attrFilters) {
+        if (r[a.key] < a.min) {
+          attrsOk = false;
+          break;
+        }
+      }
+      if (!attrsOk) continue;
+    }
+    out.push(p);
+  }
+  return out;
 }

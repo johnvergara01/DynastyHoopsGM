@@ -9,6 +9,7 @@ import {
 import { Text } from '../components/AppText';
 import { PlayerQuickView } from '../components/PlayerQuickView';
 import { TeamLogo } from '../components/TeamLogo';
+import { ratingValueColor } from '../utils/grades';
 import { bestAvailableProspect, getOnTheClock, prospectValue } from '../engine/draft';
 import { projectMockDraft } from '../engine/mockDraft';
 import {
@@ -29,6 +30,7 @@ import {
 } from '../engine/twoWay';
 import { standardRosterCount } from '../engine/twoWayRules';
 import {
+  DraftPick,
   LeagueSnapshot,
   OffseasonPhase,
   OffseasonProgressionEntry,
@@ -44,6 +46,8 @@ interface OffseasonScreenProps {
   onLetGo: (playerId: string) => void;
   onExerciseTeamOption: (playerId: string) => void;
   onDeclineTeamOption: (playerId: string) => void;
+  onAdvanceToLottery: () => void;
+  /** Opens the draft from the lottery period (or runs the lottery and draft from re-sign). */
   onAdvanceToDraft: () => void;
   onDraftPlayer: (playerId: string) => void;
   onSimDraft: (mode: 'to-user' | 'all') => void;
@@ -58,10 +62,13 @@ interface OffseasonScreenProps {
   onSignTwoWay?: (playerId: string) => { ok: boolean; error?: string } | void;
   onStartSeason: () => void;
   onAutoOffseason: () => void;
+  /** Opens the shared settings hub. */
+  onOpenSettings?: () => void;
 }
 
 const PHASES: { id: OffseasonPhase; label: string }[] = [
   { id: 'resign', label: 'Re-sign' },
+  { id: 'lottery', label: 'Lottery' },
   { id: 'draft', label: 'Draft' },
   { id: 'freeAgency', label: 'Free Agency' },
 ];
@@ -72,14 +79,6 @@ const fmtM = (n: number) => `$${(n / 1_000_000).toFixed(1)}M`;
 const fmtYears = (n: number) => `${n} year${n === 1 ? '' : 's'}`;
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const fmtHeight = (inches: number) => `${Math.floor(inches / 12)}'${inches % 12}"`;
-
-function ratingColor(val: number, t: Theme): string {
-  if (val >= 88) return t.success;
-  if (val >= 80) return t.accentText;
-  if (val >= 70) return t.text;
-  if (val >= 60) return t.goldLight;
-  return t.danger;
-}
 
 function Chip({
   label,
@@ -109,7 +108,7 @@ function ProgressionLine({ e }: { e: OffseasonProgressionEntry }) {
         {e.name} <Text style={styles.progAge}>({e.age})</Text>
       </Text>
       <Text style={styles.progVals}>
-        {e.before} → <Text style={{ color: ratingColor(e.after, theme) }}>{e.after}</Text>
+        {e.before} → <Text style={{ color: ratingValueColor(e.after) }}>{e.after}</Text>
       </Text>
       <Text style={[styles.progDelta, d > 0 ? styles.up : d < 0 ? styles.down : styles.flat]}>
         {d > 0 ? `+${d}` : d === 0 ? '0' : `${d}`}
@@ -125,6 +124,7 @@ export function OffseasonScreen({
   onLetGo,
   onExerciseTeamOption,
   onDeclineTeamOption,
+  onAdvanceToLottery,
   onAdvanceToDraft,
   onDraftPlayer,
   onSimDraft,
@@ -135,6 +135,7 @@ export function OffseasonScreen({
   onSignTwoWay,
   onStartSeason,
   onAutoOffseason,
+  onOpenSettings,
 }: OffseasonScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -373,7 +374,7 @@ export function OffseasonScreen({
                 </Text>
                 <Text style={styles.pMeta}>
                   {p.position} • age {p.age} •{' '}
-                  <Text style={{ color: ratingColor(p.ratings.overall, theme) }}>
+                  <Text style={{ color: ratingValueColor(p.ratings.overall) }}>
                     {p.ratings.overall}
                   </Text>
                   /{p.ratings.potential} • {fmtM(p.contract.annualSalary)} team option
@@ -431,7 +432,7 @@ export function OffseasonScreen({
                     </Text>
                     <Text style={styles.pMeta}>
                       {p.position} • age {p.age} •{' '}
-                      <Text style={{ color: ratingColor(p.ratings.overall, theme) }}>
+                      <Text style={{ color: ratingValueColor(p.ratings.overall) }}>
                         {p.ratings.overall}
                       </Text>
                       /{p.ratings.potential} • was {fmtM(p.contract.annualSalary)}
@@ -533,16 +534,98 @@ export function OffseasonScreen({
             ? confirm(
                 'Undecided players',
                 `${expiring.length > 0 ? `${expiring.length} expiring player${expiring.length === 1 ? '' : 's'} will leave for free agency. ` : ''}${teamOptions.length > 0 ? `${teamOptions.length} team option${teamOptions.length === 1 ? '' : 's'} will be decided automatically. ` : ''}CPU teams will also decide on their own expiring players.`,
-                onAdvanceToDraft,
-                'Go to Draft'
+                onAdvanceToLottery,
+                'Go to Lottery'
               )
-            : onAdvanceToDraft()
+            : onAdvanceToLottery()
         }
       >
-        <Text style={styles.primaryBtnText}>Continue to the Draft</Text>
+        <Text style={styles.primaryBtnText}>Continue to the Lottery</Text>
       </TouchableOpacity>
     </>
   );
+
+  const renderLottery = () => {
+    const renderSlot = (slot: DraftPick) => {
+      const t = teamMap.get(slot.teamId);
+      const orig =
+        slot.originalTeamId && slot.originalTeamId !== slot.teamId
+          ? teamMap.get(slot.originalTeamId)
+          : undefined;
+      const isUser = slot.teamId === userTeamId;
+      return (
+        <View key={slot.pick} style={[styles.boardRow, isUser && styles.userRow]}>
+          <Text style={styles.rank}>{slot.pick}</Text>
+          {t && <TeamLogo logo={t.logo} size={20} />}
+          <Text style={styles.boardTeam}>{t?.abbreviation ?? '???'}</Text>
+          <Text style={styles.boardPlayer} numberOfLines={1}>
+            {t ? `${t.city} ${t.name}` : 'Unknown team'}
+          </Text>
+          {orig && <Text style={styles.boardMeta}>via {orig.abbreviation}</Text>}
+        </View>
+      );
+    };
+    const round1 = off.draftOrder.filter((slot) => slot.round === 1);
+    const round2 = off.draftOrder.filter((slot) => slot.round === 2);
+    return (
+      <>
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>{nextYear} DRAFT LOTTERY</Text>
+          {off.lottery.length > 0 ? (
+            off.lottery.map((l) => {
+              const t = teamMap.get(l.teamId);
+              const moved = l.seedBefore !== l.pick;
+              return (
+                <View
+                  key={`${l.teamId}-${l.pick}`}
+                  style={[styles.boardRow, l.teamId === userTeamId && styles.userRow]}
+                >
+                  <Text style={styles.rank}>#{l.pick}</Text>
+                  {t && <TeamLogo logo={t.logo} size={20} />}
+                  <Text style={styles.boardTeam}>{t?.abbreviation ?? '???'}</Text>
+                  <Text style={styles.boardPlayer} numberOfLines={1}>
+                    {t ? `${t.city} ${t.name}` : 'Unknown team'}
+                  </Text>
+                  <Text style={styles.boardMeta}>
+                    {moved ? `▲ from #${l.seedBefore}` : `seed #${l.seedBefore}`}
+                  </Text>
+                </View>
+              );
+            })
+          ) : (
+            <Text style={styles.mutedText}>
+              No lottery teams this year; the order follows the standings.
+            </Text>
+          )}
+          <Text style={styles.mutedText}>
+            The {nextYear} draft order is set. Trades are open during the offseason, so picks
+            can still change hands before the draft starts.
+          </Text>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>DRAFT ORDER • ROUND 1</Text>
+          {round1.map(renderSlot)}
+          {round2.length > 0 && (
+            <>
+              <Text style={[styles.cardTitle, styles.roundTitle]}>
+                DRAFT ORDER • ROUND 2
+              </Text>
+              {round2.map(renderSlot)}
+            </>
+          )}
+        </View>
+
+        <TouchableOpacity
+          style={[styles.primaryBtn, isBusy && styles.disabled]}
+          disabled={isBusy}
+          onPress={onAdvanceToDraft}
+        >
+          <Text style={styles.primaryBtnText}>Continue to the Draft</Text>
+        </TouchableOpacity>
+      </>
+    );
+  };
 
   const renderDraft = () => {
     const selected = draftProspects.find((p) => p.id === selectedProspectId);
@@ -639,9 +722,9 @@ export function OffseasonScreen({
                     </Text>
                   </View>
                   <Text style={styles.ovrPot}>
-                    <Text style={{ color: ratingColor(p.ratings.overall, theme) }}>{p.ratings.overall}</Text>
+                    <Text style={{ color: ratingValueColor(p.ratings.overall) }}>{p.ratings.overall}</Text>
                     <Text style={styles.potText}> / </Text>
-                    <Text style={{ color: ratingColor(p.ratings.potential, theme) }}>{p.ratings.potential}</Text>
+                    <Text style={{ color: ratingValueColor(p.ratings.potential) }}>{p.ratings.potential}</Text>
                   </Text>
                 </TouchableOpacity>
               );
@@ -710,10 +793,10 @@ export function OffseasonScreen({
             disabled={isBusy || !selected || !userOnClock}
             onPress={() => {
               if (!selected) return;
-              if (userRoster.length >= MAX_ROSTER_SIZE) {
+              if (standardCount >= MAX_ROSTER_SIZE) {
                 confirm(
                   'Roster is full',
-                  `You already have ${userRoster.length} players. You'll need to waive someone before the season starts. Draft ${selected.firstName} ${selected.lastName} anyway?`,
+                  `You already have ${standardCount} players. You'll need to waive someone before the season starts. Draft ${selected.firstName} ${selected.lastName} anyway?`,
                   () => {
                     setSelectedProspectId(null);
                     onDraftPlayer(selected.id);
@@ -762,7 +845,8 @@ export function OffseasonScreen({
       <>
         <View style={styles.card}>
           <Text style={styles.cardTitle}>
-            FREE AGENCY • DAY {off.freeAgencyDay}/{off.freeAgencyDays}
+            FREE AGENCY • DAY {Math.min(off.freeAgencyDay + 1, off.freeAgencyDays)}/
+            {off.freeAgencyDays}
           </Text>
           <Text style={styles.mutedText}>
             Make an offer to a free agent — he decides when the next free-agency day is simulated,
@@ -819,8 +903,8 @@ export function OffseasonScreen({
                     </Text>
                     <Text style={styles.pMeta}>
                       {p.position} • age {p.age} •{' '}
-                      <Text style={{ color: ratingColor(p.ratings.overall, theme) }}>{p.ratings.overall}</Text>
-                      /{p.ratings.potential}
+                      <Text style={{ color: ratingValueColor(p.ratings.overall) }}>{p.ratings.overall}</Text>
+                      /<Text style={{ color: ratingValueColor(p.ratings.potential) }}>{p.ratings.potential}</Text>
                     </Text>
                     <Text style={styles.askText}>
                       Asking {askingLine(p)}
@@ -947,7 +1031,8 @@ export function OffseasonScreen({
   // Layout
   // -------------------------------------------------------------------------
 
-  const rosterOk = userRoster.length >= MIN_ROSTER_SIZE && standardCount <= MAX_ROSTER_SIZE;
+  const rosterOk =
+    standardCount >= MIN_ROSTER_SIZE && standardCount <= MAX_ROSTER_SIZE;
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
@@ -989,9 +1074,22 @@ export function OffseasonScreen({
               : `${fmtM(league.salaryCap - payroll)} space`}
           </Text>
         </View>
+        {onOpenSettings && (
+          <TouchableOpacity
+            style={styles.settingsGearBtn}
+            onPress={onOpenSettings}
+            accessibilityRole="button"
+            accessibilityLabel="Open settings"
+          >
+            <Text style={styles.settingsGearText} importantForAccessibility="no">
+              {'\u2699\uFE0E'}
+            </Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       {off.phase === 'resign' && renderResign()}
+      {off.phase === 'lottery' && renderLottery()}
       {off.phase === 'draft' && renderDraft()}
       {off.phase === 'freeAgency' && renderFreeAgency()}
 
@@ -1062,6 +1160,7 @@ export function OffseasonScreen({
 
 const makeStyles = (t: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg },
+  roundTitle: { marginTop: 12 },
   content: { padding: 10, gap: 10, paddingBottom: 30 },
   emptyText: { color: t.textMuted, padding: 14, textAlign: 'center', fontSize: 13 },
 
@@ -1089,6 +1188,22 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     padding: 10,
   },
   summaryTitle: { color: t.text, fontSize: 14, fontWeight: '800' },
+  settingsGearBtn: {
+    backgroundColor: t.inset,
+    borderWidth: 1,
+    borderColor: t.border,
+    borderRadius: 8,
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  settingsGearText: {
+    color: t.textBody,
+    fontSize: 22,
+    lineHeight: 26,
+    textAlign: 'center',
+  },
   okText: { color: t.success, fontWeight: '800' },
   badText: { color: t.danger, fontWeight: '800' },
 

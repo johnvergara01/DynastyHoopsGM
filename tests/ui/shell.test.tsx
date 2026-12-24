@@ -10,7 +10,8 @@ import { buildTheme } from '../../src/theme';
 import { BusyOverlay } from '../../src/app/BusyOverlay';
 import { OnboardingModal } from '../../src/app/OnboardingModal';
 import { TabBar } from '../../src/app/TabBar';
-import { makeTestTeams, USER_TEAM_ID } from './fixtures';
+import { SettingsModal } from '../../src/components/SettingsModal';
+import { makeTestLeague, makeTestTeams, USER_TEAM_ID } from './fixtures';
 
 const theme = buildTheme('light');
 
@@ -44,6 +45,39 @@ describe('OnboardingModal', () => {
 
     await fireEvent.press(screen.getByText('Start Managing'));
     expect(onDismiss).toHaveBeenCalled();
+  });
+});
+
+describe('SettingsModal', () => {
+  test('shows the shared hub and changes team from the franchise panel', async () => {
+    const onSelectUserTeam = jest.fn();
+    const onClose = jest.fn();
+    await render(
+      <SettingsModal
+        visible
+        onClose={onClose}
+        snapshot={makeTestLeague()}
+        hasLeague
+        isCloudConfigured={false}
+        cloudOffline={false}
+        isSyncing={false}
+        onSyncServer={jest.fn()}
+        onJoinCloudLeague={jest.fn()}
+        onNewLeague={jest.fn()}
+        onSelectUserTeam={onSelectUserTeam}
+        playerId={null}
+      />
+    );
+
+    expect(screen.getByText('Settings')).toBeTruthy();
+    expect(screen.getByText('FRANCHISE')).toBeTruthy();
+    expect(screen.getByLabelText('How to Play')).toBeTruthy();
+
+    await fireEvent.press(screen.getByLabelText('Change team'));
+    expect(screen.getByText('Select Your Franchise')).toBeTruthy();
+    await fireEvent.press(screen.getByText('Harbor Comets (9-8)'));
+    expect(onSelectUserTeam).toHaveBeenCalledWith('T2');
+    expect(onClose).toHaveBeenCalled();
   });
 });
 

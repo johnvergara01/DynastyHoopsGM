@@ -19,12 +19,20 @@ import {
   GENERATIONAL_PROSPECT_CHANCE,
   generateDraftClass,
   generateFutureDraftPicks,
+  getTradeableDraftPicks,
   rookieContractYears,
   rookieSalary,
+  syncDraftOrderWithPicks,
 } from '../src/engine/draft';
 import { createRookiePlayer } from '../src/engine/generateLeague';
-import type { FutureDraftPick, PlayoffSeries, PlayoffState, Team } from '../src/engine/types';
-import { makeTeam, withSeededRandom } from './helpers';
+import type {
+  FutureDraftPick,
+  LeagueSnapshot,
+  PlayoffSeries,
+  PlayoffState,
+  Team,
+} from '../src/engine/types';
+import { makeSnapshotShell, makeTeam, withSeededRandom } from './helpers';
 
 const SEED = 20261221;
 const DRAFT_YEAR = 2027;
@@ -488,6 +496,9 @@ test('computeDraftOrder: the holder exercises a pick swap when the granted pick 
   assert.equal(t01Slot.teamId, 'T30', 'T30 exercises the swap and takes T01\'s early pick');
   assert.equal(t30Slot.teamId, 'T01', 'T01 gets T30\'s late pick in the swap');
   assert.equal(res.futurePicks?.find((fp) => fp.id === 'pick-2027-r1-T01')?.swap, undefined);
+  // The future picks swap owners too, so pick trades match the swapped order.
+  assert.equal(res.futurePicks?.find((fp) => fp.id === 'pick-2027-r1-T01')?.ownerTeamId, 'T30');
+  assert.equal(res.futurePicks?.find((fp) => fp.id === 'pick-2027-r1-T30')?.ownerTeamId, 'T01');
   assert.ok((res.notes ?? []).some((n) => /exercises the 2027 pick swap/i.test(n)));
   assert.equal(JSON.stringify(withSwap), before, 'input picks are not mutated');
 
@@ -506,6 +517,80 @@ test('computeDraftOrder: the holder exercises a pick swap when the granted pick 
   assert.equal(t01Slot2?.teamId, 'T01');
   assert.equal(res2.futurePicks?.find((fp) => fp.id === 'pick-2027-r1-T30')?.swap, undefined);
   assert.ok(!(res2.notes ?? []).some((n) => /pick swap/i.test(n)));
+});
+
+test('getTradeableDraftPicks and syncDraftOrderWithPicks follow the offseason phase', () => {
+  const teams = league30();
+  const picks = generateFutureDraftPicks(teams, 2026);
+  const base = makeSnapshotShell(teams, [], {
+    futurePicks: picks,
+    offseason: {
+      seasonYear: 2026,
+      phase: 'resign',
+      report: { risers: [], fallers: [], userTeam: [], retired: [], retiredCount: 0 },
+      expiringPlayerIds: [],
+      prospects: [],
+      draftOrder: [],
+      lottery: [],
+      freeAgencyDay: 0,
+      freeAgencyDays: 14,
+      news: [],
+    },
+  });
+  // Before the draft: every pick is tradeable.
+  assert.equal(getTradeableDraftPicks(base).length, picks.length);
+  assert.equal(
+    getTradeableDraftPicks({ ...base, offseason: { ...base.offseason!, phase: 'lottery' } }).length,
+    picks.length
+  );
+  // During the draft and in free agency, that draft's picks are spent and hidden.
+  for (const phase of ['draft', 'freeAgency'] as const) {
+    const snap: LeagueSnapshot = { ...base, offseason: { ...base.offseason!, phase } };
+    const tradeable = getTradeableDraftPicks(snap);
+    assert.equal(tradeable.length, picks.length - 60);
+    assert.ok(tradeable.every((fp) => fp.seasonYear > DRAFT_YEAR));
+  }
+
+  // Lottery period: trading a pick moves its draft slot and lottery line.
+  const drawn = withSeededRandom(SEED, () =>
+    computeDraftOrder(teams, playoffsFor(idsOf(teams).slice(4)), picks, DRAFT_YEAR)
+  );
+  const lotterySnap: LeagueSnapshot = {
+    ...base,
+    futurePicks: drawn.futurePicks ?? picks,
+    lotteryHistory: drawn.lotteryHistory,
+    offseason: {
+      ...base.offseason!,
+      phase: 'lottery',
+      draftOrder: drawn.order,
+      lottery: drawn.lottery,
+    },
+  };
+  const pick = (lotterySnap.futurePicks ?? []).find(
+    (fp) => fp.seasonYear === DRAFT_YEAR && fp.round === 1 && fp.originalTeamId === 'T01'
+  );
+  assert.ok(pick);
+  const moved: LeagueSnapshot = {
+    ...lotterySnap,
+    futurePicks: (lotterySnap.futurePicks ?? []).map((fp) =>
+      fp.id === pick.id ? { ...fp, ownerTeamId: 'T30' } : fp
+    ),
+  };
+  const synced = syncDraftOrderWithPicks(moved);
+  const slot = synced.offseason?.draftOrder.find(
+    (p) => p.round === 1 && p.originalTeamId === 'T01'
+  );
+  assert.equal(slot?.teamId, 'T30');
+  const drawnSlot = drawn.order.find((p) => p.round === 1 && p.originalTeamId === 'T01');
+  assert.ok(drawnSlot && drawnSlot.pick <= 4, 'the worst team is in the lottery');
+  assert.equal(synced.offseason?.lottery.find((l) => l.pick === drawnSlot.pick)?.teamId, 'T30');
+  assert.ok((synced.offseason?.lottery ?? []).every((l) => l.teamId !== 'T01'));
+  // Nothing changes outside the lottery phase.
+  const inDraft: LeagueSnapshot = {
+    ...moved,
+    offseason: { ...moved.offseason!, phase: 'draft' },
+  };
+  assert.equal(syncDraftOrderWithPicks(inDraft), inDraft);
 });
 
 // ---------------------------------------------------------------------------

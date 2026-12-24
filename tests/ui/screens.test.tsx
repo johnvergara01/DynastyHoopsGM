@@ -20,6 +20,7 @@ describe('DashboardScreen', () => {
     const snapshot = makeTestLeague();
     const onSimulateDays = jest.fn();
     const onSimulatePlayoffs = jest.fn();
+    const onOpenSettings = jest.fn();
     const props: React.ComponentProps<typeof DashboardScreen> = {
       snapshot,
       serverTimeSource: 'local-clock',
@@ -31,21 +32,26 @@ describe('DashboardScreen', () => {
       onBeginOffseason: jest.fn(),
       onOpenOffseason: jest.fn(),
       onSyncServerTime: jest.fn(),
-      onSelectUserTeam: jest.fn(),
-      onJoinCloudLeague: jest.fn(),
-      onResetLeague: jest.fn(),
+      onOpenSettings,
       ...overrides,
     };
-    return { props, onSimulateDays, onSimulatePlayoffs };
+    return { props, onSimulateDays, onSimulatePlayoffs, onOpenSettings };
   }
 
-  test('shows the franchise header and the sim controls', async () => {
-    const { props } = renderDashboard();
+  test('shows the franchise header, one settings button and the sim controls', async () => {
+    const { props, onOpenSettings } = renderDashboard();
     await render(<DashboardScreen {...props} />);
 
     expect(screen.getByText('Metro Dynamos')).toBeTruthy();
     expect(screen.getByText('Sim Day 1')).toBeTruthy();
     expect(screen.getByText('Sync Server')).toBeTruthy();
+    // One button next to the team status (settings gear); no GM Setup / ?.
+    expect(screen.getAllByLabelText('Open settings')).toHaveLength(1);
+    expect(screen.queryByText('GM Setup')).toBeNull();
+    expect(screen.queryByLabelText('Open How to Play guide')).toBeNull();
+
+    await fireEvent.press(screen.getByLabelText('Open settings'));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
   test('sim buttons call the day-sim callback with the right number of days', async () => {
@@ -92,6 +98,69 @@ describe('RosterScreen', () => {
     expect(screen.getByText('CONTRACT')).toBeTruthy();
   });
 
+  test('Season Stats tab shows per-game averages', async () => {
+    const { props } = renderRoster();
+    await render(<RosterScreen {...props} />);
+
+    await fireEvent.press(screen.getByText('Season Stats'));
+    expect(screen.getByText('GP')).toBeTruthy();
+    expect(screen.getByText('MPG')).toBeTruthy();
+    expect(screen.getByText('PPG')).toBeTruthy();
+    expect(screen.getByText('RPG')).toBeTruthy();
+    expect(screen.getByText('APG')).toBeTruthy();
+    expect(screen.getByText('FG%')).toBeTruthy();
+    // Fixture: 10 GP, 300 minutes, 180 points, 60 rebounds, 40 assists.
+    expect(screen.getAllByText('18.0').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('30.0').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('6.0').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('4.0').length).toBeGreaterThan(0);
+  });
+
+  test('Advanced Stats tab shows popular advanced columns without a hint', async () => {
+    const { props } = renderRoster();
+    await render(<RosterScreen {...props} />);
+
+    await fireEvent.press(screen.getByText('Advanced Stats'));
+    expect(screen.getByText('TS%')).toBeTruthy();
+    expect(screen.getByText('eFG%')).toBeTruthy();
+    expect(screen.getByText('USG%')).toBeTruthy();
+    expect(screen.getByText('AST%')).toBeTruthy();
+    expect(screen.getByText('AST/TO')).toBeTruthy();
+    expect(screen.getByText('P36')).toBeTruthy();
+    expect(screen.queryByText(/True Shooting/)).toBeNull();
+    expect(screen.queryByText('3PAr')).toBeNull();
+    // Fixture: 300 minutes, 180 points, 60 rebounds, 40 assists.
+    expect(screen.getAllByText('21.6').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('7.2').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('4.8').length).toBeGreaterThan(0);
+  });
+
+  test('Advanced Stats computes USG% and AST% from team totals', async () => {
+    const { props, snapshot } = renderRoster();
+    // Every user-team player has the same line: 120 FGA, 60 FGM, 50 FTA, 20 TOV.
+    const players = snapshot.players.map((p) =>
+      p.teamId === snapshot.userTeamId
+        ? {
+            ...p,
+            seasonStats: {
+              ...p.seasonStats,
+              fgMade: 60,
+              fgAttempted: 120,
+              ftAttempted: 50,
+              turnovers: 20,
+            },
+          }
+        : p
+    );
+    await render(<RosterScreen {...props} players={players} />);
+
+    await fireEvent.press(screen.getByText('Advanced Stats'));
+    // Equal lines across five players => 20% usage, 16.7% assist share, 2.00 AST/TO.
+    expect(screen.getAllByText('20.0').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('16.7').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('2.00').length).toBeGreaterThan(0);
+  });
+
   test('switches to free agents from the quick-scope chips', async () => {
     const { props } = renderRoster();
     await render(<RosterScreen {...props} />);
@@ -107,6 +176,32 @@ describe('RosterScreen', () => {
     await fireEvent.press(screen.getByText(`All Players (${snapshot.players.length})`));
     // The windowed table mounts the top rows only; the first team's players are there.
     expect(screen.getByText(/Marcus Reed/)).toBeTruthy();
+  });
+
+  test('AUTO sets style and training together; training help is behind the ? guide', async () => {
+    const onAutoTeamPlan = jest.fn();
+    const { props } = renderRoster({
+      onUpdateStrategy: jest.fn(),
+      onUpdateTrainingFocus: jest.fn(),
+      onUpdateTrainingIntensity: jest.fn(),
+      onAutoTeamPlan,
+    });
+    await render(<RosterScreen {...props} />);
+
+    // Training descriptions are not shown inline.
+    expect(screen.queryByText(/Standard practice: every player takes/)).toBeNull();
+
+    await fireEvent.press(screen.getByText('AUTO'));
+    expect(onAutoTeamPlan).toHaveBeenCalledTimes(1);
+    const [strategy, focus, intensity] = onAutoTeamPlan.mock.calls[0];
+    expect(strategy.offStyle).toBeTruthy();
+    expect(strategy.defStyle).toBeTruthy();
+    expect(focus).toBe('offense');
+    expect(intensity).toBe('low');
+
+    await fireEvent.press(screen.getByLabelText('Open style guide'));
+    expect(screen.getByText('Team Style & Training Guide')).toBeTruthy();
+    expect(screen.getByText(/Standard practice: every player takes \+7 fatigue/)).toBeTruthy();
   });
 });
 
@@ -181,6 +276,7 @@ describe('OffseasonScreen', () => {
       onLetGo: jest.fn(),
       onExerciseTeamOption: jest.fn(),
       onDeclineTeamOption: jest.fn(),
+      onAdvanceToLottery: jest.fn(),
       onAdvanceToDraft: jest.fn(),
       onDraftPlayer: jest.fn(),
       onSimDraft: jest.fn(),
@@ -207,7 +303,25 @@ describe('OffseasonScreen', () => {
     expect(screen.getByText(/Kai Stone/)).toBeTruthy();
     expect(screen.getByText('Auto-Pilot Offseason')).toBeTruthy();
     expect(screen.getByText(/1\. Re-sign/)).toBeTruthy();
-    expect(screen.getByText(/2\. Draft/)).toBeTruthy();
+    expect(screen.getByText(/2\. Lottery/)).toBeTruthy();
+    expect(screen.getByText(/3\. Draft/)).toBeTruthy();
+    expect(screen.getByText('Continue to the Lottery')).toBeTruthy();
+  });
+
+  test('renders the lottery phase with the draw and full draft order', async () => {
+    const base = makeTestLeague();
+    const off = makeOffseasonState('lottery');
+    off.lottery = [{ teamId: 'T3', pick: 1, seedBefore: 1 }];
+    off.draftOrder = [
+      { pick: 1, teamId: 'T3', originalTeamId: 'T3', round: 1, playerId: null },
+      { pick: 2, teamId: 'T1', originalTeamId: 'T2', round: 1, playerId: null },
+    ];
+    const snap = { ...base, offseason: off };
+    await render(<OffseasonScreen {...renderOffseason(snap)} />);
+    expect(screen.getByText('2027 DRAFT LOTTERY')).toBeTruthy();
+    expect(screen.getByText('DRAFT ORDER • ROUND 1')).toBeTruthy();
+    expect(screen.getByText(/via T2/)).toBeTruthy();
+    expect(screen.getByText('Continue to the Draft')).toBeTruthy();
   });
 
   test('renders the draft and free-agency phase headings', async () => {

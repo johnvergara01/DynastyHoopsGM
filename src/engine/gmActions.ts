@@ -2,6 +2,7 @@ import { FutureDraftPick, PickProtection, Player, PlayerContract, Position, Team
 import { pickStateKey } from './pickStateKey';
 import { moraleAskFactor } from './morale';
 import { isTwoWayPlayer } from './twoWayRules';
+import { sanitizeTradeBlock } from './tradeBlock';
 
 /**
  * Minimum overall a player needs at each age to keep his career going. Bad
@@ -647,17 +648,22 @@ export function waivePlayer(
   players: Player[],
   teams: Team[]
 ): ActionResult<{ players: Player[]; teams: Team[] }> {
-  const teamRoster = players.filter((p) => p.teamId === teamId);
-  if (teamRoster.length <= MIN_ROSTER_SIZE) {
-    return {
-      ok: false,
-      error: `Must keep at least ${MIN_ROSTER_SIZE} players on the active roster.`,
-    };
-  }
-
   const target = players.find((p) => p.id === playerId && p.teamId === teamId);
   if (!target) {
     return { ok: false, error: 'Player is not on your roster.' };
+  }
+  // The roster minimum counts standard players only; waiving a two-way player
+  // never changes that count.
+  if (!isTwoWayPlayer(target)) {
+    const standardCount = players.filter(
+      (p) => p.teamId === teamId && !isTwoWayPlayer(p)
+    ).length;
+    if (standardCount <= MIN_ROSTER_SIZE) {
+      return {
+        ok: false,
+        error: `Must keep at least ${MIN_ROSTER_SIZE} players on the active roster.`,
+      };
+    }
   }
 
   // The waived contract stays on the team's cap as dead money until it expires
@@ -704,11 +710,17 @@ export function waivePlayer(
     return {
       ...t,
       startingLineupIds: filteredStarters,
+      ...(t.tradeBlockIds?.includes(playerId)
+        ? { tradeBlockIds: t.tradeBlockIds.filter((id) => id !== playerId) }
+        : {}),
       ...(deadMoney.length > 0 || t.deadMoney ? { deadMoney } : {}),
     };
   });
 
-  return { ok: true, data: { players: updatedPlayers, teams: updatedTeams } };
+  return {
+    ok: true,
+    data: { players: updatedPlayers, teams: sanitizeTradeBlock(updatedTeams, updatedPlayers) },
+  };
 }
 
 export function updatePlayerMinutes(
@@ -2161,7 +2173,9 @@ export function validateProtectionRules(
   outgoingPicks: { pickId: string; senderId: string }[],
   pickProtections: Record<string, PickProtection>,
   futurePicks: FutureDraftPick[],
-  encumbered: Set<string> = encumberedPickKeys(futurePicks)
+  encumbered: Set<string> = encumberedPickKeys(futurePicks),
+  /** Swap rights granted in the same deal (pick id -> holder); targets cannot conflict. */
+  pickSwaps: Record<string, string> = {}
 ): string | null {
   for (const [pickId, protection] of Object.entries(pickProtections)) {
     if (protection === undefined) continue;
@@ -2183,6 +2197,9 @@ export function validateProtectionRules(
     }
     if (fp.swap !== undefined) {
       return 'A pick with swap rights cannot carry a protection.';
+    }
+    if (pickSwaps[pickId] !== undefined) {
+      return 'A pick traded with swap rights cannot carry a protection.';
     }
     const hasTopN = protection.topN !== undefined;
     const hasLottery = protection.lottery === true;
@@ -2228,6 +2245,19 @@ export function validateProtectionRules(
       }
       if (tp.protection !== undefined) {
         return 'The protection rollover pick already carries a protection.';
+      }
+      // A rollover target cannot also be a swap pick or the holder's own pick
+      // in the same deal (the two rights would collide when the draft resolves).
+      if (pickSwaps[tp.id] !== undefined) {
+        return 'A protection rollover pick cannot also carry swap rights in the same deal.';
+      }
+      const swapCounterparty = Object.entries(pickSwaps).some(([swapPickId, holderId]) => {
+        if (tp.round !== 1 || holderId !== tp.originalTeamId) return false;
+        const swapPick = futurePicks.find((p) => p.id === swapPickId);
+        return swapPick !== undefined && swapPick.seasonYear === tp.seasonYear;
+      });
+      if (swapCounterparty) {
+        return 'A protection rollover pick cannot also be used in a swap in the same deal.';
       }
       if (outgoingPicks.some((o) => o.pickId === tp.id)) {
         return 'A protection rollover pick cannot also be traded in the same deal.';
@@ -2275,8 +2305,33 @@ export function validateSwapRules(
   outgoingPickIds: string[],
   pickSwaps: Record<string, string>,
   futurePicks: FutureDraftPick[],
-  encumbered: Set<string> = encumberedPickKeys(futurePicks)
+  encumbered: Set<string> = encumberedPickKeys(futurePicks),
+  /** Protections created in the same deal; a swap's picks cannot be rollover targets. */
+  pickProtections: Record<string, PickProtection> = {}
 ): string | null {
+  const isProtectionTarget = (pick: FutureDraftPick): boolean => {
+    for (const [protectedId, protection] of Object.entries(pickProtections)) {
+      if (!protection) continue;
+      const protectedPick = futurePicks.find((p) => p.id === protectedId);
+      if (!protectedPick) continue;
+      const targets = protectionTargets(
+        protectedPick.seasonYear,
+        protectedPick.originalTeamId,
+        protection
+      );
+      if (
+        targets.some(
+          (t) =>
+            t.seasonYear === pick.seasonYear &&
+            t.round === pick.round &&
+            t.originalTeamId === pick.originalTeamId
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
   for (const [pickId, holderId] of Object.entries(pickSwaps)) {
     const fp = futurePicks.find((p) => p.id === pickId);
     if (!fp) return 'A pick with swap rights was not found.';
@@ -2304,6 +2359,9 @@ export function validateSwapRules(
     if (encumbered.has(pickKey(fp.seasonYear, fp.round, fp.originalTeamId))) {
       return 'A pick committed as the rollover for a protected pick cannot carry swap rights.';
     }
+    if (isProtectionTarget(fp)) {
+      return 'A pick carrying swap rights cannot be a protection rollover target in the same deal.';
+    }
     const ownPick = futurePicks.find(
       (p) =>
         p.seasonYear === fp.seasonYear && p.round === 1 && p.originalTeamId === holderId
@@ -2319,6 +2377,9 @@ export function validateSwapRules(
     }
     if (encumbered.has(pickKey(ownPick.seasonYear, ownPick.round, ownPick.originalTeamId))) {
       return 'A pick committed as the rollover for a protected pick cannot be used in a swap.';
+    }
+    if (isProtectionTarget(ownPick)) {
+      return 'A protection rollover pick cannot be used in a swap in the same deal.';
     }
     if (outgoingPickIds.includes(ownPick.id)) {
       return 'The team holding a swap cannot trade its own first-round pick in the same draft.';
@@ -2428,19 +2489,29 @@ export function validateTrade(
   let payrollBeforeB = 0;
   let outASalary = 0;
   let outBSalary = 0;
+  let standardOutA = 0;
+  let standardOutB = 0;
   for (const p of players) {
     if (p.teamId === teamAId) {
       rosterAIds.add(p.id);
-      if (!isTwoWayPlayer(p)) rosterCountA += 1;
+      const standard = !isTwoWayPlayer(p);
+      if (standard) rosterCountA += 1;
       const hit = getContractCapHit(p.contract);
       payrollBeforeA += hit;
-      if (outASet.has(p.id)) outASalary += hit;
+      if (outASet.has(p.id)) {
+        outASalary += hit;
+        if (standard) standardOutA += 1;
+      }
     } else if (p.teamId === teamBId) {
       rosterBIds.add(p.id);
-      if (!isTwoWayPlayer(p)) rosterCountB += 1;
+      const standard = !isTwoWayPlayer(p);
+      if (standard) rosterCountB += 1;
       const hit = getContractCapHit(p.contract);
       payrollBeforeB += hit;
-      if (outBSet.has(p.id)) outBSalary += hit;
+      if (outBSet.has(p.id)) {
+        outBSalary += hit;
+        if (standard) standardOutB += 1;
+      }
     }
   }
   payrollBeforeA += (teamA?.deadMoney ?? []).reduce((sum, d) => sum + d.annualSalary, 0);
@@ -2484,7 +2555,8 @@ export function validateTrade(
     ],
     pickProtections,
     futurePicks,
-    encumbered
+    encumbered,
+    pickSwaps
   );
   if (protectionError) return protectionError;
   const swapError = validateSwapRules(
@@ -2492,16 +2564,14 @@ export function validateTrade(
     [...outgoingPicksFromAIds, ...outgoingPicksFromBIds],
     pickSwaps,
     futurePicks,
-    encumbered
+    encumbered,
+    pickProtections
   );
   if (swapError) return swapError;
 
   // Roster limits count standard players only (two-way deals are separate).
-  const standardIds = new Set(players.filter((p) => !isTwoWayPlayer(p)).map((p) => p.id));
-  const standardOutgoingFromA = outgoingFromAIds.filter((id) => standardIds.has(id)).length;
-  const standardOutgoingFromB = outgoingFromBIds.filter((id) => standardIds.has(id)).length;
-  const newCountA = rosterCountA - standardOutgoingFromA + standardOutgoingFromB;
-  const newCountB = rosterCountB - standardOutgoingFromB + standardOutgoingFromA;
+  const newCountA = rosterCountA - standardOutA + standardOutB;
+  const newCountB = rosterCountB - standardOutB + standardOutA;
 
   // A trade may not push a team past a limit, but it may move a team back toward it
   // (offseason rosters are often over or under the limits).
@@ -2737,9 +2807,13 @@ export function executeTrade(
     gotPlayer && sent > received ? Math.min(sent - received, tpeCap) : 0;
   const tpeA = tpeFor(outASalary, outBSalary, outgoingFromBIds.length > 0);
   const tpeB = tpeFor(outBSalary, outASalary, outgoingFromAIds.length > 0);
-  const tpeUsedBy = (teamId: string, sentPlayerCount: number, incoming: number) => {
+  const tpeUsedBy = (
+    payrollBefore: number,
+    sentPlayerCount: number,
+    incoming: number,
+    teamId: string
+  ) => {
     if (sentPlayerCount > 0 || incoming <= 0) return 0;
-    const payrollBefore = getTeamPayroll(teamId, players, teams);
     const capRoom = Math.max(0, salaryCap - payrollBefore);
     // Second apron teams cannot use a traded player exception.
     const tpe =
@@ -2748,8 +2822,11 @@ export function executeTrade(
         : (teams.find((t) => t.id === teamId)?.tradeExceptionAmount ?? 0);
     return Math.min(tpe, Math.max(0, incoming - capRoom));
   };
-  const tpeUsedA = tpeUsedBy(teamAId, outgoingFromAIds.length, outBSalary);
-  const tpeUsedB = tpeUsedBy(teamBId, outgoingFromBIds.length, outASalary);
+  // Payroll before the trade (players have not moved yet in this array).
+  const payrollBeforeA = getTeamPayroll(teamAId, players, teams);
+  const payrollBeforeB = getTeamPayroll(teamBId, players, teams);
+  const tpeUsedA = tpeUsedBy(payrollBeforeA, outgoingFromAIds.length, outBSalary, teamAId);
+  const tpeUsedB = tpeUsedBy(payrollBeforeB, outgoingFromBIds.length, outASalary, teamBId);
   const nextTpe = (current: number | undefined, grant: number, used: number) => {
     const remaining = Math.max(0, (current ?? 0) - used);
     return grant > 0 ? Math.max(remaining, grant) : remaining;
@@ -2779,7 +2856,11 @@ export function executeTrade(
 
   return {
     ok: true,
-    data: { players: updatedPlayers, teams: updatedTeams, futurePicks: updatedFuturePicks },
+    data: {
+      players: updatedPlayers,
+      teams: sanitizeTradeBlock(updatedTeams, updatedPlayers),
+      futurePicks: updatedFuturePicks,
+    },
   };
 }
 

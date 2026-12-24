@@ -6,6 +6,7 @@ import { getPlayerArchetype } from '../engine/archetype';
 import { prospectValue } from '../engine/draft';
 import { LeagueSnapshot, Player, Position } from '../engine/types';
 import { Theme, useTheme } from '../theme';
+import { ratingValueColor } from '../utils/grades';
 
 interface DraftScreenProps {
   snapshot: LeagueSnapshot;
@@ -14,14 +15,6 @@ interface DraftScreenProps {
 const POSITIONS: (Position | 'ALL')[] = ['ALL', 'PG', 'SG', 'SF', 'PF', 'C'];
 
 const fmtHeight = (inches: number) => `${Math.floor(inches / 12)}'${inches % 12}"`;
-
-function ratingColor(val: number, t: Theme): string {
-  if (val >= 88) return t.success;
-  if (val >= 80) return t.accentText;
-  if (val >= 70) return t.text;
-  if (val >= 60) return t.goldLight;
-  return t.danger;
-}
 
 /** Where a prospect projects to go in the two-round draft, by big-board rank. */
 function projectionForRank(rank: number): string {
@@ -50,6 +43,7 @@ export function DraftScreen({ snapshot }: DraftScreenProps) {
   const off = snapshot.offseason;
   const draftYear = snapshot.league.seasonYear + 1;
   const liveDraft = off?.phase === 'draft';
+  const lotteryPhase = off?.phase === 'lottery';
   const draftDone = off?.phase === 'freeAgency';
   const preview =
     snapshot.draftPreview && snapshot.draftPreview.draftYear === draftYear
@@ -57,10 +51,10 @@ export function DraftScreen({ snapshot }: DraftScreenProps) {
       : null;
 
   const available = useMemo(() => {
-    if (liveDraft && off) return off.prospects;
+    if ((liveDraft || lotteryPhase) && off) return off.prospects;
     if (draftDone) return [];
     return preview?.prospects ?? [];
-  }, [liveDraft, off, draftDone, preview]);
+  }, [liveDraft, lotteryPhase, off, draftDone, preview]);
   const ranked = useMemo(
     () => [...available].sort((a, b) => prospectValue(b) - prospectValue(a)),
     [available]
@@ -94,6 +88,11 @@ export function DraftScreen({ snapshot }: DraftScreenProps) {
             {totalPicks > 0 && picksMade >= totalPicks
               ? `The ${draftYear} draft is complete. Continue to free agency on the Hub tab. Tap a prospect for his scouting report.`
               : `Draft in progress (${picksMade}/${totalPicks} picks made). Make your picks on the Hub tab. These are the ${ranked.length} prospects still on the board.`}
+          </Text>
+        ) : lotteryPhase ? (
+          <Text style={styles.sub}>
+            The {draftYear} lottery is set — see the draft order on the Hub tab. These are the{' '}
+            {ranked.length} prospects in this class. Tap a prospect to open his scouting report.
           </Text>
         ) : ranked.length > 0 ? (
           <Text style={styles.sub}>
@@ -149,11 +148,11 @@ export function DraftScreen({ snapshot }: DraftScreenProps) {
               </View>
               <View style={styles.rightCol}>
                 <Text style={styles.ovrPot}>
-                  <Text style={{ color: ratingColor(p.ratings.overall, theme) }}>
+                  <Text style={{ color: ratingValueColor(p.ratings.overall) }}>
                     {p.ratings.overall}
                   </Text>
                   <Text style={styles.potText}> / </Text>
-                  <Text style={{ color: ratingColor(p.ratings.potential, theme) }}>
+                  <Text style={{ color: ratingValueColor(p.ratings.potential) }}>
                     {p.ratings.potential}
                   </Text>
                 </Text>

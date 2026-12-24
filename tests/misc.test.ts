@@ -19,7 +19,7 @@ import {
   roundName,
   seriesStatusText,
 } from '../src/engine/playoffs';
-import { ratingGrade, ratingGradeColor } from '../src/utils/grades';
+import { RatingGrade, ratingGrade, ratingGradeColor, ratingValueColor } from '../src/utils/grades';
 import { newsItemKey, unreadNewsCount } from '../src/utils/news';
 import type {
   LeagueNewsItem,
@@ -385,6 +385,26 @@ test('ratingGrade boundaries and colors', () => {
   assert.notEqual(ratingGradeColor('S'), ratingGradeColor('F'));
   assert.equal(ratingGradeColor('A-'), ratingGradeColor('A+'));
   assert.equal(ratingGradeColor('C'), ratingGradeColor('C+'));
+
+  // Overall color windows: 97+ gold, 90–96 green, 83–89 blue,
+  // 73–82 slate, 66–72 purple, 65 and under red.
+  const valueCases: [number, RatingGrade][] = [
+    [99, 'S'],
+    [97, 'S'],
+    [96, 'A'],
+    [90, 'A'],
+    [89, 'B'],
+    [83, 'B'],
+    [82, 'C'],
+    [73, 'C'],
+    [72, 'D'],
+    [66, 'D'],
+    [65, 'F'],
+    [54, 'F'],
+  ];
+  for (const [value, representative] of valueCases) {
+    assert.equal(ratingValueColor(value), ratingGradeColor(representative), `overall ${value}`);
+  }
 });
 
 // ---------------------------------------------------------------------------

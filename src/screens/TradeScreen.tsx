@@ -9,6 +9,7 @@ import {
 import { Text } from '../components/AppText';
 import { PlayerQuickView } from '../components/PlayerQuickView';
 import { Theme, useTheme } from '../theme';
+import { ratingValueColor } from '../utils/grades';
 import { TeamLogo } from '../components/TeamLogo';
 import {
   buildTradeContext,
@@ -17,6 +18,7 @@ import {
   evaluateDraftPickTradeValue,
   evaluatePickSwapValue,
   evaluateTradeAcceptance,
+  getContractCapHit,
   getTeamPayroll,
   pickKey,
   playerTradeValue,
@@ -143,10 +145,21 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     () => teams.filter((t) => t.id !== userTeamId),
     [teams, userTeamId]
   );
+  // Trade partner picker lists franchises alphabetically by city name.
+  const sortedOtherTeams = useMemo(
+    () =>
+      [...otherTeams].sort(
+        (a, b) =>
+          a.city.toLowerCase().localeCompare(b.city.toLowerCase()) ||
+          a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+      ),
+    [otherTeams]
+  );
 
-  // Three-team prefill from a three-team Trade Finder package. Derived once:
-  // the Trade tab mounts fresh whenever it opens from the roster.
-  const threePrefill = (() => {
+  // Three-team prefill from a three-team Trade Finder package. Derived once in
+  // a lazy state initializer: the Trade tab mounts fresh whenever it opens
+  // from the roster, and later renders should not rebuild the package.
+  const [threePrefill] = useState(() => {
     const pkg = initialThreeTeamTrade;
     if (!pkg) return null;
     if (
@@ -217,7 +230,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       if (!list.includes(pickId)) list.push(pickId);
     }
     return state;
-  })();
+  });
   const [partnerId, setPartnerId] = useState<string>(
     threePrefill
       ? initialThreeTeamTrade!.teamIds[1]
@@ -307,6 +320,13 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     ? thirdPartnerId
     : thirdCandidates[0]?.id ?? '';
   const thirdTeam = teams.find((t) => t.id === activeThirdId);
+  // Team mode is derived from the full roster; compute it once per roster
+  // change instead of for every picker row on each render.
+  const teamModes = useMemo(() => {
+    const modes = new Map<string, TeamMode>();
+    for (const t of teams) modes.set(t.id, teamModeOf(t, players));
+    return modes;
+  }, [teams, players]);
   const thirdRoster = useMemo(
     () =>
       players
@@ -494,13 +514,15 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     [teams, players, previewPicks, seasonYear, salaryCap]
   );
 
+  // Match the trade engine's cap math: over-36 deals count for less than the
+  // nominal annual salary.
   const userOutgoingSalary = userRoster
     .filter((p) => userSelected.includes(p.id))
-    .reduce((sum, p) => sum + p.contract.annualSalary, 0);
+    .reduce((sum, p) => sum + getContractCapHit(p.contract), 0);
 
   const partnerOutgoingSalary = partnerRoster
     .filter((p) => partnerSelected.includes(p.id))
-    .reduce((sum, p) => sum + p.contract.annualSalary, 0);
+    .reduce((sum, p) => sum + getContractCapHit(p.contract), 0);
 
   const toggleUserPlayer = (id: string) => {
     setFeedback(null);
@@ -596,6 +618,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
 
   const handleSelectPartner = (id: string) => {
     setPartnerId(id);
+    // A team cannot be both partners: drop the third team if it collides.
+    if (id === thirdPartnerId) setThirdPartnerId('');
     setPartnerSelected([]);
     setPartnerSelectedPicks([]);
     setUserPickSwaps([]);
@@ -1263,7 +1287,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           <Text style={styles.playerName} numberOfLines={1}>
             {p.firstName.charAt(0)}. {p.lastName}
           </Text>
-          <Text style={styles.playerOvr}>{p.ratings.overall}</Text>
+          <Text style={[styles.playerOvr, { color: ratingValueColor(p.ratings.overall) }]}>
+            {p.ratings.overall}
+          </Text>
         </View>
         <Text style={styles.playerMeta}>
           {p.position} · {fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~
@@ -1537,7 +1563,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           {partnerTeam && (
             <Text style={styles.partnerSelectorSub}>
               {partnerTeam.wins}-{partnerTeam.losses} ·{' '}
-              {TEAM_MODE_INFO[teamModeOf(partnerTeam, players)].label}
+              {TEAM_MODE_INFO[teamModes.get(partnerTeam.id) ?? teamModeOf(partnerTeam, players)].label}
             </Text>
           )}
         </View>
@@ -1689,7 +1715,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
               {partnerTeam && (
                 <Text style={styles.partnerSelectorSub}>
                   Partner 1 · {partnerTeam.wins}-{partnerTeam.losses} ·{' '}
-                  {TEAM_MODE_INFO[teamModeOf(partnerTeam, players)].label}
+                  {TEAM_MODE_INFO[teamModes.get(partnerTeam.id) ?? teamModeOf(partnerTeam, players)].label}
                 </Text>
               )}
             </View>
@@ -1710,7 +1736,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
               {thirdTeam && (
                 <Text style={styles.partnerSelectorSub}>
                   Partner 2 · {thirdTeam.wins}-{thirdTeam.losses} ·{' '}
-                  {TEAM_MODE_INFO[teamModeOf(thirdTeam, players)].label}
+                  {TEAM_MODE_INFO[teamModes.get(thirdTeam.id) ?? teamModeOf(thirdTeam, players)].label}
                 </Text>
               )}
             </View>
@@ -1826,7 +1852,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                     <Text style={styles.playerName} numberOfLines={1}>
                       {p.firstName.charAt(0)}. {p.lastName}
                     </Text>
-                    <Text style={styles.playerOvr}>{p.ratings.overall}</Text>
+                    <Text style={[styles.playerOvr, { color: ratingValueColor(p.ratings.overall) }]}>
+            {p.ratings.overall}
+          </Text>
                   </View>
                   <Text style={styles.playerMeta}>
                     {p.position} · {fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~{Math.round(playerTradeValue(p))}
@@ -1968,7 +1996,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                     <Text style={styles.playerName} numberOfLines={1}>
                       {p.firstName.charAt(0)}. {p.lastName}
                     </Text>
-                    <Text style={styles.playerOvr}>{p.ratings.overall}</Text>
+                    <Text style={[styles.playerOvr, { color: ratingValueColor(p.ratings.overall) }]}>
+            {p.ratings.overall}
+          </Text>
                   </View>
                   <Text style={styles.playerMeta}>
                     {p.position} · {fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~{Math.round(playerTradeValue(p))}
@@ -2217,12 +2247,12 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             </View>
             <ScrollView style={styles.teamPickerScroll}>
               <View style={styles.teamPickerGrid}>
-                {otherTeams
+                {sortedOtherTeams
                   .filter((t) => !(pickerTarget === 'third' && t.id === activePartnerId))
                   .map((t) => {
                   const active =
                     pickerTarget === 'third' ? t.id === activeThirdId : t.id === activePartnerId;
-                  const mode = teamModeOf(t, players);
+                  const mode = teamModes.get(t.id) ?? teamModeOf(t, players);
                   return (
                     <Pressable
                       key={t.id}

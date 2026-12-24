@@ -258,6 +258,23 @@ export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult
   // Worst teams get first claim priority; the user's slot pauses CPU claims
   // so lower-priority teams can't snipe a player the user could still claim.
   const priorityOrder = getWaiverPriorityOrder(snapshot.teams);
+  // One pass to track roster counts, payrolls and current team objects; the
+  // claim loop updates these maps after each claim instead of rescanning all
+  // players and teams for every entry and every team.
+  const teamById = new Map(teams.map((t) => [t.id, t]));
+  const rosterCountByTeam = new Map<string, number>();
+  const payrollByTeam = new Map<string, number>();
+  for (const p of players) {
+    if (!p.teamId) continue;
+    if (!isTwoWayPlayer(p)) {
+      rosterCountByTeam.set(p.teamId, (rosterCountByTeam.get(p.teamId) ?? 0) + 1);
+    }
+    payrollByTeam.set(p.teamId, (payrollByTeam.get(p.teamId) ?? 0) + getContractCapHit(p.contract));
+  }
+  for (const t of teams) {
+    const dead = (t.deadMoney ?? []).reduce((sum, d) => sum + d.annualSalary, 0);
+    if (dead > 0) payrollByTeam.set(t.id, (payrollByTeam.get(t.id) ?? 0) + dead);
+  }
 
   for (const entry of entries) {
     const player = players.find((p) => p.id === entry.playerId);
@@ -284,21 +301,20 @@ export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult
       if (team.id === snapshot.userTeamId) break;
       if (team.ownerUserId) continue;
       if (claimedToday.has(team.id)) continue;
-      const roster = players.filter((p) => p.teamId === team.id);
-      if (roster.filter((p) => !isTwoWayPlayer(p)).length >= CPU_WAIVER_ROSTER_CAP) continue;
+      if ((rosterCountByTeam.get(team.id) ?? 0) >= CPU_WAIVER_ROSTER_CAP) continue;
 
       const contract = claimedContract(player, capScale);
       // CPU claims follow the same cap rules as a signing: true setup under the
       // 115% apron, a minimum deal, a covering TPE, or the MLE.
       const charge = getContractCapHit(contract);
-      const teamPayroll = getTeamPayroll(team.id, players, teams);
+      const teamPayroll = payrollByTeam.get(team.id) ?? 0;
       const fitsUnderApron =
         charge <= minimumSalaryFor(player) || teamPayroll + charge <= firstApronLine(cap);
       // Second apron teams cannot use the MLE or a TPE.
       if (!fitsUnderApron && teamPayroll > secondApronLine(cap)) continue;
       let usedException: 'mle' | 'tpe' | null = null;
       if (!fitsUnderApron) {
-        const current = teams.find((t) => t.id === team.id) ?? team;
+        const current = teamById.get(team.id) ?? team;
         if ((current.tradeExceptionAmount ?? 0) > 0 && charge <= (current.tradeExceptionAmount ?? 0)) {
           usedException = 'tpe';
         } else if (!current.usedMidLevelException && charge <= mleAmount) {
@@ -332,7 +348,22 @@ export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult
           t.id === team.id ? { ...t, usedMidLevelException: true } : t
         );
       }
+      if (usedException) {
+        const updatedTeam = teams.find((t) => t.id === team.id);
+        if (updatedTeam) teamById.set(team.id, updatedTeam);
+      }
+      // Clearing the former team's dead money lowers its payroll before the
+      // claiming team's new charge is added.
+      for (const t of teams) {
+        const dead = t.deadMoney?.filter((d) => d.playerId === entry.playerId);
+        if (dead && dead.length > 0) {
+          const amount = dead.reduce((sum, d) => sum + d.annualSalary, 0);
+          payrollByTeam.set(t.id, Math.max(0, (payrollByTeam.get(t.id) ?? 0) - amount));
+        }
+      }
       teams = clearDeadMoney(teams, entry.playerId);
+      rosterCountByTeam.set(team.id, (rosterCountByTeam.get(team.id) ?? 0) + 1);
+      payrollByTeam.set(team.id, (payrollByTeam.get(team.id) ?? 0) + charge);
       claimedToday.add(team.id);
       claimed = true;
       const exceptionNote =

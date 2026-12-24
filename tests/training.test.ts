@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import {
   applyTrainingProgress,
   DEFAULT_TRAINING_INTENSITY,
+  suggestedTraining,
+  isRestingTeam,
   isTrainingFocus,
   isTrainingIntensity,
   normalizeTrainingFocus,
@@ -33,7 +35,7 @@ function snapAt(teams: Team[], players: Player[], day: number, seasonYear = 2026
   return { ...shell, league: { ...shell.league, currentGameDay: day, seasonYear } };
 }
 
-test('training focus metadata: four valid options, Rest label and a validator', () => {
+test('training focus metadata: Balanced plus three area focuses and a validator', () => {
   assert.deepEqual(
     TRAINING_FOCUSES.map((f) => f.value),
     ['balanced', 'offense', 'defense', 'athleticism']
@@ -42,22 +44,25 @@ test('training focus metadata: four valid options, Rest label and a validator', 
     assert.ok(f.label.length > 0 && f.description.length > 0);
     assert.equal(isTrainingFocus(f.value), true);
   }
-  assert.equal(TRAINING_FOCUSES.find((f) => f.value === 'balanced')?.label, 'Rest');
+  assert.equal(TRAINING_FOCUSES.find((f) => f.value === 'balanced')?.label, 'Balanced');
+  assert.equal(isTrainingFocus('balanced'), true, 'balanced is a real focus now');
+  assert.equal(isTrainingFocus('none'), false, 'no-focus is internal, not a selectable focus');
   assert.equal(isTrainingFocus('conditioning'), false, 'conditioning was merged into athleticism');
   assert.equal(isTrainingFocus('shooting'), false);
   assert.equal(isTrainingFocus(undefined), false);
   assert.equal(isTrainingFocus(42), false);
 });
 
-test('training intensity metadata: three options, medium default, ordered cost', () => {
+test('training intensity metadata: Rest plus three intensities, medium default, ordered cost', () => {
   assert.deepEqual(
     TRAINING_INTENSITIES.map((i) => i.value),
-    ['low', 'medium', 'high']
+    ['rest', 'low', 'medium', 'high']
   );
   for (const i of TRAINING_INTENSITIES) {
     assert.ok(i.label.length > 0 && i.description.length > 0);
     assert.equal(isTrainingIntensity(i.value), true);
   }
+  assert.equal(TRAINING_INTENSITIES.find((i) => i.value === 'rest')?.label, 'Rest');
   assert.equal(isTrainingIntensity('extreme'), false);
   assert.equal(isTrainingIntensity(undefined), false);
   assert.equal(DEFAULT_TRAINING_INTENSITY, 'medium');
@@ -81,6 +86,48 @@ test('training intensity metadata: three options, medium default, ordered cost',
     [c.low.fatigueCost, c.medium.fatigueCost, c.high.fatigueCost],
     [2, 7, 18]
   );
+  assert.equal(c.rest.chancePercent, 0);
+  assert.equal(c.rest.maxGain, 0);
+  assert.equal(c.rest.fatigueCost, 0);
+});
+
+test('isRestingTeam: absent focus or rest intensity rests; a real focus with Medium does not', () => {
+  const team = makeTeam('T1');
+  assert.equal(isRestingTeam(team), true, 'absent focus is no focus (Rest)');
+  assert.equal(
+    isRestingTeam({ ...team, trainingFocus: 'none' as const, trainingIntensity: 'medium' as const }),
+    true
+  );
+  assert.equal(
+    isRestingTeam({ ...team, trainingFocus: 'offense' as const, trainingIntensity: 'rest' as const }),
+    true
+  );
+  assert.equal(
+    isRestingTeam({ ...team, trainingFocus: 'offense' as const, trainingIntensity: 'medium' as const }),
+    false
+  );
+  assert.equal(
+    isRestingTeam({ ...team, trainingFocus: 'balanced' as const, trainingIntensity: 'medium' as const }),
+    false,
+    'Balanced is a real focus now, so Medium trains it'
+  );
+});
+
+test('Rest intensity turns training off even when a focus is set', () => {
+  const team: Team = {
+    ...makeTeam('T1'),
+    trainingFocus: 'offense',
+    trainingIntensity: 'rest',
+  };
+  const player: Player = {
+    ...makePlayer({ id: 'rest-1', teamId: 'T1', ovr: 66, pot: 95, age: 20, yearsPro: 1 }),
+    fatigue: 10,
+    rotationMinutes: 24,
+  };
+  const snap = snapAt([team], [player], 10);
+  const out = applyTrainingProgress(snap);
+  assert.equal(out, snap, 'Rest returns the snapshot unchanged');
+  assert.equal(out.players[0].fatigue, 10);
 });
 
 test('gap helpers: gain chance and gain cap shrink as the gap to potential shrinks', () => {
@@ -98,13 +145,14 @@ test('gap helpers: gain chance and gain cap shrink as the gap to potential shrin
   assert.equal(trainingGapGainCap(14), 7);
 });
 
-test('normalizeTrainingFocus: absent or invalid values fall back to Rest; legacy conditioning maps to athleticism', () => {
+test('normalizeTrainingFocus: absent or invalid values fall back to none; legacy conditioning maps to athleticism', () => {
   const team = makeTeam('T1');
-  assert.equal(normalizeTrainingFocus(team), 'balanced');
+  assert.equal(normalizeTrainingFocus(team), 'none');
   assert.equal(normalizeTrainingFocus({ ...team, trainingFocus: 'defense' }), 'defense');
+  assert.equal(normalizeTrainingFocus({ ...team, trainingFocus: 'balanced' }), 'balanced');
   assert.equal(
     normalizeTrainingFocus({ ...team, trainingFocus: 'bogus' as Team['trainingFocus'] }),
-    'balanced'
+    'none'
   );
   assert.equal(
     normalizeTrainingFocus({ ...team, trainingFocus: 'conditioning' as Team['trainingFocus'] }),
@@ -112,7 +160,7 @@ test('normalizeTrainingFocus: absent or invalid values fall back to Rest; legacy
   );
 });
 
-test('balanced teams get no training gains', () => {
+test('teams with no focus get no training gains', () => {
   const team = makeTeam('T1');
   const player: Player = {
     ...makePlayer({ id: 'young-1', teamId: 'T1', ovr: 70, pot: 90, age: 20, yearsPro: 1 }),
@@ -120,7 +168,7 @@ test('balanced teams get no training gains', () => {
   };
   const snap = snapAt([team], [player], 10);
   const out = applyTrainingProgress(snap);
-  assert.equal(out, snap, 'balanced snapshot is returned unchanged');
+  assert.equal(out, snap, 'no-focus snapshot is returned unchanged');
   assert.deepEqual(out.players[0].ratings, player.ratings);
 });
 
@@ -338,7 +386,7 @@ test('all three focuses stay inside their own rating groups', () => {
   }
 });
 
-test('focused training tires every rostered player, even with no rating gain; balanced does not', () => {
+test('focused training tires every rostered player, even with no rating gain; no-focus teams do not', () => {
   const team: Team = { ...makeTeam('T1'), trainingFocus: 'defense' };
   const young: Player = {
     ...makePlayer({ id: 'fatigue-1', teamId: 'T1', ovr: 70, pot: 90, age: 20, yearsPro: 1 }),
@@ -375,17 +423,17 @@ test('focused training tires every rostered player, even with no rating gain; ba
   assert.ok(sawGainBlock, 'a developing player gains in some blocks');
   assert.ok(sawNoGainBlock, 'some blocks give no gain but still cost fatigue');
 
-  const balancedSnap = snapAt(
+  const noFocusSnap = snapAt(
     [makeTeam('T2')],
     [
-      { ...young, id: 'balanced-1', teamId: 'T2' },
-      { ...atCeiling, id: 'balanced-2', teamId: 'T2' },
+      { ...young, id: 'no-focus-1', teamId: 'T2' },
+      { ...atCeiling, id: 'no-focus-2', teamId: 'T2' },
     ],
     10
   );
-  const balanced = applyTrainingProgress(balancedSnap);
-  assert.equal(balanced, balancedSnap, 'balanced teams train no one and add no fatigue');
-  assert.equal(balanced.players[0].fatigue, 10);
+  const noFocus = applyTrainingProgress(noFocusSnap);
+  assert.equal(noFocus, noFocusSnap, 'no-focus teams train no one and add no fatigue');
+  assert.equal(noFocus.players[0].fatigue, 10);
 });
 
 test('near-ceiling players gain far less than players far from their potential', () => {
@@ -428,6 +476,60 @@ test('near-ceiling players gain far less than players far from their potential',
   );
 });
 
+test('balanced focus spreads gains across offense, defense and athleticism', () => {
+  const team: Team = {
+    ...makeTeam('T1'),
+    trainingFocus: 'balanced',
+    trainingIntensity: 'high',
+  };
+  const player: Player = {
+    ...makePlayer({ id: 'balanced-focus-1', teamId: 'T1', ovr: 66, pot: 95, age: 22, yearsPro: 1 }),
+    rotationMinutes: 28,
+  };
+  const areas: Record<'offense' | 'defense' | 'athleticism', Set<string>> = {
+    offense: new Set(TRAINING_FOCUS_RATINGS.offense),
+    defense: new Set(TRAINING_FOCUS_RATINGS.defense),
+    athleticism: new Set(TRAINING_FOCUS_RATINGS.athleticism),
+  };
+  const seenAreas = new Set<string>();
+  const startDurability = player.ratings.durability;
+  let cur = snapAt([team], [player], 10, 2028);
+  for (let day = 10; day <= 120; day += 10) {
+    const next = applyTrainingProgress({
+      ...cur,
+      league: { ...cur.league, currentGameDay: day },
+    });
+    const before = cur.players[0].ratings;
+    const after = next.players[0].ratings;
+    let gained = 0;
+    for (const key of RATING_KEYS) {
+      if (key === 'overall' || key === 'potential') continue;
+      const delta = after[key] - before[key];
+      assert.ok(delta >= 0, `${key} never decreases`);
+      if (delta > 0) {
+        assert.equal(delta, 1, `each rating gains at most 1 per block (${key})`);
+        gained += delta;
+        const area = (Object.keys(areas) as (keyof typeof areas)[]).find((a) =>
+          areas[a].has(key)
+        );
+        assert.ok(area, `${key} is a trainable rating`);
+        seenAreas.add(area);
+      }
+    }
+    assert.ok(
+      gained <= TRAINING_INTENSITY_CONFIG.high.maxGain,
+      `balanced block gains stay within the intensity cap (got ${gained})`
+    );
+    assert.ok(after.overall <= player.ratings.potential, 'overall stays at or under potential');
+    cur = next;
+  }
+  assert.ok(
+    seenAreas.has('offense') && seenAreas.has('defense') && seenAreas.has('athleticism'),
+    `balanced training reached every area (saw ${[...seenAreas].join(', ')})`
+  );
+  assert.equal(cur.players[0].ratings.durability, startDurability, 'durability never trains');
+});
+
 test('training is deterministic for the same snapshot', () => {
   const team: Team = { ...makeTeam('T1'), trainingFocus: 'defense' };
   const player: Player = {
@@ -450,4 +552,54 @@ test('training never mutates its input', () => {
   const before = JSON.stringify(snap);
   applyTrainingProgress(snap);
   assert.equal(JSON.stringify(snap), before);
+});
+
+test('suggestedTraining: picks intensity from roster quality and age, focus from the weakest rating group', () => {
+  const mk = (
+    id: string,
+    ovr: number,
+    age: number,
+    skills: Partial<PlayerRatings>
+  ): Player => {
+    const p = makePlayer({ id, teamId: 'T1', ovr, age, pot: ovr + 10 });
+    return { ...p, ratings: { ...p.ratings, ...skills } };
+  };
+  const lowDefense = {
+    perimeterDefense: 40,
+    interiorDefense: 40,
+    steals: 40,
+    blocks: 40,
+    defensiveRebounding: 40,
+    defenseIQ: 40,
+  };
+  const lowOffense = {
+    finishing: 40,
+    closeRange: 40,
+    midRange: 40,
+    threePoint: 40,
+    passing: 40,
+    ballHandling: 40,
+    offenseIQ: 40,
+  };
+  const lowAthleticism = { speed: 40, strength: 40, vertical: 40, hustle: 40, stamina: 40 };
+
+  // Young, weak roster: High intensity; Defense is the lowest group.
+  assert.deepEqual(suggestedTraining([mk('y1', 70, 22, lowDefense), mk('y2', 68, 23, lowDefense)]), {
+    focus: 'defense',
+    intensity: 'high',
+  });
+  // Old, strong roster: Low intensity; Offense is the lowest group.
+  assert.deepEqual(suggestedTraining([mk('o1', 80, 30, lowOffense), mk('o2', 78, 29, lowOffense)]), {
+    focus: 'offense',
+    intensity: 'low',
+  });
+  // Average roster: Medium intensity; Athleticism is the lowest group.
+  assert.deepEqual(
+    suggestedTraining([mk('a1', 74, 26, lowAthleticism), mk('a2', 74, 26, lowAthleticism)]),
+    { focus: 'athleticism', intensity: 'medium' }
+  );
+  // Weak even though not young: still High.
+  assert.equal(suggestedTraining([mk('w1', 72, 27, {})]).intensity, 'high');
+  // Empty roster falls back to Offense / Medium.
+  assert.deepEqual(suggestedTraining([]), { focus: 'offense', intensity: 'medium' });
 });

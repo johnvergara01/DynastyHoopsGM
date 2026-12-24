@@ -3,6 +3,7 @@ import {
   MIN_SALARY,
   buildContract,
   capScaleFor,
+  getYearsInLeague,
   isBlockedFromTeam,
 } from './gmActions';
 import { isTwoWayPlayer } from './twoWayRules';
@@ -31,7 +32,9 @@ export function twoWaySalaryFor(salaryCap: number): number {
 
 /** Eligible for a two-way deal: a free agent 24 or younger with at most 2 years pro. */
 export function isTwoWayEligible(player: Player): boolean {
-  return player.age <= 24 && (player.yearsPro ?? 0) <= 2;
+  // getYearsInLeague keeps the legacy-save fallback (age - 21) in step with
+  // the rest of the contract rules when yearsPro is missing.
+  return player.age <= 24 && getYearsInLeague(player) <= 2;
 }
 
 /** Two-way players currently on a team's roster. */

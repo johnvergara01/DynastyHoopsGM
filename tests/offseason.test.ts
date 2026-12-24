@@ -49,6 +49,7 @@ import {
 import {
   advanceToDraft,
   advanceToFreeAgency,
+  advanceToLottery,
   autoCompleteOffseason,
   autoCompleteOffseasonSteps,
   beginOffseason,
@@ -352,6 +353,16 @@ test('offseason actions reject snapshots in the wrong phase', () => {
   assert.equal(draftProspect(w.postFa, 'x').error, 'The draft is not in progress.');
   assert.equal(resignPlayer(w.postFa, w.ids.reSign, 2).error, wrong);
   assert.equal(advanceToDraft(w.postFa).error, wrong);
+  assert.equal(advanceToLottery(w.season).error, 'The offseason has not started.');
+  assert.equal(advanceToLottery(w.advanced).error, wrong);
+  assert.equal(advanceToLottery(w.postFa).error, wrong);
+
+  // Lottery phase: only opening the draft is allowed.
+  const lot = withSeededRandom(SEED + 21, () => advanceToLottery(w.begun));
+  assert.ok(lot.ok && lot.data);
+  assert.equal(advanceToLottery(lot.data).error, wrong);
+  assert.equal(startNextSeason(lot.data).error, wrong);
+  assert.equal(draftProspect(lot.data, 'x').error, 'The draft is not in progress.');
 });
 
 // ---------------------------------------------------------------------------
@@ -509,6 +520,110 @@ test('beginOffseason: progresses and ages players, retires by rule, grades goals
   assert.equal(origReSign.contract.annualSalary, beforeById.get(w.ids.reSign)?.contract.annualSalary);
   assert.equal(origReSign.seasonStats.gamesPlayed, w.initialReSignStats.gamesPlayed);
   assert.equal(season.playoffs?.championId, champ.id);
+});
+
+test('beginOffseason: award news covers winners, runner-up debates, and snubs', () => {
+  const base = getFixture().season;
+  const sampleTeams = base.teams.slice(0, 7);
+  const picks = sampleTeams.map((t) => base.players.find((p) => p.teamId === t.id));
+  for (const p of picks) assert.ok(p, 'each sample team has a player');
+  const [star1, star2, star3, rookie1, rookie2, defender1, defender2] = picks as Player[];
+  const line = (gp: number, ppg: number, rpg: number, apg: number, spg: number, bpg: number) => ({
+    gamesPlayed: gp,
+    minutes: gp * 34,
+    points: Math.round(ppg * gp),
+    rebounds: Math.round(rpg * gp),
+    assists: Math.round(apg * gp),
+    steals: Math.round(spg * gp),
+    blocks: Math.round(bpg * gp),
+    turnovers: Math.round(gp * 1.5),
+    fgMade: 0,
+    fgAttempted: 0,
+    threePtMade: 0,
+    threePtAttempted: 0,
+    ftMade: 0,
+    ftAttempted: 0,
+  });
+  const overrides = new Map([
+    [star1.id, line(72, 32, 8, 7, 1.1, 0.4)],
+    [star2.id, line(72, 29.5, 9, 6, 1.0, 0.5)],
+    [star3.id, line(70, 27, 5, 9, 1.2, 0.3)],
+    [rookie1.id, line(68, 23, 6, 4, 1.1, 0.4)],
+    [rookie2.id, line(68, 21, 5, 5, 1.0, 0.3)],
+    [defender1.id, line(72, 9, 12, 3, 3.0, 3.0)],
+    [defender2.id, line(72, 10, 10, 2, 2.4, 2.4)],
+  ]);
+  const rookieIds = new Set([rookie1.id, rookie2.id]);
+  const season: LeagueSnapshot = {
+    ...base,
+    players: base.players.map((p) => ({
+      ...p,
+      seasonStats: overrides.get(p.id) ?? line(70, 10, 4, 2, 0.8, 0.3),
+      ...(rookieIds.has(p.id)
+        ? { careerStats: undefined, yearsPro: 0 }
+        : { careerStats: line(300, 12, 5, 3, 0.8, 0.4), yearsPro: 5 }),
+    })),
+  };
+  const { snapshot: begun, summary } = withSeededRandom(SEED + 77, () => beginOffseason(season));
+  const items = begun.news ?? [];
+  const news = items.map((n) => n.text);
+  const po = season.playoffs as PlayoffState;
+  assert.ok(po.finalsMvp, 'finals MVP exists');
+  assert.ok(
+    news.includes(`${po.finalsMvp.name} wins Finals MVP after averaging ${po.finalsMvp.statsLine}`)
+  );
+  assert.ok(news.includes(`${summary.mvpName} wins 2026 MVP after averaging ${summary.mvpStatsLine}`));
+  assert.ok(
+    news.some((line) => line.startsWith('MVP debate: ') && line.includes('made a strong case with')),
+    news.join(' | ')
+  );
+  assert.ok(summary.royName && summary.dpoyName, 'ROY and DPOY exist');
+  assert.ok(
+    news.includes(
+      `${summary.royName} wins 2026 Rookie of the Year after averaging ${summary.royStatsLine}`
+    )
+  );
+  assert.ok(
+    news.some(
+      (line) => line.startsWith('Rookie of the Year debate: ') && line.includes('made the race close')
+    )
+  );
+  assert.ok(
+    news.includes(
+      `${summary.dpoyName} wins 2026 Defensive Player of the Year after averaging ${summary.dpoyStatsLine}`
+    )
+  );
+  assert.ok(
+    news.some((line) => line.startsWith('DPOY debate: ') && line.includes('had a strong case'))
+  );
+  assert.ok(summary.allNbaFirstTeam && summary.allNbaFirstTeam.length === 5);
+  const firstTeamNames = summary.allNbaFirstTeam.map((name) => name.replace(/ \(.*\)$/, ''));
+  assert.ok(news.includes(`All-NBA First Team: ${firstTeamNames.join(', ')}`), news.join(' | '));
+  assert.ok(
+    news.some(
+      (line) => line.startsWith('All-NBA snubs: ') && line.includes('left out after strong seasons')
+    )
+  );
+  assert.ok(
+    news.some(
+      (line) =>
+        line.startsWith('All-Star rosters set: ') &&
+        line.includes('lead the East') &&
+        line.includes('lead the West')
+    ),
+    news.join(' | ')
+  );
+  assert.ok(
+    news.some(
+      (line) => line.startsWith('All-Star snubs: ') && line.includes('fans are debating it')
+    )
+  );
+  // Every award item belongs to the season that just ended.
+  for (const item of items) {
+    if (/MVP|Rookie of the Year|Defensive Player|All-NBA|All-Star/.test(item.text)) {
+      assert.equal(item.seasonYear, 2026, item.text);
+    }
+  }
 });
 
 test('beginOffseason: player options auto-resolve for every team (cheap star opts out, expensive veteran stays)', () => {
@@ -971,6 +1086,51 @@ test('advanceToDraft: opens the draft with a full class and a two-round order', 
   }
 });
 
+test('advanceToLottery: sets the draw and full draft order, then advanceToDraft opens the draft', () => {
+  const w = getFixture();
+  const lotRes = withSeededRandom(SEED + 22, () => advanceToLottery(w.begun));
+  assert.ok(lotRes.ok && lotRes.data);
+  const lotSnap = lotRes.data;
+  const off = lotSnap.offseason;
+  assert.ok(off);
+  assert.equal(off.phase, 'lottery');
+  assert.equal(off.expiringPlayerIds.length, 0);
+  assert.equal(off.prospects.length, draftClassSizeFor(TEAM_COUNT));
+  assert.equal(off.draftOrder.length, TEAM_COUNT * 2);
+  assert.equal(off.draftOrder.filter((p) => p.round === 1).length, TEAM_COUNT);
+  assert.equal(off.draftOrder.filter((p) => p.round === 2).length, TEAM_COUNT);
+  assert.ok(off.draftOrder.every((p) => p.playerId === null));
+  assert.ok(off.lottery.length > 0);
+  assert.ok(off.news.some((line) => line.startsWith('Lottery: ')));
+
+  // Opening the draft from the lottery keeps the draw, order and class.
+  const draftRes = advanceToDraft(lotSnap);
+  assert.ok(draftRes.ok && draftRes.data);
+  const draftOff = draftRes.data.offseason;
+  assert.ok(draftOff);
+  assert.equal(draftOff.phase, 'draft');
+  assert.deepEqual(draftOff.draftOrder, off.draftOrder);
+  assert.deepEqual(draftOff.lottery, off.lottery);
+  assert.deepEqual(draftOff.prospects, off.prospects);
+
+  // The one-call path (auto-pilot and old callers) still goes straight to the draft.
+  const straight = withSeededRandom(SEED + 22, () => advanceToDraft(w.begun));
+  assert.ok(straight.ok && straight.data);
+  assert.equal(straight.data.offseason?.phase, 'draft');
+});
+
+test('autoCompleteOffseason: starting in the lottery phase still finishes the offseason', () => {
+  const w = getFixture();
+  const lotRes = withSeededRandom(SEED + 23, () => advanceToLottery(w.begun));
+  assert.ok(lotRes.ok && lotRes.data);
+  const lotSnap = lotRes.data;
+  const res = withSeededRandom(SEED + 23, () => autoCompleteOffseason(lotSnap));
+  assert.equal(res.offseason, null);
+  assert.equal(res.league.seasonYear, 2027);
+  assert.equal(getSeasonPhase(res), 'regular');
+  assert.ok((res.history ?? []).length >= 1);
+});
+
 test('draft preview: the class previewed during the season is the class that gets drafted', () => {
   const w = getFixture();
   const draftYear = 2027;
@@ -1326,7 +1486,36 @@ test('free agency day: a beating offer signs with the user at the offered terms'
   assert.equal(after.contract.annualSalary, ask);
   assert.equal(after.contract.yearsRemaining, pref.preferredYears);
   assert.equal(after.contract.playerOption, false);
-  assert.ok(off.news.some((line) => line.includes(`FA Day 1 - You sign`) && line.includes(fa.id)));
+  assert.ok(
+    !off.news.some((line) => line.includes('You sign') && line.includes(fa.id)),
+    'signings under 83 OVR stay off the news'
+  );
+});
+
+test('free agency signing news: only players at 83 OVR or higher make the news', () => {
+  const w = getFixture();
+  const room = fullCpuSnapshot(makeUserRoom(w.postFa));
+  const snap = withExtraFas(room, [
+    makePlayer({ id: 'syn-news-82', teamId: null, ovr: 82, age: 27, pot: 82, salaryM: 0, years: 0 }),
+    makePlayer({ id: 'syn-news-83', teamId: null, ovr: 83, age: 27, pot: 83, salaryM: 0, years: 0 }),
+  ]);
+  const low = playerById(snap, 'syn-news-82');
+  const high = playerById(snap, 'syn-news-83');
+  const capScale = capScaleFor(snap.league.salaryCap);
+  let pending: LeagueSnapshot = snap;
+  for (const fa of [low, high]) {
+    const pref = getContractLengthPreference(fa);
+    const ask = getContractAsk(fa, capScale, pref.preferredYears);
+    const sub = submitFreeAgentOffer(pending, fa.id, ask, pref.preferredYears);
+    assert.ok(sub.ok && sub.data, `${fa.id}: ${sub.error}`);
+    pending = sub.data;
+  }
+  const out = simulateFreeAgencyDay(pending);
+  assert.equal(playerById(out, low.id).teamId, snap.userTeamId);
+  assert.equal(playerById(out, high.id).teamId, snap.userTeamId);
+  const news = out.offseason?.news ?? [];
+  assert.ok(!news.some((line) => line.includes('You sign') && line.includes(low.id)));
+  assert.ok(news.some((line) => line.includes('You sign') && line.includes(high.id)));
 });
 
 test('free agency day: patience lowers the ask over time; a lowball is rejected then accepted', () => {
@@ -1384,7 +1573,10 @@ test('free agency day: patience lowers the ask over time; a lowball is rejected 
   assert.equal(signed.teamId, snap.userTeamId);
   assert.equal(signed.contract.annualSalary, lowSalary);
   assert.equal(signed.contract.yearsRemaining, pref.preferredYears);
-  assert.ok(day8.offseason?.news.some((line) => line.includes('FA Day 9 - You sign')));
+  assert.ok(
+    !(day8.offseason?.news ?? []).some((line) => line.includes('You sign') && line.includes(fa.id)),
+    'a 75 OVR signing stays off the news'
+  );
 });
 
 test('free agency day: a higher rival bid takes the player at the rival terms', () => {
@@ -1420,9 +1612,10 @@ test('free agency day: a higher rival bid takes the player at the rival terms', 
   assert.equal(signed.contract.yearsRemaining, found.rival.years);
   assert.deepEqual(out.offseason?.userOffers, []);
   assert.ok(
-    out.offseason?.news.some(
+    !(out.offseason?.news ?? []).some(
       (line) => line.includes('outbids you') && line.includes(found.fa.id)
-    )
+    ),
+    'a 75 OVR outbid stays off the news'
   );
 });
 
@@ -1566,6 +1759,52 @@ test('validateUserRosterForSeason: blocks rosters over 15 or under 8', () => {
     validateUserRosterForSeason(under),
     'Your roster has 7 players (min 8). Sign 1 more before starting the season.'
   );
+
+  // Two-way players do not count toward the minimum: 7 standard + 1 two-way is short.
+  const extraTwoWay = makePlayer({
+    id: 'uw-two',
+    teamId: w.userTeamId,
+    ovr: 68,
+    age: 21,
+    yearsPro: 0,
+    salaryM: 0.5,
+    years: 1,
+  });
+  const underWithTwoWay: LeagueSnapshot = {
+    ...under,
+    players: [
+      ...under.players,
+      { ...extraTwoWay, contract: { ...extraTwoWay.contract, twoWay: true } },
+    ],
+  };
+  assert.equal(
+    validateUserRosterForSeason(underWithTwoWay),
+    'Your roster has 7 players (min 8). Sign 1 more before starting the season.'
+  );
+});
+
+test('beginOffseason: contract rebuild keeps two-way status and the new-deal marker', () => {
+  const w = getFixture();
+  const target = w.season.players.find(
+    (p) => p.teamId === w.userTeamId && p.age <= 30 && p.contract.yearsRemaining > 0
+  );
+  assert.ok(target);
+  const season: LeagueSnapshot = {
+    ...w.season,
+    players: w.season.players.map((p) =>
+      p.id === target.id
+        ? {
+            ...p,
+            contract: { ...p.contract, twoWay: true, signedThisOffseason: true },
+          }
+        : p
+    ),
+  };
+  const { snapshot: begun } = withSeededRandom(SEED + 9, () => beginOffseason(season));
+  const after = begun.players.find((p) => p.id === target.id);
+  assert.ok(after, 'the player did not retire');
+  assert.equal(after.contract.twoWay, true);
+  assert.equal(after.contract.signedThisOffseason, true);
 });
 
 test('startNextSeason: new deals play at the agreed salary; older deals get the 3% escalator', () => {
@@ -1615,9 +1854,22 @@ test('startNextSeason: new deals play at the agreed salary; older deals get the 
 
 test('startNextSeason: simulates the remaining FA days and resets for the new season', () => {
   const w = getFixture();
-  const room = makeUserRoom(w.postFa);
+  const room = withExtraFas(makeUserRoom(w.postFa), [
+    // A star free agent: 83+ OVR signings are the ones that make FA-day news.
+    makePlayer({ id: 'syn-carry', teamId: null, ovr: 88, age: 27, pot: 88, salaryM: 0, years: 0 }),
+  ]);
   assert.ok(room.players.filter((p) => p.teamId === w.userTeamId).length >= 8);
-  const res = withSeededRandom(SEED + 3, () => startNextSeason(room));
+  const carry = playerById(room, 'syn-carry');
+  const carryPref = getContractLengthPreference(carry);
+  const carryAsk = getContractAsk(carry, capScaleFor(room.league.salaryCap), carryPref.preferredYears);
+  const withOffer: LeagueSnapshot = {
+    ...room,
+    offseason: {
+      ...(room.offseason as NonNullable<LeagueSnapshot['offseason']>),
+      userOffers: [{ playerId: carry.id, salary: carryAsk, years: carryPref.preferredYears }],
+    },
+  };
+  const res = withSeededRandom(SEED + 3, () => startNextSeason(withOffer));
   assert.ok(res.ok && res.data);
   const next = res.data;
 
@@ -1691,6 +1943,16 @@ test('startNextSeason: simulates the remaining FA days and resets for the new se
   // Offseason transaction news carried into the ticker; inputs not mutated.
   assert.ok((next.news ?? []).length > 0);
   assert.ok(next.news?.some((n) => n.seasonYear === 2026));
+  // News from the free-agency days simulated inside startNextSeason is carried
+  // over too (not just the pre-start offseason report).
+  const beforeNews = new Set([
+    ...(room.news ?? []).map((n) => n.text),
+    ...(room.offseason?.news ?? []),
+  ]);
+  const faDayNews = (next.news ?? []).filter(
+    (n) => n.seasonYear === 2026 && !beforeNews.has(n.text)
+  );
+  assert.ok(faDayNews.length > 0, 'FA-day news from the simulated days is kept');
   assert.ok(room.offseason);
   assert.equal(room.offseason.phase, 'freeAgency');
   assert.equal(playerById(room, w.ids.release).teamId, null);
@@ -1710,6 +1972,66 @@ test('autoCompleteOffseason: plays the whole offseason on auto-pilot', () => {
   // A champion was recorded for 2026.
   const history = auto.history ?? [];
   assert.ok(history.some((h) => h.seasonYear === 2026 && h.championTeamId === (w.season.playoffs as PlayoffState).championId));
+});
+
+test('autoCompleteOffseason: auto-fill signs at most one player with the mid-level exception', () => {
+  const w = getFixture();
+  const base = makeUserRoom(w.postFa);
+  assert.ok(base.offseason);
+  const userAll = base.players.filter((p) => p.teamId === w.userTeamId);
+  const keep = new Set(userAll.slice(0, 7).map((p) => p.id));
+  const extras: Player[] = Array.from({ length: 6 }, (_, i) =>
+    makePlayer({
+      id: `mle-fa-${i}`,
+      teamId: null,
+      pos: POSITIONS_FOR_TEST[i % 5],
+      ovr: 72,
+      age: 27,
+      salaryM: 0,
+      years: 0,
+    })
+  );
+  const room: LeagueSnapshot = {
+    ...base,
+    // Free agency is over: go straight to the auto-pilot roster fill.
+    offseason: {
+      ...base.offseason,
+      phase: 'freeAgency',
+      freeAgencyDay: base.offseason.freeAgencyDays,
+    },
+    teams: base.teams.map((t) =>
+      t.id === w.userTeamId
+        ? { ...t, usedMidLevelException: false, tradeExceptionAmount: 0 }
+        : t
+    ),
+    players: [
+      ...base.players.map((p) => {
+        if (p.teamId !== w.userTeamId) return p;
+        if (!keep.has(p.id)) {
+          return { ...p, teamId: null, rotationMinutes: 0, contract: { ...NO_CONTRACT } };
+        }
+        // Seven standard players at $24M: $168M payroll, over the first apron
+        // ($161M) and under the second apron ($182M), so only the MLE fits.
+        return {
+          ...p,
+          contract: { annualSalary: 24_000_000, yearsRemaining: 2, playerOption: false },
+        };
+      }),
+      ...extras,
+    ],
+  };
+  const res = withSeededRandom(SEED + 12, () => autoCompleteOffseason(room));
+  const added = res.players.filter(
+    (p) => p.teamId === w.userTeamId && !keep.has(p.id)
+  );
+  assert.ok(added.length > 0, 'the auto-pilot fills the open roster spots');
+  const aboveMinimum = added.filter((p) => p.contract.annualSalary > MIN_VETERAN_SALARY);
+  assert.equal(
+    aboveMinimum.length,
+    1,
+    `only one MLE-level signing is allowed, got ${aboveMinimum.length}`
+  );
+  assert.equal(res.league.seasonYear, 2027);
 });
 
 test('autoCompleteOffseasonSteps: yields a label for each step and returns the new season', () => {

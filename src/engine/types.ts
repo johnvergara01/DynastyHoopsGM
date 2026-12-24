@@ -212,7 +212,7 @@ export interface LeagueSnapshot {
   draftPreview?: DraftPreview | null;
 }
 
-export type OffseasonPhase = 'resign' | 'draft' | 'freeAgency';
+export type OffseasonPhase = 'resign' | 'lottery' | 'draft' | 'freeAgency';
 
 export interface OffseasonProgressionEntry {
   playerId: string;
@@ -391,11 +391,11 @@ export interface TeamStrategy {
   defStyle?: DefensiveSchemeStyle;
 }
 
-/** In-season training focus for a team. Absent = 'balanced' (shown as "Rest"). */
-export type TrainingFocus = 'balanced' | 'offense' | 'defense' | 'athleticism';
+/** In-season training focus for a team. 'none' (or absent) = no focus, so the team rests unless an intensity is picked; 'balanced' trains all three areas a little. */
+export type TrainingFocus = 'none' | 'balanced' | 'offense' | 'defense' | 'athleticism';
 
-/** In-season training intensity: how many players train and how hard. Absent = 'medium'. */
-export type TrainingIntensity = 'low' | 'medium' | 'high';
+/** In-season training intensity: how many players train and how hard. 'rest' = no extra gains and no extra fatigue. Absent = 'medium'. */
+export type TrainingIntensity = 'rest' | 'low' | 'medium' | 'high';
 
 /** Salary still owed to a waived player; counts against the cap until it runs out. */
 export interface DeadMoneyEntry {
@@ -424,7 +424,7 @@ export interface Team {
   tradeExceptionAmount?: number;
   /** Waived contracts still paid against the cap (dropped when they expire or a claim is made) */
   deadMoney?: DeadMoneyEntry[];
-  /** In-season training focus chosen by the team (absent = 'balanced', shown as Rest) */
+  /** In-season training focus chosen by the team (absent = 'none', no focus) */
   trainingFocus?: TrainingFocus;
   /** In-season training intensity (absent = 'medium') */
   trainingIntensity?: TrainingIntensity;

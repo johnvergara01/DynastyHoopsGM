@@ -28,7 +28,9 @@ const USER_RECORD_PATTERN = /^(\d+)\s*-\s*(\d+)$/;
 function cleanText(value: string | undefined): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  // Placeholder values written when a season has no Finals runner-up.
+  if (trimmed.length === 0 || trimmed === 'N/A' || trimmed === '-') return null;
+  return trimmed;
 }
 
 interface GroupedCount {

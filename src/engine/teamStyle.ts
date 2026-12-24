@@ -38,7 +38,29 @@ export interface TeamStyleProfile {
 }
 
 export function profileForRoster(players: Player[]): TeamStyleProfile {
-  const n = Math.max(1, players.length);
+  if (players.length === 0) {
+    // Neutral profile for an empty roster (no extreme pace/skill bias).
+    const m = LEAGUE_MEAN_OVR;
+    return {
+      avgSpeed: 76,
+      avgStamina: 72,
+      avgAge: 27,
+      perimeterOff: m,
+      interiorOff: m,
+      perimeterDef: m,
+      interiorDef: m,
+      avgOffIQ: m,
+      avgDefIQ: m,
+      avgPassing: m,
+      avgBallHandling: m,
+      avgSteals: m,
+      avgBlocks: m,
+      avgRebounding: m,
+      starGap: 0,
+      avgOvr: m,
+    };
+  }
+  const n = players.length;
   let speed = 0;
   let stamina = 0;
   let age = 0;

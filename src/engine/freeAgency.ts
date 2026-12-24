@@ -31,6 +31,8 @@ export const FREE_AGENCY_DAYS = 14;
 const AI_ROSTER_TARGET = 14;
 /** Free agents at or above this rating can draw a rival offer during the offseason. */
 const RIVAL_INTEREST_OVR = 73;
+/** Free-agency signing news only covers players at or above this overall. */
+const FA_SIGNING_NEWS_MIN_OVR = 83;
 
 const shuffle = <T>(arr: T[]): T[] => {
   const a = [...arr];
@@ -349,9 +351,11 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
         players = result.data.players;
         teams = result.data.teams;
         rivalOfferContext = null;
-        news.unshift(
-          `FA Day ${day} - You sign ${name} (${player.position}, ${player.ratings.overall} OVR)${usedMle ? ' (MLE)' : ''}: ${offer.years}y, $${(offer.salary / 1e6).toFixed(1)}M`
-        );
+        if (player.ratings.overall >= FA_SIGNING_NEWS_MIN_OVR) {
+          news.unshift(
+            `FA Day ${day} - You sign ${name} (${player.position}, ${player.ratings.overall} OVR)${usedMle ? ' (MLE)' : ''}: ${offer.years}y, $${(offer.salary / 1e6).toFixed(1)}M`
+          );
+        }
         continue;
       }
       userSignError = result.error ?? 'not possible';
@@ -429,11 +433,13 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       // completed (roster full, cap, ...), so the rival signs him — not an outbid.
       const signedAfterUserFailed =
         userAccepted && offer.salary >= rival.salary && Boolean(userSignError);
-      news.unshift(
-        signedAfterUserFailed
-          ? `FA Day ${day} - ${rivalTeam.abbreviation} signs ${name} (${player.position}, ${player.ratings.overall} OVR)${tag}: ${rival.years}y, $${(sal / 1e6).toFixed(1)}M (${userNote})`
-          : `FA Day ${day} - ${rivalTeam.abbreviation} outbids you for ${name} (${player.position}, ${player.ratings.overall} OVR)${tag}: ${rival.years}y, $${(sal / 1e6).toFixed(1)}M (${userNote})`
-      );
+      if (player.ratings.overall >= FA_SIGNING_NEWS_MIN_OVR) {
+        news.unshift(
+          signedAfterUserFailed
+            ? `FA Day ${day} - ${rivalTeam.abbreviation} signs ${name} (${player.position}, ${player.ratings.overall} OVR)${tag}: ${rival.years}y, $${(sal / 1e6).toFixed(1)}M (${userNote})`
+            : `FA Day ${day} - ${rivalTeam.abbreviation} outbids you for ${name} (${player.position}, ${player.ratings.overall} OVR)${tag}: ${rival.years}y, $${(sal / 1e6).toFixed(1)}M (${userNote})`
+        );
+      }
       continue;
     }
 
@@ -465,6 +471,38 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     .filter((p) => p.teamId === null && !p.onWaivers)
     .sort((a, b) => faValue(b) - faValue(a));
 
+  // The same free agents are checked by every CPU team on this day: cache their
+  // preferred length, asking price and acceptable salary per length once.
+  const prefYearsCache = new Map<string, number>();
+  const prefYearsFor = (fa: Player): number => {
+    let pref = prefYearsCache.get(fa.id);
+    if (pref === undefined) {
+      pref = getContractLengthPreference(fa).preferredYears;
+      prefYearsCache.set(fa.id, pref);
+    }
+    return pref;
+  };
+  const askCache = new Map<string, number>();
+  const askFor = (fa: Player, years: number): number => {
+    const key = `${fa.id}:${years}`;
+    let ask = askCache.get(key);
+    if (ask === undefined) {
+      ask = getContractAsk(fa, capScale, years);
+      askCache.set(key, ask);
+    }
+    return ask;
+  };
+  const acceptableCache = new Map<string, number>();
+  const acceptableFor = (fa: Player, years: number): number => {
+    const key = `${fa.id}:${years}`;
+    let acceptable = acceptableCache.get(key);
+    if (acceptable === undefined) {
+      acceptable = getAcceptableSalary(fa, capScale, years, off.freeAgencyDay);
+      acceptableCache.set(key, acceptable);
+    }
+    return acceptable;
+  };
+
   for (const shuffledTeam of shuffle(teams)) {
     // Read the current team state each time: step 1 may have spent this team's
     // MLE or TPE, so a copy from snapshot.teams would be stale.
@@ -486,7 +524,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     // CPU teams sometimes offer fewer years than the player prefers; the player
     // accepts the offer only if it meets what he will take on this day.
     const yearsFor = (fa: Player) => {
-      const pref = getContractLengthPreference(fa).preferredYears;
+      const pref = prefYearsFor(fa);
       if (pref > 1 && hash01(`${fa.id}:${day}:${baseTeam.id}:years`) < 0.3) return pref - 1;
       return pref;
     };
@@ -496,7 +534,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       const years = yearsFor(fa);
       // CPU offers pay the player's ask (the same price acceptance checks),
       // so young/upside players and off-length deals are not undervalued.
-      const sal = getContractAsk(fa, capScale, years);
+      const sal = askFor(fa, years);
       const charge = firstYearCapHit(fa.age, sal, years);
       const exceptionFits =
         !overSecondApron &&
@@ -504,13 +542,13 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
           (!baseTeam.usedMidLevelException && charge <= mle));
       const fits = fitsCap(charge, fa) || exceptionFits;
       if (!fits) return false;
-      return acceptsContractOffer(fa, sal, years, capScale, off.freeAgencyDay);
+      return sal >= acceptableFor(fa, years);
     });
     if (targetIdx === -1) continue;
     const target = pool[targetIdx];
 
     const years = yearsFor(target);
-    const sal = getContractAsk(target, capScale, years);
+    const sal = askFor(target, years);
     const charge = firstYearCapHit(target.age, sal, years);
     let usedException: 'tpe' | 'mle' | null = null;
     if (!fitsCap(charge, target)) {
@@ -546,7 +584,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     payroll.set(team.id, teamPayroll + charge);
     pool.splice(targetIdx, 1);
 
-    if (target.ratings.overall >= 72) {
+    if (target.ratings.overall >= FA_SIGNING_NEWS_MIN_OVR) {
       const tag = usedException === 'mle' ? ' (MLE)' : usedException === 'tpe' ? ' (TPE)' : '';
       news.unshift(
         `FA Day ${day} - ${team.abbreviation} signs ${target.firstName} ${target.lastName} (${target.position}, ${target.ratings.overall} OVR)${tag}: ${years}y, $${(sal / 1e6).toFixed(1)}M`
@@ -594,9 +632,11 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     twoWayCountByTeam.set(team.id, (twoWayCountByTeam.get(team.id) ?? 0) + 1);
     payroll.set(team.id, (payroll.get(team.id) ?? 0) + sal);
     pool.splice(idx, 1);
-    news.unshift(
-      `FA Day ${day} - ${team.abbreviation} signs ${target.firstName} ${target.lastName} (${target.position}, ${target.ratings.overall} OVR) to a two-way contract`
-    );
+    if (target.ratings.overall >= FA_SIGNING_NEWS_MIN_OVR) {
+      news.unshift(
+        `FA Day ${day} - ${team.abbreviation} signs ${target.firstName} ${target.lastName} (${target.position}, ${target.ratings.overall} OVR) to a two-way contract`
+      );
+    }
   }
 
   const nextOff: OffseasonState = {

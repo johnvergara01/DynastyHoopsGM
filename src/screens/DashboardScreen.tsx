@@ -1,16 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
-  Modal,
-  Pressable,
   ScrollView,
   StyleSheet,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { Text } from '../components/AppText';
-import { HowToPlayModal } from '../components/HowToPlayModal';
 import { TeamLogo } from '../components/TeamLogo';
 import { apronTierLabel, getTeamPayroll } from '../engine/gmActions';
 import { computeMilestones } from '../engine/milestones';
@@ -28,6 +23,7 @@ import { Theme, useTheme } from '../theme';
 
 const OFFSEASON_LABELS: Record<OffseasonPhase, string> = {
   resign: 'Re-sign',
+  lottery: 'Lottery',
   draft: 'Draft',
   freeAgency: 'Free Agency',
 };
@@ -44,11 +40,8 @@ interface DashboardScreenProps {
   onBeginOffseason: () => void;
   onOpenOffseason: () => void;
   onSyncServerTime: () => void;
-  onSelectUserTeam: (teamId: string) => void;
-  /** This device's multiplayer GM id (claims teams in shared leagues) */
-  playerId?: string | null;
-  onJoinCloudLeague: (leagueId: string) => void;
-  onResetLeague: () => void;
+  /** Opens the shared settings hub. */
+  onOpenSettings: () => void;
 }
 
 function formatCountdown(msRemaining: number): string {
@@ -73,18 +66,12 @@ export function DashboardScreen({
   onBeginOffseason,
   onOpenOffseason,
   onSyncServerTime,
-  onSelectUserTeam,
-  playerId,
-  onJoinCloudLeague,
-  onResetLeague,
+  onOpenSettings,
 }: DashboardScreenProps) {
-  const { theme, mode, setMode } = useTheme();
+  const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const { league, teams, players, schedule, userTeamId } = snapshot;
   const [nowMs, setNowMs] = useState(() => Date.now() + serverOffsetMs);
-  const [teamPickerVisible, setTeamPickerVisible] = useState(false);
-  const [helpVisible, setHelpVisible] = useState(false);
-  const [leagueIdInput, setLeagueIdInput] = useState(league.id);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -251,22 +238,16 @@ export function DashboardScreen({
               </Text>
             )}
           </View>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <TouchableOpacity
-              style={styles.helpBtn}
-              onPress={() => setHelpVisible(true)}
-              accessibilityRole="button"
-              accessibilityLabel="Open How to Play guide"
-            >
-              <Text style={styles.helpBtnText}>?</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.switchBtn}
-              onPress={() => setTeamPickerVisible(true)}
-            >
-              <Text style={styles.switchBtnText}>GM Setup</Text>
-            </TouchableOpacity>
-          </View>
+          <TouchableOpacity
+            style={styles.settingsBtn}
+            onPress={onOpenSettings}
+            accessibilityRole="button"
+            accessibilityLabel="Open settings"
+          >
+            <Text style={styles.settingsBtnText} importantForAccessibility="no">
+              {'\u2699\uFE0E'}
+            </Text>
+          </TouchableOpacity>
         </View>
       </View>
 
@@ -653,134 +634,6 @@ export function DashboardScreen({
         </View>
       )}
 
-      {/* GM / Multiplayer Setup Modal */}
-      <Modal
-        visible={teamPickerVisible}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setTeamPickerVisible(false)}
-      >
-        <View style={styles.modalOverlay}>
-          {/* Backdrop is a sibling behind the card, so it never wraps the
-              ScrollView. A Pressable parent can block touch-drag scrolling
-              on Android (the wheel still works, dragging does not). */}
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setTeamPickerVisible(false)}
-            accessibilityLabel="Close GM Setup"
-          />
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>GM & Multiplayer Setup</Text>
-              <TouchableOpacity onPress={() => setTeamPickerVisible(false)}>
-                <Text style={styles.closeText}>Close</Text>
-              </TouchableOpacity>
-            </View>
-
-            <Text style={styles.modalLabel}>Multiplayer League ID</Text>
-            <Text style={styles.modalHint}>
-              Share your league ID — other GMs pull it here, then claim an
-              unclaimed team below. Each device manages its own franchise.
-            </Text>
-            <View style={styles.joinRow}>
-              <TextInput
-                style={styles.input}
-                value={leagueIdInput}
-                onChangeText={setLeagueIdInput}
-                placeholder="league-id"
-                placeholderTextColor={theme.textDim}
-              />
-              <TouchableOpacity
-                style={styles.joinBtn}
-                onPress={() => {
-                  onJoinCloudLeague(leagueIdInput.trim());
-                  setTeamPickerVisible(false);
-                }}
-              >
-                <Text style={styles.joinBtnText}>Pull</Text>
-              </TouchableOpacity>
-            </View>
-
-            <Text style={styles.modalLabel}>
-              Select Your Franchise{playerId ? ` — GM ${playerId.slice(0, 12)}` : ''}
-            </Text>
-            <ScrollView style={styles.teamList}>
-              {teams.map((t) => {
-                const selected = t.id === userTeam.id;
-                const claimedByOther =
-                  Boolean(t.ownerUserId) && t.ownerUserId !== playerId;
-                return (
-                  <TouchableOpacity
-                    key={t.id}
-                    style={[styles.teamOption, selected && styles.teamOptionSelected]}
-                    onPress={() => {
-                      onSelectUserTeam(t.id);
-                      setTeamPickerVisible(false);
-                    }}
-                  >
-                    <TeamLogo logo={t.logo} size={28} />
-                    <Text style={styles.teamOptionText}>
-                      {t.city} {t.name} ({t.wins}-{t.losses})
-                    </Text>
-                    {claimedByOther && <Text style={styles.claimedTag}>OTHER GM</Text>}
-                    {selected && <Text style={styles.activeTag}>YOU</Text>}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-
-            <Text style={styles.modalLabel}>Appearance</Text>
-            <View style={styles.appearanceRow}>
-              {(['dark', 'light'] as const).map((m) => (
-                <TouchableOpacity
-                  key={m}
-                  style={[styles.appearanceBtn, mode === m && styles.appearanceBtnActive]}
-                  onPress={() => setMode(m)}
-                >
-                  <Text
-                    style={[
-                      styles.appearanceBtnText,
-                      mode === m && styles.appearanceBtnTextActive,
-                    ]}
-                  >
-                    {m === 'dark' ? 'Dark' : 'Light'}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
-            <TouchableOpacity
-              style={styles.resetBtn}
-              onPress={() => {
-                Alert.alert(
-                  'Start New League',
-                  'This erases your current league, season history, and saved box scores on this device. This cannot be undone.',
-                  [
-                    { text: 'Cancel', style: 'cancel' },
-                    {
-                      text: 'Start New League',
-                      style: 'destructive',
-                      onPress: () => {
-                        setTeamPickerVisible(false);
-                        onResetLeague();
-                      },
-                    },
-                  ]
-                );
-              }}
-            >
-              <Text style={styles.resetBtnText}>Start New Fresh League</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
-      {/* How to Play Modal */}
-      <HowToPlayModal
-        visible={helpVisible}
-        onClose={() => setHelpVisible(false)}
-        theme={theme}
-      />
     </ScrollView>
   );
 }
@@ -803,30 +656,22 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   franchiseInfo: { flex: 1 },
   teamTitle: { color: t.text, fontSize: 18, fontWeight: '800', marginTop: 2 },
   teamMeta: { color: t.textBody, fontSize: 13, marginTop: 2 },
-  switchBtn: {
-    backgroundColor: t.border,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 6,
-  },
-  switchBtnText: { color: t.text, fontSize: 12, fontWeight: '700' },
-  helpBtn: {
-    backgroundColor: t.border,
-    width: 34,
+  settingsBtn: {
+    backgroundColor: t.inset,
+    borderWidth: 1,
+    borderColor: t.border,
+    borderRadius: 8,
+    minWidth: 44,
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 6,
   },
-  helpBtnText: { color: t.text, fontSize: 15, fontWeight: '800' },
-  helpScroll: { flexShrink: 1, maxHeight: 420 },
-  helpHeading: {
-    color: t.goldLight,
-    fontSize: 12,
-    fontWeight: '800',
-    marginTop: 14,
-    letterSpacing: 1,
+  settingsBtnText: {
+    color: t.textBody,
+    fontSize: 22,
+    lineHeight: 26,
+    textAlign: 'center',
   },
-  helpBody: { color: t.textBody, fontSize: 13, lineHeight: 18, marginTop: 4 },
   card: {
     backgroundColor: t.card,
     borderRadius: 10,
@@ -938,81 +783,6 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   gameStatus: { color: t.textMuted, fontSize: 12, fontWeight: '600' },
   scoreVal: { color: t.text, fontSize: 14, fontWeight: '800', width: 32, textAlign: 'center' },
   emptyText: { color: t.textMuted, fontSize: 13, paddingVertical: 8 },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: t.overlayHeavy,
-    justifyContent: 'center',
-    padding: 16,
-  },
-  modalCard: {
-    backgroundColor: t.card,
-    borderRadius: 12,
-    padding: 16,
-    maxHeight: '85%',
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  modalTitle: { color: t.text, fontSize: 16, fontWeight: '800' },
-  closeText: { color: t.accentText, fontSize: 14, fontWeight: '700' },
-  modalLabel: { color: t.textMuted, fontSize: 12, fontWeight: '700', marginTop: 8, marginBottom: 6 },
-  modalHint: { color: t.textDim, fontSize: 12, lineHeight: 16, marginBottom: 6 },
-  joinRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
-  input: {
-    flex: 1,
-    backgroundColor: t.inset,
-    color: t.text,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: t.border,
-    fontSize: 13,
-  },
-  joinBtn: {
-    backgroundColor: t.accent,
-    paddingHorizontal: 14,
-    justifyContent: 'center',
-    borderRadius: 6,
-  },
-  joinBtnText: { color: t.onAccent, fontWeight: '700', fontSize: 13 },
-  teamList: { flexShrink: 1, maxHeight: 300, marginBottom: 12 },
-  teamOption: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 8,
-    paddingHorizontal: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: t.border,
-  },
-  teamOptionSelected: { backgroundColor: t.accentSoft },
-  teamOptionText: { color: t.text, fontSize: 14, fontWeight: '600', flex: 1 },
-  activeTag: { color: t.success, fontSize: 12, fontWeight: '800' },
-  claimedTag: { color: t.danger, fontSize: 11, fontWeight: '800' },
-  appearanceRow: { flexDirection: 'row', gap: 8, marginBottom: 14 },
-  appearanceBtn: {
-    flex: 1,
-    backgroundColor: t.inset,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: t.border,
-    paddingVertical: 10,
-    alignItems: 'center',
-  },
-  appearanceBtnActive: { backgroundColor: t.accentSoft, borderColor: t.accentBorder },
-  appearanceBtnText: { color: t.textMuted, fontSize: 13, fontWeight: '800' },
-  appearanceBtnTextActive: { color: t.accentText },
-  resetBtn: {
-    backgroundColor: t.dangerSoft,
-    paddingVertical: 10,
-    borderRadius: 8,
-    alignItems: 'center',
-  },
-  resetBtnText: { color: t.danger, fontWeight: '700', fontSize: 13 },
   statusPill: {
     borderRadius: 8,
     paddingVertical: 7,

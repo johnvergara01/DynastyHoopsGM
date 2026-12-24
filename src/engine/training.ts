@@ -1,9 +1,11 @@
 /**
  * In-season training focus (pure functions).
  *
- * Each team picks a focus (`Team.trainingFocus`; absent = 'balanced', shown in
- * the UI as "Rest") and an intensity (`Team.trainingIntensity`; absent =
- * 'medium'). The caller runs `applyTrainingProgress` once per training block —
+ * Each team picks a focus (`Team.trainingFocus`; absent = 'none', the no-focus
+ * state) and an intensity (`Team.trainingIntensity`; absent = 'medium').
+ * Intensity 'rest' means Rest: no extra gains and no extra fatigue. A missing
+ * focus also means Rest. The caller runs `applyTrainingProgress` once per
+ * training block —
  * the intended cadence is regular-season days where `currentGameDay % 10 === 0`.
  * A block gives players below their potential on focused teams a small nudge to
  * related sub-ratings. Any age or experience level can develop while under his
@@ -24,11 +26,16 @@
  * stays at or under potential. Durability is not trained (it is a fixed
  * physical trait).
  *
- * Rest ('balanced') teams get no extra gain (standard offseason progression
- * stays in offseason.ts) and no fatigue. CPU teams have no focus set, so they
- * stay on Rest.
+ * Rest (intensity 'rest', or a missing focus) gets no extra gain (standard
+ * offseason progression stays in offseason.ts) and no fatigue. CPU teams have
+ * no focus set, so they stay on Rest.
+ *
+ * Focus 'balanced' spreads each block's gains across offense, defense and
+ * athleticism: slots rotate through the three groups so a block covers
+ * different areas instead of stacking points in one.
  */
 import { recalculateOverall } from './generateLeague';
+import { profileForRoster } from './teamStyle';
 import type {
   LeagueSnapshot,
   Player,
@@ -47,8 +54,9 @@ export interface TrainingFocusOption {
 export const TRAINING_FOCUSES: TrainingFocusOption[] = [
   {
     value: 'balanced',
-    label: 'Rest',
-    description: 'No extra training gains and no extra fatigue. Standard development only.',
+    label: 'Balanced',
+    description:
+      'Small gains spread across offense, defense and athleticism. Gains rotate through the three areas instead of stacking in one.',
   },
   {
     value: 'offense',
@@ -78,6 +86,11 @@ export interface TrainingIntensityOption {
 
 export const TRAINING_INTENSITIES: TrainingIntensityOption[] = [
   {
+    value: 'rest',
+    label: 'Rest',
+    description: 'No extra training gains and no extra fatigue. Standard development only.',
+  },
+  {
     value: 'low',
     label: 'Low',
     description:
@@ -106,6 +119,7 @@ export interface TrainingIntensityConfig {
 }
 
 export const TRAINING_INTENSITY_CONFIG: Record<TrainingIntensity, TrainingIntensityConfig> = {
+  rest: { chancePercent: 0, maxGain: 0, fatigueCost: 0 },
   low: { chancePercent: 30, maxGain: 2, fatigueCost: 2 },
   medium: { chancePercent: 55, maxGain: 3, fatigueCost: 7 },
   high: { chancePercent: 80, maxGain: 5, fatigueCost: 18 },
@@ -146,8 +160,17 @@ export const TRAINING_FATIGUE_COST = TRAINING_INTENSITY_CONFIG.medium.fatigueCos
 
 type RatingKey = Exclude<keyof PlayerRatings, 'overall' | 'potential'>;
 
-/** Ratings developed by each non-Rest focus. Durability never trains. */
-export const TRAINING_FOCUS_RATINGS: Record<Exclude<TrainingFocus, 'balanced'>, RatingKey[]> = {
+export type TrainingFocusArea = 'offense' | 'defense' | 'athleticism';
+
+/** Order used by Balanced to rotate gains across areas. */
+export const TRAINING_FOCUS_AREAS: TrainingFocusArea[] = [
+  'offense',
+  'defense',
+  'athleticism',
+];
+
+/** Ratings developed by each area focus. Durability never trains. */
+export const TRAINING_FOCUS_RATINGS: Record<TrainingFocusArea, RatingKey[]> = {
   offense: [
     'finishing',
     'closeRange',
@@ -173,13 +196,13 @@ export function isTrainingFocus(value: unknown): value is TrainingFocus {
 }
 
 /**
- * A team's focus; missing or invalid values read as 'balanced' (Rest).
+ * A team's focus; missing or invalid values read as 'none' (no focus).
  * Legacy saves with the old 'conditioning' focus move to 'athleticism'.
  */
 export function normalizeTrainingFocus(team: Team): TrainingFocus {
   const raw = team.trainingFocus as string | undefined;
   if (raw === 'conditioning') return 'athleticism';
-  return isTrainingFocus(raw) ? raw : 'balanced';
+  return isTrainingFocus(raw) ? raw : 'none';
 }
 
 export function isTrainingIntensity(value: unknown): value is TrainingIntensity {
@@ -191,6 +214,14 @@ export function normalizeTrainingIntensity(team: Team): TrainingIntensity {
   return isTrainingIntensity(team.trainingIntensity)
     ? team.trainingIntensity
     : DEFAULT_TRAINING_INTENSITY;
+}
+
+/** True when a team rests: intensity 'rest' or no focus set. */
+export function isRestingTeam(team: Team): boolean {
+  return (
+    normalizeTrainingFocus(team) === 'none' ||
+    normalizeTrainingIntensity(team) === 'rest'
+  );
 }
 
 /** FNV-1a string hash (unsigned 32-bit). */
@@ -208,6 +239,55 @@ export function isTrainingEligible(player: Player): boolean {
   return player.ratings.overall < player.ratings.potential;
 }
 
+export interface SuggestedTraining {
+  focus: TrainingFocus;
+  intensity: TrainingIntensity;
+}
+
+/** Roster average overall at or above this uses Low intensity (fresh legs for contenders). */
+export const AUTO_TRAINING_STRONG_OVR = 75.5;
+/** Roster average age at or above this uses Low intensity (veteran team). */
+export const AUTO_TRAINING_OLD_AGE = 27.5;
+/** Roster average age at or below this uses High intensity (young team). */
+export const AUTO_TRAINING_YOUNG_AGE = 25;
+/** Roster average overall at or below this uses High intensity (rebuilding team). */
+export const AUTO_TRAINING_WEAK_OVR = 72.5;
+
+/**
+ * AUTO suggestion for training from the roster:
+ * - Low for strong (avg overall >= 75.5) or old (avg age >= 27.5) rosters.
+ * - High for young (avg age <= 25) or weak (avg overall <= 72.5) rosters.
+ * - Medium for everyone else.
+ * Focus is the rating group (Offense / Defense / Athleticism) with the lowest
+ * average rating across the roster; an empty roster gets Offense / Medium.
+ */
+export function suggestedTraining(players: Player[]): SuggestedTraining {
+  const roster = players.filter((p) => p.teamId);
+  if (roster.length === 0) return { focus: 'offense', intensity: 'medium' };
+  const profile = profileForRoster(roster);
+  const intensity: TrainingIntensity =
+    profile.avgOvr >= AUTO_TRAINING_STRONG_OVR || profile.avgAge >= AUTO_TRAINING_OLD_AGE
+      ? 'low'
+      : profile.avgAge <= AUTO_TRAINING_YOUNG_AGE || profile.avgOvr <= AUTO_TRAINING_WEAK_OVR
+        ? 'high'
+        : 'medium';
+  let focus: TrainingFocusArea = 'offense';
+  let lowest = Infinity;
+  for (const key of TRAINING_FOCUS_AREAS) {
+    const keys = TRAINING_FOCUS_RATINGS[key];
+    let sum = 0;
+    for (const p of roster) {
+      for (const rating of keys) sum += p.ratings[rating];
+    }
+    const avg = sum / (roster.length * keys.length);
+    if (avg < lowest) {
+      lowest = avg;
+      focus = key;
+    }
+  }
+  return { focus, intensity };
+}
+
 /**
  * Applies one training block to every focused team's eligible players.
  * Deterministic; returns the same snapshot reference when nothing changes.
@@ -223,9 +303,10 @@ export function applyTrainingProgress(snapshot: LeagueSnapshot): LeagueSnapshot 
     const team = teamById.get(player.teamId);
     if (!team) return player;
     const focus = normalizeTrainingFocus(team);
-    if (focus === 'balanced') return player;
+    const intensityValue = normalizeTrainingIntensity(team);
+    if (focus === 'none' || intensityValue === 'rest') return player;
     const ratings = player.ratings;
-    const intensity = TRAINING_INTENSITY_CONFIG[normalizeTrainingIntensity(team)];
+    const intensity = TRAINING_INTENSITY_CONFIG[intensityValue];
 
     // Whole-roster practice: every rostered player pays the block's fatigue
     // cost, including at-ceiling players and players who gain nothing.
@@ -241,7 +322,6 @@ export function applyTrainingProgress(snapshot: LeagueSnapshot): LeagueSnapshot 
     if (gap > 0) {
       const seed = hashString(`${player.id}|${seasonYear}|${day}|${focus}`);
       if (seed % 100 < intensity.chancePercent * trainingGapChanceFactor(gap)) {
-        const group = TRAINING_FOCUS_RATINGS[focus];
         // Base roll (1..5) is capped by intensity so higher intensity is never
         // a smaller gain. High's maxGain of 5 lets it roll the full range.
         const maxGain = Math.min(intensity.maxGain, trainingGapGainCap(gap));
@@ -249,16 +329,34 @@ export function applyTrainingProgress(snapshot: LeagueSnapshot): LeagueSnapshot 
         const count = Math.min(baseCount, maxGain);
         const next: PlayerRatings = { ...ratings };
         const used = new Set<RatingKey>();
-        for (let k = 0; k < count; k++) {
-          // Walk the group from a per-player/per-slot offset until an unused,
-          // non-maxed rating is found.
-          const offset = (seed >>> (12 + k * 5)) % group.length;
+        const pickFromGroup = (group: RatingKey[], offset: number) => {
           for (let step = 0; step < group.length; step++) {
             const key = group[(offset + step) % group.length];
             if (used.has(key) || next[key] >= 99) continue;
             next[key] = next[key] + 1;
             used.add(key);
-            break;
+            return;
+          }
+        };
+        if (focus === 'balanced') {
+          // Balanced: rotate the gain slots through the three areas so a
+          // block spreads small gains instead of stacking them in one group.
+          const startArea = (seed >>> 12) % TRAINING_FOCUS_AREAS.length;
+          for (let k = 0; k < count; k++) {
+            const area = TRAINING_FOCUS_AREAS[(startArea + k) % TRAINING_FOCUS_AREAS.length];
+            const group = TRAINING_FOCUS_RATINGS[area];
+            const slotSeed = Math.imul(seed ^ (k + 1), 2654435761) >>> 0;
+            pickFromGroup(group, (slotSeed >>> 8) % group.length);
+          }
+        } else {
+          const group = TRAINING_FOCUS_RATINGS[focus];
+          for (let k = 0; k < count; k++) {
+            // Walk the group from a per-player/per-slot offset until an unused,
+            // non-maxed rating is found. A 32-bit shift would wrap for slot 5
+            // (12 + 4 * 5 = 32), so that slot uses a mixed hash instead.
+            const slotOffset =
+              k < 4 ? seed >>> (12 + k * 5) : Math.imul(seed, 2654435761) >>> 0;
+            pickFromGroup(group, slotOffset % group.length);
           }
         }
         if (used.size > 0) {

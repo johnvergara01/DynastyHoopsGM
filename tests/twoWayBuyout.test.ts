@@ -28,6 +28,7 @@ import {
   MIN_SALARY,
   minimumSalaryFor,
   signFreeAgent,
+  waivePlayer,
 } from '../src/engine/gmActions';
 import { resignPlayer } from '../src/engine/offseason';
 import { createPlayoffState, simulatePlayoffDay } from '../src/engine/playoffs';
@@ -120,6 +121,9 @@ test('two-way helpers: salary is half the cap-scaled minimum; eligibility is you
   assert.equal(isTwoWayEligible(makePlayer({ id: 'b', teamId: null, age: 24, yearsPro: 2, ovr: 70 })), true);
   assert.equal(isTwoWayEligible(makePlayer({ id: 'c', teamId: null, age: 25, yearsPro: 2, ovr: 70 })), false);
   assert.equal(isTwoWayEligible(makePlayer({ id: 'd', teamId: null, age: 23, yearsPro: 3, ovr: 70 })), false);
+  // Legacy saves without yearsPro use the age-based fallback (league entry at 21).
+  assert.equal(isTwoWayEligible(makePlayer({ id: 'e', teamId: null, age: 23, ovr: 70 })), true);
+  assert.equal(isTwoWayEligible(makePlayer({ id: 'f', teamId: null, age: 24, ovr: 70 })), false);
 
   const twoWay = makePlayer({ id: 'tw', teamId: 'AA', age: 21, yearsPro: 1, ovr: 70 });
   assert.equal(isTwoWayPlayer(twoWay), false);
@@ -252,6 +256,38 @@ test('two-way players do not count toward the 15-man roster limit for signings',
   assert.ok(ok.ok && ok.data, ok.error);
   assert.equal(standardRosterCount(ok.data.players, 'BB'), MAX_ROSTER_SIZE);
   assert.equal(ok.data.players.filter((p) => p.teamId === 'BB').length, MAX_ROSTER_SIZE + 2);
+});
+
+test('waivePlayer and buyoutPlayer keep the 8-man minimum on standard players only', () => {
+  const teams: Team[] = [makeTeam('AA')];
+  const twoWayContract = {
+    annualSalary: twoWaySalaryFor(CAP),
+    yearsRemaining: 1,
+    playerOption: false,
+    twoWay: true,
+  };
+  const twoWayPlayer: Player = {
+    ...makePlayer({ id: 'aa-tw', teamId: 'AA', pos: 'SG', ovr: 68, age: 21, yearsPro: 1, salaryM: 0.5, years: 1 }),
+    contract: twoWayContract,
+  };
+  // 8 standard + 1 two-way = 9 total, but only 8 standard players.
+  const players: Player[] = [...makeRoster('AA', MIN_ROSTER_SIZE), twoWayPlayer];
+
+  // Waiving or buying out a standard player would leave 7 standard players.
+  const waivedStd = waivePlayer('aa-0', 'AA', players, teams);
+  assert.equal(waivedStd.ok, false);
+  assert.match(waivedStd.error ?? '', /at least 8 players/i);
+  const boughtStd = buyoutPlayer(teams, players, 'AA', 'aa-0', 2026);
+  assert.equal(boughtStd.ok, false);
+  assert.match(boughtStd.error ?? '', /at least 8 players/i);
+
+  // Releasing the two-way player does not change the standard count, so it is allowed.
+  const waivedTwoWay = waivePlayer('aa-tw', 'AA', players, teams);
+  assert.ok(waivedTwoWay.ok && waivedTwoWay.data, waivedTwoWay.error);
+  assert.equal(standardRosterCount(waivedTwoWay.data.players, 'AA'), MIN_ROSTER_SIZE);
+  const boughtTwoWay = buyoutPlayer(teams, players, 'AA', 'aa-tw', 2026);
+  assert.ok(boughtTwoWay.ok && boughtTwoWay.data, boughtTwoWay.error);
+  assert.equal(standardRosterCount(boughtTwoWay.data.players, 'AA'), MIN_ROSTER_SIZE);
 });
 
 // ---------------------------------------------------------------------------
@@ -608,7 +644,7 @@ test('CPU teams fill open two-way slots with young free agents during offseason 
     );
   }
   assert.ok(
-    (result.offseason?.news ?? []).some((line) => line.includes('two-way contract')),
-    'news reports a two-way signing'
+    !(result.offseason?.news ?? []).some((line) => line.includes('two-way contract')),
+    'low-OVR two-way signings stay off the news'
   );
 });

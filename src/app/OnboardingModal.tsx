@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Text } from '../components/AppText';
+import { TeamLogo } from '../components/TeamLogo';
 import type { Team } from '../engine/types';
 import type { Theme } from '../theme';
 
@@ -14,6 +15,11 @@ export const ONBOARDING_LINES = [
   'Offseason — re-sign expiring contracts, survive the draft lottery, and work the free-agent market.',
   'Tap ? up top anytime for the full How to Play guide.',
 ];
+
+const CONFERENCES = [
+  ['East', 'EASTERN CONFERENCE'],
+  ['West', 'WESTERN CONFERENCE'],
+] as const;
 
 interface OnboardingModalProps {
   visible: boolean;
@@ -46,18 +52,20 @@ export function OnboardingModal({
       transparent
       onRequestClose={onDismiss}
     >
-      <Pressable style={styles.onboardingOverlay} onPress={onDismiss}>
-        <Pressable style={styles.onboardingCard} onPress={() => {}}>
+      <View style={styles.onboardingOverlay}>
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={onDismiss}
+          accessibilityLabel="Close team selection"
+        />
+        <View style={styles.onboardingCard}>
           <Text style={styles.onboardingTitle}>Welcome to Dynasty Hoops GM</Text>
           <Text style={styles.onboardingSub}>
-            You are the GM of a 30-team league. Build your dynasty one game day at a time.
+            Pick a team quality, then choose your franchise.
           </Text>
-          {ONBOARDING_LINES.map((line, i) => (
-            <Text key={i} style={styles.onboardingLine}>
-              • {line}
-            </Text>
-          ))}
-          <Text style={styles.pickerLabel}>TEAM QUALITY</Text>
+          <View style={styles.qualityHeader}>
+            <Text style={styles.pickerLabel}>TEAM QUALITY</Text>
+          </View>
           <View style={styles.qualityRow}>
             {(
               [
@@ -74,6 +82,9 @@ export function OnboardingModal({
                   teamQuality === value && styles.qualityChipActive,
                 ]}
                 onPress={() => onSelectQuality(value)}
+                accessibilityRole="button"
+                accessibilityLabel={`${label} team quality`}
+                accessibilityState={{ selected: teamQuality === value }}
               >
                 <Text
                   style={[
@@ -87,32 +98,52 @@ export function OnboardingModal({
             ))}
           </View>
           <Text style={styles.pickerLabel}>CHOOSE YOUR FRANCHISE</Text>
-          <ScrollView style={styles.teamPicker} nestedScrollEnabled>
-            <View style={styles.teamGrid}>
-              {teams.map((t) => {
-                const selected = t.id === userTeamId;
-                return (
-                  <Pressable
-                    key={t.id}
-                    style={[styles.teamChip, selected && styles.teamChipActive]}
-                    onPress={() => onPickTeam(t.id)}
-                  >
-                    <Text
-                      style={[styles.teamChipText, selected && styles.teamChipTextActive]}
-                      numberOfLines={1}
-                    >
-                      {t.city} {t.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+          <ScrollView
+            style={styles.teamPicker}
+            contentContainerStyle={styles.teamPickerContent}
+            nestedScrollEnabled
+          >
+            {CONFERENCES.map(([conf, label]) => {
+              const confTeams = teams.filter((t) => t.conference === conf);
+              if (confTeams.length === 0) return null;
+              return (
+                <View key={conf} style={styles.conferenceGroup}>
+                  <Text style={styles.conferenceLabel}>{label}</Text>
+                  <View style={styles.teamGrid}>
+                    {confTeams.map((t) => {
+                      const selected = t.id === userTeamId;
+                      return (
+                        <Pressable
+                          key={t.id}
+                          style={[styles.teamCard, selected && styles.teamCardActive]}
+                          onPress={() => onPickTeam(t.id)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${t.city} ${t.name}`}
+                          accessibilityState={{ selected }}
+                        >
+                          <TeamLogo logo={t.logo} size={28} />
+                          <Text
+                            style={[
+                              styles.teamCardText,
+                              selected && styles.teamCardTextActive,
+                            ]}
+                            numberOfLines={2}
+                          >
+                            {t.city} {t.name}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              );
+            })}
           </ScrollView>
           <Pressable style={styles.onboardingBtn} onPress={onDismiss}>
             <Text style={styles.onboardingBtnText}>Start Managing</Text>
           </Pressable>
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }
@@ -122,38 +153,36 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     flex: 1,
     backgroundColor: t.overlayHeavy,
     justifyContent: 'center',
-    padding: 20,
+    padding: 14,
   },
   onboardingCard: {
     backgroundColor: t.card,
     borderRadius: 14,
-    padding: 18,
+    padding: 16,
     borderWidth: 1,
     borderColor: t.border,
+    maxHeight: '94%',
   },
   onboardingTitle: {
     color: t.text,
-    fontSize: 20,
+    fontSize: 19,
     fontWeight: '900',
-    marginBottom: 6,
   },
   onboardingSub: {
     color: t.textMuted,
-    fontSize: 14,
-    marginBottom: 12,
+    fontSize: 13,
+    marginTop: 2,
+    marginBottom: 4,
   },
-  onboardingLine: {
-    color: t.textBody,
-    fontSize: 14,
-    lineHeight: 19,
-    marginBottom: 8,
+  qualityHeader: {
+    marginTop: 6,
   },
   onboardingBtn: {
     backgroundColor: t.accent,
     borderRadius: 10,
     paddingVertical: 12,
     alignItems: 'center',
-    marginTop: 6,
+    marginTop: 4,
   },
   onboardingBtnText: {
     color: t.onAccent,
@@ -162,16 +191,15 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   pickerLabel: {
     color: t.brand,
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.6,
-    marginTop: 10,
-    marginBottom: 8,
+    marginTop: 8,
+    marginBottom: 6,
   },
   qualityRow: {
     flexDirection: 'row',
     gap: 6,
-    marginBottom: 4,
   },
   qualityChip: {
     flex: 1,
@@ -196,33 +224,55 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     color: t.accentText,
   },
   teamPicker: {
-    maxHeight: 180,
-    marginBottom: 8,
+    flexShrink: 1,
+  },
+  teamPickerContent: {
+    paddingBottom: 4,
+  },
+  conferenceGroup: {
+    marginBottom: 4,
+  },
+  conferenceLabel: {
+    color: t.goldLight,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+    marginTop: 4,
+    marginBottom: 6,
   },
   teamGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 8,
+    marginBottom: 6,
   },
-  teamChip: {
+  teamCard: {
+    flexBasis: '45%',
+    flexGrow: 1,
+    maxWidth: '48.5%',
+    minHeight: 46,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
     backgroundColor: t.inset,
-    borderRadius: 8,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: t.border,
-    paddingHorizontal: 9,
+    paddingHorizontal: 8,
     paddingVertical: 7,
-    maxWidth: '48%',
   },
-  teamChipActive: {
+  teamCardActive: {
     borderColor: t.accentBorder,
     backgroundColor: t.accentSoft,
   },
-  teamChipText: {
+  teamCardText: {
+    flex: 1,
     color: t.textBody,
     fontSize: 12,
     fontWeight: '700',
+    lineHeight: 15,
   },
-  teamChipTextActive: {
+  teamCardTextActive: {
     color: t.accentText,
   },
 });

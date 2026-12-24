@@ -178,13 +178,21 @@ export function PlayoffsScreen({
         return;
       }
       setInspectedBox(undefined);
+      if (!onLoadBoxScore) {
+        setBoxLoading(false);
+        return;
+      }
       setBoxLoading(true);
       const seq = ++inspectSeq.current;
-      void onLoadBoxScore?.(g.gameId).then((box) => {
-        if (inspectSeq.current !== seq) return;
-        setInspectedBox(box ?? undefined);
-        setBoxLoading(false);
-      });
+      void onLoadBoxScore(g.gameId)
+        .then((box) => {
+          if (inspectSeq.current !== seq) return;
+          setInspectedBox(box ?? undefined);
+          setBoxLoading(false);
+        })
+        .catch(() => {
+          if (inspectSeq.current === seq) setBoxLoading(false);
+        });
     },
     [boxScores, onLoadBoxScore]
   );
@@ -211,12 +219,19 @@ export function PlayoffsScreen({
     [playoffs, statCat]
   );
 
+  // Standings scan the whole schedule for tiebreakers, so keep it out of render.
+  const rankedPicture = useMemo(() => {
+    if (playoffs) return [];
+    const conf: Conf = tab === 'West' ? 'West' : 'East';
+    return sortStandings(teams.filter((t) => t.conference === conf), schedule);
+  }, [playoffs, tab, teams, schedule]);
+
   // -------------------------------------------------------------------------
   // Before the playoffs: show the playoff picture
   // -------------------------------------------------------------------------
   if (!playoffs) {
     const conf: Conf = tab === 'West' ? 'West' : 'East';
-    const ranked = sortStandings(teams.filter((t) => t.conference === conf), schedule);
+    const ranked = rankedPicture;
     return (
       <View style={styles.screen}>
         <View style={styles.tabRow}>

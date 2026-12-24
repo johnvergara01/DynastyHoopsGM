@@ -26,6 +26,7 @@ import {
   getContractAsk,
   getContractLengthPreference,
   getTeamDirection,
+  MIN_ROSTER_SIZE,
   validateTrade,
 } from '../src/engine/gmActions';
 import type { FutureDraftPick, Player, Position, Team } from '../src/engine/types';
@@ -574,6 +575,55 @@ test('runCpuTrades: deals keep rosters legal and never move user-team assets', (
   }
 
   assert.ok(totalTrades > 0, 'expected at least one CPU trade across 15 seeds');
+});
+
+test('runCpuTrades: the 8-man minimum counts standard players only', () => {
+  const w = getWorld();
+  // Make the weakest CPU team a 7-standard + 2-two-way roster (9 total): a
+  // trade that sends out a standard player would leave only 6 standard players.
+  const weakest = w.teams
+    .filter((t) => t.id !== w.userTeamId && t.id !== w.claimedTeamId)
+    .map((t) => ({
+      id: t.id,
+      ovr: w.players
+        .filter((x) => x.teamId === t.id)
+        .reduce((sum, x) => sum + x.ratings.overall, 0),
+    }))
+    .sort((a, b) => a.ovr - b.ovr)[0];
+  const roster = w.players.filter((x) => x.teamId === weakest.id);
+  assert.ok(roster.length >= 9, 'the weakest CPU team has at least 9 players');
+  const twoWayIds = new Set(roster.slice(7, 9).map((x) => x.id));
+  const releasedIds = new Set(roster.slice(9).map((x) => x.id));
+  const players = w.players.map((x) => {
+    if (twoWayIds.has(x.id)) {
+      return { ...x, contract: { ...x.contract, twoWay: true, yearsRemaining: 1 } };
+    }
+    if (releasedIds.has(x.id)) {
+      return {
+        ...x,
+        teamId: null,
+        rotationMinutes: 0,
+        contract: { annualSalary: 0, yearsRemaining: 0, playerOption: false },
+      };
+    }
+    return x;
+  });
+  assert.equal(players.filter((x) => x.teamId === weakest.id && !x.contract.twoWay).length, 7);
+
+  for (let seed = 1; seed <= 15; seed++) {
+    const out = withSeededRandom(seed, () =>
+      runCpuTrades(w.teams, players, w.picks, w.userTeamId, 2026, 2, CAP)
+    );
+    for (const t of out.teams) {
+      const before = players.filter((x) => x.teamId === t.id && !x.contract.twoWay).length;
+      const after = out.players.filter((x) => x.teamId === t.id && !x.contract.twoWay).length;
+      assert.ok(
+        !(after < MIN_ROSTER_SIZE && after < before),
+        `${t.id} standard players ${before} -> ${after} (seed ${seed})`
+      );
+      assert.ok(after <= 15, `${t.id} standard players ${after} (seed ${seed})`);
+    }
+  }
 });
 
 // ---------------------------------------------------------------------------

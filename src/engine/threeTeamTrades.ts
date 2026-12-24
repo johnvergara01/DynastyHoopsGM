@@ -23,6 +23,7 @@ import {
 } from './gmActions';
 import type { FutureDraftPick, PickProtection, Player, Team } from './types';
 import { pickStateKey } from './pickStateKey';
+import { sanitizeTradeBlock } from './tradeBlock';
 import { isTwoWayPlayer } from './twoWayRules';
 
 const CAP = 140_000_000;
@@ -190,7 +191,8 @@ export function validateThreeTeamTrade(
     ),
     pickProtections,
     futurePicks,
-    encumbered
+    encumbered,
+    pickSwaps
   );
   if (protectionError) return protectionError;
   const swapError = validateSwapRules(
@@ -198,7 +200,8 @@ export function validateThreeTeamTrade(
     allOutPicks,
     pickSwaps,
     futurePicks,
-    encumbered
+    encumbered,
+    pickProtections
   );
   if (swapError) return swapError;
 
@@ -436,7 +439,11 @@ export function executeThreeTeamTrade(
 
   return {
     ok: true,
-    data: { players: updatedPlayers, teams: updatedTeams, futurePicks: updatedFuturePicks },
+    data: {
+      players: updatedPlayers,
+      teams: sanitizeTradeBlock(updatedTeams, updatedPlayers),
+      futurePicks: updatedFuturePicks,
+    },
   };
 }
 

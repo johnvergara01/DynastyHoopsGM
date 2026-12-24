@@ -11,6 +11,7 @@ import {
   tradeDeadlineDay,
 } from './schedule';
 import { processWaiversDay } from './waivers';
+import { awardRaceCheckpoints, midseasonAwardRaceNews } from './awardRace';
 import { GameInjuryEvent, GameSimulationResult } from './simulateGame';
 import {
   capScaleFor,
@@ -32,40 +33,183 @@ function nameMapOf(players: Player[]): Map<string, string> {
   return new Map(players.map((p) => [p.id, `${p.firstName} ${p.lastName}`]));
 }
 
-/** Derives ticker items from a day's game results: injuries + scoring milestones. */
-function newsFromResults(
+/** Deterministic template picker so headlines vary without using randomness. */
+function pickHeadline(options: string[], seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return options[hash % options.length];
+}
+
+/**
+ * Derives ticker headlines from a day's games. Routine 30-point games are
+ * skipped; only standout nights make the wire: 40+ scoring games, triple-
+ * doubles, 20+ rebounds, 18+ assists, 8+ steals, 10+ blocks, overtime thrillers
+ * with no bigger story, and injury news.
+ */
+export function newsFromResults(
   results: Record<string, GameSimulationResult>,
   names: Map<string, string>,
   seasonYear: number,
-  gameDay?: number
+  gameDay?: number,
+  teams: Team[] = []
 ): LeagueNewsItem[] {
   const items: LeagueNewsItem[] = [];
+  const teamById = new Map(teams.map((t) => [t.id, t]));
+  const teamName = (id: string) => {
+    const t = teamById.get(id);
+    return t ? `${t.city} ${t.name}` : id;
+  };
+  const push = (text: string) => {
+    items.push({ text, seasonYear, gameDay });
+  };
+
   for (const res of Object.values(results)) {
-    for (const bs of Object.values(res.boxScores)) {
-      if (bs.points >= 30) {
-        items.push({
-          text: `${bs.name} drops ${bs.points} points`,
-          seasonYear,
-          gameDay,
-        });
+    const homeWon = res.homeScore >= res.awayScore;
+    const home = teamName(res.homeTeamId);
+    const away = teamName(res.awayTeamId);
+    const winner = homeWon ? home : away;
+    const loser = homeWon ? away : home;
+    const winnerScore = homeWon ? res.homeScore : res.awayScore;
+    const loserScore = homeWon ? res.awayScore : res.homeScore;
+    const boxes = Object.values(res.boxScores);
+    const teamByPlayer = new Map(boxes.map((b) => [b.playerId, b.teamId]));
+    let gameHeadlines = 0;
+
+    for (const bs of boxes) {
+      const name = bs.name || names.get(bs.playerId) || bs.playerId;
+      const team = teamName(bs.teamId);
+      const opp = teamName(bs.teamId === res.homeTeamId ? res.awayTeamId : res.homeTeamId);
+      const won = bs.teamId === (homeWon ? res.homeTeamId : res.awayTeamId);
+      const seed = `${bs.playerId}:${gameDay ?? 0}:${bs.points}:${bs.rebounds}:${bs.assists}`;
+      const winLine = pickHeadline(
+        [`as ${team} beat ${opp}`, `in ${team}'s win over ${opp}`],
+        seed
+      );
+      const lossLine = pickHeadline(
+        [`in ${team}'s loss to ${opp}`, `as ${opp} hold off ${team}`],
+        seed
+      );
+      const outcome = won ? winLine : lossLine;
+      const isTripleDouble = bs.points >= 10 && bs.rebounds >= 10 && bs.assists >= 10;
+      let text: string | null = null;
+
+      if (isTripleDouble) {
+        const line = `${bs.points} pts, ${bs.rebounds} reb, ${bs.assists} ast`;
+        text = pickHeadline(
+          won
+            ? bs.points >= 40
+              ? [
+                  `${name} explodes for ${bs.points} in a triple-double as ${team} beat ${opp}`,
+                  `${name}'s ${bs.points}-point triple-double powers ${team} past ${opp}`,
+                ]
+              : [
+                  `${name} posts a triple-double (${line}) ${winLine}`,
+                  `${name} records a triple-double (${line}) ${winLine}`,
+                  `${name}'s triple-double (${line}) powers ${team} past ${opp}`,
+                ]
+            : [
+                `${name}'s triple-double (${line}) not enough ${lossLine}`,
+                `${name} records a triple-double (${line}), but ${opp} top ${team}`,
+              ],
+          seed
+        );
+      } else if (bs.points >= 60) {
+        text = pickHeadline(
+          won
+            ? [
+                `${name} makes history with ${bs.points} points ${winLine}`,
+                `${name} delivers a legendary ${bs.points}-point night ${winLine}`,
+                `${name} explodes for ${bs.points} in a night to remember ${winLine}`,
+              ]
+            : [
+                `${name}'s historic ${bs.points}-point night spoiled ${lossLine}`,
+                `${name} pours in ${bs.points}, but ${opp} stun ${team}`,
+              ],
+          seed
+        );
+      } else if (bs.points >= 50) {
+        text = pickHeadline(
+          won
+            ? [
+                `${name} goes off for ${bs.points} as ${team} take down ${opp}`,
+                `${name}'s ${bs.points}-point masterclass lifts ${team} over ${opp}`,
+                `${name} erupts for ${bs.points} in a statement win over ${opp}`,
+              ]
+            : [
+                `${name}'s ${bs.points}-point masterpiece spoiled as ${opp} edge ${team}`,
+                `${name} erupts for ${bs.points}, but ${opp} hold off ${team}`,
+              ],
+          seed
+        );
+      } else if (bs.points >= 40) {
+        text = pickHeadline(
+          won
+            ? [
+                `${name} pours in ${bs.points} as ${team} take down ${opp}`,
+                `${name}'s ${bs.points}-point night powers ${team} past ${opp}`,
+                `${name} catches fire for ${bs.points} ${winLine}`,
+                `${name} drops ${bs.points} in a statement win over ${opp}`,
+              ]
+            : [
+                `${name}'s ${bs.points} not enough as ${opp} hold off ${team}`,
+                `${name} pours in ${bs.points}, but ${opp} top ${team}`,
+                `${name} goes off for ${bs.points} in a losing effort against ${opp}`,
+              ],
+          seed
+        );
+      } else if (bs.rebounds >= 20) {
+        text = `${name} dominates the glass with ${bs.rebounds} rebounds ${outcome}`;
+      } else if (bs.assists >= 18) {
+        text = `${name} orchestrates the offense with ${bs.assists} assists ${outcome}`;
+      } else if (bs.steals >= 8) {
+        text = `${name} wreaks havoc with ${bs.steals} steals ${outcome}`;
+      } else if (bs.blocks >= 10) {
+        text = `${name} swats ${bs.blocks} shots ${outcome}`;
       }
-      if (bs.points >= 10 && bs.rebounds >= 10 && bs.assists >= 10) {
-        items.push({
-          text: `${bs.name} records a triple-double (${bs.points} pts, ${bs.rebounds} reb, ${bs.assists} ast)`,
-          seasonYear,
-          gameDay,
-        });
+
+      if (text) {
+        push(text);
+        gameHeadlines += 1;
       }
     }
+
+    if (gameHeadlines === 0 && res.overtimes && res.overtimes > 0) {
+      const ot = res.overtimes === 1 ? 'OT' : `${res.overtimes}OT`;
+      push(`${winner} outlast ${loser} ${winnerScore}-${loserScore} in ${ot} classic`);
+    }
+
     for (const inj of res.injuries ?? []) {
       const who = names.get(inj.playerId) ?? inj.playerId;
-      items.push({
-        text: inj.seasonEnding
-          ? `${who} suffered a season-ending injury (${inj.description})`
-          : `${who} suffered a ${inj.description} (out ${inj.daysRemaining}d)`,
-        seasonYear,
-        gameDay,
-      });
+      const teamId = teamByPlayer.get(inj.playerId);
+      const team = teamId ? teamName(teamId) : '';
+      const seed = `${inj.playerId}:${inj.description}:${inj.daysRemaining}`;
+      if (inj.seasonEnding) {
+        push(
+          pickHeadline(
+            team
+              ? [
+                  `${team} hit with major blow: ${who} out for season with ${inj.description}`,
+                  `${who} out for season with ${inj.description}`,
+                ]
+              : [`${who} out for season with ${inj.description}`],
+            seed
+          )
+        );
+      } else {
+        push(
+          pickHeadline(
+            team
+              ? [
+                  `${team} without ${who} for ${inj.daysRemaining}d due to ${inj.description}`,
+                  `${who} exits with ${inj.description}, expected to miss ${inj.daysRemaining}d`,
+                ]
+              : [`${who} exits with ${inj.description}, out ${inj.daysRemaining}d`],
+            seed
+          )
+        );
+      }
     }
   }
   return items;
@@ -314,7 +458,8 @@ export function simulateLeagueDay(
       out.results,
       nameMapOf(current.players),
       current.league.seasonYear,
-      playoffDay
+      playoffDay,
+      current.teams
     );
 
     // CPU playoff teams fill injury holes from the free-agent pool (no trades/waivers).
@@ -478,8 +623,25 @@ export function simulateLeagueDay(
     sim.results,
     nameMapOf(nextPlayers),
     current.league.seasonYear,
-    current.league.currentGameDay
+    current.league.currentGameDay,
+    nextTeams
   );
+
+  // Mid-season award race checkpoints (25%, 50%, 75% of the regular-season days)
+  const raceNews: LeagueNewsItem[] = [];
+  const lastDay = sim.schedule.reduce((m, g) => Math.max(m, g.gameDay), 0);
+  for (const cp of awardRaceCheckpoints(lastDay)) {
+    if (cp.day !== dayJustPlayed) continue;
+    raceNews.push(
+      ...midseasonAwardRaceNews(
+        nextTeams,
+        nextPlayers,
+        current.league.seasonYear,
+        dayJustPlayed,
+        cp.percent
+      )
+    );
+  }
 
   let next = maybeStartPlayoffs({
     ...pre,
@@ -489,7 +651,7 @@ export function simulateLeagueDay(
     schedule: sim.schedule,
     futurePicks: nextFuturePicks,
     pendingTradeOffer: nextOffer,
-    news: prependNews(pre, [...waiverNews, ...cpuNews, ...rsNews]),
+    news: prependNews(pre, [...waiverNews, ...cpuNews, ...rsNews, ...raceNews]),
     lastSyncedAt: new Date().toISOString(),
   });
 

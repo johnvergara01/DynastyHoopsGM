@@ -181,6 +181,25 @@ test('persist: a storage-size warning shows Storage Nearly Full once', async () 
   assert.equal(h.alerts.length, 1);
 });
 
+test('persist: a failed local save after a cloud push shows Save Failed once', async () => {
+  let saves = 0;
+  const h = createHarness({
+    saveLocalSnapshot: async (snap) => {
+      saves += 1;
+      h.calls.save.push(snap);
+      return saves === 1 ? { ok: true } : { ok: false, error: 'disk full' };
+    },
+  });
+
+  await h.controller.persist(makeLeague(3));
+  assert.equal(h.alerts.length, 1);
+  assert.equal(h.alerts[0].title, 'Save Failed');
+  assert.match(h.alerts[0].message ?? '', /could not be saved on this device/);
+  assert.equal(h.controller.storageAlerted, true);
+  // The cloud rev is still recorded locally in memory.
+  assert.equal(h.controller.cloudRev, 4);
+});
+
 test('alerts: alertSaveFailed and alertPersistSaveIssue use the shared copy', () => {
   const seen: AlertCall[] = [];
   const alert = (title: string, message?: string) => seen.push({ title, message });

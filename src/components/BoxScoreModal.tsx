@@ -28,9 +28,13 @@ function pct(made: number, att: number): string {
   return att > 0 ? `${Math.round((made / att) * 100)}%` : '—';
 }
 
-function PlayerLine({ row }: { row: PlayerBoxScore }) {
-  const { theme } = useTheme();
-  const styles = useMemo(() => makeStyles(theme), [theme]);
+function PlayerLine({
+  row,
+  styles,
+}: {
+  row: PlayerBoxScore;
+  styles: ReturnType<typeof makeStyles>;
+}) {
   return (
     <>
       <View style={styles.boxRow}>
@@ -75,25 +79,31 @@ export function BoxScoreModal({
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [tab, setTab] = useState<'box' | 'pbp'>('box');
+  // Every newly opened game starts on the Box Score tab: closing resets the
+  // tab (the modal instance stays mounted between games).
+  const handleClose = () => {
+    setTab('box');
+    onClose();
+  };
   const teams = [awayTeam, homeTeam].filter((t): t is Team => Boolean(t));
 
   const pbpLines = box?.playByPlay ?? [];
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={handleClose}>
       <View style={styles.modalOverlay}>
         {/* Backdrop is a sibling behind the card, so it never wraps the
             ScrollView. A Pressable parent can block touch-drag scrolling
             on Android (the wheel still works, dragging does not). */}
         <Pressable
           style={StyleSheet.absoluteFill}
-          onPress={onClose}
+          onPress={handleClose}
           accessibilityLabel="Close Box Score"
         />
         <View style={styles.modalCard}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>{title}</Text>
-            <TouchableOpacity onPress={onClose}>
+            <TouchableOpacity onPress={handleClose}>
               <Text style={styles.closeText}>Close</Text>
             </TouchableOpacity>
           </View>
@@ -161,7 +171,7 @@ export function BoxScoreModal({
                       <Text style={[styles.bCell, styles.bSubLabel]}>PF</Text>
                     </View>
                     {rows.map((r) => (
-                      <PlayerLine key={r.playerId} row={r} />
+                      <PlayerLine key={r.playerId} row={r} styles={styles} />
                     ))}
                   </View>
                 );

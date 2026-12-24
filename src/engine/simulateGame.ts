@@ -988,7 +988,31 @@ export function simulateGame(
 
   // Each possession advances 48 game minutes / total possessions across both teams
   const minsPerPossession = REGULATION_MINUTES / gamePossessions;
-  const onCourtIds = new Set<string>();
+  // Per-player fatigue constants and box-score references are fixed for the
+  // whole game: compute them once instead of per possession.
+  const rosterIndex = new Map<string, number>();
+  const rosterBoxes: PlayerBoxScore[] = [];
+  const fatigueGain: number[] = [];
+  const fatigueRecovery: number[] = [];
+  for (let i = 0; i < allRoster.length; i++) {
+    const p = allRoster[i];
+    rosterIndex.set(p.id, i);
+    rosterBoxes.push(boxScores[p.id]);
+    const staminaFactor = (STAMINA_BASELINE - p.ratings.stamina) / 100;
+    const hustleFactor = (p.ratings.hustle / 100) * FATIGUE_HUSTLE_WEIGHT;
+    fatigueGain.push(
+      clamp(
+        minsPerPossession * (FATIGUE_GAIN_BASE + staminaFactor + hustleFactor),
+        FATIGUE_GAIN_MIN,
+        FATIGUE_GAIN_MAX
+      )
+    );
+    fatigueRecovery.push(
+      minsPerPossession *
+        (FATIGUE_RECOVERY_BASE + (p.ratings.stamina / 100) * FATIGUE_RECOVERY_STAMINA_WEIGHT)
+    );
+  }
+  const onCourtStamp = new Int32Array(allRoster.length);
 
   // A 5-minute overtime is ~5/48 of a regulation game. Keep it even so each side
   // gets the same number of possessions.
@@ -1019,8 +1043,23 @@ export function simulateGame(
     if (poss >= possessionsToPlay) {
       if (homeScore !== awayScore) break;
       if (overtimes >= MAX_OVERTIMES) {
-        // Absurdly long game: settle it with a last-second free throw
-        if (Math.random() < 0.5) homeScore += 1;
+        // Absurdly long game: settle it with a last-second free throw, credited
+        // to a player on the winning side so box scores still add up.
+        const homeWins = Math.random() < 0.5;
+        const sideRoster = homeWins ? homeRoster : awayRoster;
+        const played = sideRoster.filter((p) => (boxScores[p.id]?.minutes ?? 0) > 0);
+        const candidates = played.length > 0 ? played : sideRoster;
+        const shooter =
+          candidates[Math.floor(Math.random() * candidates.length)] ?? sideRoster[0];
+        if (shooter) {
+          boxScores[shooter.id].ftAttempted += 1;
+          boxScores[shooter.id].ftMade += 1;
+          boxScores[shooter.id].points += 1;
+          playByPlay.push(
+            `${shooter.lastName} hits the go-ahead free throw in overtime ${overtimes}.`
+          );
+        }
+        if (homeWins) homeScore += 1;
         else awayScore += 1;
         break;
       }
@@ -1078,26 +1117,15 @@ export function simulateGame(
       homeHasBall ? awayLineupPrep : homeLineupPrep
     );
 
-    onCourtIds.clear();
-    for (const p of offLineup) onCourtIds.add(p.id);
-    for (const p of defLineup) onCourtIds.add(p.id);
-    for (const p of allRoster) {
-      const bs = boxScores[p.id];
-      if (onCourtIds.has(p.id)) {
+    for (const p of offLineup) onCourtStamp[rosterIndex.get(p.id) as number] = poss;
+    for (const p of defLineup) onCourtStamp[rosterIndex.get(p.id) as number] = poss;
+    for (let i = 0; i < rosterBoxes.length; i++) {
+      const bs = rosterBoxes[i];
+      if (onCourtStamp[i] === poss) {
         bs.minutes += minsPerPossession;
-        const staminaFactor = (STAMINA_BASELINE - p.ratings.stamina) / 100;
-        const hustleFactor = (p.ratings.hustle / 100) * FATIGUE_HUSTLE_WEIGHT;
-        const gain = clamp(
-          minsPerPossession * (FATIGUE_GAIN_BASE + staminaFactor + hustleFactor),
-          FATIGUE_GAIN_MIN,
-          FATIGUE_GAIN_MAX
-        );
-        bs.fatigueEnd = clamp(bs.fatigueEnd + gain, 0, 100);
+        bs.fatigueEnd = clamp(bs.fatigueEnd + fatigueGain[i], 0, 100);
       } else {
-        const recovery =
-          minsPerPossession *
-          (FATIGUE_RECOVERY_BASE + (p.ratings.stamina / 100) * FATIGUE_RECOVERY_STAMINA_WEIGHT);
-        bs.fatigueEnd = clamp(bs.fatigueEnd - recovery, 0, 100);
+        bs.fatigueEnd = clamp(bs.fatigueEnd - fatigueRecovery[i], 0, 100);
       }
     }
 

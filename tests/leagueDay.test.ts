@@ -15,7 +15,8 @@ import assert from 'node:assert/strict';
 import { runCpuRosterManagement } from '../src/engine/cpuAI';
 import { generateFutureDraftPicks } from '../src/engine/draft';
 import { generateBellCurveLeague } from '../src/engine/generateLeague';
-import { autoCompletePlayoffs, simulateLeagueDay } from '../src/engine/leagueDay';
+import { autoCompletePlayoffs, newsFromResults, simulateLeagueDay } from '../src/engine/leagueDay';
+import type { GameSimulationResult, PlayerBoxScore } from '../src/engine/simulateGame';
 import { createPlayoffState, getSeasonPhase } from '../src/engine/playoffs';
 import { generateSeasonSchedule } from '../src/engine/schedule';
 import type {
@@ -27,7 +28,11 @@ import type {
   ScheduledGame,
   Team,
 } from '../src/engine/types';
-import { makePlayer, makeSnapshotShell, makeTeam, withSeededRandom } from './helpers';
+import {
+  awardRaceCheckpoints,
+  midseasonAwardRaceNews,
+} from '../src/engine/awardRace';
+import { makePlayer, makeSnapshotShell, makeTeam, withSeededRandom, zeroStats } from './helpers';
 
 const CAP = 140_000_000;
 const POSITIONS: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
@@ -295,6 +300,213 @@ test('simulateLeagueDay: waivers run before the day’s games; user priority pau
   assert.ok(
     cleared.snapshot.news?.some((n) => n.text.includes('clears waivers and becomes a free agent'))
   );
+});
+
+test('newsFromResults: headline thresholds skip routine 30-point games', () => {
+  const teams = [
+    makeTeam('AA', { city: 'Metro', name: 'Dynamos', conference: 'East' }),
+    makeTeam('BB', { city: 'Harbor', name: 'Comets', conference: 'East' }),
+    makeTeam('CC', { city: 'Summit', name: 'Forge', conference: 'West' }),
+    makeTeam('DD', { city: 'Alpine', name: 'Hawks', conference: 'West' }),
+  ];
+  const base = {
+    position: 'SF',
+    minutes: 35,
+    points: 0,
+    rebounds: 0,
+    offensiveRebounds: 0,
+    defensiveRebounds: 0,
+    assists: 0,
+    steals: 0,
+    blocks: 0,
+    turnovers: 0,
+    fgMade: 0,
+    fgAttempted: 0,
+    threePtMade: 0,
+    threePtAttempted: 0,
+    ftMade: 0,
+    ftAttempted: 0,
+    fatigueEnd: 20,
+  };
+  const box = (
+    playerId: string,
+    teamId: string,
+    name: string,
+    stats: Partial<PlayerBoxScore>
+  ): PlayerBoxScore => ({ ...base, playerId, teamId, name, ...stats });
+  const results: Record<string, GameSimulationResult> = {
+    g1: {
+      homeTeamId: 'AA',
+      awayTeamId: 'BB',
+      homeScore: 118,
+      awayScore: 110,
+      possessions: 100,
+      boxScores: {
+        a: box('a', 'AA', 'Thirty Scorer', { points: 30 }),
+        b: box('b', 'AA', 'Forty Buckets', { points: 44 }),
+        c: box('c', 'BB', 'Triple Threat', { points: 12, rebounds: 11, assists: 10 }),
+      },
+      playByPlay: [],
+      injuries: [{ playerId: 'a', description: 'Ankle sprain', daysRemaining: 7 }],
+    },
+    g2: {
+      homeTeamId: 'CC',
+      awayTeamId: 'DD',
+      homeScore: 101,
+      awayScore: 99,
+      possessions: 100,
+      overtimes: 1,
+      boxScores: {
+        d: box('d', 'CC', 'Quiet Night', { points: 18 }),
+        e: box('e', 'DD', 'Steady Hand', { points: 16 }),
+      },
+      playByPlay: [],
+    },
+  };
+  const names = new Map([
+    ['a', 'Thirty Scorer'],
+    ['b', 'Forty Buckets'],
+    ['c', 'Triple Threat'],
+    ['d', 'Quiet Night'],
+    ['e', 'Steady Hand'],
+  ]);
+  const news = newsFromResults(results, names, 2026, 5, teams);
+  const texts = news.map((n) => n.text);
+
+  // A 30-point night is routine and does not make the wire.
+  assert.ok(!texts.some((t) => t.includes('Thirty Scorer') && t.includes('30')), texts.join(' | '));
+  assert.ok(!texts.some((t) => t.includes('drops 30')), texts.join(' | '));
+  // 40+ points, a triple-double, and injury news do make it.
+  const scoring = texts.find((t) => t.includes('Forty Buckets'));
+  assert.ok(scoring && scoring.includes('44'), texts.join(' | '));
+  const tripleDouble = texts.find((t) => t.includes('Triple Threat'));
+  assert.ok(tripleDouble && /triple-double/i.test(tripleDouble), texts.join(' | '));
+  const injury = texts.find((t) => t.includes('Ankle sprain'));
+  assert.ok(injury && injury.includes('Thirty Scorer') && injury.includes('7d'), texts.join(' | '));
+  // An overtime game with no standout performer gets a game headline.
+  assert.ok(texts.some((t) => /outlast .* in OT classic/.test(t)), texts.join(' | '));
+  assert.equal(news.every((n) => n.seasonYear === 2026 && n.gameDay === 5), true);
+});
+
+test('midseasonAwardRaceNews: MVP, ROY, DPOY, and All-Star race leaders with stat lines', () => {
+  assert.deepEqual(awardRaceCheckpoints(82), [
+    { day: 21, percent: 25 },
+    { day: 41, percent: 50 },
+    { day: 62, percent: 75 },
+  ]);
+  assert.deepEqual(awardRaceCheckpoints(1), []);
+
+  const teams = [
+    makeTeam('E1', { conference: 'East', wins: 15 }),
+    makeTeam('E2', { conference: 'East', wins: 5 }),
+    makeTeam('W1', { conference: 'West', wins: 12 }),
+    makeTeam('W2', { conference: 'West', wins: 4 }),
+  ];
+  const line = (
+    gamesPlayed: number,
+    points: number,
+    rebounds: number,
+    assists: number,
+    steals = 0,
+    blocks = 0,
+    turnovers = 0
+  ) => ({ ...zeroStats(), gamesPlayed, points, rebounds, assists, steals, blocks, turnovers });
+  const veteranCareer = line(100, 1000, 300, 200);
+  const mvp: Player = {
+    ...makePlayer({ id: 'mvp', teamId: 'E1', ovr: 95 }),
+    seasonStats: line(20, 600, 160, 200),
+    careerStats: veteranCareer,
+  };
+  const veteran: Player = {
+    ...makePlayer({ id: 'vet', teamId: 'W1', ovr: 90 }),
+    seasonStats: line(20, 560, 140, 120),
+    careerStats: veteranCareer,
+  };
+  const rookie: Player = {
+    ...makePlayer({ id: 'rook', teamId: 'W1', ovr: 80, pot: 90, yearsPro: 0 }),
+    seasonStats: line(20, 400, 120, 100),
+  };
+  const defender: Player = {
+    ...makePlayer({ id: 'dpoy', teamId: 'W2', ovr: 84 }),
+    seasonStats: line(20, 200, 200, 40, 40, 60, 20),
+    careerStats: veteranCareer,
+  };
+  const news = midseasonAwardRaceNews(teams, [mvp, veteran, rookie, defender], 2026, 21, 25);
+  const texts = news.map((n) => n.text);
+  assert.ok(
+    texts.includes('MVP race at the 25% mark: mvp Tester (E1) leads with 30.0 PPG / 8.0 RPG / 10.0 APG'),
+    texts.join(' | ')
+  );
+  assert.ok(
+    texts.includes(
+      'Rookie of the Year race at the 25% mark: rook Tester (W1) leads with 20.0 PPG / 6.0 RPG / 5.0 APG'
+    ),
+    texts.join(' | ')
+  );
+  assert.ok(
+    texts.includes(
+      'Defensive Player of the Year race at the 25% mark: dpoy Tester (W2) leads with 2.0 SPG / 3.0 BPG / 10.0 RPG'
+    ),
+    texts.join(' | ')
+  );
+  assert.ok(
+    texts.includes(
+      'All-Star race at the 25% mark: mvp Tester (E1) leads the East with 30.0 PPG / 8.0 RPG / 10.0 APG; vet Tester (W1) leads the West with 28.0 PPG / 7.0 RPG / 6.0 APG'
+    ),
+    texts.join(' | ')
+  );
+  assert.equal(news.every((n) => n.seasonYear === 2026 && n.gameDay === 21), true);
+  assert.equal(midseasonAwardRaceNews(teams, [], 2026, 21, 25).length, 0);
+
+  // Season 1 saves have no career history; a veteran without yearsPro is not a rookie.
+  const vetNoHistory: Player = {
+    ...makePlayer({ id: 'vnh', teamId: 'W2', ovr: 85, age: 29 }),
+    seasonStats: line(20, 700, 100, 40),
+  };
+  const noRookieNews = midseasonAwardRaceNews(teams, [vetNoHistory, mvp, veteran], 2026, 21, 25);
+  assert.ok(!noRookieNews.some((n) => n.text.includes('Rookie of the Year')));
+});
+
+test('simulateLeagueDay: award race news appears only at the 25% checkpoint day', () => {
+  const { teams, players } = fourTeamLeague();
+  // One player must be a rookie (yearsPro 0) for the ROY race line to exist.
+  players[0] = { ...players[0], yearsPro: 0 };
+  // lastDay 8 -> checkpoints on days 2 (25%), 4 (50%), and 6 (75%).
+  const schedule: ScheduledGame[] = [1, 2, 3, 4, 5, 6, 8].map((day) => ({
+    id: `g-2026-${day}-1`,
+    gameDay: day,
+    homeTeamId: day % 2 === 0 ? 'AA' : 'CC',
+    awayTeamId: day % 2 === 0 ? 'BB' : 'DD',
+    played: false,
+  }));
+  const snapAt = (day: number) =>
+    leagueWithDay(
+      makeSnapshotShell(teams, players, {
+        schedule: schedule.map((g) => ({ ...g, played: g.gameDay < day })),
+      }),
+      day
+    );
+
+  const dayOne = withSeededRandom(7, () => simulateLeagueDay(snapAt(1), false));
+  assert.ok(!(dayOne.snapshot.news ?? []).some((n) => n.text.includes('race at the 25% mark')));
+
+  const dayTwo = withSeededRandom(7, () => simulateLeagueDay(snapAt(2), false));
+  const texts = (dayTwo.snapshot.news ?? []).map((n) => n.text);
+  for (const prefix of [
+    'MVP race at the 25% mark: ',
+    'Rookie of the Year race at the 25% mark: ',
+    'Defensive Player of the Year race at the 25% mark: ',
+    'All-Star race at the 25% mark: ',
+  ]) {
+    assert.ok(texts.some((t) => t.startsWith(prefix)), texts.join(' | '));
+  }
+  assert.ok(
+    (dayTwo.snapshot.news ?? []).every((n) => n.text.includes('race at the') ? n.gameDay === 2 : true),
+    'race news is stamped with the checkpoint day'
+  );
+
+  const dayThree = withSeededRandom(7, () => simulateLeagueDay(snapAt(3), false));
+  assert.ok(!(dayThree.snapshot.news ?? []).some((n) => /race at the \d+% mark/.test(n.text)));
 });
 
 test('simulateLeagueDay: deadline-day and day-after news, and no CPU trades/offers after the deadline', () => {

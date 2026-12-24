@@ -367,7 +367,6 @@ function buildCpuPackages(
   if (!sellerDir || !buyerDir) return [];
   const buyerRoster = ctx.rosterByTeam.get(buyerId) ?? [];
   const sellerRoster = ctx.rosterByTeam.get(sellerId) ?? [];
-  const sellerRosterCount = sellerRoster.length;
 
   // The buyer can offer non-untouchable players: its best bench players plus
   // two cheap contracts that can make the salaries work. For a star, one core
@@ -629,9 +628,7 @@ function buildCpuPackages(
     for (const kp of pickPlans) {
       // Roster bounds: the buyer takes the chip in and the seller takes the
       // buyer's players in (a trade may move a team toward a limit, not past it).
-      const buyerNew = buyerRoster.length + 1 - pp.length;
-      const sellerNew = sellerRosterCount - 1 + pp.length;
-      // Roster bounds count standard players only (two-way deals are separate).
+      // Both limits count standard players only (two-way deals are separate).
       const chipStandard = isTwoWayPlayer(chip) ? 0 : 1;
       const ppStandard = pp.filter((id) => {
         const p = playerById.get(id);
@@ -642,9 +639,9 @@ function buildCpuPackages(
       const buyerNewStandard = buyerStandard + chipStandard - ppStandard;
       const sellerNewStandard = sellerStandard - chipStandard + ppStandard;
       if (buyerNewStandard > MAX_ROSTER_SIZE && buyerNewStandard > buyerStandard) continue;
-      if (buyerNew < MIN_ROSTER_SIZE && buyerNew < buyerRoster.length) continue;
+      if (buyerNewStandard < MIN_ROSTER_SIZE && buyerNewStandard < buyerStandard) continue;
       if (sellerNewStandard > MAX_ROSTER_SIZE && sellerNewStandard > sellerStandard) continue;
-      if (sellerNew < MIN_ROSTER_SIZE && sellerNew < sellerRosterCount) continue;
+      if (sellerNewStandard < MIN_ROSTER_SIZE && sellerNewStandard < sellerStandard) continue;
       const baseCost = pc + pickCost(kp, buyerId);
       const baseSeller = ps + pickCost(kp, sellerId);
       // Plain package. The buyer must also accept the deal: the incoming
@@ -871,9 +868,7 @@ function findCpuThreeTeamDeal(
   };
   const rosterOk = (teamId: string, outPlayers: string[], inPlayers: string[]): boolean => {
     const roster = ctx.rosterByTeam.get(teamId) ?? [];
-    const count = roster.length;
-    const next = count - outPlayers.length + inPlayers.length;
-    // The 15-man limit counts standard players only; the min counts everyone.
+    // Both the 8-man minimum and the 15-man maximum count standard players only.
     const standardCount = roster.filter((p) => !isTwoWayPlayer(p)).length;
     const isStandardId = (id: string) => {
       const p = ctx.playerById.get(id);
@@ -884,7 +879,7 @@ function findCpuThreeTeamDeal(
       outPlayers.filter(isStandardId).length +
       inPlayers.filter(isStandardId).length;
     if (nextStandard > MAX_ROSTER_SIZE && nextStandard > standardCount) return false;
-    if (next < MIN_ROSTER_SIZE && next < count) return false;
+    if (nextStandard < MIN_ROSTER_SIZE && nextStandard < standardCount) return false;
     return true;
   };
 

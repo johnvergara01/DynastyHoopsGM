@@ -442,6 +442,7 @@ export function computeDraftOrder(
   // Resolve pick swaps: the holder of a swap right may take the better of the
   // granted pick and its own pick in the same draft.
   if (pickList && draftYear !== undefined) {
+    const exercised: { fp: FutureDraftPick; grantorTeamId: string; holderTeamId: string }[] = [];
     for (const fp of pickList) {
       if (fp.seasonYear !== draftYear || fp.round !== 1 || !fp.swap) continue;
       const holderTeamId = fp.swap.holderTeamId;
@@ -457,12 +458,27 @@ export function computeDraftOrder(
       const betterPick = grantedSlot.pick;
       const worsePick = ownSlot.pick;
       const previousGrantorTeam = grantedSlot.teamId;
-      grantedSlot.teamId = ownSlot.teamId;
+      const previousHolderTeam = ownSlot.teamId;
+      grantedSlot.teamId = previousHolderTeam;
       ownSlot.teamId = previousGrantorTeam;
+      exercised.push({ fp, grantorTeamId: previousGrantorTeam, holderTeamId });
       notes.push(
         `${abbr(holderTeamId)} exercises the ${draftYear} pick swap with ${abbr(fp.originalTeamId)}: ` +
           `takes pick #${betterPick} instead of #${worsePick}.`
       );
+    }
+    // Swap the two future picks' owners after all swaps are checked, so pick
+    // trades and the draft order agree. A chained swap in an old save still
+    // sees the granting team's original ownership and stays skipped.
+    for (const { fp, grantorTeamId, holderTeamId } of exercised) {
+      fp.ownerTeamId = holderTeamId;
+      const holderOwnPick = pickList.find(
+        (p) =>
+          p.seasonYear === draftYear &&
+          p.round === 1 &&
+          p.originalTeamId === holderTeamId
+      );
+      if (holderOwnPick) holderOwnPick.ownerTeamId = grantorTeamId;
     }
   }
 
@@ -541,13 +557,19 @@ function makePick(ctx: DraftContext, slot: DraftPick, prospect: Player): void {
       signedThisOffseason: true,
     },
   });
-  const abbr = ctx.teams.find((t) => t.id === slot.teamId)?.abbreviation ?? '???';
-  const origAbbr =
+  const team = ctx.teams.find((t) => t.id === slot.teamId);
+  const teamLabel = team ? `${team.city} ${team.name}` : '???';
+  const origTeam =
     slot.originalTeamId && slot.originalTeamId !== slot.teamId
-      ? ` (via ${ctx.teams.find((t) => t.id === slot.originalTeamId)?.abbreviation ?? '???'})`
-      : '';
+      ? ctx.teams.find((t) => t.id === slot.originalTeamId)
+      : undefined;
+  const viaNote = origTeam ? ` (via ${origTeam.city} ${origTeam.name})` : '';
+  const pickLine =
+    slot.pick === 1
+      ? `With the No. 1 pick, ${teamLabel} select ${prospect.firstName} ${prospect.lastName}${viaNote}`
+      : `${teamLabel} select ${prospect.firstName} ${prospect.lastName} with the No. ${slot.pick} pick${viaNote}`;
   ctx.news.unshift(
-    `Draft #${slot.pick} - ${abbr}${origAbbr}: ${prospect.firstName} ${prospect.lastName} (${prospect.position}, ${prospect.ratings.overall}/${prospect.ratings.potential})`
+    `${pickLine} (${prospect.position}, ${prospect.ratings.overall}/${prospect.ratings.potential})`
   );
 }
 
@@ -635,4 +657,54 @@ export function simulateDraft(snapshot: LeagueSnapshot, stopAtUser: boolean): Le
     if (!step.progress) return step.snapshot;
     current = step.snapshot;
   }
+}
+
+/**
+ * Draft picks that can be traded right now. Once the draft is under way (and
+ * in free agency after it), picks for that draft are spent even though they
+ * stay in `futurePicks` until the new season starts, so hide them from trades.
+ */
+export function getTradeableDraftPicks(snapshot: LeagueSnapshot): FutureDraftPick[] {
+  const picks = snapshot.futurePicks ?? [];
+  const off = snapshot.offseason;
+  if (!off) return picks;
+  const draftYear = snapshot.league.seasonYear + 1;
+  if (off.phase === 'draft' || off.phase === 'freeAgency') {
+    return picks.filter((fp) => fp.seasonYear > draftYear);
+  }
+  return picks;
+}
+
+/**
+ * Re-applies future-pick ownership to the draft order shown in the lottery
+ * period: trades can move picks before the draft starts. The lottery draw and
+ * the original slot order stay fixed; only the picking team changes.
+ */
+export function syncDraftOrderWithPicks(snapshot: LeagueSnapshot): LeagueSnapshot {
+  const off = snapshot.offseason;
+  if (!off || off.phase !== 'lottery' || off.draftOrder.length === 0) return snapshot;
+  const draftYear = snapshot.league.seasonYear + 1;
+  const ownerBySlot = new Map<string, string>();
+  for (const fp of snapshot.futurePicks ?? []) {
+    if (fp.seasonYear === draftYear) {
+      ownerBySlot.set(`${fp.round}|${fp.originalTeamId}`, fp.ownerTeamId);
+    }
+  }
+  if (ownerBySlot.size === 0) return snapshot;
+  let changed = false;
+  const draftOrder = off.draftOrder.map((slot) => {
+    const owner = ownerBySlot.get(`${slot.round}|${slot.originalTeamId}`);
+    if (!owner || owner === slot.teamId) return slot;
+    changed = true;
+    return { ...slot, teamId: owner };
+  });
+  if (!changed) return snapshot;
+  const slotByPick = new Map(draftOrder.map((slot) => [slot.pick, slot]));
+  const lottery = off.lottery.map((entry) => {
+    const slot = slotByPick.get(entry.pick);
+    return slot && slot.teamId !== entry.teamId
+      ? { ...entry, teamId: slot.teamId }
+      : entry;
+  });
+  return { ...snapshot, offseason: { ...off, draftOrder, lottery } };
 }

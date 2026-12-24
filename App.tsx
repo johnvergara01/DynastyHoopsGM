@@ -4,10 +4,10 @@ import {
   Alert,
   AppState,
   StyleSheet,
-  TouchableOpacity,
   View,
 } from 'react-native';
 import { Text } from './src/components/AppText';
+import { SettingsModal } from './src/components/SettingsModal';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import {
@@ -22,6 +22,7 @@ import {
   updatePlayerMinutes,
 } from './src/engine/gmActions';
 import type { TradeFinderPackage } from './src/engine/gmActions';
+import { getTradeableDraftPicks, syncDraftOrderWithPicks } from './src/engine/draft';
 import { executeThreeTeamTrade } from './src/engine/threeTeamTrades';
 import type {
   ThreeTeamLeg,
@@ -37,14 +38,17 @@ import { simulateLeagueDay } from './src/engine/leagueDay';
 import { beginOffseasonSteps } from './src/engine/offseason';
 import { getSeasonPhase } from './src/engine/playoffs';
 import { isPastTradeDeadline } from './src/engine/schedule';
-import { ensureSeasonGoals } from './src/engine/seasonGoals';
+import { ensureSeasonGoals, generateSeasonGoals } from './src/engine/seasonGoals';
 import { GameSimulationResult } from './src/engine/simulateGame';
 import { claimWaiverPlayer, waivePlayerToWire } from './src/engine/waivers';
 import { buyoutPlayer } from './src/engine/buyouts';
 import { toggleTradeBlockPlayer } from './src/engine/tradeBlock';
+import {
+  isRestingTeam,
+  normalizeTrainingFocus,
+} from './src/engine/training';
 import { signTwoWayContract } from './src/engine/twoWay';
 import {
-  FutureDraftPick,
   LeagueNewsItem,
   LeagueSnapshot,
   PickProtection,
@@ -112,13 +116,13 @@ import {
 
 /** Stable empty defaults so memoized screens do not rebuild on every render. */
 const EMPTY_IDS: string[] = [];
-const EMPTY_FUTURE_PICKS: FutureDraftPick[] = [];
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<LeagueSnapshot | null>(null);
   const [cloudOffline, setCloudOffline] = useState(false);
   const catchingUpRef = useRef(false);
   const busyRef = useRef(false);
+  const simulatingRef = useRef(false);
   const snapshotRef = useRef<LeagueSnapshot | null>(null);
   const boxScoresRef = useRef<Record<string, GameSimulationResult>>({});
   const [playerId, setPlayerId] = useState<string | null>(null);
@@ -134,8 +138,10 @@ export default function App() {
     source: 'local-clock',
   });
   const [activeTab, setActiveTab] = useState<TabKey>('hub');
-  // Title screen on app load; also reachable from the header Menu button.
+  // Title screen on app load. The shared settings hub opens from the main
+  // menu, the Hub card and the offseason card.
   const [showMainMenu, setShowMainMenu] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [tradeTarget, setTradeTarget] = useState<{
     teamId: string;
     playerIds: string[];
@@ -186,6 +192,13 @@ export default function App() {
   // Server-day catch-up, known box-score ids and the box-score id setter.
   const { boxScoreIds, setBoxScoreIds, rememberBoxIds, catchUpServerDays } =
     useCatchUpServerDays(controller);
+
+  // Keeping simulating in a ref lets the AppState listener (subscribed once)
+  // skip foreground catch-up while a Sim Day/Week/Playoffs run is still going.
+  const setSimulatingSafe = useCallback((busy: boolean) => {
+    simulatingRef.current = busy;
+    setSimulating(busy);
+  }, []);
 
   const setThemeMode = useCallback((m: ThemeMode) => {
     setThemeModeState(m);
@@ -248,19 +261,17 @@ export default function App() {
     void persist({ ...snapshot, newsSeenKey: key });
   }, [snapshot, persist]);
 
-  // Fetch a single game's box score from local storage on demand
-  const handleLoadBoxScore = useCallback(
-    async (gameId: string) => {
-      const cached = boxScores[gameId];
-      if (cached) return cached;
-      const box = await loadLocalBoxScore(gameId);
-      if (box) {
-        setBoxScores((prev) => ({ ...prev, [gameId]: box }));
-      }
-      return box;
-    },
-    [boxScores]
-  );
+  // Fetch a single game's box score from local storage on demand. Reads the
+  // ref and uses a functional update so the callback identity stays stable.
+  const handleLoadBoxScore = useCallback(async (gameId: string) => {
+    const cached = boxScoresRef.current[gameId];
+    if (cached) return cached;
+    const box = await loadLocalBoxScore(gameId);
+    if (box) {
+      setBoxScores((prev) => ({ ...prev, [gameId]: box }));
+    }
+    return box;
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -353,14 +364,20 @@ export default function App() {
     snapshot,
     boxScores,
     simulating,
-    setSimulating,
+    setSimulating: setSimulatingSafe,
     setBusyLabel,
     persist,
     rememberBoxIds,
   });
 
   const handleSyncServer = useCallback(async () => {
-    if (!snapshot || snapshot.players.length === 0 || catchingUpRef.current) return;
+    if (
+      !snapshot ||
+      snapshot.players.length === 0 ||
+      catchingUpRef.current ||
+      simulatingRef.current
+    )
+      return;
     catchingUpRef.current = true;
     try {
       await runWithBusy('Syncing with server...', async () => {
@@ -398,7 +415,8 @@ export default function App() {
         !snap ||
         snap.players.length === 0 ||
         catchingUpRef.current ||
-        busyRef.current
+        busyRef.current ||
+        simulatingRef.current
       )
         return;
       catchingUpRef.current = true;
@@ -578,8 +596,8 @@ export default function App() {
     async (teamId: string) => {
       if (!snapshot) return;
       // Safety: an undealt shell must be dealt before a franchise can be set
-      const base =
-        snapshot.players.length === 0 ? dealLeagueSnapshot(snapshot) : snapshot;
+      const undealt = snapshot.players.length === 0;
+      const base = undealt ? dealLeagueSnapshot(snapshot) : snapshot;
       const target = base.teams.find((t) => t.id === teamId);
       if (!target) return;
       // Can't take a team another GM has claimed
@@ -594,19 +612,46 @@ export default function App() {
         );
         return;
       }
+      const prevTeamId = snapshot.userTeamId;
       // Claim the selected team (releasing any previous claim) so CPU
-      // teams and other GMs leave it alone in shared leagues.
+      // teams and other GMs leave it alone in shared leagues. When the GM
+      // leaves a franchise, that team goes back to resting (like every CPU
+      // team) so it does not keep the old GM's training program.
       const teams = base.teams.map((t) => {
         if (t.id === teamId) {
           return playerId ? { ...t, ownerUserId: playerId } : t;
         }
-        return playerId && t.ownerUserId === playerId
-          ? { ...t, ownerUserId: null }
-          : t;
+        let next = t;
+        if (playerId && t.ownerUserId === playerId) {
+          next = { ...next, ownerUserId: null };
+        }
+        if (!undealt && prevTeamId !== teamId && next.id === prevTeamId) {
+          const rest = { ...next };
+          delete rest.trainingFocus;
+          delete rest.trainingIntensity;
+          next = rest;
+        }
+        return next;
       });
-      await persist(ensureSeasonGoals({ ...base, teams, userTeamId: teamId }));
+      const withTeam: LeagueSnapshot = { ...base, teams, userTeamId: teamId };
+      // Goals belong to the franchise: keep them for the same team, but build
+      // fresh goals when the GM switches franchises (or deals a new league).
+      const next =
+        undealt || prevTeamId !== teamId
+          ? { ...withTeam, seasonGoals: generateSeasonGoals(withTeam) }
+          : ensureSeasonGoals(withTeam);
+      if (undealt) {
+        // Game ids are not league-scoped: drop the old league's box scores so
+        // the new season's games do not collide with them.
+        await clearLocalBoxScores();
+        await persist(next, {});
+        setBoxScoreIds(new Set());
+        setBoxScores({});
+      } else {
+        await persist(next);
+      }
     },
-    [snapshot, persist, playerId]
+    [snapshot, persist, playerId, setBoxScoreIds]
   );
 
   // Onboarding team pick. The league starts as an undealt shell (players: [])
@@ -907,9 +952,14 @@ export default function App() {
   const handleUpdateTrainingFocus = useCallback(
     (focus: TrainingFocus) => {
       if (!snapshot) return;
-      const teams = snapshot.teams.map((t) =>
-        t.id === snapshot.userTeamId ? { ...t, trainingFocus: focus } : t
-      );
+      const teams = snapshot.teams.map((t) => {
+        if (t.id !== snapshot.userTeamId) return t;
+        // Changing the focus while resting keeps the team on Rest.
+        if (isRestingTeam(t)) {
+          return { ...t, trainingFocus: focus, trainingIntensity: 'rest' as const };
+        }
+        return { ...t, trainingFocus: focus };
+      });
       persist({ ...snapshot, teams });
     },
     [snapshot, persist]
@@ -918,9 +968,15 @@ export default function App() {
   const handleUpdateTrainingIntensity = useCallback(
     (intensity: TrainingIntensity) => {
       if (!snapshot) return;
-      const teams = snapshot.teams.map((t) =>
-        t.id === snapshot.userTeamId ? { ...t, trainingIntensity: intensity } : t
-      );
+      const teams = snapshot.teams.map((t) => {
+        if (t.id !== snapshot.userTeamId) return t;
+        // A team with no focus yet starts with Offense when an active
+        // intensity is picked; Rest leaves the saved focus alone.
+        if (intensity !== 'rest' && normalizeTrainingFocus(t) === 'none') {
+          return { ...t, trainingFocus: 'offense' as const, trainingIntensity: intensity };
+        }
+        return { ...t, trainingIntensity: intensity };
+      });
       persist({ ...snapshot, teams });
     },
     [snapshot, persist]
@@ -961,12 +1017,23 @@ export default function App() {
 
   const handleDismissOnboarding = useCallback(() => {
     // Closing without a pick still needs a dealt league — deal a random draw
-    // for the default franchise.
+    // for the default franchise, claim it, and clear old-league box scores.
     if (snapshot && snapshot.players.length === 0) {
-      void persist(ensureSeasonGoals(dealLeagueSnapshot(snapshot)), {});
+      const dealt = dealLeagueSnapshot(snapshot);
+      const teams = playerId
+        ? dealt.teams.map((t) =>
+            t.id === dealt.userTeamId ? { ...t, ownerUserId: playerId } : t
+          )
+        : dealt.teams;
+      void (async () => {
+        await clearLocalBoxScores();
+        await persist(ensureSeasonGoals({ ...dealt, teams }), {});
+        setBoxScoreIds(new Set());
+        setBoxScores({});
+      })();
     }
     setShowOnboarding(false);
-  }, [snapshot, persist]);
+  }, [snapshot, persist, playerId, setBoxScoreIds]);
 
   const handleAutoLineup = useCallback(() => {
     if (!snapshot) return;
@@ -999,6 +1066,21 @@ export default function App() {
                   ...patch,
                 },
               }
+            : t
+        ),
+      });
+    },
+    [snapshot, persist]
+  );
+
+  const handleAutoTeamPlan = useCallback(
+    (strategy: TeamStrategy, focus: TrainingFocus, intensity: TrainingIntensity) => {
+      if (!snapshot) return;
+      persist({
+        ...snapshot,
+        teams: snapshot.teams.map((t) =>
+          t.id === snapshot.userTeamId
+            ? { ...t, strategy, trainingFocus: focus, trainingIntensity: intensity }
             : t
         ),
       });
@@ -1043,7 +1125,10 @@ export default function App() {
       pickSwaps: Record<string, string> = {}
     ) => {
       if (!snapshot) return { ok: false, error: 'League not loaded.' };
-      if (isPastTradeDeadline(snapshot.league, snapshot.schedule)) {
+      if (
+        getSeasonPhase(snapshot) !== 'offseason' &&
+        isPastTradeDeadline(snapshot.league, snapshot.schedule)
+      ) {
         return { ok: false, error: 'The trade deadline has passed.' };
       }
       const res = executeTrade(
@@ -1076,12 +1161,12 @@ export default function App() {
             : '';
         persist(
           withNews(
-            {
+            syncDraftOrderWithPicks({
               ...snapshot,
               players: res.data.players,
               teams: res.data.teams,
               futurePicks: res.data.futurePicks,
-            },
+            }),
             [
               `Trade: ${userTeam?.abbreviation ?? 'You'} send ${outgoingNames.join(', ') || 'picks'}${pickNote} to ${partner?.abbreviation ?? partnerTeamId} for ${incomingNames.join(', ') || 'picks'}`,
             ]
@@ -1104,7 +1189,10 @@ export default function App() {
       if (!pkg.teamIds.includes(snapshot.userTeamId)) {
         return { ok: false, error: 'This trade does not include your team.' };
       }
-      if (isPastTradeDeadline(snapshot.league, snapshot.schedule)) {
+      if (
+        getSeasonPhase(snapshot) !== 'offseason' &&
+        isPastTradeDeadline(snapshot.league, snapshot.schedule)
+      ) {
         return { ok: false, error: 'The trade deadline has passed.' };
       }
       const res = executeThreeTeamTrade(
@@ -1144,12 +1232,12 @@ export default function App() {
           .join('; ');
         persist(
           withNews(
-            {
+            syncDraftOrderWithPicks({
               ...snapshot,
               players: res.data.players,
               teams: res.data.teams,
               futurePicks: res.data.futurePicks,
-            },
+            }),
             [`Three-team trade: ${summary}`]
           )
         );
@@ -1183,6 +1271,7 @@ export default function App() {
 
       if (
         accept &&
+        getSeasonPhase(snapshot) !== 'offseason' &&
         isPastTradeDeadline(snapshot.league, snapshot.schedule)
       ) {
         return { ok: false, error: 'The trade deadline has passed.' };
@@ -1216,13 +1305,13 @@ export default function App() {
             : '';
         persist(
           withNews(
-            {
+            syncDraftOrderWithPicks({
               ...snapshot,
               players: res.data.players,
               teams: res.data.teams,
               futurePicks: res.data.futurePicks,
               pendingTradeOffer: null,
-            },
+            }),
             [
               `You accept ${cpuName}'s offer: send ${outgoingNames.join(', ') || 'picks'}${pickNote} for ${incomingNames.join(', ') || 'picks'}`,
             ]
@@ -1263,7 +1352,25 @@ export default function App() {
   }
 
   const phase = getSeasonPhase(snapshot);
+  const tradeablePicks = getTradeableDraftPicks(snapshot);
   const unreadNews = unreadNewsCount(snapshot.news, snapshot.newsSeenKey);
+
+  const settingsModal = (
+    <SettingsModal
+      visible={settingsOpen}
+      onClose={() => setSettingsOpen(false)}
+      snapshot={snapshot}
+      hasLeague={snapshot.players.length > 0}
+      isCloudConfigured={isSupabaseConfigured}
+      cloudOffline={cloudOffline}
+      isSyncing={simulating}
+      onSyncServer={() => void handleSyncServer()}
+      onJoinCloudLeague={showMainMenu ? handleJoinLeagueFromMenu : handleJoinCloudLeague}
+      onNewLeague={handleNewLeagueFromMenu}
+      onSelectUserTeam={handleSelectUserTeam}
+      playerId={playerId}
+    />
+  );
 
   if (showMainMenu) {
     return (
@@ -1274,14 +1381,11 @@ export default function App() {
             <MainMenuScreen
               snapshot={snapshot}
               hasLeague={snapshot.players.length > 0}
-              isCloudConfigured={isSupabaseConfigured}
-              cloudOffline={cloudOffline}
-              isSyncing={simulating}
               onContinue={() => setShowMainMenu(false)}
               onNewLeague={handleNewLeagueFromMenu}
-              onSyncServer={() => void handleSyncServer()}
-              onJoinCloudLeague={handleJoinLeagueFromMenu}
+              onOpenSettings={() => setSettingsOpen(true)}
             />
+            {settingsModal}
             <BusyOverlay visible={busyLabel !== null} label={busyLabel} theme={theme} />
           </SafeAreaView>
         </SafeAreaProvider>
@@ -1294,23 +1398,6 @@ export default function App() {
     <SafeAreaProvider>
       <SafeAreaView style={styles.safeArea}>
         <StatusBar style={themeMode === 'dark' ? 'light' : 'dark'} />
-        <View style={styles.header}>
-          <Text style={styles.brand}>DYNASTY HOOPS GM</Text>
-          <View style={styles.headerRight}>
-            <Text style={styles.leagueBadge} numberOfLines={1}>
-              Season {snapshot.league.seasonYear}
-            </Text>
-            <TouchableOpacity
-              style={styles.menuBtn}
-              onPress={() => setShowMainMenu(true)}
-              accessibilityRole="button"
-              accessibilityLabel="Open main menu"
-            >
-              <Text style={styles.menuBtnText}>MENU</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
         <View style={styles.body}>
           {activeTab === 'hub' && phase === 'offseason' && snapshot.offseason ? (
             <OffseasonTab
@@ -1322,6 +1409,7 @@ export default function App() {
               onOfferFreeAgent={handleOfferFreeAgent}
               onWithdrawOffer={handleWithdrawOffer}
               onSignTwoWay={handleSignTwoWay}
+              onOpenSettings={() => setSettingsOpen(true)}
             />
           ) : activeTab === 'hub' ? (
             <DashboardScreen
@@ -1360,10 +1448,7 @@ export default function App() {
               }}
               onOpenOffseason={() => setActiveTab('hub')}
               onSyncServerTime={handleSyncServer}
-              onSelectUserTeam={handleSelectUserTeam}
-              playerId={playerId}
-              onJoinCloudLeague={handleJoinCloudLeague}
-              onResetLeague={handleResetLeague}
+              onOpenSettings={() => setSettingsOpen(true)}
             />
           ) : null}
 
@@ -1385,8 +1470,9 @@ export default function App() {
               onExtendPlayer={handleExtendPlayer}
               onAutoOptimizeTeam={handleAutoLineup}
               onUpdateStrategy={handleUpdateTeamStrategy}
+              onAutoTeamPlan={handleAutoTeamPlan}
               onTradeForPlayer={handleTradeForPlayer}
-              futurePicks={snapshot.futurePicks ?? EMPTY_FUTURE_PICKS}
+              futurePicks={tradeablePicks}
               seasonYear={snapshot.league.seasonYear}
               onUseTradePackage={handleUseTradePackage}
               onExecuteThreeTeamTrade={handleExecuteThreeTeamTrade}
@@ -1412,14 +1498,14 @@ export default function App() {
             <TradeScreen
               teams={snapshot.teams}
               players={snapshot.players}
-              futurePicks={snapshot.futurePicks}
+              futurePicks={tradeablePicks}
               userTeamId={snapshot.userTeamId}
               salaryCap={snapshot.league.salaryCap}
               seasonYear={snapshot.league.seasonYear}
-              tradeDeadlinePassed={isPastTradeDeadline(
-                snapshot.league,
-                snapshot.schedule
-              )}
+              tradeDeadlinePassed={
+                phase !== 'offseason' &&
+                isPastTradeDeadline(snapshot.league, snapshot.schedule)
+              }
               pendingOffer={snapshot.pendingTradeOffer ?? null}
               onRespondToOffer={handleRespondToTradeOffer}
               initialPartnerId={tradeTarget?.teamId}
@@ -1475,6 +1561,8 @@ export default function App() {
           onDismiss={handleDismissOnboarding}
           theme={theme}
         />
+
+        {settingsModal}
       </SafeAreaView>
     </SafeAreaProvider>
     </ThemeContext.Provider>
@@ -1497,46 +1585,6 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     color: t.textMuted,
     fontSize: 14,
     fontWeight: '700',
-  },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: t.borderSoft,
-  },
-  brand: {
-    color: t.brand,
-    fontSize: 16,
-    fontWeight: '900',
-    letterSpacing: 1.2,
-  },
-  headerRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  leagueBadge: {
-    color: t.textMuted,
-    fontSize: 13,
-    fontWeight: '700',
-    maxWidth: '55%',
-  },
-  menuBtn: {
-    backgroundColor: t.inset,
-    borderWidth: 1,
-    borderColor: t.border,
-    borderRadius: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-  },
-  menuBtnText: {
-    color: t.textBody,
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 0.6,
   },
   body: {
     flex: 1,

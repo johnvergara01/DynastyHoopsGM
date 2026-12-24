@@ -146,20 +146,25 @@ export async function loadLocalSnapshot(): Promise<LoadLocalSnapshotResult> {
         hadInlineSchedule ||
         hadInlineDraftPreview ||
         versionBefore < CURRENT_SCHEMA_VERSION;
-      // Old saves keep history inline; new saves use per-season keys.
-      const withHistory = hadInlineHistory
-        ? parsed
-        : { ...parsed, history: await loadLocalHistory() };
-      // New saves split schedule, draft preview, prefs and cloud rev into their
-      // own keys; old saves keep schedule/draft preview inline.
-      const side = new Map(
-        await AsyncStorage.multiGet([
+      // Old saves keep history inline; new saves use per-season keys. Load the
+      // split history and the side-key entries in parallel to save a round trip.
+      const [splitHistory, sideRows] = await Promise.all([
+        hadInlineHistory
+          ? Promise.resolve<SeasonHistoryEntry[] | null>(null)
+          : loadLocalHistory(),
+        AsyncStorage.multiGet([
           SCHEDULE_KEY,
           DRAFT_PREVIEW_KEY,
           PREFS_KEY,
           CLOUD_REV_KEY,
-        ])
-      );
+        ]),
+      ]);
+      const withHistory = hadInlineHistory
+        ? parsed
+        : { ...parsed, history: splitHistory ?? [] };
+      // New saves split schedule, draft preview, prefs and cloud rev into their
+      // own keys; old saves keep schedule/draft preview inline.
+      const side = new Map(sideRows);
       let hydrated: LeagueSnapshot = withHistory;
       const warnings: string[] = [];
 
@@ -350,6 +355,12 @@ export async function loadLocalSnapshot(): Promise<LoadLocalSnapshotResult> {
       lastSavedDraftPreview = draftEnvelopeLoaded
         ? migrated.draftPreview ?? null
         : null;
+      // History loaded from the split keys already matches disk, so the next
+      // full save does not rewrite every season key. (Legacy inline history or
+      // a migration that rebuilt the array still gets written out.)
+      if (!hadInlineHistory && migrated.history === hydrated.history) {
+        lastSavedHistory = migrated.history ?? [];
+      }
       return {
         snapshot: migrated,
         ...(needsResave ? { needsResave: true } : {}),

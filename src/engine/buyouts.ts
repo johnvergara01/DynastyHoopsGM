@@ -1,4 +1,6 @@
 import { ActionResult, MIN_ROSTER_SIZE } from './gmActions';
+import { sanitizeTradeBlock } from './tradeBlock';
+import { isTwoWayPlayer } from './twoWayRules';
 import type { Player, PlayerContract, Team } from './types';
 
 /**
@@ -46,12 +48,18 @@ export function buyoutPlayer(
   if (target.onWaivers) {
     return { ok: false, error: 'Player is on waivers and cannot be bought out.' };
   }
-  const teamRoster = players.filter((p) => p.teamId === teamId);
-  if (teamRoster.length <= MIN_ROSTER_SIZE) {
-    return {
-      ok: false,
-      error: `Must keep at least ${MIN_ROSTER_SIZE} players on the active roster.`,
-    };
+  // The roster minimum counts standard players only; releasing a two-way
+  // player never changes that count.
+  if (!isTwoWayPlayer(target)) {
+    const standardCount = players.filter(
+      (p) => p.teamId === teamId && !isTwoWayPlayer(p)
+    ).length;
+    if (standardCount <= MIN_ROSTER_SIZE) {
+      return {
+        ok: false,
+        error: `Must keep at least ${MIN_ROSTER_SIZE} players on the active roster.`,
+      };
+    }
   }
   const contract = target.contract;
   if (contract.yearsRemaining <= 0) {
@@ -110,5 +118,11 @@ export function buyoutPlayer(
     };
   });
 
-  return { ok: true, data: { teams: updatedTeams, players: updatedPlayers } };
+  return {
+    ok: true,
+    data: {
+      teams: sanitizeTradeBlock(updatedTeams, updatedPlayers),
+      players: updatedPlayers,
+    },
+  };
 }

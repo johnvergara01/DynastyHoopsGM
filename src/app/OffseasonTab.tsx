@@ -9,6 +9,7 @@ import { simulateFreeAgencyDay } from '../engine/freeAgency';
 import {
   advanceToDraftSteps,
   advanceToFreeAgency,
+  advanceToLotterySteps,
   autoCompleteOffseasonSteps,
   declineTeamOption,
   exerciseTeamOption,
@@ -34,6 +35,7 @@ interface OffseasonTabProps {
   onOfferFreeAgent: OffseasonScreenProps['onOfferFreeAgent'];
   onWithdrawOffer: OffseasonScreenProps['onWithdrawOffer'];
   onSignTwoWay: OffseasonScreenProps['onSignTwoWay'];
+  onOpenSettings: () => void;
 }
 
 export function OffseasonTab({
@@ -45,6 +47,7 @@ export function OffseasonTab({
   onOfferFreeAgent,
   onWithdrawOffer,
   onSignTwoWay,
+  onOpenSettings,
 }: OffseasonTabProps) {
   return (
     <OffseasonScreen
@@ -74,8 +77,25 @@ export function OffseasonTab({
         if (res.ok && res.data) persist(res.data);
         else if (res.error) Alert.alert('Team option', res.error);
       }}
+      onAdvanceToLottery={() => {
+        void runWithBusy('Running the draft lottery...', async () => {
+          const gen = advanceToLotterySteps(snapshot);
+          let current: LeagueSnapshot | undefined;
+          for (;;) {
+            const next = gen.next();
+            if (next.done) {
+              if (next.value.ok && next.value.data) current = next.value.data;
+              else if (next.value.error) Alert.alert('Offseason', next.value.error);
+              break;
+            }
+            setBusyLabel(next.value.label);
+            await new Promise((r) => setTimeout(r, 0));
+          }
+          if (current) await persist(current);
+        });
+      }}
       onAdvanceToDraft={() => {
-        void runWithBusy('Advancing to the draft...', async () => {
+        void runWithBusy('Opening the draft...', async () => {
           const gen = advanceToDraftSteps(snapshot);
           let current: LeagueSnapshot | undefined;
           for (;;) {
@@ -136,6 +156,7 @@ export function OffseasonTab({
       onOfferFreeAgent={onOfferFreeAgent}
       onWithdrawOffer={onWithdrawOffer}
       onSignTwoWay={onSignTwoWay}
+      onOpenSettings={onOpenSettings}
       onStartSeason={() => {
         void runWithBusy('Starting the new season...', async () => {
           const gen = startNextSeasonSteps(snapshot);

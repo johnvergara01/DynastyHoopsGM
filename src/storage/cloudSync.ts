@@ -314,16 +314,16 @@ export async function checkAndAdvanceServerDays(
     }
     let pulledFresh = false;
     if (push.conflict) {
-      // Cloud moved on — discard our simulated days and adopt the latest state.
-      // Drop the discarded simulation's box scores too; they do not belong to
-      // the pulled snapshot.
-      conflict = true;
-      mergedBoxes = { ...existingBoxScores };
       const pulled = await pullLeagueFromCloud(
         current.league.id,
         current.userTeamId
       );
       if (pulled.snapshot) {
+        // Cloud moved on — discard our simulated days and adopt the latest
+        // state. Drop the discarded simulation's box scores too; they do not
+        // belong to the pulled snapshot.
+        conflict = true;
+        mergedBoxes = { ...existingBoxScores };
         current = pulled.snapshot;
         cloudSynced = false;
         // pullLeagueFromCloud already saved this snapshot locally.
@@ -333,6 +333,9 @@ export async function checkAndAdvanceServerDays(
           saveError = pulled.saveError ?? 'Could not save the league on this device.';
         }
       }
+      // If the pull failed, keep the simulated days and their box scores: the
+      // local save below stores them, cloudSynced stays false and conflict stays
+      // false so the caller counts the days and does not mark the cloud synced.
     }
     if (!pulledFresh) {
       const saved = await saveLocalSnapshot(current);

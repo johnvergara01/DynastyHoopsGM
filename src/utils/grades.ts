@@ -56,3 +56,14 @@ export function ratingGradeColor(grade: RatingGrade): string {
       return '#F87171';
   }
 }
+
+/** Color for numeric overalls/potentials, using the grade palette.
+ * 97+ gold, 90–96 green, 83–89 blue, 73–82 slate, 66–72 purple, 65 and under red. */
+export function ratingValueColor(value: number): string {
+  if (value >= 97) return ratingGradeColor('S');
+  if (value >= 90) return ratingGradeColor('A');
+  if (value >= 83) return ratingGradeColor('B');
+  if (value >= 73) return ratingGradeColor('C');
+  if (value >= 66) return ratingGradeColor('D');
+  return ratingGradeColor('F');
+}

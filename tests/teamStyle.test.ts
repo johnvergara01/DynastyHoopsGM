@@ -77,11 +77,18 @@ test('profileForRoster: averages ratings, age, talent and star gap; empty roster
   );
   assert.equal(lowGap.starGap, 0);
 
-  // Empty roster: every field zero, never NaN or Infinity.
+  // Empty roster: neutral profile (avg speed 76, stamina 72, age 27, skills at
+  // the league mean), never NaN or Infinity and not an extreme style fit.
   const empty = profileForRoster([]);
   for (const [key, value] of Object.entries(empty)) {
-    assert.ok(Number.isFinite(value) && value === 0, `${key} = ${value}`);
+    assert.ok(Number.isFinite(value), `${key} = ${value}`);
   }
+  close(empty.avgSpeed, 76);
+  close(empty.avgStamina, 72);
+  close(empty.avgAge, 27);
+  close(empty.starGap, 0);
+  close(empty.avgOvr, LEAGUE_MEAN_OVR);
+  close(empty.perimeterOff, LEAGUE_MEAN_OVR);
 });
 
 test('adjustedSkill removes overall talent; paceFit rewards legs and clamps; skillFit maps 60-86', () => {

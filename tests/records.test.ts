@@ -62,6 +62,24 @@ test('computeHistoryRecords: counts titles, finals appearances and MVPs with tie
   ]);
 });
 
+test('computeHistoryRecords: ignores placeholder names (N/A, -)', () => {
+  const history: SeasonHistoryEntry[] = [
+    entry({ seasonYear: 2026, championName: 'Alpha', runnerUpName: 'N/A', mvpName: '-', userRecord: '50-32' }),
+    entry({ seasonYear: 2027, championName: 'Beta', runnerUpName: 'N/A', mvpName: 'N/A', userRecord: '40-42' }),
+  ];
+  const records = computeHistoryRecords(history);
+
+  assert.deepEqual(records.teamTitles, [
+    { name: 'Alpha', count: 1 },
+    { name: 'Beta', count: 1 },
+  ]);
+  assert.deepEqual(records.finalsAppearances, [
+    { name: 'Alpha', count: 1 },
+    { name: 'Beta', count: 1 },
+  ]);
+  assert.deepEqual(records.mvpAwards, []);
+});
+
 test('computeHistoryRecords: skips blank names and counts a team once per Finals', () => {
   const history: SeasonHistoryEntry[] = [
     entry({ seasonYear: 2026, championName: 'Alpha', runnerUpName: 'Alpha', mvpName: '  ', userRecord: '10-72' }),

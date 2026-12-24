@@ -323,7 +323,7 @@ function runLeague(setup: RunSetup, label: string): RunResult {
       teams: snap.teams.map((t, i) => {
         const focus = FOCUS_CYCLE[i % FOCUS_CYCLE.length];
         if (setup.strategy === 'rest') {
-          return { ...t, trainingFocus: 'balanced' as const, trainingIntensity: undefined };
+          return { ...t, trainingFocus: focus, trainingIntensity: 'rest' as const };
         }
         if (setup.strategy === 'role' || setup.strategy === 'roleAge') {
           const plan = teamPlan.get(t.id) ?? 'medium';

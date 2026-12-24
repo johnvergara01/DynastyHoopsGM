@@ -53,13 +53,21 @@ export function ScheduleScreen({
       return;
     }
     setInspectedBox(undefined);
+    if (!onLoadBoxScore) {
+      setBoxLoading(false);
+      return;
+    }
     setBoxLoading(true);
     const seq = ++inspectSeq.current;
-    void onLoadBoxScore?.(g.id).then((box) => {
-      if (inspectSeq.current !== seq) return;
-      setInspectedBox(box ?? undefined);
-      setBoxLoading(false);
-    });
+    void onLoadBoxScore(g.id)
+      .then((box) => {
+        if (inspectSeq.current !== seq) return;
+        setInspectedBox(box ?? undefined);
+        setBoxLoading(false);
+      })
+      .catch(() => {
+        if (inspectSeq.current === seq) setBoxLoading(false);
+      });
   };
 
   const closeInspect = () => {

@@ -210,7 +210,14 @@ export class PersistController {
             if (seq === this.seq && effective.cloudRev !== push.rev) {
               this.latest = syncedSnap;
               this.deps.onSnapshot(syncedSnap);
-              await this.deps.saveLocalSnapshot(syncedSnap);
+              const savedSynced = await this.deps.saveLocalSnapshot(syncedSnap);
+              if (
+                !this.storageAlerted &&
+                (!savedSynced.ok || savedSynced.warning)
+              ) {
+                this.storageAlerted = true;
+                alertPersistSaveIssue(this.deps.alert, savedSynced);
+              }
             }
           }
         }
@@ -255,7 +262,14 @@ export class PersistController {
             if (this.latest === snap && snap.cloudRev !== push.rev) {
               this.latest = syncedSnap;
               this.deps.onSnapshot((cur) => (cur === snap ? syncedSnap : cur));
-              await this.deps.saveLocalSnapshot(syncedSnap);
+              const savedSynced = await this.deps.saveLocalSnapshot(syncedSnap);
+              if (
+                !this.storageAlerted &&
+                (!savedSynced.ok || savedSynced.warning)
+              ) {
+                this.storageAlerted = true;
+                alertPersistSaveIssue(this.deps.alert, savedSynced);
+              }
             }
           }
         }
@@ -293,64 +307,86 @@ export class PersistController {
   }
 
   private async loadLatestAfterConflict(effective: LeagueSnapshot): Promise<void> {
-    const pulled = await this.deps.pullLeagueFromCloud(
-      effective.league.id,
-      effective.userTeamId
-    );
-    if (pulled.snapshot) {
-      this.latest = pulled.snapshot;
-      this.lastSynced = pulled.snapshot;
-      this.cloudRev = pulled.snapshot.cloudRev;
-      this.deps.onSnapshot(pulled.snapshot);
-      void this.deps.listStoredBoxScoreIds().then((ids) =>
-        this.deps.onBoxScoreIds(new Set(ids))
+    // Run on the save/push queue so a save queued after the prompt cannot
+    // interleave with the pull and overwrite it with old-league data.
+    const job = this.chain.then(async () => {
+      const pulled = await this.deps.pullLeagueFromCloud(
+        effective.league.id,
+        effective.userTeamId
       );
-      if (pulled.saveFailed) alertSaveFailed(this.deps.alert, pulled.saveError);
-    } else {
-      this.deps.onOfflineChange(true);
-      this.deps.alert(
-        'Sync Failed',
-        pulled.error ?? 'Could not load the latest league state.'
-      );
-    }
+      if (pulled.snapshot) {
+        this.latest = pulled.snapshot;
+        this.lastSynced = pulled.snapshot;
+        this.cloudRev = pulled.snapshot.cloudRev;
+        this.deps.onSnapshot(pulled.snapshot);
+        void this.deps.listStoredBoxScoreIds().then((ids) =>
+          this.deps.onBoxScoreIds(new Set(ids))
+        );
+        if (pulled.saveFailed) alertSaveFailed(this.deps.alert, pulled.saveError);
+      } else {
+        this.deps.onOfflineChange(true);
+        this.deps.alert(
+          'Sync Failed',
+          pulled.error ?? 'Could not load the latest league state.'
+        );
+      }
+    });
+    this.chain = job.catch((err) => {
+      this.warn('[app] load latest after conflict failed:', err);
+    });
+    await job;
   }
 
   private async keepMineAfterConflict(
     effective: LeagueSnapshot,
     seq: number
   ): Promise<void> {
-    // If a newer change arrived after the conflict prompt, push the
-    // newest snapshot instead of overwriting the cloud with old data.
-    const latest = this.latest;
-    const latestSeq = this.seq;
-    const base =
-      latest && latest.league.id === effective.league.id ? latest : effective;
-    const toPush =
-      base.cloudRev !== effective.cloudRev
-        ? { ...base, cloudRev: effective.cloudRev }
-        : base;
-    const forced = await this.deps.forcePushSnapshotToCloud(toPush);
-    if (!forced.synced) {
-      this.deps.onOfflineChange(true);
-      this.deps.alert(
-        'Sync Failed',
-        `${forced.error ?? 'Could not overwrite the cloud league.'} Your change is saved on this device.`
-      );
-      return;
-    }
-    this.deps.onOfflineChange(false);
-    if (forced.rev !== undefined) {
-      this.cloudRev = forced.rev;
-      const withRev = { ...toPush, cloudRev: forced.rev };
-      this.lastSynced = withRev;
-      const stillCurrent =
-        latestSeq === this.seq &&
-        (this.latest === null || this.latest === base);
-      if (stillCurrent) {
-        this.latest = withRev;
-        this.deps.onSnapshot((cur) => (cur === base ? withRev : cur));
-        await this.deps.saveLocalSnapshot(withRev);
+    // Enqueued after any in-flight save/push (and after a newer change that was
+    // queued after the prompt) so the force push uses the newest snapshot and
+    // does not race a normal persist.
+    const job = this.chain.then(async () => {
+      const latest = this.latest;
+      const latestSeq = this.seq;
+      const base =
+        latest && latest.league.id === effective.league.id ? latest : effective;
+      const toPush =
+        base.cloudRev !== effective.cloudRev
+          ? { ...base, cloudRev: effective.cloudRev }
+          : base;
+      const forced = await this.deps.forcePushSnapshotToCloud(toPush);
+      if (!forced.synced) {
+        this.deps.onOfflineChange(true);
+        this.deps.alert(
+          'Sync Failed',
+          `${forced.error ?? 'Could not overwrite the cloud league.'} Your change is saved on this device.`
+        );
+        return;
       }
-    }
+      this.deps.onOfflineChange(false);
+      if (forced.rev !== undefined) {
+        this.cloudRev = forced.rev;
+        const withRev = { ...toPush, cloudRev: forced.rev };
+        this.lastSynced = withRev;
+        const stillCurrent =
+          latestSeq === this.seq &&
+          (this.latest === null || this.latest === base);
+        if (stillCurrent) {
+          this.latest = withRev;
+          this.deps.onSnapshot((cur) => (cur === base ? withRev : cur));
+          const savedSynced = await this.deps.saveLocalSnapshot(withRev);
+          if (
+            !this.storageAlerted &&
+            (!savedSynced.ok || savedSynced.warning)
+          ) {
+            this.storageAlerted = true;
+            alertPersistSaveIssue(this.deps.alert, savedSynced);
+          }
+        }
+      }
+    });
+    this.chain = job.catch((err) => {
+      this.warn('[app] keep mine after conflict failed:', err);
+    });
+    await job;
   }
 }

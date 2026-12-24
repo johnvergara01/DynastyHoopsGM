@@ -1135,6 +1135,40 @@ test('pick swaps: grant swap rights, validate the hard rules and value the optio
   );
   assert.match(withSwap ?? '', /swap rights cannot carry a protection/i);
 
+  // Protection and swap rights cannot collide on the same pick in one deal.
+  const protection = { topN: 4, throughYear: 2028, fallback: 'second' as const };
+  const swapTarget = validateTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    players,
+    teams,
+    picks,
+    ['aa-2027-1'],
+    ['bb-2027-2'],
+    CAP,
+    { 'aa-2027-1': protection },
+    { 'aa-2028-1': 'BB' }
+  );
+  assert.match(swapTarget ?? '', /rollover pick cannot also carry swap rights/i);
+  // The holder's own counter-pick cannot be a rollover target either.
+  const holderCounter = validateTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    players,
+    teams,
+    picks,
+    ['aa-2027-2'],
+    ['bb-2027-1'],
+    CAP,
+    { 'bb-2027-1': protection },
+    { 'aa-2028-1': 'BB' }
+  );
+  assert.match(holderCounter ?? '', /rollover pick cannot also be used in a swap/i);
+
   // Swap option value: a bad team's pick is valuable to a good team; the
   // reverse (a good team's pick for a bad team) is worth nothing.
   const league = [...teams];
@@ -1528,6 +1562,23 @@ test('three-team trade: validate and execute move each asset along its leg', () 
     ],
   };
   assert.match(validateThreeTeamTrade(stepien, players, claimed, picks, CAP) ?? '', /Stepien/i);
+});
+
+test('three-team trade: protection rollover cannot collide with a same-deal swap', () => {
+  const { teams, players, picks } = threeTeamWorld();
+  const input: ThreeTeamTradeInput = {
+    teamIds: ['AAA', 'BBB', 'CCC'],
+    legs: [
+      { fromTeamId: 'AAA', toTeamId: 'BBB', playerIds: [], pickIds: ['aaa-2027-1'] },
+      { fromTeamId: 'BBB', toTeamId: 'AAA', playerIds: ['b9'], pickIds: [] },
+      { fromTeamId: 'CCC', toTeamId: 'AAA', playerIds: ['c8'], pickIds: [] },
+      { fromTeamId: 'BBB', toTeamId: 'CCC', playerIds: [], pickIds: ['bbb-2029-1'] },
+    ],
+    pickProtections: { 'aaa-2027-1': { topN: 4, throughYear: 2028, fallback: 'second' } },
+    pickSwaps: { 'aaa-2028-1': 'BBB' },
+  };
+  const err = validateThreeTeamTrade(input, players, teams, picks, CAP);
+  assert.match(err ?? '', /swap.*rollover|rollover.*swap/i);
 });
 
 test('three-team trade: a CPU team declines a lopsided deal', () => {
