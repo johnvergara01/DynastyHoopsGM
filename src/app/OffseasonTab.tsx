@@ -1,0 +1,172 @@
+/**
+ * Offseason tab host: wires the OffseasonScreen callbacks to the engine
+ * (re-sign, team options, draft, free agency, start season, auto-pilot).
+ */
+import React from 'react';
+import { Alert } from 'react-native';
+import { draftProspect, simulateDraftStep } from '../engine/draft';
+import { simulateFreeAgencyDay } from '../engine/freeAgency';
+import {
+  advanceToDraftSteps,
+  advanceToFreeAgency,
+  autoCompleteOffseasonSteps,
+  declineTeamOption,
+  exerciseTeamOption,
+  releaseExpiringPlayer,
+  resignPlayer,
+  startNextSeasonSteps,
+} from '../engine/offseason';
+import type { GameSimulationResult } from '../engine/simulateGame';
+import type { LeagueSnapshot } from '../engine/types';
+import { OffseasonScreen } from '../screens/OffseasonScreen';
+
+type OffseasonScreenProps = React.ComponentProps<typeof OffseasonScreen>;
+
+interface OffseasonTabProps {
+  snapshot: LeagueSnapshot;
+  simulating: boolean;
+  runWithBusy: (label: string, work: () => void | Promise<void>) => Promise<void>;
+  setBusyLabel: (label: string | null) => void;
+  persist: (
+    next: LeagueSnapshot,
+    nextBoxes?: Record<string, GameSimulationResult>
+  ) => Promise<void>;
+  onOfferFreeAgent: OffseasonScreenProps['onOfferFreeAgent'];
+  onWithdrawOffer: OffseasonScreenProps['onWithdrawOffer'];
+  onSignTwoWay: OffseasonScreenProps['onSignTwoWay'];
+}
+
+export function OffseasonTab({
+  snapshot,
+  simulating,
+  runWithBusy,
+  setBusyLabel,
+  persist,
+  onOfferFreeAgent,
+  onWithdrawOffer,
+  onSignTwoWay,
+}: OffseasonTabProps) {
+  return (
+    <OffseasonScreen
+      snapshot={snapshot}
+      isBusy={simulating}
+      onResign={(playerId, years, salary) => {
+        const res = resignPlayer(snapshot, playerId, years, salary);
+        if (res.ok && res.data) {
+          persist(res.data);
+          return true;
+        }
+        if (res.error) Alert.alert('Re-sign', res.error);
+        return false;
+      }}
+      onLetGo={(playerId) => {
+        const res = releaseExpiringPlayer(snapshot, playerId);
+        if (res.ok && res.data) persist(res.data);
+        else if (res.error) Alert.alert('Offseason', res.error);
+      }}
+      onExerciseTeamOption={(playerId) => {
+        const res = exerciseTeamOption(snapshot, playerId);
+        if (res.ok && res.data) persist(res.data);
+        else if (res.error) Alert.alert('Team option', res.error);
+      }}
+      onDeclineTeamOption={(playerId) => {
+        const res = declineTeamOption(snapshot, playerId);
+        if (res.ok && res.data) persist(res.data);
+        else if (res.error) Alert.alert('Team option', res.error);
+      }}
+      onAdvanceToDraft={() => {
+        void runWithBusy('Advancing to the draft...', async () => {
+          const gen = advanceToDraftSteps(snapshot);
+          let current: LeagueSnapshot | undefined;
+          for (;;) {
+            const next = gen.next();
+            if (next.done) {
+              if (next.value.ok && next.value.data) current = next.value.data;
+              else if (next.value.error) Alert.alert('Offseason', next.value.error);
+              break;
+            }
+            setBusyLabel(next.value.label);
+            await new Promise((r) => setTimeout(r, 0));
+          }
+          if (current) await persist(current);
+        });
+      }}
+      onDraftPlayer={(prospectId) => {
+        const res = draftProspect(snapshot, prospectId);
+        if (res.ok && res.data) persist(res.data);
+        else if (res.error) Alert.alert('Draft', res.error);
+      }}
+      onSimDraft={(mode) => {
+        void runWithBusy('Running the draft...', async () => {
+          let current = snapshot;
+          let picks = 0;
+          for (;;) {
+            const step = simulateDraftStep(current, mode === 'to-user');
+            if (!step.progress) break;
+            current = step.snapshot;
+            picks++;
+            if (picks % 5 === 0) {
+              setBusyLabel(`Running the draft... pick ${picks}`);
+              await new Promise((r) => setTimeout(r, 0));
+            }
+          }
+          await persist(current);
+        });
+      }}
+      onAdvanceToFreeAgency={() => {
+        const res = advanceToFreeAgency(snapshot);
+        if (res.ok && res.data) persist(res.data);
+        else if (res.error) Alert.alert('Draft', res.error);
+      }}
+      onSimFreeAgency={(days) => {
+        void runWithBusy('Simulating free agency...', async () => {
+          let current = snapshot;
+          for (let i = 0; i < days; i++) {
+            const off = current.offseason;
+            if (!off || off.phase !== 'freeAgency' || off.freeAgencyDay >= off.freeAgencyDays) break;
+            setBusyLabel(
+              `Simulating free agency — day ${off.freeAgencyDay + 1} of ${off.freeAgencyDays}...`
+            );
+            await new Promise((r) => setTimeout(r, 0));
+            current = simulateFreeAgencyDay(current);
+          }
+          await persist(current);
+        });
+      }}
+      onOfferFreeAgent={onOfferFreeAgent}
+      onWithdrawOffer={onWithdrawOffer}
+      onSignTwoWay={onSignTwoWay}
+      onStartSeason={() => {
+        void runWithBusy('Starting the new season...', async () => {
+          const gen = startNextSeasonSteps(snapshot);
+          for (;;) {
+            const next = gen.next();
+            if (next.done) {
+              if (next.value.ok && next.value.data) await persist(next.value.data);
+              else if (next.value.error) Alert.alert('Cannot Start Season', next.value.error);
+              break;
+            }
+            setBusyLabel(next.value.label);
+            await new Promise((r) => setTimeout(r, 0));
+          }
+        });
+      }}
+      onAutoOffseason={() => {
+        void runWithBusy('Running the full offseason...', async () => {
+          const gen = autoCompleteOffseasonSteps(snapshot);
+          let current = snapshot;
+          for (;;) {
+            const next = gen.next();
+            if (next.done) {
+              current = next.value;
+              break;
+            }
+            setBusyLabel(next.value.label);
+            await new Promise((r) => setTimeout(r, 30));
+          }
+          await persist(current);
+        });
+      }}
+    />
+  );
+}

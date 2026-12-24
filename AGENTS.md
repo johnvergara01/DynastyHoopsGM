@@ -23,8 +23,10 @@ npx expo install --fix      # fix incompatible package versions
 npm run verify:engine       # 5-season headless sim + assertions (scripts/verifyEngine.ts)
 npm run analyze:engine      # same-roster scheme diagnostics (scripts/analyzeEngine.ts)
 npm run analyze:styles      # style sweep: counters, reviews, paired fit test
+npm run analyze:training    # training balance diagnostics (scripts/analyzeTraining.ts)
 npm run analyze:balance     # seeded balance diagnostics (scripts/analyzeBalance.ts)
-npm test                    # unit tests: 173 tests across engine + storage (tests/*.test.ts)
+npm test                    # unit tests: 297 tests (tests/*.test.ts, Node test runner via tsx)
+npm run test:ui             # screen component tests (Jest + jest-expo, tests/ui/*.test.tsx)
 npx tsx scripts/analyzeBlowouts.ts   # blowout-rate diagnostics (all sections; --section=overview|coeff|paired|season|levers)
 npx tsx scripts/sim10Seasons.ts      # 10-season analytics harness
 ```
@@ -39,9 +41,10 @@ This app does **not** use Expo Router or any navigation library. Do not migrate 
 - Screens live in `src/screens/` (`DashboardScreen`, `OffseasonScreen`, `RosterScreen`, `TradeScreen`, `LeagueScreen` and its sub-screens). `LeagueScreen` is a segmented host for News / History / Standings / Playoffs / Schedule.
 - Shared UI lives in `src/components/`, helpers in `src/utils/`, theme in `src/theme.ts` (`useTheme()`, `buildTheme`, light/dark).
 - Engine code lives in `src/engine/` as pure functions: snapshot in → snapshot out. Validated user actions return `ActionResult<T>` and check `{ ok, error?, data? }`.
-- Storage lives in `src/storage/` (`hybridStore.ts` for AsyncStorage snapshot + per-game box scores; `migrations.ts` for pure schema migrations; `cloudState.ts` for the pure cloud `state_json` mapping; `supabaseClient.ts` is optional cloud sync and is inert when env vars are unset).
+- Storage lives in `src/storage/` (`hybridStore.ts` is the facade re-exporting `localStore.ts` for AsyncStorage snapshot/prefs, `boxScoreStore.ts` for per-game box scores, `leagueFactory.ts`, `snapshotDiff.ts`, and `cloudSync.ts` for push/pull/catch-up/server time; `migrations.ts` for pure schema migrations; `cloudState.ts` for the pure cloud `state_json` mapping; `supabaseClient.ts` is optional cloud sync and is inert when env vars are unset).
+- App orchestration helpers live in `src/app/` (React Native-free persist/cloud/conflict controller `persistController.ts`, hooks, tab bar, onboarding and busy overlay); `App.tsx` owns state and wires screens.
 - Diagnostics live in `scripts/` (run with `tsx`). `scripts/seededRandom.ts` gives reproducible seeds.
-- Unit tests live in `tests/` (Node built-in test runner via `tsx`, run with `npm test`; 16 files, 173 tests). Each test file has `/// <reference types="node" />` at the top for Node type definitions. Use the builders and `withSeededRandom` from `tests/helpers.ts`; keep tests deterministic and prefer `assert.match` on stable text fragments over exact error copy.
+- Unit tests live in `tests/` (Node built-in test runner via `tsx`, run with `npm test`; 26 files, 297 tests). Screen component tests live in `tests/ui/` (Jest + jest-expo, `npm run test:ui`; 4 files, 27 tests; Jest only picks up `tests/ui/**/*.test.tsx`; covers the main screens, League sub-screens, Playoffs, PlayerQuickView, BoxScoreModal and the shell pieces). Each Node test file has `/// <reference types="node" />` at the top for Node type definitions. Use the builders and `withSeededRandom` from `tests/helpers.ts`; keep tests deterministic and prefer `assert.match` on stable text fragments over exact error copy.
 - `HANDOFF.md` is the project log and source of truth for known issues and next steps; update it when you finish a meaningful change. Its Appendix A session log is condensed (§3–§85 are one-line summaries; §86–§124 are full). Full history lives in git; `HANDOFF.previous.md` covers the pre-§86 restructure.
 
 ## Expo / build rules

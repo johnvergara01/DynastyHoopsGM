@@ -153,17 +153,42 @@ const DEFAULT_ACCENT = '#F59E0B';
 /**
  * Builds the full theme for a mode, deriving accent colors from the user's
  * team logo colors (falls back to brand amber when no team is selected).
+ * `highContrast` pushes text and border colors toward maximum contrast.
  */
 export function buildTheme(
   mode: ThemeMode,
-  accentLogo?: Pick<TeamLogoConfig, 'primaryColor' | 'secondaryColor'> | null
+  accentLogo?: Pick<TeamLogoConfig, 'primaryColor' | 'secondaryColor'> | null,
+  highContrast = false
 ): Theme {
   const base = mode === 'dark' ? DARK_BASE : LIGHT_BASE;
+  const palette = highContrast
+    ? mode === 'dark'
+      ? {
+          ...base,
+          text: '#FFFFFF',
+          textBody: '#F8FAFC',
+          textMuted: '#E2E8F0',
+          textDim: '#CBD5E1',
+          textFaint: '#94A3B8',
+          border: '#94A3B8',
+          borderSoft: '#64748B',
+        }
+      : {
+          ...base,
+          text: '#000000',
+          textBody: '#0F172A',
+          textMuted: '#1E293B',
+          textDim: '#334155',
+          textFaint: '#475569',
+          border: '#64748B',
+          borderSoft: '#94A3B8',
+        }
+    : base;
   const accent = accentLogo?.primaryColor ?? DEFAULT_ACCENT;
   const isDark = mode === 'dark';
   return {
     mode,
-    ...base,
+    ...palette,
     accent,
     accentText: isDark ? shade(accent, 0.35) : shade(accent, -0.25),
     accentSoft: withAlpha(accent, isDark ? 0.22 : 0.14),
@@ -175,11 +200,30 @@ export function buildTheme(
 /** Default dark theme (used before prefs/team load, and as context fallback). */
 export const defaultTheme = buildTheme('dark');
 
-export const ThemeContext = React.createContext<{
+export interface ThemeContextValue {
   mode: ThemeMode;
   setMode: (m: ThemeMode) => void;
   theme: Theme;
-}>({ mode: 'dark', setMode: () => {}, theme: defaultTheme });
+  /** In-app accessibility preferences (stored outside the league snapshot). */
+  highContrast: boolean;
+  largeText: boolean;
+  haptics: boolean;
+  setHighContrast: (v: boolean) => void;
+  setLargeText: (v: boolean) => void;
+  setHaptics: (v: boolean) => void;
+}
+
+export const ThemeContext = React.createContext<ThemeContextValue>({
+  mode: 'dark',
+  setMode: () => {},
+  theme: defaultTheme,
+  highContrast: false,
+  largeText: false,
+  haptics: true,
+  setHighContrast: () => {},
+  setLargeText: () => {},
+  setHaptics: () => {},
+});
 
 export function useTheme() {
   return React.useContext(ThemeContext);

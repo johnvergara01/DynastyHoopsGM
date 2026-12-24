@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { FlatList, Modal, Pressable, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { Text } from './AppText';
 import { GameSimulationResult, PlayerBoxScore } from '../engine/simulateGame';
 import { Team } from '../engine/types';
 import { Theme, useTheme } from '../theme';

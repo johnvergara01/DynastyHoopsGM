@@ -4,10 +4,10 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Text } from '../components/AppText';
 import { BoxScoreModal } from '../components/BoxScoreModal';
 import { TeamLogo } from '../components/TeamLogo';
 import {

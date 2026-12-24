@@ -4,9 +4,9 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
   View,
 } from 'react-native';
+import { Text } from '../components/AppText';
 import { PlayerQuickView } from '../components/PlayerQuickView';
 import { Theme, useTheme } from '../theme';
 import { TeamLogo } from '../components/TeamLogo';

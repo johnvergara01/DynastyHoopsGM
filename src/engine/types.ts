@@ -391,6 +391,12 @@ export interface TeamStrategy {
   defStyle?: DefensiveSchemeStyle;
 }
 
+/** In-season training focus for a team. Absent = 'balanced' (shown as "Rest"). */
+export type TrainingFocus = 'balanced' | 'offense' | 'defense' | 'athleticism';
+
+/** In-season training intensity: how many players train and how hard. Absent = 'medium'. */
+export type TrainingIntensity = 'low' | 'medium' | 'high';
+
 /** Salary still owed to a waived player; counts against the cap until it runs out. */
 export interface DeadMoneyEntry {
   playerId: string;
@@ -418,6 +424,12 @@ export interface Team {
   tradeExceptionAmount?: number;
   /** Waived contracts still paid against the cap (dropped when they expire or a claim is made) */
   deadMoney?: DeadMoneyEntry[];
+  /** In-season training focus chosen by the team (absent = 'balanced', shown as Rest) */
+  trainingFocus?: TrainingFocus;
+  /** In-season training intensity (absent = 'medium') */
+  trainingIntensity?: TrainingIntensity;
+  /** Player ids this team has placed on its trade block (CPU teams pay attention) */
+  tradeBlockIds?: string[];
 }
 
 export interface PlayerRatings {
@@ -465,6 +477,12 @@ export interface PlayerContract {
   playerOption: boolean;
   /** Final season is a team option (the team decides whether to exercise it) */
   teamOption?: boolean;
+  /**
+   * Two-way contract: a low-cost development deal for a young player. The
+   * player does not count toward the roster limit and cannot play in the
+   * playoffs while on a two-way deal.
+   */
+  twoWay?: boolean;
   /**
    * Set on deals signed after the previous season ended (offseason re-signs,
    * free-agent signings, draft picks, CPU signings). Skips the next
@@ -550,4 +568,8 @@ export interface Player {
   gamesMissed?: number;
   /** True while the player is on the waiver wire (cannot be signed) */
   onWaivers?: boolean;
+  /** Morale 0-100 (absent = 70). Updated each game day from role, wins and playing time. */
+  morale?: number;
+  /** Set when the team bought out this contract; he cannot re-sign with them that season */
+  buyoutBlock?: { teamId: string; seasonYear: number };
 }

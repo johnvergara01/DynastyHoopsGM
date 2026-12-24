@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
+import { Text } from '../components/AppText';
 import { computeHistoryRecords } from '../engine/records';
 import { LeagueSnapshot } from '../engine/types';
 import { Theme, useTheme } from '../theme';

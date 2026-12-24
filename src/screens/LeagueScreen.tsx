@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { Text } from '../components/AppText';
 import { GameSimulationResult } from '../engine/simulateGame';
 import { LeagueSnapshot } from '../engine/types';
 import { Theme, useTheme } from '../theme';

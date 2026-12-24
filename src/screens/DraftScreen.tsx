@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { Text } from '../components/AppText';
 import { PlayerQuickView } from '../components/PlayerQuickView';
 import { getPlayerArchetype } from '../engine/archetype';
 import { prospectValue } from '../engine/draft';

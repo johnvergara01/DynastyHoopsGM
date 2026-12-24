@@ -1,4 +1,5 @@
 import { DefensiveSchemeStyle, Player, Team } from './types';
+import { chemistrySimModifier, teamChemistryFromRoster } from './morale';
 import {
   adjustedSkill,
   OffStyle,
@@ -56,11 +57,7 @@ export interface GameSimulationResult {
 }
 
 type ShotZone = 'inside' | 'close' | 'mid' | 'three';
-
-interface ReboundOutcome {
-  player: Player;
-  isOffensive: boolean;
-}
+const SHOT_ZONES: ShotZone[] = ['inside', 'close', 'mid', 'three'];
 
 const clamp = (val: number, min: number, max: number) =>
   Math.max(min, Math.min(max, val));
@@ -216,16 +213,33 @@ const INJURY_SEASON_ENDING_DAYS = 400;
 const INJURY_DURABILITY_FACTOR_MIN = 0.05;
 const INJURY_BASE_PROB = 0.011;
 const INJURY_MINUTES_BASELINE = 30;
+/** Fatigue above this line adds injury risk (0..100 scale). */
+const INJURY_FATIGUE_THRESHOLD = 40;
+/** Extra injury probability at fatigue 100 (0.4 = +40%). */
+const INJURY_FATIGUE_MAX_BOOST = 0.4;
 
-const weightedPick = <T>(items: { item: T; weight: number }[]): T => {
-  const total = items.reduce((sum, entry) => sum + Math.max(MIN_PICK_WEIGHT, entry.weight), 0);
-  let roll = Math.random() * total;
-  for (const entry of items) {
-    roll -= Math.max(MIN_PICK_WEIGHT, entry.weight);
-    if (roll <= 0) return entry.item;
+/**
+ * Scratch buffer for weighted picks. The game loop is synchronous and picks
+ * never nest, so one module-level buffer avoids allocating an array of
+ * weighted candidate objects on every possession.
+ */
+const pickWeights: number[] = [];
+
+/** Picks an index from pickWeights[0..count-1] with one Math.random roll. */
+function weightedIndex(count: number): number {
+  let total = 0;
+  for (let i = 0; i < count; i++) {
+    const w = Math.max(MIN_PICK_WEIGHT, pickWeights[i]);
+    pickWeights[i] = w;
+    total += w;
   }
-  return items[items.length - 1].item;
-};
+  let roll = Math.random() * total;
+  for (let i = 0; i < count; i++) {
+    roll -= pickWeights[i];
+    if (roll <= 0) return i;
+  }
+  return count - 1;
+}
 
 function rollGamePossessions(homeRoster: Player[], awayRoster: Player[]): number {
   const all = [...homeRoster, ...awayRoster];
@@ -280,20 +294,125 @@ function effectiveRating(base: number, iq: number, fatigue: number): number {
   return clamp(base - fatiguePenalty + iqConsistencyBonus, EFFECTIVE_RATING_MIN, EFFECTIVE_RATING_MAX);
 }
 
+interface LineupCacheEntry {
+  /** Eligible players in rotation-minutes order (desc). */
+  sortedByTarget: Player[];
+  /** Ids of the nominal five (starters, or the top five by target). */
+  poolIds: Set<string>;
+}
+
 interface LineupPrep {
-  healthy: Player[];
   /** Whole roster stably sorted by rotation minutes (desc). */
   sortedRoster: Player[];
   startingIds: Set<string>;
+  /** Set once any defender reaches 6 fouls; switches to the generic path. */
+  hasFoulOuts: boolean;
+  /** Precomputed lineups while nobody has fouled out. */
+  normal: LineupCacheEntry;
+  garbage: LineupCacheEntry;
+}
+
+function buildLineupEntry(sortedByTarget: Player[], startingIds: Set<string>): LineupCacheEntry {
+  const starters = sortedByTarget.filter((p) => startingIds.has(p.id));
+  const pool = starters.length >= 5 ? starters : sortedByTarget.slice(0, 5);
+  return { sortedByTarget, poolIds: new Set(pool.map((p) => p.id)) };
 }
 
 function buildLineupPrep(roster: Player[], startingIds: string[]): LineupPrep {
-  const healthy = roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0);
   // Rotation minutes and injuries do not change during a game. Filtering this
   // stable order to an eligible subset gives the same order as sorting the
-  // subset, so the order is built once per game and reused every possession.
+  // subset, so the orders are built once per game and reused every possession.
   const sortedRoster = [...roster].sort((a, b) => b.rotationMinutes - a.rotationMinutes);
-  return { healthy, sortedRoster, startingIds: new Set(startingIds) };
+  const healthyIds = new Set(
+    roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0).map((p) => p.id)
+  );
+  const healthySorted = sortedRoster.filter((p) => healthyIds.has(p.id));
+  // With fewer than five healthy players the whole roster is available.
+  const availableSorted = healthySorted.length >= 5 ? healthySorted : sortedRoster;
+  const rotationSorted = availableSorted.filter((p) => p.rotationMinutes > 0);
+  const ids = new Set(startingIds);
+  return {
+    sortedRoster,
+    startingIds: ids,
+    hasFoulOuts: false,
+    normal: buildLineupEntry(
+      rotationSorted.length >= 5 ? rotationSorted : availableSorted,
+      ids
+    ),
+    garbage: buildLineupEntry(availableSorted, ids),
+  };
+}
+
+/** Fast path: picks five players from a precomputed lineup entry. */
+function pickFromEntry(
+  entry: LineupCacheEntry,
+  boxScores: Record<string, PlayerBoxScore>,
+  garbageTime: boolean
+): Player[] {
+  const sortedByTarget = entry.sortedByTarget;
+  const poolIds = entry.poolIds;
+  const n = sortedByTarget.length;
+  const baseWeights: number[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const p = sortedByTarget[i];
+    const bs = boxScores[p.id];
+    const minsPlayed = bs?.minutes ?? 0;
+    // Garbage time inverts the target: deep-bench minutes are favored so
+    // starters can rest in decided games.
+    const target = garbageTime
+      ? LINEUP_GARBAGE_TIME_TARGET - p.rotationMinutes
+      : p.rotationMinutes;
+    const deficit = target - minsPlayed;
+    const starterBoost =
+      !garbageTime && poolIds.has(p.id) && minsPlayed < p.rotationMinutes
+        ? LINEUP_STARTER_BOOST
+        : 0;
+    const fatiguePenalty = (bs?.fatigueEnd ?? p.fatigue) * LINEUP_FATIGUE_WEIGHT;
+    baseWeights[i] =
+      deficit <= LINEUP_DEFICIT_CUTOFF
+        ? LINEUP_OVER_MINUTES_WEIGHT
+        : Math.max(
+            LINEUP_WEIGHT_MIN,
+            deficit * LINEUP_DEFICIT_WEIGHT + starterBoost - fatiguePenalty
+          );
+  }
+
+  const chosen: Player[] = [];
+  const chosenPositions = new Set<string>();
+  const available: number[] = new Array(n);
+  for (let i = 0; i < n; i++) available[i] = i;
+  const slotWeights: number[] = new Array(n);
+  while (chosen.length < 5 && available.length > 0) {
+    // Positional fit: strongly prefer covering all five positions. A player who
+    // duplicates an already-chosen position is still eligible (injury
+    // emergencies and thin positional pools must always field a lineup) but at
+    // a big discount. Same pick order and one random roll per pick as before.
+    let total = 0;
+    for (let slot = 0; slot < available.length; slot++) {
+      const p = sortedByTarget[available[slot]];
+      const weight =
+        baseWeights[available[slot]] *
+        (chosenPositions.has(p.position) ? LINEUP_DUPLICATE_POSITION_WEIGHT : 1);
+      const w = Math.max(MIN_PICK_WEIGHT, weight);
+      slotWeights[slot] = w;
+      total += w;
+    }
+    let roll = Math.random() * total;
+    let pickedSlot = available.length - 1;
+    for (let slot = 0; slot < available.length; slot++) {
+      roll -= slotWeights[slot];
+      if (roll <= 0) {
+        pickedSlot = slot;
+        break;
+      }
+    }
+    const pickedIdx = available[pickedSlot];
+    const picked = sortedByTarget[pickedIdx];
+    chosen.push(picked);
+    chosenPositions.add(picked.position);
+    available.splice(pickedSlot, 1);
+  }
+  return chosen;
 }
 
 function selectActiveLineup(
@@ -303,9 +422,10 @@ function selectActiveLineup(
   garbageTime = false,
   prep?: LineupPrep
 ): Player[] {
-  const healthy = prep
-    ? prep.healthy
-    : roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0);
+  if (prep && !prep.hasFoulOuts) {
+    return pickFromEntry(garbageTime ? prep.garbage : prep.normal, boxScores, garbageTime);
+  }
+  const healthy = roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0);
   // Foul-out rule: 6 personal fouls removes a player for the rest of the game
   const notFouledOut = healthy.filter((p) => (boxScores[p.id]?.fouls ?? 0) < FOUL_OUT_COUNT);
   const availableRoster =
@@ -427,12 +547,11 @@ function chooseShotZone(
       THREE_POINT_WEIGHT_EXPONENT
     ) * threeMult;
 
-  return weightedPick<ShotZone>([
-    { item: 'inside', weight: insideW },
-    { item: 'close', weight: closeW },
-    { item: 'mid', weight: midW },
-    { item: 'three', weight: threeW },
-  ]);
+  pickWeights[0] = insideW;
+  pickWeights[1] = closeW;
+  pickWeights[2] = midW;
+  pickWeights[3] = threeW;
+  return SHOT_ZONES[weightedIndex(4)];
 }
 
 function defenderZoneBase(defender: Player, zone: ShotZone): number {
@@ -495,7 +614,9 @@ function resolveRebound(
   playByPlay: string[],
   offRebMult = 1
 ): { rebounder: Player; isOffensive: boolean } {
-  const offCandidates: { item: ReboundOutcome; weight: number }[] = offense.map((p) => {
+  const offCount = offense.length;
+  for (let i = 0; i < offCount; i++) {
+    const p = offense[i];
     const r = p.ratings;
     const heightFactor = (p.heightInches - REBOUND_HEIGHT_BASELINE) * REBOUND_HEIGHT_WEIGHT;
     const score =
@@ -504,16 +625,14 @@ function resolveRebound(
       r.hustle * 0.2 +
       r.strength * 0.1 +
       heightFactor;
-    return {
-      item: { player: p, isOffensive: true },
-      weight: Math.max(
-        MIN_OFFENSIVE_REBOUND_WEIGHT,
-        score * REBOUND_WEIGHT_SCALE * offRebMult
-      ),
-    };
-  });
+    pickWeights[i] = Math.max(
+      MIN_OFFENSIVE_REBOUND_WEIGHT,
+      score * REBOUND_WEIGHT_SCALE * offRebMult
+    );
+  }
 
-  const defCandidates: { item: ReboundOutcome; weight: number }[] = defense.map((p) => {
+  for (let i = 0; i < defense.length; i++) {
+    const p = defense[i];
     const r = p.ratings;
     const heightFactor = (p.heightInches - REBOUND_HEIGHT_BASELINE) * REBOUND_HEIGHT_WEIGHT;
     const score =
@@ -522,25 +641,24 @@ function resolveRebound(
       r.vertical * 0.15 +
       r.hustle * 0.15 +
       heightFactor;
-    return {
-      item: { player: p, isOffensive: false },
-      weight: Math.max(MIN_DEFENSIVE_REBOUND_WEIGHT, score),
-    };
-  });
+    pickWeights[offCount + i] = Math.max(MIN_DEFENSIVE_REBOUND_WEIGHT, score);
+  }
 
-  const winner: ReboundOutcome = weightedPick<ReboundOutcome>([...offCandidates, ...defCandidates]);
-  const bs = boxScores[winner.player.id];
+  const idx = weightedIndex(offCount + defense.length);
+  const isOffensive = idx < offCount;
+  const player = isOffensive ? offense[idx] : defense[idx - offCount];
+  const bs = boxScores[player.id];
   bs.rebounds += 1;
-  if (winner.isOffensive) {
+  if (isOffensive) {
     bs.offensiveRebounds += 1;
-    playByPlay.push(`${winner.player.lastName} grabs an offensive rebound.`);
+    playByPlay.push(`${player.lastName} grabs an offensive rebound.`);
   } else {
     bs.defensiveRebounds += 1;
   }
 
   return {
-    rebounder: winner.player,
-    isOffensive: winner.isOffensive,
+    rebounder: player,
+    isOffensive,
   };
 }
 
@@ -601,7 +719,8 @@ function buildTeamPlan(
   team: Team,
   prof: TeamStyleProfile,
   oppProf: TeamStyleProfile,
-  oppTeam: Team
+  oppTeam: Team,
+  chemistryMult = 1
 ): TeamPlan {
   const fit = paceFit(prof);
   const rawPace = team.strategy?.pace ?? 50;
@@ -795,7 +914,7 @@ function buildTeamPlan(
     fit,
     threeWMult,
     insideWMult,
-    makeMult: dietFit * (1 + paceBonus) * iqBoost * pnrBoost * helioBoost,
+    makeMult: dietFit * (1 + paceBonus) * iqBoost * pnrBoost * helioBoost * chemistryMult,
     funnelThree: 1 + paintQ * 0.55 - perimQ * 0.45 + funnelThreeAdj,
     funnelInside: 1 - paintQ * 0.3 + perimQ * 0.18 + funnelInsideAdj,
     makeMod: (zone) =>
@@ -831,8 +950,12 @@ export function simulateGame(
 ): GameSimulationResult {
   const homeProfile = profileForRoster(homeRoster);
   const awayProfile = profileForRoster(awayRoster);
-  const homePlan = buildTeamPlan(homeTeam, homeProfile, awayProfile, awayTeam);
-  const awayPlan = buildTeamPlan(awayTeam, awayProfile, homeProfile, homeTeam);
+  // Team chemistry (average rotation morale) nudges shooting by at most ±1.5%.
+  // Rosters with no morale values are at the baseline, so the multiplier is 1.
+  const homeChemistry = chemistrySimModifier(teamChemistryFromRoster(homeRoster));
+  const awayChemistry = chemistrySimModifier(teamChemistryFromRoster(awayRoster));
+  const homePlan = buildTeamPlan(homeTeam, homeProfile, awayProfile, awayTeam, homeChemistry);
+  const awayPlan = buildTeamPlan(awayTeam, awayProfile, homeProfile, homeTeam, awayChemistry);
 
   // Pace is now team-relative: each side's effective pace (roster-fit adjusted)
   // sets the game tempo AND their share of possessions.
@@ -866,24 +989,6 @@ export function simulateGame(
   // Each possession advances 48 game minutes / total possessions across both teams
   const minsPerPossession = REGULATION_MINUTES / gamePossessions;
   const onCourtIds = new Set<string>();
-  const updateFatigue = (p: Player) => {
-    if (onCourtIds.has(p.id)) {
-      boxScores[p.id].minutes += minsPerPossession;
-      const staminaFactor = (STAMINA_BASELINE - p.ratings.stamina) / 100;
-      const hustleFactor = (p.ratings.hustle / 100) * FATIGUE_HUSTLE_WEIGHT;
-      const gain = clamp(
-        minsPerPossession * (FATIGUE_GAIN_BASE + staminaFactor + hustleFactor),
-        FATIGUE_GAIN_MIN,
-        FATIGUE_GAIN_MAX
-      );
-      boxScores[p.id].fatigueEnd = clamp(boxScores[p.id].fatigueEnd + gain, 0, 100);
-    } else {
-      const recovery =
-        minsPerPossession *
-        (FATIGUE_RECOVERY_BASE + (p.ratings.stamina / 100) * FATIGUE_RECOVERY_STAMINA_WEIGHT);
-      boxScores[p.id].fatigueEnd = clamp(boxScores[p.id].fatigueEnd - recovery, 0, 100);
-    }
-  };
 
   // A 5-minute overtime is ~5/48 of a regulation game. Keep it even so each side
   // gets the same number of possessions.
@@ -976,29 +1081,44 @@ export function simulateGame(
     onCourtIds.clear();
     for (const p of offLineup) onCourtIds.add(p.id);
     for (const p of defLineup) onCourtIds.add(p.id);
-    for (const p of allRoster) updateFatigue(p);
+    for (const p of allRoster) {
+      const bs = boxScores[p.id];
+      if (onCourtIds.has(p.id)) {
+        bs.minutes += minsPerPossession;
+        const staminaFactor = (STAMINA_BASELINE - p.ratings.stamina) / 100;
+        const hustleFactor = (p.ratings.hustle / 100) * FATIGUE_HUSTLE_WEIGHT;
+        const gain = clamp(
+          minsPerPossession * (FATIGUE_GAIN_BASE + staminaFactor + hustleFactor),
+          FATIGUE_GAIN_MIN,
+          FATIGUE_GAIN_MAX
+        );
+        bs.fatigueEnd = clamp(bs.fatigueEnd + gain, 0, 100);
+      } else {
+        const recovery =
+          minsPerPossession *
+          (FATIGUE_RECOVERY_BASE + (p.ratings.stamina / 100) * FATIGUE_RECOVERY_STAMINA_WEIGHT);
+        bs.fatigueEnd = clamp(bs.fatigueEnd - recovery, 0, 100);
+      }
+    }
 
     const offPlan = homeHasBall ? homePlan : awayPlan;
     const defPlan = homeHasBall ? awayPlan : homePlan;
 
     // 1. Choose ball handler / primary creator (Heliocentric concentrates on top creator)
-    const handler = weightedPick<Player>(
-      offLineup.map((p) => {
-        const base =
-          p.ratings.ballHandling * HANDLER_HANDLE_WEIGHT +
-          p.ratings.passing * HANDLER_PASS_WEIGHT;
-        return {
-          item: p,
-          weight:
-            offPlan.offStyle === 'heliocentric'
-              ? Math.pow(
-                  base / HELIOCENTRIC_HANDLER_BASE,
-                  1 + HELIOCENTRIC_HANDLER_EXPONENT * offPlan.helioConc
-                ) * HELIOCENTRIC_HANDLER_BASE
-              : base,
-        };
-      })
-    );
+    for (let i = 0; i < offLineup.length; i++) {
+      const p = offLineup[i];
+      const base =
+        p.ratings.ballHandling * HANDLER_HANDLE_WEIGHT +
+        p.ratings.passing * HANDLER_PASS_WEIGHT;
+      pickWeights[i] =
+        offPlan.offStyle === 'heliocentric'
+          ? Math.pow(
+              base / HELIOCENTRIC_HANDLER_BASE,
+              1 + HELIOCENTRIC_HANDLER_EXPONENT * offPlan.helioConc
+            ) * HELIOCENTRIC_HANDLER_BASE
+          : base;
+    }
+    const handler = offLineup[weightedIndex(offLineup.length)];
     if (offPlan.offStyle === 'heliocentric') {
       const staminaCost = clamp(
         HELIOCENTRIC_STAMINA_BASE - handler.ratings.stamina / 100,
@@ -1012,14 +1132,13 @@ export function simulateGame(
         100
       );
     }
-    const primaryDefender = weightedPick<Player>(
-      defLineup.map((p) => ({
-        item: p,
-        weight:
-          p.ratings.perimeterDefense * DEFENDER_PERIMETER_WEIGHT +
-          p.ratings.steals * DEFENDER_STEAL_WEIGHT,
-      }))
-    );
+    for (let i = 0; i < defLineup.length; i++) {
+      const p = defLineup[i];
+      pickWeights[i] =
+        p.ratings.perimeterDefense * DEFENDER_PERIMETER_WEIGHT +
+        p.ratings.steals * DEFENDER_STEAL_WEIGHT;
+    }
+    const primaryDefender = defLineup[weightedIndex(defLineup.length)];
 
     // 2. Check for turnover / steal (Blitz/Trap specifically pressures Heliocentric)
     const handlerFatigue = boxScores[handler.id].fatigueEnd;
@@ -1066,51 +1185,50 @@ export function simulateGame(
     );
     if (Math.random() < passWeight) {
       const teammates = offLineup.filter((p) => p.id !== handler.id);
-      shooter = weightedPick<Player>(
-        teammates.map((p) => ({
-          item: p,
-          weight:
-            p.ratings.offenseIQ * PASSER_IQ_WEIGHT +
-            p.ratings.threePoint * PASSER_THREE_WEIGHT +
-            p.ratings.finishing * PASSER_FINISHING_WEIGHT,
-        }))
-      );
+      for (let i = 0; i < teammates.length; i++) {
+        const p = teammates[i];
+        pickWeights[i] =
+          p.ratings.offenseIQ * PASSER_IQ_WEIGHT +
+          p.ratings.threePoint * PASSER_THREE_WEIGHT +
+          p.ratings.finishing * PASSER_FINISHING_WEIGHT;
+      }
+      shooter = teammates[weightedIndex(teammates.length)];
       passer = handler;
     }
 
     // Matchup defender: PnR hunts weak defenders (scaled by handler skill);
     // Switch gives clean matchups only with versatile defenders, otherwise the
     // offense hunts the weak link. Zone hides weak individuals (50/50 blend).
-    const matchupDefender =
-      offPlan.offStyle === 'pnr' || defPlan.defStyle === 'switch'
-        ? weightedPick<Player>(
-            defLineup.map((d) => {
-              const defScore = (d.ratings.perimeterDefense + d.ratings.interiorDefense) / 2;
-              const huntSkill = skillFit(
-                (handler.ratings.ballHandling + handler.ratings.offenseIQ) / 2
-              );
-              const pnrW = Math.max(
-                MISMATCH_MIN_WEIGHT,
-                (PNR_MISMATCH_BASE - defScore) * (PNR_HUNT_BASE + PNR_HUNT_SKILL_WEIGHT * huntSkill)
-              );
-              const switchW =
-                SWITCH_MISMATCH_BASE +
-                (1 - defPlan.switchVersatility) *
-                  SWITCH_MISMATCH_SCALE *
-                  (MISMATCH_RATING_BASELINE - defScore);
-              const mismatchW =
-                offPlan.offStyle === 'pnr' ? pnrW : Math.max(MISMATCH_MIN_WEIGHT, switchW);
-              return { item: d, weight: mismatchW };
-            })
-          )
-        : defLineup.find(
-            (d) =>
-              d.position === shooter.position ||
-              d.secondaryPosition === shooter.position
-          ) ??
-          weightedPick<Player>(
-            defLineup.map((d) => ({ item: d, weight: d.ratings.defenseIQ }))
-          );
+    let matchupDefender: Player | undefined;
+    if (offPlan.offStyle === 'pnr' || defPlan.defStyle === 'switch') {
+      const huntSkill = skillFit((handler.ratings.ballHandling + handler.ratings.offenseIQ) / 2);
+      for (let i = 0; i < defLineup.length; i++) {
+        const d = defLineup[i];
+        const defScore = (d.ratings.perimeterDefense + d.ratings.interiorDefense) / 2;
+        const pnrW = Math.max(
+          MISMATCH_MIN_WEIGHT,
+          (PNR_MISMATCH_BASE - defScore) * (PNR_HUNT_BASE + PNR_HUNT_SKILL_WEIGHT * huntSkill)
+        );
+        const switchW =
+          SWITCH_MISMATCH_BASE +
+          (1 - defPlan.switchVersatility) *
+            SWITCH_MISMATCH_SCALE *
+            (MISMATCH_RATING_BASELINE - defScore);
+        pickWeights[i] =
+          offPlan.offStyle === 'pnr' ? pnrW : Math.max(MISMATCH_MIN_WEIGHT, switchW);
+      }
+      matchupDefender = defLineup[weightedIndex(defLineup.length)];
+    } else {
+      matchupDefender = defLineup.find(
+        (d) =>
+          d.position === shooter.position ||
+          d.secondaryPosition === shooter.position
+      );
+      if (!matchupDefender) {
+        for (let i = 0; i < defLineup.length; i++) pickWeights[i] = defLineup[i].ratings.defenseIQ;
+        matchupDefender = defLineup[weightedIndex(defLineup.length)];
+      }
+    }
 
     // 4. Select shot zone & resolve shot attempt. The offense's style dial
     // and the defense's funnel both reshape the shot distribution.
@@ -1218,6 +1336,8 @@ export function simulateGame(
       if (homeHasBall) homeScore += madeFTs;
       else awayScore += madeFTs;
       if (defenderFouls >= FOUL_OUT_COUNT) {
+        if (homeHasBall) awayLineupPrep.hasFoulOuts = true;
+        else homeLineupPrep.hasFoulOuts = true;
         playByPlay.push(
           `${shooter.lastName} draws a foul — ${matchupDefender.lastName} fouls out!`
         );
@@ -1238,14 +1358,13 @@ export function simulateGame(
 
     // Block check on non-three shots
     if (zone !== 'three') {
-      const shotBlocker = weightedPick<Player>(
-        defLineup.map((d) => ({
-          item: d,
-          weight:
-            d.ratings.blocks * BLOCK_WEIGHT_RATING +
-            d.ratings.vertical * BLOCK_WEIGHT_VERTICAL,
-        }))
-      );
+      for (let i = 0; i < defLineup.length; i++) {
+        const d = defLineup[i];
+        pickWeights[i] =
+          d.ratings.blocks * BLOCK_WEIGHT_RATING +
+          d.ratings.vertical * BLOCK_WEIGHT_VERTICAL;
+      }
+      const shotBlocker = defLineup[weightedIndex(defLineup.length)];
       const blockProb = clamp(
         (shotBlocker.ratings.blocks - BLOCK_RATING_BASELINE) * BLOCK_PROB_WEIGHT,
         BLOCK_PROB_MIN,
@@ -1325,7 +1444,7 @@ export function simulateGame(
     bs.fatigueEnd = Number(bs.fatigueEnd.toFixed(1));
   }
 
-  // Durability-based post-game injury roll for players who logged minutes
+  // Durability- and fatigue-based post-game injury roll for players who logged minutes
   const INJURY_TYPES: { description: string; minDays: number; maxDays: number }[] = [
     { description: 'Ankle Sprain', minDays: 3, maxDays: 7 },
     { description: 'Knee Soreness', minDays: 2, maxDays: 5 },
@@ -1339,7 +1458,19 @@ export function simulateGame(
     const mins = boxScores[p.id]?.minutes ?? 0;
     if (mins <= 0) continue;
     const durFactor = Math.max(INJURY_DURABILITY_FACTOR_MIN, (100 - p.ratings.durability) / 100);
-    const injuryProb = durFactor * INJURY_BASE_PROB * (mins / INJURY_MINUTES_BASELINE);
+    // Tired players get hurt a bit more often: no change at or below the
+    // threshold, rising linearly to +40% at fatigue 100. Use the higher of
+    // pregame fatigue (training/rest) and end-of-game fatigue.
+    const endFatigue = Math.max(p.fatigue ?? 0, boxScores[p.id]?.fatigueEnd ?? 0);
+    const fatigueFrac = Math.max(
+      0,
+      Math.min(1, (endFatigue - INJURY_FATIGUE_THRESHOLD) / (100 - INJURY_FATIGUE_THRESHOLD))
+    );
+    const injuryProb =
+      durFactor *
+      INJURY_BASE_PROB *
+      (mins / INJURY_MINUTES_BASELINE) *
+      (1 + fatigueFrac * INJURY_FATIGUE_MAX_BOOST);
     if (Math.random() < injuryProb) {
       // Rare season-ending injury (e.g. torn ACL) — out well past the season end
       if (Math.random() < INJURY_SEASON_ENDING_PROB) {

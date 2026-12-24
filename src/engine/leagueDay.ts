@@ -22,6 +22,9 @@ import {
   secondApronLine,
 } from './gmActions';
 import { LeagueNewsItem, LeagueSnapshot, Player, Team } from './types';
+import { applyMoraleDay } from './morale';
+import { isTwoWayPlayer } from './twoWayRules';
+import { applyTrainingProgress } from './training';
 
 const MAX_NEWS_ITEMS = 100;
 
@@ -119,9 +122,16 @@ function signPlayoffInjuryReplacements(
   const injuredTeamIds = new Set<string>();
   for (const p of nextPlayers) {
     if (!p.teamId) continue;
-    rosterCountByTeam.set(p.teamId, (rosterCountByTeam.get(p.teamId) ?? 0) + 1);
+    // Roster counts cover standard players only (two-way deals do not count).
+    if (!isTwoWayPlayer(p)) {
+      rosterCountByTeam.set(p.teamId, (rosterCountByTeam.get(p.teamId) ?? 0) + 1);
+    }
     payrollByTeam.set(p.teamId, (payrollByTeam.get(p.teamId) ?? 0) + getContractCapHit(p.contract));
-    if (p.injury && p.injury.daysRemaining > 0) injuredTeamIds.add(p.teamId);
+    // A two-way player cannot play in the playoffs, so his injury does not open
+    // a hole in the playoff rotation (do not count him as an available body).
+    if (p.injury && p.injury.daysRemaining > 0 && !p.contract.twoWay) {
+      injuredTeamIds.add(p.teamId);
+    }
   }
   for (const t of nextTeams) {
     const dead = (t.deadMoney ?? []).reduce((sum, d) => sum + d.annualSalary, 0);
@@ -344,7 +354,7 @@ export function simulateLeagueDay(
     }
 
     return {
-      snapshot: {
+      snapshot: applyMoraleDay({
         ...current,
         league: out.league,
         teams: nextTeams,
@@ -352,7 +362,7 @@ export function simulateLeagueDay(
         playoffs: out.playoffs,
         news: prependNews(current, playoffNews),
         lastSyncedAt: new Date().toISOString(),
-      },
+      }),
       results: out.results,
       simulated: true,
     };
@@ -471,7 +481,7 @@ export function simulateLeagueDay(
     current.league.currentGameDay
   );
 
-  const next = maybeStartPlayoffs({
+  let next = maybeStartPlayoffs({
     ...pre,
     league: sim.league,
     teams: nextTeams,
@@ -482,6 +492,11 @@ export function simulateLeagueDay(
     news: prependNews(pre, [...waiverNews, ...cpuNews, ...rsNews]),
     lastSyncedAt: new Date().toISOString(),
   });
+
+  // Daily morale drift, plus one small training block every 10th game day
+  // (the same cadence as CPU roster management). Pure, no-ops when unchanged.
+  next = applyMoraleDay(next);
+  if (dayJustPlayed % 10 === 0) next = applyTrainingProgress(next);
 
   return { snapshot: next, results: sim.results, simulated: true };
 }

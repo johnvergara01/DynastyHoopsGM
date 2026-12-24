@@ -3,10 +3,10 @@ import {
   Alert,
   ScrollView,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Text } from '../components/AppText';
 import { PlayerQuickView } from '../components/PlayerQuickView';
 import { TeamLogo } from '../components/TeamLogo';
 import { bestAvailableProspect, getOnTheClock, prospectValue } from '../engine/draft';
@@ -22,6 +22,12 @@ import {
   minimumSalaryFor,
 } from '../engine/gmActions';
 import { getUserExpiringPlayers, getUserTeamOptionPlayers } from '../engine/offseason';
+import {
+  countTwoWayPlayers,
+  isTwoWayEligible,
+  MAX_TWO_WAY_PLAYERS,
+} from '../engine/twoWay';
+import { standardRosterCount } from '../engine/twoWayRules';
 import {
   LeagueSnapshot,
   OffseasonPhase,
@@ -49,6 +55,7 @@ interface OffseasonScreenProps {
     years: number
   ) => { ok: boolean; error?: string } | void;
   onWithdrawOffer: (playerId: string) => void;
+  onSignTwoWay?: (playerId: string) => { ok: boolean; error?: string } | void;
   onStartSeason: () => void;
   onAutoOffseason: () => void;
 }
@@ -125,6 +132,7 @@ export function OffseasonScreen({
   onSimFreeAgency,
   onOfferFreeAgent,
   onWithdrawOffer,
+  onSignTwoWay,
   onStartSeason,
   onAutoOffseason,
 }: OffseasonScreenProps) {
@@ -174,6 +182,14 @@ export function OffseasonScreen({
   const payroll = useMemo(
     () => getTeamPayroll(userTeamId, players, snapshot.teams),
     [userTeamId, players, snapshot.teams]
+  );
+  const twoWayCount = useMemo(
+    () => countTwoWayPlayers(userTeamId, players),
+    [userTeamId, players]
+  );
+  const standardCount = useMemo(
+    () => standardRosterCount(players, userTeamId),
+    [userTeamId, players]
   );
 
   // One-line ask at the player's preferred length: "$21.7M/yr for 3 years".
@@ -837,6 +853,25 @@ export function OffseasonScreen({
                         >
                           <Text style={styles.smallBtnText}>{editing ? 'Close' : 'Negotiate'}</Text>
                         </TouchableOpacity>
+                        {onSignTwoWay &&
+                          isTwoWayEligible(p) &&
+                          twoWayCount < MAX_TWO_WAY_PLAYERS && (
+                            <TouchableOpacity
+                              style={[styles.smallBtn, styles.smallBtnGhost, isBusy && styles.disabled]}
+                              disabled={isBusy}
+                              onPress={() => {
+                                const res = onSignTwoWay(p.id);
+                                if (res && !res.ok) {
+                                  Alert.alert(
+                                    'Two-way contract',
+                                    res.error ?? 'Could not sign the player.'
+                                  );
+                                }
+                              }}
+                            >
+                              <Text style={styles.smallBtnText}>2-Way</Text>
+                            </TouchableOpacity>
+                          )}
                       </>
                     ) : null}
                   </View>
@@ -912,7 +947,7 @@ export function OffseasonScreen({
   // Layout
   // -------------------------------------------------------------------------
 
-  const rosterOk = userRoster.length >= MIN_ROSTER_SIZE && userRoster.length <= MAX_ROSTER_SIZE;
+  const rosterOk = userRoster.length >= MIN_ROSTER_SIZE && standardCount <= MAX_ROSTER_SIZE;
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
@@ -939,7 +974,8 @@ export function OffseasonScreen({
           <Text style={styles.mutedText}>
             Roster{' '}
             <Text style={rosterOk ? styles.okText : styles.badText}>
-              {userRoster.length}/{MAX_ROSTER_SIZE}
+              {standardCount}/{MAX_ROSTER_SIZE}
+              {twoWayCount > 0 ? ` (+${twoWayCount} two-way)` : ''}
             </Text>{' '}
             • Payroll {fmtM(payroll)}
             {off.phase === 'resign' && expiring.length > 0

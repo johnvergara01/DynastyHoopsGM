@@ -12,6 +12,7 @@ import {
   secondApronLine,
   waivePlayer,
 } from './gmActions';
+import { isTwoWayPlayer } from './twoWayRules';
 import { LeagueSnapshot, Player, Team, WaiverEntry } from './types';
 
 /** Days a waived player stays on the wire before clearing (3 game days). */
@@ -144,7 +145,7 @@ export function claimWaiverPlayer(
     return { ok: false, error: 'The waiver window has already expired.' };
   }
   const roster = snapshot.players.filter((p) => p.teamId === snapshot.userTeamId);
-  if (roster.length >= MAX_ROSTER_SIZE) {
+  if (roster.filter((p) => !isTwoWayPlayer(p)).length >= MAX_ROSTER_SIZE) {
     return { ok: false, error: `Roster full (${MAX_ROSTER_SIZE} max).` };
   }
 
@@ -284,7 +285,7 @@ export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult
       if (team.ownerUserId) continue;
       if (claimedToday.has(team.id)) continue;
       const roster = players.filter((p) => p.teamId === team.id);
-      if (roster.length >= CPU_WAIVER_ROSTER_CAP) continue;
+      if (roster.filter((p) => !isTwoWayPlayer(p)).length >= CPU_WAIVER_ROSTER_CAP) continue;
 
       const contract = claimedContract(player, capScale);
       // CPU claims follow the same cap rules as a signing: true setup under the

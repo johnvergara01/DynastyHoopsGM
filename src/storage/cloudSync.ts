@@ -1,0 +1,360 @@
+/**
+ * Cloud sync: server time, compare-and-swap push, forced push (Keep Mine),
+ * pull and server-day catch-up. All functions are inert when Supabase env
+ * vars are unset (local-only mode).
+ */
+import { simulateLeagueDay } from '../engine/leagueDay';
+import { GameSimulationResult } from '../engine/simulateGame';
+import { LeagueSnapshot } from '../engine/types';
+import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
+import {
+  buildCloudStateJson,
+  snapshotFromCloudRow,
+  type CloudLeagueRow,
+  type CloudStateJson,
+} from './cloudState';
+import { migrateSnapshot } from './migrations';
+import { saveLocalSnapshot } from './localStore';
+import { saveLocalBoxScores } from './boxScoreStore';
+
+export interface ServerTimeResult {
+  iso: string;
+  ms: number;
+  source: 'supabase-server' | 'local-clock';
+}
+
+export async function fetchServerTime(): Promise<ServerTimeResult> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase.rpc('get_server_time');
+      if (!error && typeof data === 'string') {
+        const ms = Date.parse(data);
+        if (!Number.isNaN(ms)) {
+          return { iso: new Date(ms).toISOString(), ms, source: 'supabase-server' };
+        }
+      }
+    } catch {
+      // Fall through to local clock when offline or RPC not deployed
+    }
+  }
+  const now = Date.now();
+  return {
+    iso: new Date(now).toISOString(),
+    ms: now,
+    source: 'local-clock',
+  };
+}
+
+function buildCloudMeta(snapshot: LeagueSnapshot, stateJson: CloudStateJson) {
+  return {
+    name: snapshot.league.name,
+    season_year: snapshot.league.seasonYear,
+    current_game_day: snapshot.league.currentGameDay,
+    next_sim_timestamp: snapshot.league.nextSimTimestamp,
+    sim_interval_hours: snapshot.league.simIntervalHours,
+    salary_cap: snapshot.league.salaryCap,
+    state_json: stateJson,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+/**
+ * Pushes the current snapshot to Supabase (upsert) when cloud is configured.
+ * Uses a single `league_snapshots` JSONB table for atomic multiplayer state,
+ * plus normalized `leagues` metadata for server-time & lobby discovery.
+ */
+export async function pushSnapshotToCloud(
+  snapshot: LeagueSnapshot
+): Promise<{
+  synced: boolean;
+  error?: string;
+  /** Cloud state moved on since our last sync — caller should pull & reload */
+  conflict?: boolean;
+  /** New cloud rev after a successful push */
+  rev?: number;
+}> {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isSupabaseConfigured) {
+    return { synced: false };
+  }
+
+  const stateJson = buildCloudStateJson(snapshot);
+  const meta = buildCloudMeta(snapshot, stateJson);
+
+  try {
+    // Resolve the expected rev: use the tracked cloudRev, or — for saves
+    // from before concurrency tracking — read the remote rev first so the
+    // CAS below still protects against clobbering newer cloud state.
+    let expectedRev = snapshot.cloudRev;
+    if (expectedRev === undefined) {
+      const { data: existing, error: readErr } = await supabase
+        .from('leagues')
+        .select('rev')
+        .eq('id', snapshot.league.id)
+        .maybeSingle();
+      if (readErr) return { synced: false, error: readErr.message };
+      if (!existing) {
+        // League doesn't exist remotely yet — create it
+        const { data, error } = await supabase
+          .from('leagues')
+          .insert({ id: snapshot.league.id, ...meta })
+          .select('rev')
+          .single();
+        if (error) return { synced: false, error: error.message };
+        return { synced: true, rev: (data?.rev as number | undefined) ?? 0 };
+      }
+      expectedRev = (existing.rev as number | undefined) ?? 0;
+    }
+
+    // Compare-and-swap on rev so a stale device can't silently overwrite
+    // newer cloud state.
+    const { data, error } = await supabase
+      .from('leagues')
+      .update({ ...meta, rev: expectedRev + 1 })
+      .eq('id', snapshot.league.id)
+      .eq('rev', expectedRev)
+      .select('rev')
+      .maybeSingle();
+
+    if (error) return { synced: false, error: error.message };
+    if (!data) return { synced: false, conflict: true };
+    return { synced: true, rev: (data.rev as number | undefined) ?? expectedRev + 1 };
+  } catch (err) {
+    return {
+      synced: false,
+      error: err instanceof Error ? err.message : 'Cloud sync failed',
+    };
+  }
+}
+
+/**
+ * Overwrites the cloud copy with the local snapshot regardless of conflicts.
+ * Reads the current remote rev and writes on top of it (or inserts when the
+ * row is missing). Used when the GM picks "Keep Mine" on a sync conflict.
+ */
+export async function forcePushSnapshotToCloud(
+  snapshot: LeagueSnapshot
+): Promise<{ synced: boolean; error?: string; rev?: number }> {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isSupabaseConfigured) {
+    return { synced: false };
+  }
+
+  const stateJson = buildCloudStateJson(snapshot);
+  const meta = buildCloudMeta(snapshot, stateJson);
+
+  try {
+    const { data: existing, error: readErr } = await supabase
+      .from('leagues')
+      .select('rev')
+      .eq('id', snapshot.league.id)
+      .maybeSingle();
+    if (readErr) return { synced: false, error: readErr.message };
+    if (!existing) {
+      const { data, error } = await supabase
+        .from('leagues')
+        .insert({ id: snapshot.league.id, ...meta })
+        .select('rev')
+        .single();
+      if (error) return { synced: false, error: error.message };
+      return { synced: true, rev: (data?.rev as number | undefined) ?? 0 };
+    }
+    const expectedRev = (existing.rev as number | undefined) ?? 0;
+    const { data, error } = await supabase
+      .from('leagues')
+      .update({ ...meta, rev: expectedRev + 1 })
+      .eq('id', snapshot.league.id)
+      .eq('rev', expectedRev)
+      .select('rev')
+      .maybeSingle();
+    if (error) return { synced: false, error: error.message };
+    if (!data) {
+      return { synced: false, error: 'Cloud state changed again while saving — try again.' };
+    }
+    return { synced: true, rev: (data.rev as number | undefined) ?? expectedRev + 1 };
+  } catch (err) {
+    return {
+      synced: false,
+      error: err instanceof Error ? err.message : 'Cloud sync failed',
+    };
+  }
+}
+
+/**
+ * Pulls an existing multiplayer league from Supabase by ID and caches it locally.
+ */
+export async function pullLeagueFromCloud(
+  leagueId: string,
+  userTeamId: string
+): Promise<{
+  snapshot?: LeagueSnapshot;
+  error?: string;
+  /** Local cache save failed after the cloud pull succeeded */
+  saveFailed?: boolean;
+  saveError?: string;
+}> {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isSupabaseConfigured) {
+    return { error: 'Supabase env vars not configured (running in local mode).' };
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('leagues')
+      .select('*')
+      .eq('id', leagueId)
+      .single();
+
+    if (error || !data) {
+      return { error: error?.message ?? 'League not found.' };
+    }
+
+    const snapshot = snapshotFromCloudRow(
+      data as unknown as CloudLeagueRow,
+      userTeamId,
+      new Date().toISOString()
+    );
+
+    const migrated = migrateSnapshot(snapshot);
+    const saved = await saveLocalSnapshot(migrated);
+    if (!saved.ok) {
+      return {
+        snapshot: migrated,
+        saveFailed: true,
+        saveError: saved.error ?? 'Could not save the league on this device.',
+      };
+    }
+    return { snapshot: migrated };
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : 'Failed to fetch cloud league.',
+    };
+  }
+}
+
+/**
+ * Checks authoritative server time against `snapshot.league.nextSimTimestamp`.
+ * If the server clock has passed `nextSimTimestamp`, simulates due game days
+ * (capped at 5 days per check) and persists locally + to cloud.
+ */
+export async function checkAndAdvanceServerDays(
+  snapshot: LeagueSnapshot,
+  existingBoxScores: Record<string, GameSimulationResult>,
+  onDay?: (label: string) => Promise<void> | void,
+  /** Reuse one server-time fetch across catch-up batches when provided. */
+  serverTimeOverride?: ServerTimeResult
+): Promise<{
+  snapshot: LeagueSnapshot;
+  boxScores: Record<string, GameSimulationResult>;
+  daysSimulated: number;
+  serverTime: ServerTimeResult;
+  /** Result of the cloud push when days were simulated; undefined otherwise */
+  cloudSynced?: boolean;
+  /** Cloud state was newer than ours — snapshot was replaced with the pull */
+  conflict?: boolean;
+  /** A local snapshot/box-score save failed after the advance */
+  saveFailed?: boolean;
+  saveError?: string;
+}> {
+  const serverTime = serverTimeOverride ?? (await fetchServerTime());
+  const nextSimMs = Date.parse(snapshot.league.nextSimTimestamp);
+
+  if (Number.isNaN(nextSimMs) || serverTime.ms < nextSimMs) {
+    return {
+      snapshot,
+      boxScores: existingBoxScores,
+      daysSimulated: 0,
+      serverTime,
+    };
+  }
+
+  const intervalMs = Math.max(1, snapshot.league.simIntervalHours) * 60 * 60 * 1000;
+  let current = snapshot;
+  let mergedBoxes = { ...existingBoxScores };
+  let daysSimulated = 0;
+
+  while (daysSimulated < 5) {
+    const dueMs = Date.parse(current.league.nextSimTimestamp);
+    if (serverTime.ms < dueMs) break;
+
+    // Let the caller paint progress and yield between game days
+    await onDay?.(`Simulating game day ${daysSimulated + 1} of up to 5...`);
+
+    // Handles regular-season days and playoff days alike
+    const step = simulateLeagueDay(current, false);
+    if (!step.simulated) {
+      // Champion already crowned: wait for the GM to start the next season
+      current = step.snapshot;
+      break;
+    }
+
+    const nextDueIso = new Date(dueMs + intervalMs).toISOString();
+    current = {
+      ...step.snapshot,
+      league: {
+        ...step.snapshot.league,
+        nextSimTimestamp: nextDueIso,
+      },
+      lastSyncedAt: serverTime.iso,
+    };
+    mergedBoxes = { ...mergedBoxes, ...step.results };
+    daysSimulated++;
+  }
+
+  let cloudSynced: boolean | undefined;
+  let conflict = false;
+  let saveFailed = false;
+  let saveError: string | undefined;
+  if (daysSimulated > 0) {
+    const push = await pushSnapshotToCloud(current);
+    cloudSynced = push.synced;
+    if (push.synced && push.rev !== undefined) {
+      current = { ...current, cloudRev: push.rev };
+    }
+    let pulledFresh = false;
+    if (push.conflict) {
+      // Cloud moved on — discard our simulated days and adopt the latest state.
+      // Drop the discarded simulation's box scores too; they do not belong to
+      // the pulled snapshot.
+      conflict = true;
+      mergedBoxes = { ...existingBoxScores };
+      const pulled = await pullLeagueFromCloud(
+        current.league.id,
+        current.userTeamId
+      );
+      if (pulled.snapshot) {
+        current = pulled.snapshot;
+        cloudSynced = false;
+        // pullLeagueFromCloud already saved this snapshot locally.
+        pulledFresh = true;
+        if (pulled.saveFailed) {
+          saveFailed = true;
+          saveError = pulled.saveError ?? 'Could not save the league on this device.';
+        }
+      }
+    }
+    if (!pulledFresh) {
+      const saved = await saveLocalSnapshot(current);
+      if (!saved.ok) {
+        saveFailed = true;
+        saveError = saved.error ?? 'Could not save the league on this device.';
+      }
+    }
+    const boxIds = await saveLocalBoxScores(mergedBoxes);
+    if (boxIds === null) {
+      saveFailed = true;
+      saveError = saveError ?? 'Could not save box scores on this device.';
+    }
+  }
+
+  return {
+    snapshot: current,
+    boxScores: mergedBoxes,
+    daysSimulated: conflict ? 0 : daysSimulated,
+    serverTime,
+    cloudSynced,
+    conflict,
+    ...(saveFailed ? { saveFailed: true, saveError } : {}),
+  };
+}

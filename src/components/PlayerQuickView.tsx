@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Text } from './AppText';
 import { playerTradeValue } from '../engine/gmActions';
 import { Player, PlayerRatings, Team } from '../engine/types';
 import { ratingGrade, ratingGradeColor } from '../utils/grades';
@@ -122,8 +123,14 @@ export function PlayerQuickView({
                       : 'Unsigned'}
                     {p.contract.playerOption ? ' · player option' : ''}
                     {p.contract.teamOption ? ' · team option' : ''}
+                    {p.contract.twoWay ? ' · two-way' : ''}
                     {p.injury ? ` · INJURED: ${p.injury.description} (${p.injury.daysRemaining}d)` : ''}
                   </Text>
+                  {p.teamId && (
+                    <Text style={styles.qvMorale}>
+                      Morale {Math.max(0, Math.min(100, Math.round(p.morale ?? 70)))}/100
+                    </Text>
+                  )}
                   {gp > 0 && (
                     <Text style={styles.qvStatsLine}>
                       {gp}GP · {perGame(p.seasonStats.points)} PTS ·{' '}
@@ -234,6 +241,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     color: t.textBody,
     fontSize: 12,
     marginBottom: 4,
+  },
+  qvMorale: {
+    color: t.textMuted,
+    fontSize: 12,
+    marginBottom: 6,
   },
   qvStatsLine: {
     color: t.accentText,

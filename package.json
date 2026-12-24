@@ -6,6 +6,7 @@
     "@react-native-async-storage/async-storage": "2.2.0",
     "@supabase/supabase-js": "^2.120.0",
     "expo": "~58.1.5",
+    "expo-haptics": "~58.0.8",
     "expo-splash-screen": "~58.0.16",
     "expo-status-bar": "~58.0.6",
     "react": "19.3.0",
@@ -13,10 +14,14 @@
     "react-native-safe-area-context": "~5.11.1"
   },
   "devDependencies": {
+    "@testing-library/react-native": "^14.1.1",
+    "@types/jest": "30.0.0",
     "@types/node": "^26.6.12",
     "@types/react": "~19.3.0",
     "eslint": "^9.0.0",
     "eslint-config-expo": "~58.0.4",
+    "jest": "~30.5.2",
+    "jest-expo": "~58.0.18",
     "tsx": "^4.23.16",
     "typescript": "~6.0.3"
   },
@@ -32,7 +37,9 @@
     "analyze:engine": "tsx scripts/analyzeEngine.ts",
     "analyze:trades": "tsx scripts/analyzeTrades.ts",
     "analyze:styles": "tsx scripts/analyzeStyleSweep.ts",
-    "test": "tsx --test tests/*.test.ts"
+    "analyze:training": "tsx scripts/analyzeTraining.ts",
+    "test": "tsx --test tests/*.test.ts",
+    "test:ui": "jest"
   },
   "private": true
 }

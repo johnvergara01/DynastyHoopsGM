@@ -1535,8 +1535,23 @@ test('validateUserRosterForSeason: blocks rosters over 15 or under 8', () => {
   };
   assert.equal(
     validateUserRosterForSeason(over),
-    'Your roster has 16 players (max 15). Waive 1 before starting the season.'
+    'Your roster has 16 players (max 15, not counting two-way deals). Waive 1 before starting the season.'
   );
+
+  // Two-way deals live outside the 15-man limit: 14 standard + 2 two-way is fine.
+  let markedTwoWay = 0;
+  const overWithTwoWay: LeagueSnapshot = {
+    ...over,
+    players: over.players.map((p) => {
+      if (p.teamId === w.userTeamId && markedTwoWay < 2) {
+        markedTwoWay += 1;
+        return { ...p, contract: { ...p.contract, twoWay: true } };
+      }
+      return p;
+    }),
+  };
+  assert.equal(overWithTwoWay.players.filter((p) => p.teamId === w.userTeamId).length, 16);
+  assert.equal(validateUserRosterForSeason(overWithTwoWay), null);
 
   const releasedIds = new Set(
     room.players.filter((p) => p.teamId === w.userTeamId).slice(7).map((p) => p.id)

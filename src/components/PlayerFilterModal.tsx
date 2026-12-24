@@ -4,11 +4,11 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Text } from './AppText';
 import type { Player, Position, Team } from '../engine/types';
 import { Theme, useTheme } from '../theme';
 import {

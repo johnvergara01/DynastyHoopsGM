@@ -2,10 +2,10 @@ import React, { useMemo, useState } from 'react';
 import {
   FlatList,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Text } from '../components/AppText';
 import { TeamLogo } from '../components/TeamLogo';
 import { sortStandings } from '../engine/playoffs';
 import { HallOfFameEntry, Player, ScheduledGame, Team } from '../engine/types';

@@ -3,9 +3,9 @@ import {
   GestureResponderEvent,
   LayoutChangeEvent,
   StyleSheet,
-  Text,
   View,
 } from 'react-native';
+import { Text } from './AppText';
 import { useTheme } from '../theme';
 
 const THUMB = 26;

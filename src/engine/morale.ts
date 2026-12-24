@@ -1,0 +1,118 @@
+/**
+ * Player morale and team chemistry (pure functions).
+ *
+ * Morale is a 0-100 number stored on `Player.morale` (absent = 70). It drifts
+ * each game day toward a target set by team results and playing time relative
+ * to the player's role. Team chemistry is the rotation's average morale and
+ * makes a small, bounded change to a team's shooting in `simulateGame`.
+ * Morale also nudges contract asks (`moraleAskFactor`).
+ *
+ * Everything here is deterministic (no Math.random) so tests are stable.
+ */
+import type { LeagueSnapshot, Player, Team } from './types';
+
+export const MORALE_BASELINE = 70;
+export const MORALE_MIN = 0;
+export const MORALE_MAX = 100;
+/** Largest morale change per simulated day (points). */
+export const MORALE_DAILY_STEP = 2;
+/** Largest make-probability swing from chemistry (±1.5% around baseline). */
+export const CHEMISTRY_SIM_SWING = 0.015;
+/** Largest contract-ask swing from morale (±5% around baseline). */
+export const MORALE_ASK_SWING = 0.05;
+
+const clamp = (value: number, min: number, max: number) =>
+  Math.max(min, Math.min(max, value));
+
+/** Current morale (0-100); missing or malformed values read as the baseline. */
+export function getMorale(player: Player): number {
+  const raw = player.morale;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return MORALE_BASELINE;
+  return clamp(raw, MORALE_MIN, MORALE_MAX);
+}
+
+/**
+ * Team chemistry: average morale of the rotation (players with rotation
+ * minutes > 0; if none, the top 8 by rotation minutes). Falls back to the
+ * baseline when the roster is empty.
+ */
+export function teamChemistryFromRoster(roster: Player[]): number {
+  if (roster.length === 0) return MORALE_BASELINE;
+  let rotation = roster.filter((p) => p.rotationMinutes > 0);
+  if (rotation.length === 0) {
+    rotation = [...roster].sort((a, b) => b.rotationMinutes - a.rotationMinutes).slice(0, 8);
+  }
+  const avg = rotation.reduce((sum, p) => sum + getMorale(p), 0) / rotation.length;
+  return Math.round(avg * 10) / 10;
+}
+
+/**
+ * Multiplier on a team's effective shooting in the game sim. Exactly 1 at
+ * baseline chemistry (70); ±1.5% at 30+ points away, clamped to that range.
+ */
+export function chemistrySimModifier(chemistry: number): number {
+  const clamped = clamp(chemistry, MORALE_MIN, MORALE_MAX);
+  if (clamped === MORALE_BASELINE) return 1;
+  const delta = ((clamped - MORALE_BASELINE) / 30) * CHEMISTRY_SIM_SWING;
+  return clamp(1 + delta, 1 - CHEMISTRY_SIM_SWING, 1 + CHEMISTRY_SIM_SWING);
+}
+
+/**
+ * Contract ask / acceptance multiplier from morale: happy players ask a bit
+ * less (down to 0.95 at 100 morale), unhappy players a bit more (up to 1.05
+ * at 40 or below). Exactly 1 at the baseline of 70.
+ */
+export function moraleAskFactor(player: Player): number {
+  const morale = getMorale(player);
+  if (morale === MORALE_BASELINE) return 1;
+  const delta = ((morale - MORALE_BASELINE) / 30) * MORALE_ASK_SWING;
+  return Math.round(clamp(1 - delta, 1 - MORALE_ASK_SWING, 1 + MORALE_ASK_SWING) * 1000) / 1000;
+}
+
+/**
+ * Morale target for a player given his team. Drivers:
+ *  - team winning percentage (0.500 is neutral), worth up to ±20 points;
+ *  - rotation minutes vs an expectation from overall (a player with zero
+ *    rotation minutes gets a clear penalty).
+ * A free agent (no team) always targets the baseline.
+ */
+export function moraleTarget(player: Player, team: Team | undefined): number {
+  if (!team) return MORALE_BASELINE;
+  const games = team.wins + team.losses;
+  const winPct = games > 0 ? team.wins / games : 0.5;
+  const winFactor = clamp((winPct - 0.5) * 40, -20, 20);
+  let minutesFactor: number;
+  if (player.rotationMinutes <= 0) {
+    minutesFactor = -15;
+  } else {
+    // A 70 OVR player expects ~16 minutes; each overall point adds ~0.9 min.
+    const expected = clamp(16 + (player.ratings.overall - 70) * 0.9, 0, 34);
+    minutesFactor = clamp((player.rotationMinutes - expected) * 0.6, -20, 12);
+  }
+  return clamp(Math.round(MORALE_BASELINE + winFactor + minutesFactor), 20, MORALE_MAX);
+}
+
+/**
+ * One game day of morale drift for every player: the value moves toward the
+ * player's target by at most MORALE_DAILY_STEP, rounded to whole points.
+ * Rostered players use their team's record and their role; free agents drift
+ * back to the baseline. Returns a new snapshot, or the same reference when
+ * nothing changed.
+ */
+export function applyMoraleDay(snapshot: LeagueSnapshot): LeagueSnapshot {
+  const teamById = new Map<string, Team>(snapshot.teams.map((t) => [t.id, t]));
+  let changed = false;
+  const players = snapshot.players.map((player) => {
+    const current = getMorale(player);
+    const team = player.teamId ? teamById.get(player.teamId) : undefined;
+    const target = moraleTarget(player, team);
+    const step = clamp(target - current, -MORALE_DAILY_STEP, MORALE_DAILY_STEP);
+    const next = Math.round(clamp(current + step, MORALE_MIN, MORALE_MAX));
+    // Do not materialize a neutral morale on players that had none yet.
+    if (player.morale === next) return player;
+    if (player.morale === undefined && next === MORALE_BASELINE) return player;
+    changed = true;
+    return { ...player, morale: next };
+  });
+  return changed ? { ...snapshot, players } : snapshot;
+}

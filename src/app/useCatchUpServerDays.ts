@@ -1,0 +1,107 @@
+/**
+ * Server-day catch-up hook: loops 5-day catch-up batches until the league is
+ * current (up to 75 days per call), yields between steps, and owns the
+ * known-box-score-id set for this session.
+ */
+import { useCallback, useState } from 'react';
+import type { GameSimulationResult } from '../engine/simulateGame';
+import type { LeagueSnapshot } from '../engine/types';
+import {
+  checkAndAdvanceServerDays,
+  fetchServerTime,
+  listStoredBoxScoreIds,
+  type ServerTimeResult,
+} from '../storage/hybridStore';
+import { isSupabaseConfigured } from '../storage/supabaseClient';
+import { mergeBoxIds } from './boxScores';
+import type { PersistController } from './persistController';
+
+export interface CatchUpResult {
+  snapshot: LeagueSnapshot;
+  boxScores: Record<string, GameSimulationResult>;
+  daysSimulated: number;
+  serverTime: ServerTimeResult;
+  saveFailed: boolean;
+  saveError?: string;
+}
+
+export function useCatchUpServerDays(controller: PersistController) {
+  // Ids of every box score in local storage (full history isn't held in
+  // memory — individual games are fetched on demand via handleLoadBoxScore)
+  const [boxScoreIds, setBoxScoreIds] = useState<ReadonlySet<string>>(new Set());
+
+  // Merge newly-produced box score ids into the known-id set
+  const rememberBoxIds = useCallback(
+    (record: Record<string, GameSimulationResult>) => {
+      setBoxScoreIds((prev) => mergeBoxIds(prev, record));
+    },
+    []
+  );
+
+  // Server-day catch-up can span many 5-day batches when the app hasn't
+  // been opened in a while. Loops until the league is current (or a sane
+  // cap), yielding between batches so the UI stays responsive.
+  const catchUpServerDays = useCallback(
+    async (
+      snap: LeagueSnapshot,
+      boxes: Record<string, GameSimulationResult>,
+      onProgress?: (label: string) => void
+    ): Promise<CatchUpResult> => {
+      let cur = snap;
+      let curBoxes = boxes;
+      let daysSimulated = 0;
+      let saveFailed = false;
+      let saveError: string | undefined;
+      let serverTime = await fetchServerTime();
+      // 15 iterations x 5 days = 75 days max per call
+      for (let i = 0; i < 15; i++) {
+        onProgress?.(
+          daysSimulated > 0
+            ? `Catching up — ${daysSimulated} day${daysSimulated === 1 ? '' : 's'} simulated...`
+            : 'Catching up...'
+        );
+        await new Promise((r) => setTimeout(r, 0));
+        const res = await checkAndAdvanceServerDays(
+          cur,
+          curBoxes,
+          async (label) => {
+            onProgress?.(label);
+            await new Promise((r) => setTimeout(r, 0));
+          },
+          serverTime
+        );
+        serverTime = res.serverTime;
+        daysSimulated += res.daysSimulated;
+        cur = res.snapshot;
+        curBoxes = res.boxScores;
+        if (res.saveFailed) {
+          saveFailed = true;
+          saveError = res.saveError ?? saveError;
+        }
+        if (isSupabaseConfigured) {
+          if (res.conflict) controller.setOffline(false);
+          else if (res.cloudSynced !== undefined) controller.setOffline(!res.cloudSynced);
+        }
+        // Keep the cloud revision and synced snapshot in step with catch-up
+        // (push, pull-on-conflict, or an unchanged local mode snapshot).
+        controller.recordCloudRev(cur);
+        if (res.cloudSynced === true || res.conflict) {
+          controller.markCloudSynced(cur);
+        }
+        if (res.daysSimulated === 0) break;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      if (daysSimulated > 0) {
+        // Use the stored index so box-score ids dropped at the cap leave the set.
+        const storedIds = await listStoredBoxScoreIds();
+        setBoxScoreIds(new Set(storedIds));
+      } else {
+        rememberBoxIds(curBoxes);
+      }
+      return { snapshot: cur, boxScores: curBoxes, daysSimulated, serverTime, saveFailed, saveError };
+    },
+    [rememberBoxIds, controller]
+  );
+
+  return { boxScoreIds, setBoxScoreIds, rememberBoxIds, catchUpServerDays };
+}

@@ -153,6 +153,19 @@ export function scoutTeam(
       score,
     });
   }
+  // Explicit trade-block tags on the team (Team.tradeBlockIds): always list
+  // those players, even when the movability score would leave them off.
+  const explicitBlock = new Set(team.tradeBlockIds ?? []);
+  for (const p of roster) {
+    if (!explicitBlock.has(p.id)) continue;
+    const existing = block.find((e) => e.player.id === p.id);
+    if (existing) {
+      existing.reason = existing.reason ? `${existing.reason} + on trade block` : 'on trade block';
+      existing.score = Math.max(existing.score, 6);
+    } else {
+      block.push({ player: p, reason: 'on trade block', score: 6 });
+    }
+  }
   block.sort(
     (a, b) => b.score - a.score || a.player.ratings.overall - b.player.ratings.overall
   );

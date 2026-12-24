@@ -146,7 +146,7 @@ test('migrateSnapshot: a legacy v0 save gets every backfill and the current sche
   const migrated = migrateSnapshot(before);
 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(CURRENT_SCHEMA_VERSION, 7);
+  assert.equal(CURRENT_SCHEMA_VERSION, 9);
   // v6 -> v7: in-season saves get a preview of the next draft class.
   assert.equal(migrated.draftPreview?.draftYear, 2027);
   assert.equal(migrated.draftPreview?.prospects.length, draftClassSizeFor(16));
@@ -156,6 +156,15 @@ test('migrateSnapshot: a legacy v0 save gets every backfill and the current sche
   for (const p of migrated.players) {
     assert.equal(p.contract.over36, undefined);
     assert.equal(p.contract.teamOption, undefined);
+    // v7 -> v8: new gameplay fields stay optional; old saves use defaults.
+    assert.equal(p.contract.twoWay, undefined);
+  }
+  // v7 -> v8: no team gets a trade block or a training focus on load.
+  // v8 -> v9: training intensity stays optional (defaults to Medium).
+  for (const t of migrated.teams) {
+    assert.equal(t.trainingFocus, undefined);
+    assert.equal(t.trainingIntensity, undefined);
+    assert.equal(t.tradeBlockIds, undefined);
   }
 
   // v0 step: legacy owner id cleared; strategy field renamed; secondary positions rolled.
@@ -311,6 +320,39 @@ test('migrateSnapshot: a v6 save gets a draft class preview only before the draf
     offseason: { phase: 'draft' } as LeagueSnapshot['offseason'],
   };
   assert.equal(migrateSnapshot(drafting).draftPreview, undefined);
+});
+
+test('migrateSnapshot: v8 -> v9 maps the removed conditioning focus to athleticism', () => {
+  const { teams, players } = league16();
+  const v8: LeagueSnapshot = {
+    ...makeSnapshotShell(
+      teams.map((t, i) => ({
+        ...t,
+        deadMoney: [],
+        trainingFocus:
+          i === 0
+            ? ('conditioning' as Team['trainingFocus'])
+            : i === 1
+              ? 'offense'
+              : i === 2
+                ? 'balanced'
+                : undefined,
+      })),
+      players
+    ),
+    schemaVersion: 8,
+  };
+  const before = JSON.stringify(v8);
+
+  const migrated = migrateSnapshot(v8);
+
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal(migrated.teams[0].trainingFocus, 'athleticism');
+  assert.equal(migrated.teams[1].trainingFocus, 'offense');
+  assert.equal(migrated.teams[2].trainingFocus, 'balanced');
+  assert.equal(migrated.teams[3].trainingFocus, undefined);
+  for (const t of migrated.teams) assert.equal(t.trainingIntensity, undefined);
+  assert.equal(JSON.stringify(v8), before, 'input snapshot is not mutated');
 });
 
 test('migrateSnapshot: current and future versions are returned unchanged', () => {

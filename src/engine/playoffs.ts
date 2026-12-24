@@ -1,4 +1,5 @@
 import { GameInjuryEvent, GameSimulationResult, simulateGame } from './simulateGame';
+import { isTwoWayPlayer } from './twoWay';
 import {
   forfeitWinScore,
   isRegularSeasonComplete,
@@ -382,8 +383,10 @@ export function simulatePlayoffDay(
       return { ...series, highWins: winsNeeded, winnerId: series.highSeedId };
     }
 
-    const homeRoster = rosterByTeam.get(homeId) ?? [];
-    const awayRoster = rosterByTeam.get(awayId) ?? [];
+    // Two-way players are not eligible to play in the playoffs; a team left
+    // with fewer than 5 eligible players forfeits as usual.
+    const homeRoster = (rosterByTeam.get(homeId) ?? []).filter((p) => !isTwoWayPlayer(p));
+    const awayRoster = (rosterByTeam.get(awayId) ?? []).filter((p) => !isTwoWayPlayer(p));
     const gameId = `po-${playoffs.seasonYear}-${series.id}-g${gameNumber}`;
 
     let homeScore: number;

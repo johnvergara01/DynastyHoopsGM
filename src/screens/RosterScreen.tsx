@@ -8,11 +8,11 @@ import {
   ScrollView,
   StyleProp,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
   ViewStyle,
 } from 'react-native';
+import { Text } from '../components/AppText';
 import { PlayerFilterModal } from '../components/PlayerFilterModal';
 import { TeamLogo } from '../components/TeamLogo';
 import { getPlayerArchetype } from '../engine/archetype';
@@ -31,10 +31,21 @@ import {
 } from '../engine/gmActions';
 import { isFreeAgent } from '../engine/generateLeague';
 import { getWaiverPriorityOrder } from '../engine/waivers';
+import { buyoutDeadMoneyFor } from '../engine/buyouts';
+import { getMorale } from '../engine/morale';
+import { isOnTradeBlock } from '../engine/tradeBlock';
+import {
+  normalizeTrainingFocus,
+  normalizeTrainingIntensity,
+  TRAINING_FOCUSES,
+  TRAINING_INTENSITIES,
+} from '../engine/training';
+import { countTwoWayPlayers, MAX_TWO_WAY_PLAYERS } from '../engine/twoWay';
+import { standardRosterCount } from '../engine/twoWayRules';
 import type { TradeFinderPackage } from '../engine/gmActions';
 import { findThreeTeamPackages } from '../engine/threeTeamTrades';
 import type { ThreeTeamTradeFinderPackage } from '../engine/threeTeamTrades';
-import { DefensiveSchemeStyle, FutureDraftPick, PickProtection, Player, Position, Team, TeamStrategy } from '../engine/types';
+import { DefensiveSchemeStyle, FutureDraftPick, PickProtection, Player, Position, Team, TeamStrategy, TrainingFocus, TrainingIntensity } from '../engine/types';
 import { ratingGrade, ratingGradeColor } from '../utils/grades';
 import {
   DEF_PRESETS,
@@ -183,6 +194,10 @@ interface RosterScreenProps {
   ) => { ok: boolean; error?: string; handled?: boolean } | void;
   onWaivePlayer?: (playerId: string) => { ok: boolean; error?: string } | void;
   onClaimWaiver?: (playerId: string) => { ok: boolean; error?: string } | void;
+  onBuyoutPlayer?: (playerId: string) => { ok: boolean; error?: string } | void;
+  onToggleTradeBlock?: (playerId: string) => void;
+  onUpdateTrainingFocus?: (focus: TrainingFocus) => void;
+  onUpdateTrainingIntensity?: (intensity: TrainingIntensity) => void;
   onUpdateMinutes?: (playerId: string, minutes: number) => void;
   onToggleStarter?: (playerId: string) => { ok: boolean; error?: string } | void;
   /** Runs a heavy search behind the global busy overlay. */
@@ -216,6 +231,10 @@ export function RosterScreen({
   onSignFreeAgent,
   onWaivePlayer,
   onClaimWaiver,
+  onBuyoutPlayer,
+  onToggleTradeBlock,
+  onUpdateTrainingFocus,
+  onUpdateTrainingIntensity,
   onUpdateMinutes,
   onToggleStarter,
   onExtendPlayer,
@@ -262,6 +281,7 @@ export function RosterScreen({
   const [lineupEditOpen, setLineupEditOpen] = useState(false);
   const [stylePickerAxis, setStylePickerAxis] = useState<'offense' | 'defense' | null>(null);
   const [styleGuideOpen, setStyleGuideOpen] = useState(false);
+  const [styleCollapsed, setStyleCollapsed] = useState(false);
   // Render window keyed to the current filter/sort — auto-resets on change
   // without an effect (react-hooks/set-state-in-effect).
   const filterKey = `${selectedScope}|${playerFilterKey(filters)}|${sortKey}|${sortAsc}`;
@@ -425,11 +445,14 @@ export function RosterScreen({
 
   const watchlistSet = useMemo(() => new Set(watchlistIds), [watchlistIds]);
 
+  // Standard roster count (two-way deals live in separate slots and do not
+  // count toward the 15-man limit).
   const selectedRosterCount = useMemo(
-    () =>
-      selectedTeam
-        ? players.reduce((count, p) => (p.teamId === selectedTeam.id ? count + 1 : count), 0)
-        : 0,
+    () => (selectedTeam ? standardRosterCount(players, selectedTeam.id) : 0),
+    [players, selectedTeam]
+  );
+  const selectedTwoWayCount = useMemo(
+    () => (selectedTeam ? countTwoWayPlayers(selectedTeam.id, players) : 0),
     [players, selectedTeam]
   );
 
@@ -877,7 +900,7 @@ export function RosterScreen({
             </Text>
             <Text style={styles.bannerSub}>
               {selectedTeam
-                ? `${selectedRosterCount}/15 Roster • Payroll: $${(payroll / 1_000_000).toFixed(1)}M / $${(salaryCap / 1_000_000).toFixed(0)}M${deadMoney > 0 ? ` • Dead $${(deadMoney / 1_000_000).toFixed(1)}M` : ''}${apronTierLabel(payroll, salaryCap) ? ` • ${apronTierLabel(payroll, salaryCap)}` : ''}${payroll < getSalaryFloor(salaryCap) ? ` (Floor: $${(getSalaryFloor(salaryCap) / 1_000_000).toFixed(0)}M)` : ''}${selectedTeam.id === userTeamId && selectedTeam.usedMidLevelException ? ' • MLE used' : ''}${selectedTeam.id === userTeamId && (selectedTeam.tradeExceptionAmount ?? 0) > 0 ? ` • TPE $${((selectedTeam.tradeExceptionAmount ?? 0) / 1_000_000).toFixed(1)}M` : ''}${waiverRank ? ` • Waiver priority #${waiverRank}` : ''}`
+                ? `${selectedRosterCount}/15 Roster${selectedTwoWayCount > 0 ? ` (+${selectedTwoWayCount}/${MAX_TWO_WAY_PLAYERS} two-way)` : ''} • Payroll: $${(payroll / 1_000_000).toFixed(1)}M / $${(salaryCap / 1_000_000).toFixed(0)}M${deadMoney > 0 ? ` • Dead $${(deadMoney / 1_000_000).toFixed(1)}M` : ''}${apronTierLabel(payroll, salaryCap) ? ` • ${apronTierLabel(payroll, salaryCap)}` : ''}${payroll < getSalaryFloor(salaryCap) ? ` (Floor: $${(getSalaryFloor(salaryCap) / 1_000_000).toFixed(0)}M)` : ''}${selectedTeam.id === userTeamId && selectedTeam.usedMidLevelException ? ' • MLE used' : ''}${selectedTeam.id === userTeamId && (selectedTeam.tradeExceptionAmount ?? 0) > 0 ? ` • TPE $${((selectedTeam.tradeExceptionAmount ?? 0) / 1_000_000).toFixed(1)}M` : ''}${waiverRank ? ` • Waiver priority #${waiverRank}` : ''}`
                 : selectedScope === 'ALL_PLAYERS'
                   ? `${filteredPlayers.length} Players League-Wide`
                   : selectedScope === 'WATCHLIST'
@@ -938,9 +961,18 @@ export function RosterScreen({
       {selectedTeam && (
         <View style={styles.strategyCard}>
           <View style={styles.strategyHeader}>
-            <Text style={styles.strategyTitle}>
-              TEAM STYLE{selectedTeam.id === userTeamId ? '' : ' (CPU — read only)'}
-            </Text>
+            <TouchableOpacity
+              style={styles.strategyToggle}
+              onPress={() => setStyleCollapsed((v) => !v)}
+              accessibilityRole="button"
+              accessibilityLabel={styleCollapsed ? 'Expand team style' : 'Collapse team style'}
+              accessibilityState={{ expanded: !styleCollapsed }}
+            >
+              <Text style={styles.strategyTitle}>
+                TEAM STYLE{selectedTeam.id === userTeamId ? '' : ' (CPU — read only)'}
+              </Text>
+              <Text style={styles.strategyCollapseIcon}>{styleCollapsed ? '▸' : '▾'}</Text>
+            </TouchableOpacity>
             <View style={styles.strategyHeaderActions}>
               <TouchableOpacity
                 style={styles.strategyHelpBtn}
@@ -960,7 +992,7 @@ export function RosterScreen({
               )}
             </View>
           </View>
-          {(() => {
+          {!styleCollapsed && (() => {
             const editable = selectedTeam.id === userTeamId && !!onUpdateStrategy;
             const curOff = offStyleOf(selectedTeam.strategy);
             const curDef = defStyleOf(selectedTeam);
@@ -995,6 +1027,75 @@ export function RosterScreen({
               </View>
             );
           })()}
+          {!styleCollapsed && selectedTeam.id === userTeamId && onUpdateTrainingFocus && (
+            <View style={{ marginTop: 8 }}>
+              <Text style={styles.strategyLabel}>TRAINING FOCUS</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                {TRAINING_FOCUSES.map((f) => {
+                  const active = normalizeTrainingFocus(selectedTeam) === f.value;
+                  return (
+                    <TouchableOpacity
+                      key={f.value}
+                      style={[styles.extChip, active && styles.extChipActive]}
+                      onPress={() => onUpdateTrainingFocus(f.value)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Training focus ${f.label}`}
+                    >
+                      <Text style={[styles.extChipText, active && styles.extChipTextActive]}>
+                        {f.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <Text style={[styles.contractText, { marginTop: 4 }]}>
+                {TRAINING_FOCUSES.find(
+                  (f) => f.value === normalizeTrainingFocus(selectedTeam)
+                )?.description}
+              </Text>
+              {onUpdateTrainingIntensity && (
+                <>
+                  <Text style={[styles.strategyLabel, { marginTop: 8 }]}>
+                    TRAINING INTENSITY
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                    {TRAINING_INTENSITIES.map((it) => {
+                      const active = normalizeTrainingIntensity(selectedTeam) === it.value;
+                      return (
+                        <TouchableOpacity
+                          key={it.value}
+                          style={[styles.extChip, active && styles.extChipActive]}
+                          onPress={() => onUpdateTrainingIntensity(it.value)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Training intensity ${it.label}`}
+                          accessibilityState={{ selected: active }}
+                        >
+                          <Text style={[styles.extChipText, active && styles.extChipTextActive]}>
+                            {it.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                  <Text style={[styles.contractText, { marginTop: 4 }]}>
+                    {TRAINING_INTENSITIES.find(
+                      (it) => it.value === normalizeTrainingIntensity(selectedTeam)
+                    )?.description}{
+                      normalizeTrainingFocus(selectedTeam) === 'balanced'
+                        ? ' Set a focus other than Rest to train.'
+                        : ''
+                    }
+                  </Text>
+                </>
+              )}
+              <Text style={[styles.contractText, { marginTop: 2 }]}>
+                Runs every 10th game day. Every rostered player takes the fatigue cost,
+                even with no gain; only players below their potential improve, and gains
+                slow as they near their ceiling. Tired players play worse and have a
+                slightly higher injury risk.
+              </Text>
+            </View>
+          )}
         </View>
       )}
 
@@ -1372,6 +1473,14 @@ export function RosterScreen({
                   hit this season
                 </Text>
               )}
+              {inspectedPlayer.contract.twoWay && (
+                <Text style={styles.contractText}>
+                  Two-way contract — cannot play in the playoffs
+                </Text>
+              )}
+              {inspectedPlayer.teamId && (
+                <Text style={styles.contractText}>Morale: {getMorale(inspectedPlayer)}/100</Text>
+              )}
 
               {inspectedPlayer.teamId === userTeamId && (
                 <View style={styles.gmActions}>
@@ -1562,6 +1671,54 @@ export function RosterScreen({
                     >
                       <Text style={styles.gmBtnText}>Waive Player</Text>
                     </TouchableOpacity>
+                    {onToggleTradeBlock && (
+                      <TouchableOpacity
+                        style={styles.starterBtn}
+                        onPress={() => onToggleTradeBlock(inspectedPlayer.id)}
+                      >
+                        <Text style={styles.gmBtnText}>
+                          {isOnTradeBlock(
+                            teams.find((t) => t.id === userTeamId),
+                            inspectedPlayer.id
+                          )
+                            ? 'Remove from Block'
+                            : 'Put on Trade Block'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                    {onBuyoutPlayer && (
+                      <TouchableOpacity
+                        style={styles.waiveBtn}
+                        onPress={() => {
+                          const cost = buyoutDeadMoneyFor(inspectedPlayer.contract);
+                          const years = Math.max(1, inspectedPlayer.contract.yearsRemaining);
+                          Alert.alert(
+                            'Buy out contract?',
+                            `Release ${inspectedPlayer.firstName} ${inspectedPlayer.lastName} and pay $${(cost / 1_000_000).toFixed(1)}M/yr for ${years} year(s) against the cap. He cannot re-sign with you this season.`,
+                            [
+                              { text: 'Cancel', style: 'cancel' },
+                              {
+                                text: 'Buy Out',
+                                style: 'destructive',
+                                onPress: () => {
+                                  const res = onBuyoutPlayer(inspectedPlayer.id);
+                                  if (res && !res.ok) {
+                                    Alert.alert(
+                                      'Buyout',
+                                      res.error ?? 'Could not buy out the contract.'
+                                    );
+                                    return;
+                                  }
+                                  setInspectedPlayerId(null);
+                                },
+                              },
+                            ]
+                          );
+                        }}
+                      >
+                        <Text style={styles.gmBtnText}>Buy Out</Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
                 </View>
               )}
@@ -2262,6 +2419,17 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 8,
+  },
+  strategyToggle: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  strategyCollapseIcon: {
+    color: t.textMuted,
+    fontSize: 14,
+    fontWeight: '800',
   },
   strategyHeaderActions: {
     flexDirection: 'row',

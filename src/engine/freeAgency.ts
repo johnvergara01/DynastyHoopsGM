@@ -9,6 +9,7 @@ import {
   getContractCapHit,
   getContractLengthPreference,
   getSalaryFloor,
+  isBlockedFromTeam,
   maxSalaryFor,
   MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
@@ -17,6 +18,12 @@ import {
   secondApronLine,
   signFreeAgent,
 } from './gmActions';
+import {
+  MAX_TWO_WAY_PLAYERS,
+  isTwoWayEligible,
+  twoWaySalaryFor,
+} from './twoWay';
+import { isTwoWayPlayer } from './twoWayRules';
 import { FreeAgentOffer, LeagueSnapshot, OffseasonState, Player, Team } from './types';
 
 /** Days of offseason free agency (about two weeks on the league calendar). */
@@ -77,7 +84,10 @@ export function buildRivalOfferContext(
   const payrollByTeam = new Map<string, number>();
   for (const p of players) {
     if (!p.teamId) continue;
-    rosterCountByTeam.set(p.teamId, (rosterCountByTeam.get(p.teamId) ?? 0) + 1);
+    // Roster counts cover standard players only (two-way deals do not count).
+    if (!isTwoWayPlayer(p)) {
+      rosterCountByTeam.set(p.teamId, (rosterCountByTeam.get(p.teamId) ?? 0) + 1);
+    }
     payrollByTeam.set(p.teamId, (payrollByTeam.get(p.teamId) ?? 0) + getContractCapHit(p.contract));
   }
   for (const t of teams) {
@@ -123,6 +133,7 @@ export function bestRivalOffer(
   let best: RivalOffer | null = null;
   for (const team of snapshot.teams) {
     if (team.id === snapshot.userTeamId || team.ownerUserId) continue;
+    if (isBlockedFromTeam(player, team.id, off.seasonYear)) continue;
     const rosterCount = rosterCountByTeam.get(team.id) ?? 0;
     if (rosterCount >= MAX_ROSTER_SIZE) continue;
     // Teams with an open rotation spot chase harder than teams with a full roster.
@@ -212,7 +223,8 @@ export function submitFreeAgentOffer(
     cap,
     offerYears,
     false,
-    offerSalary
+    offerSalary,
+    snapshot.league.seasonYear
   );
   if (!direct.ok) {
     const withMle = signFreeAgent(
@@ -223,7 +235,8 @@ export function submitFreeAgentOffer(
       cap,
       offerYears,
       true,
-      offerSalary
+      offerSalary,
+      snapshot.league.seasonYear
     );
     if (!withMle.ok) return { ok: false, error: withMle.error ?? direct.error };
   }
@@ -309,7 +322,8 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
         cap,
         offer.years,
         false,
-        offer.salary
+        offer.salary,
+        snapshot.league.seasonYear
       );
       let usedMle = false;
       if (!result.ok) {
@@ -321,7 +335,8 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
           cap,
           offer.years,
           true,
-          offer.salary
+          offer.salary,
+          snapshot.league.seasonYear
         );
         if (retry.ok) {
           result = retry;
@@ -357,7 +372,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       let teamPayroll = 0;
       for (const p of players) {
         if (p.teamId !== rivalTeam.id) continue;
-        rosterCount += 1;
+        if (!isTwoWayPlayer(p)) rosterCount += 1;
         teamPayroll += getContractCapHit(p.contract);
       }
       teamPayroll += (rivalTeam.deadMoney ?? []).reduce(
@@ -437,7 +452,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
   players.forEach((p, i) => {
     indexById.set(p.id, i);
     if (p.teamId) {
-      rosterCount.set(p.teamId, (rosterCount.get(p.teamId) ?? 0) + 1);
+      if (!isTwoWayPlayer(p)) rosterCount.set(p.teamId, (rosterCount.get(p.teamId) ?? 0) + 1);
       payroll.set(p.teamId, (payroll.get(p.teamId) ?? 0) + getContractCapHit(p.contract));
     }
   });
@@ -477,6 +492,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     };
     const overSecondApron = teamPayroll > secondApronLine(cap);
     const targetIdx = pool.findIndex((fa) => {
+      if (isBlockedFromTeam(fa, baseTeam.id, snapshot.league.seasonYear)) return false;
       const years = yearsFor(fa);
       // CPU offers pay the player's ask (the same price acceptance checks),
       // so young/upside players and off-length deals are not undervalued.
@@ -536,6 +552,51 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
         `FA Day ${day} - ${team.abbreviation} signs ${target.firstName} ${target.lastName} (${target.position}, ${target.ratings.overall} OVR)${tag}: ${years}y, $${(sal / 1e6).toFixed(1)}M`
       );
     }
+  }
+
+  // 3. CPU teams fill open two-way slots with young free agents. Bounded: at
+  // most MAX_TWO_WAY_PLAYERS per team, one attempt per team per day, and only
+  // a coin-flip of days so the young free-agent pool is not drained at once.
+  const twoWayCountByTeam = new Map<string, number>();
+  for (const p of players) {
+    if (p.teamId && p.contract.twoWay) {
+      twoWayCountByTeam.set(p.teamId, (twoWayCountByTeam.get(p.teamId) ?? 0) + 1);
+    }
+  }
+  for (const shuffledTeam of shuffle(teams)) {
+    if (shuffledTeam.id === userTeamId || shuffledTeam.ownerUserId) continue;
+    const team = teams.find((t) => t.id === shuffledTeam.id) ?? shuffledTeam;
+    // Two-way slots are separate from the 15-man roster limit.
+    if ((twoWayCountByTeam.get(team.id) ?? 0) >= MAX_TWO_WAY_PLAYERS) continue;
+    if (hash01(`${team.id}:${day}:twoway`) >= 0.5) continue;
+    const idx = pool.findIndex(
+      (fa) =>
+        fa.teamId === null &&
+        !fa.onWaivers &&
+        isTwoWayEligible(fa) &&
+        !isBlockedFromTeam(fa, team.id, snapshot.league.seasonYear)
+    );
+    if (idx === -1) continue;
+    const target = pool[idx];
+    const sal = twoWaySalaryFor(cap);
+    const pIdx = indexById.get(target.id) as number;
+    players[pIdx] = {
+      ...target,
+      teamId: team.id,
+      rotationMinutes: 8,
+      fatigue: 0,
+      contract: {
+        ...buildContract(target.age, sal, 1),
+        twoWay: true,
+        signedThisOffseason: true,
+      },
+    };
+    twoWayCountByTeam.set(team.id, (twoWayCountByTeam.get(team.id) ?? 0) + 1);
+    payroll.set(team.id, (payroll.get(team.id) ?? 0) + sal);
+    pool.splice(idx, 1);
+    news.unshift(
+      `FA Day ${day} - ${team.abbreviation} signs ${target.firstName} ${target.lastName} (${target.position}, ${target.ratings.overall} OVR) to a two-way contract`
+    );
   }
 
   const nextOff: OffseasonState = {

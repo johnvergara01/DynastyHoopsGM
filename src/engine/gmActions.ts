@@ -1,4 +1,7 @@
 import { FutureDraftPick, PickProtection, Player, PlayerContract, Position, Team } from './types';
+import { pickStateKey } from './pickStateKey';
+import { moraleAskFactor } from './morale';
+import { isTwoWayPlayer } from './twoWayRules';
 
 /**
  * Minimum overall a player needs at each age to keep his career going. Bad
@@ -279,6 +282,17 @@ export function isVeteran(player: Player): boolean {
 }
 
 /**
+ * True when `teamId` bought this player out and may not re-sign him. When
+ * `seasonYear` is given, only a block from that same season applies (blocks are
+ * cleared when a new league year starts).
+ */
+export function isBlockedFromTeam(player: Player, teamId: string, seasonYear?: number): boolean {
+  const block = player.buyoutBlock;
+  if (!block || block.teamId !== teamId) return false;
+  return seasonYear === undefined || block.seasonYear === seasonYear;
+}
+
+/**
  * Lowest annual salary a player can be signed to: the $2.1M veteran minimum
  * for players with 3+ years in the league, and the $1M minimum for everyone else.
  */
@@ -486,6 +500,8 @@ export function getContractAsk(player: Player, capScale = 1, years?: number): nu
     const diff = Math.abs(length - pref.preferredYears);
     ask = Math.round((ask * (1 + CONTRACT_LENGTH_DEVIATION_PREMIUM * diff)) / 100_000) * 100_000;
   }
+  // Morale nudges the ask by up to ±5% (exactly 1 at the baseline).
+  ask = Math.round((ask * moraleAskFactor(player)) / 100_000) * 100_000;
   const maxSalary = Math.round((MAX_SALARY * capScale) / 100_000) * 100_000;
   return Math.min(maxSalary, Math.max(minimumSalaryFor(player), ask));
 }
@@ -499,7 +515,9 @@ export function signFreeAgent(
   years = 2,
   useMidLevelException = false,
   /** Optional salary override (e.g. to beat a rival free-agency offer). */
-  offerSalary?: number
+  offerSalary?: number,
+  /** Current league year, for the same-season buyout block check. */
+  seasonYear?: number
 ): ActionResult<{ players: Player[]; teams: Team[] }> {
   const target = players.find((p) => p.id === playerId);
   if (!target) return { ok: false, error: 'Player not found.' };
@@ -509,9 +527,13 @@ export function signFreeAgent(
   if (target.onWaivers) {
     return { ok: false, error: 'Player is on waivers and cannot be signed yet.' };
   }
+  if (isBlockedFromTeam(target, teamId, seasonYear)) {
+    return { ok: false, error: 'You cannot re-sign a player you bought out this season.' };
+  }
 
   const teamRoster = players.filter((p) => p.teamId === teamId);
-  if (teamRoster.length >= MAX_ROSTER_SIZE) {
+  // Two-way players do not count toward the 15-man roster limit.
+  if (teamRoster.filter((p) => !isTwoWayPlayer(p)).length >= MAX_ROSTER_SIZE) {
     return {
       ok: false,
       error: `Roster full (${MAX_ROSTER_SIZE} max). Waive a player first.`,
@@ -1259,14 +1281,6 @@ function playerAssetValues(p: Player, teamId: string, ctx: TradeContext): Player
   return result;
 }
 
-/** Pick state key: protection and swap terms change a pick's value. */
-function pickStateKey(fp: FutureDraftPick): string {
-  const prot = fp.protection;
-  return `${fp.id}|${
-    prot ? `${prot.topN ?? ''}:${prot.lottery ? 'L' : ''}:${prot.throughYear}:${prot.fallback}` : ''
-  }|${fp.swap?.holderTeamId ?? ''}`;
-}
-
 /** Pick value for one team: rebuilding teams value picks more than win-now teams. */
 function pickValueForTeam(fp: FutureDraftPick, teamId: string, ctx: TradeContext): number {
   const cacheKey = `${teamId}:${pickStateKey(fp)}`;
@@ -1723,12 +1737,6 @@ export function findTradePackages(
     draftPickTradeValueForTeam(fp, teamId, players, teams, seasonYear, salaryCap, ctx);
   // Neutral market values used for the user's side of the fairness check.
   // Cached by pick state so protected variants do not collide with the base pick.
-  const pickStateKey = (fp: FutureDraftPick): string =>
-    `${fp.id}|${
-      fp.protection
-        ? `${fp.protection.topN ?? ''}:${fp.protection.lottery ? 'L' : ''}:${fp.protection.throughYear}:${fp.protection.fallback}`
-        : ''
-    }|${fp.swap?.holderTeamId ?? ''}`;
   const neutralPickCache = new Map<string, number>();
   const neutralPickVal = (fp: FutureDraftPick): number => {
     const key = pickStateKey(fp);
@@ -2423,13 +2431,13 @@ export function validateTrade(
   for (const p of players) {
     if (p.teamId === teamAId) {
       rosterAIds.add(p.id);
-      rosterCountA += 1;
+      if (!isTwoWayPlayer(p)) rosterCountA += 1;
       const hit = getContractCapHit(p.contract);
       payrollBeforeA += hit;
       if (outASet.has(p.id)) outASalary += hit;
     } else if (p.teamId === teamBId) {
       rosterBIds.add(p.id);
-      rosterCountB += 1;
+      if (!isTwoWayPlayer(p)) rosterCountB += 1;
       const hit = getContractCapHit(p.contract);
       payrollBeforeB += hit;
       if (outBSet.has(p.id)) outBSalary += hit;
@@ -2488,8 +2496,12 @@ export function validateTrade(
   );
   if (swapError) return swapError;
 
-  const newCountA = rosterCountA - outgoingFromAIds.length + outgoingFromBIds.length;
-  const newCountB = rosterCountB - outgoingFromBIds.length + outgoingFromAIds.length;
+  // Roster limits count standard players only (two-way deals are separate).
+  const standardIds = new Set(players.filter((p) => !isTwoWayPlayer(p)).map((p) => p.id));
+  const standardOutgoingFromA = outgoingFromAIds.filter((id) => standardIds.has(id)).length;
+  const standardOutgoingFromB = outgoingFromBIds.filter((id) => standardIds.has(id)).length;
+  const newCountA = rosterCountA - standardOutgoingFromA + standardOutgoingFromB;
+  const newCountB = rosterCountB - standardOutgoingFromB + standardOutgoingFromA;
 
   // A trade may not push a team past a limit, but it may move a team back toward it
   // (offseason rosters are often over or under the limits).

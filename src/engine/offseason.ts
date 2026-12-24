@@ -7,6 +7,8 @@ import {
   generateDraftClass,
   simulateDraft,
 } from './draft';
+import { clearBuyoutBlocks } from './buyouts';
+import { isTwoWayPlayer } from './twoWayRules';
 import { FREE_AGENCY_DAYS, simulateFreeAgencyDay } from './freeAgency';
 import { emptyStats, recalculateOverall } from './generateLeague';
 import {
@@ -19,6 +21,7 @@ import {
   getContractLengthPreference,
   getSalaryFloor,
   getTeamPayroll,
+  isBlockedFromTeam,
   maxSalaryFor,
   getYearsInLeague,
   MAX_ROSTER_SIZE,
@@ -931,6 +934,9 @@ export function resignPlayer(
   if (!player || player.teamId !== snapshot.userTeamId || !off.expiringPlayerIds.includes(playerId)) {
     return { ok: false, error: 'That player is not awaiting a contract decision.' };
   }
+  if (isBlockedFromTeam(player, snapshot.userTeamId, snapshot.league.seasonYear)) {
+    return { ok: false, error: 'You cannot re-sign a player you bought out this season.' };
+  }
 
   const capScale = capScaleFor(snapshot.league.salaryCap);
   const length = clamp(Math.round(years), 1, 4);
@@ -1291,8 +1297,9 @@ function trimCpuRosters(players: Player[], teams: Team[], userTeamId: string): P
   let next = players;
   for (const team of teams) {
     if (team.id === userTeamId || team.ownerUserId) continue;
+    // Trim standard players only: two-way deals live in their own slots.
     const roster = next
-      .filter((p) => p.teamId === team.id)
+      .filter((p) => p.teamId === team.id && !isTwoWayPlayer(p))
       .sort((a, b) => b.ratings.overall - a.ratings.overall);
     if (roster.length <= MAX_ROSTER_SIZE) continue;
     const cut = new Set(roster.slice(MAX_ROSTER_SIZE).map((p) => p.id));
@@ -1302,9 +1309,12 @@ function trimCpuRosters(players: Player[], teams: Team[], userTeamId: string): P
 }
 
 export function validateUserRosterForSeason(snapshot: LeagueSnapshot): string | null {
-  const count = snapshot.players.filter((p) => p.teamId === snapshot.userTeamId).length;
-  if (count > MAX_ROSTER_SIZE) {
-    return `Your roster has ${count} players (max ${MAX_ROSTER_SIZE}). Waive ${count - MAX_ROSTER_SIZE} before starting the season.`;
+  const roster = snapshot.players.filter((p) => p.teamId === snapshot.userTeamId);
+  const count = roster.length;
+  // The 15-man limit counts standard players only; two-way deals are separate.
+  const standardCount = roster.filter((p) => !isTwoWayPlayer(p)).length;
+  if (standardCount > MAX_ROSTER_SIZE) {
+    return `Your roster has ${standardCount} players (max ${MAX_ROSTER_SIZE}, not counting two-way deals). Waive ${standardCount - MAX_ROSTER_SIZE} before starting the season.`;
   }
   if (count < MIN_ROSTER_SIZE) {
     return `Your roster has ${count} players (min ${MIN_ROSTER_SIZE}). Sign ${MIN_ROSTER_SIZE - count} more before starting the season.`;
@@ -1386,8 +1396,11 @@ export function* startNextSeasonSteps(
 
   // Bad leftover free agents retire instead of piling up in the free-agent pool
   // (mainly undrafted rookies who are not good enough to stick in the league).
-  const keptPlayers = cpuDeals.players.filter(
-    (p) => p.teamId !== null || !shouldPlayerRetire(p.age, p.ratings.overall)
+  // Buyout blocks only last one season, so the new league year clears them.
+  const keptPlayers = clearBuyoutBlocks(
+    cpuDeals.players.filter(
+      (p) => p.teamId !== null || !shouldPlayerRetire(p.age, p.ratings.overall)
+    )
   );
   const retiredFreeAgents = cpuDeals.players.length - keptPlayers.length;
 
@@ -1493,7 +1506,7 @@ function autoFixUserRoster(snapshot: LeagueSnapshot): LeagueSnapshot {
   let players = snapshot.players;
 
   const roster = players
-    .filter((p) => p.teamId === uid)
+    .filter((p) => p.teamId === uid && !isTwoWayPlayer(p))
     .sort((a, b) => b.ratings.overall - a.ratings.overall);
   if (roster.length > MAX_ROSTER_SIZE) {
     const cut = new Set(roster.slice(MAX_ROSTER_SIZE).map((p) => p.id));
@@ -1512,7 +1525,11 @@ function autoFixUserRoster(snapshot: LeagueSnapshot): LeagueSnapshot {
         uid,
         players,
         snapshot.teams,
-        snapshot.league.salaryCap
+        snapshot.league.salaryCap,
+        2,
+        false,
+        undefined,
+        snapshot.league.seasonYear
       );
       if (res.ok && res.data) {
         players = res.data.players;

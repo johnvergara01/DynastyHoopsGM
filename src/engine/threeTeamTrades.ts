@@ -22,6 +22,8 @@ import {
   type TradeContext,
 } from './gmActions';
 import type { FutureDraftPick, PickProtection, Player, Team } from './types';
+import { pickStateKey } from './pickStateKey';
+import { isTwoWayPlayer } from './twoWayRules';
 
 const CAP = 140_000_000;
 
@@ -112,13 +114,16 @@ export function validateThreeTeamTrade(
   // hits (for salary matching) and payroll before the trade.
   const teamIdSet = new Set(teamIds);
   const rosterIdsByTeam = new Map(teamIds.map((id) => [id, new Set<string>()]));
+  // Roster counts cover standard players only; two-way deals are separate.
   const rosterCountByTeam = new Map(teamIds.map((id) => [id, 0]));
+  const twoWayIds = new Set<string>();
   const payrollBeforeByTeam = new Map(teamIds.map((id) => [id, 0]));
   const capHitById = new Map<string, number>();
   for (const p of players) {
     if (!p.teamId || !teamIdSet.has(p.teamId)) continue;
     rosterIdsByTeam.get(p.teamId)!.add(p.id);
-    rosterCountByTeam.set(p.teamId, (rosterCountByTeam.get(p.teamId) ?? 0) + 1);
+    if (isTwoWayPlayer(p)) twoWayIds.add(p.id);
+    else rosterCountByTeam.set(p.teamId, (rosterCountByTeam.get(p.teamId) ?? 0) + 1);
     const hit = getContractCapHit(p.contract);
     payrollBeforeByTeam.set(p.teamId, (payrollBeforeByTeam.get(p.teamId) ?? 0) + hit);
     capHitById.set(p.id, hit);
@@ -200,10 +205,9 @@ export function validateThreeTeamTrade(
   // Roster sizes: a trade may move a team back toward the limits, not past them.
   for (const id of teamIds) {
     const rosterCount = rosterCountByTeam.get(id) ?? 0;
-    const newCount =
-      rosterCount -
-      (flows.outPlayers.get(id)?.length ?? 0) +
-      (flows.inPlayers.get(id)?.length ?? 0);
+    const standardOut = (flows.outPlayers.get(id) ?? []).filter((pid) => !twoWayIds.has(pid)).length;
+    const standardIn = (flows.inPlayers.get(id) ?? []).filter((pid) => !twoWayIds.has(pid)).length;
+    const newCount = rosterCount - standardOut + standardIn;
     if (newCount > MAX_ROSTER_SIZE && newCount > rosterCount) {
       return `Trade exceeds max roster size (${MAX_ROSTER_SIZE}) for ${teamLabel(id)}.`;
     }
@@ -509,12 +513,6 @@ export function findThreeTeamPackages(
   const pickVal = (fp: FutureDraftPick, teamId: string) =>
     draftPickTradeValueForTeam(fp, teamId, players, teams, seasonYear, salaryCap, ctx);
   // Pick states differ by protection and swap, so cache on all of them.
-  const pickStateKey = (fp: FutureDraftPick): string =>
-    `${fp.id}|${
-      fp.protection
-        ? `${fp.protection.topN ?? ''}:${fp.protection.lottery ? 'L' : ''}:${fp.protection.throughYear}:${fp.protection.fallback}`
-        : ''
-    }|${fp.swap?.holderTeamId ?? ''}`;
   const neutralPickCache = new Map<string, number>();
   const neutralPickVal = (fp: FutureDraftPick): number => {
     const key = pickStateKey(fp);

@@ -1,0 +1,92 @@
+/// <reference types="jest" />
+/**
+ * Component smoke tests for the app shell pieces: onboarding, tab bar and busy
+ * overlay. Run with `npm run test:ui`.
+ */
+import React from 'react';
+import { fireEvent, render, screen } from '@testing-library/react-native';
+
+import { buildTheme } from '../../src/theme';
+import { BusyOverlay } from '../../src/app/BusyOverlay';
+import { OnboardingModal } from '../../src/app/OnboardingModal';
+import { TabBar } from '../../src/app/TabBar';
+import { makeTestTeams, USER_TEAM_ID } from './fixtures';
+
+const theme = buildTheme('light');
+
+describe('OnboardingModal', () => {
+  test('shows team quality and franchise choices and calls the callbacks', async () => {
+    const onSelectQuality = jest.fn();
+    const onPickTeam = jest.fn();
+    const onDismiss = jest.fn();
+    await render(
+      <OnboardingModal
+        visible
+        teams={makeTestTeams()}
+        userTeamId={USER_TEAM_ID}
+        teamQuality="average"
+        onSelectQuality={onSelectQuality}
+        onPickTeam={onPickTeam}
+        onDismiss={onDismiss}
+        theme={theme}
+      />
+    );
+
+    expect(screen.getByText('Welcome to Dynasty Hoops GM')).toBeTruthy();
+    expect(screen.getByText('TEAM QUALITY')).toBeTruthy();
+    expect(screen.getByText('CHOOSE YOUR FRANCHISE')).toBeTruthy();
+
+    await fireEvent.press(screen.getByText('Contender'));
+    expect(onSelectQuality).toHaveBeenCalledWith('contender');
+
+    await fireEvent.press(screen.getByText('Harbor Comets'));
+    expect(onPickTeam).toHaveBeenCalledWith('T2');
+
+    await fireEvent.press(screen.getByText('Start Managing'));
+    expect(onDismiss).toHaveBeenCalled();
+  });
+});
+
+describe('TabBar', () => {
+  test('shows the four tabs and reports tab presses', async () => {
+    const onSelectTab = jest.fn();
+    await render(
+      <TabBar
+        activeTab="hub"
+        offseason={false}
+        unreadNews={0}
+        onSelectTab={onSelectTab}
+        theme={theme}
+      />
+    );
+
+    for (const label of ['Hub', 'Roster', 'Trade', 'League']) {
+      expect(screen.getByText(label)).toBeTruthy();
+    }
+    await fireEvent.press(screen.getByText('Trade'));
+    expect(onSelectTab).toHaveBeenCalledWith('trade');
+  });
+
+  test('shows the Offseason label and an unread news badge in the League tab', async () => {
+    await render(
+      <TabBar
+        activeTab="league"
+        offseason
+        unreadNews={3}
+        onSelectTab={jest.fn()}
+        theme={theme}
+      />
+    );
+
+    expect(screen.getByText('Offseason')).toBeTruthy();
+    expect(screen.getByText('3')).toBeTruthy();
+    expect(screen.getByLabelText('League, 3 unread news')).toBeTruthy();
+  });
+});
+
+describe('BusyOverlay', () => {
+  test('shows its label while visible', async () => {
+    await render(<BusyOverlay visible label="Simulating day..." theme={theme} />);
+    expect(screen.getByText('Simulating day...')).toBeTruthy();
+  });
+});

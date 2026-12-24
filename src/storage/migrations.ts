@@ -19,7 +19,7 @@ import type { LeagueSnapshot, Team, TeamStrategy } from '../engine/types';
  * step to MIGRATION_STEPS whenever the snapshot shape changes. Saves without
  * a `schemaVersion` are version 0.
  */
-export const CURRENT_SCHEMA_VERSION = 7;
+export const CURRENT_SCHEMA_VERSION = 9;
 
 /**
  * v0 -> v1: all backfills that existed before schemaVersion was introduced
@@ -163,6 +163,38 @@ export function migrateV6ToV7(snapshot: LeagueSnapshot): LeagueSnapshot {
   };
 }
 
+/**
+ * v7 -> v8: optional gameplay fields were added: `Team.trainingFocus`,
+ * `Team.tradeBlockIds`, `Player.morale`, `Player.buyoutBlock` and
+ * `PlayerContract.twoWay`. Old saves use the defaults (balanced training, no
+ * trade block, neutral morale, no buyout blocks, no two-way deals), so only
+ * the schema version moves.
+ */
+export function migrateV7ToV8(snapshot: LeagueSnapshot): LeagueSnapshot {
+  return snapshot;
+}
+
+/**
+ * v8 -> v9: optional `Team.trainingIntensity` was added (absent = Medium), the
+ * `Team.trainingFocus` value 'conditioning' was merged into 'athleticism'
+ * (stamina and hustle now develop under Athleticism; durability no longer
+ * trains), and 'balanced' is shown as Rest. Old saves keep their focus; a
+ * 'conditioning' focus moves to 'athleticism'.
+ */
+export function migrateV8ToV9(snapshot: LeagueSnapshot): LeagueSnapshot {
+  if (!snapshot.teams.some((t) => (t.trainingFocus as string | undefined) === 'conditioning')) {
+    return snapshot;
+  }
+  return {
+    ...snapshot,
+    teams: snapshot.teams.map((t) =>
+      (t.trainingFocus as string | undefined) === 'conditioning'
+        ? { ...t, trainingFocus: 'athleticism' }
+        : t
+    ),
+  };
+}
+
 export type SnapshotMigration = (snapshot: LeagueSnapshot) => LeagueSnapshot;
 
 /** Ordered migrations: MIGRATION_STEPS[i] upgrades version i to i + 1. */
@@ -174,6 +206,8 @@ export const MIGRATION_STEPS: SnapshotMigration[] = [
   migrateV4ToV5,
   migrateV5ToV6,
   migrateV6ToV7,
+  migrateV7ToV8,
+  migrateV8ToV9,
 ];
 
 /**

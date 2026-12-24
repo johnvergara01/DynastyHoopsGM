@@ -820,3 +820,72 @@ test('runCpuTrades: CPU deals can carry protected picks and swap rights', () => 
   assert.ok(protectedPicks > 0, 'expected at least one CPU trade with a protected pick');
   assert.ok(swapRights > 0, 'expected at least one CPU trade with swap rights');
 });
+
+// ---------------------------------------------------------------------------
+// CPU three-team trades
+// ---------------------------------------------------------------------------
+
+test('runCpuTrades: CPU three-team deals are legal, keep rosters valid and never touch user teams', () => {
+  const w = getWorld();
+  const pristine = cloneTradeWorld(w);
+  let threeTeamDeals = 0;
+  let totalTrades = 0;
+
+  for (let seed = 1; seed <= 40; seed++) {
+    const world = cloneTradeWorld(w);
+    const out = withSeededRandom(seed, () =>
+      runCpuTrades(world.teams, world.players, world.futurePicks, w.userTeamId, 2026, 2, CAP)
+    );
+    totalTrades += out.trades.length;
+    for (const line of out.trades) {
+      assert.match(line, /^TRADE: /);
+      if (!line.includes('three-team deal')) continue;
+      threeTeamDeals += 1;
+      // A three-team line lists at least three directed asset moves.
+      const legs = line.split('; ');
+      assert.ok(legs.length >= 3, `three-team deal needs at least three legs: ${line}`);
+    }
+    // Inputs are not mutated.
+    assert.deepEqual(world, pristine);
+
+    // The user team and the user-claimed team keep their players and picks.
+    for (const id of [w.userTeamId, w.claimedTeamId]) {
+      const beforeRoster = pristine.players
+        .filter((x) => x.teamId === id)
+        .map((x) => x.id)
+        .sort();
+      const afterRoster = out.players
+        .filter((x) => x.teamId === id)
+        .map((x) => x.id)
+        .sort();
+      assert.deepEqual(afterRoster, beforeRoster, `${id} roster changed`);
+      const beforePicks = pristine.futurePicks
+        .filter((fp) => fp.ownerTeamId === id)
+        .map((fp) => fp.id)
+        .sort();
+      const afterPicks = out.futurePicks
+        .filter((fp) => fp.ownerTeamId === id)
+        .map((fp) => fp.id)
+        .sort();
+      assert.deepEqual(afterPicks, beforePicks, `${id} picks changed`);
+    }
+
+    // No players or picks lost or created, every roster stays legal.
+    assert.equal(out.players.length, pristine.players.length, 'no players lost or created');
+    assert.equal(out.futurePicks.length, pristine.futurePicks.length, 'no picks lost or created');
+    for (const t of out.teams) {
+      const roster = out.players.filter((x) => x.teamId === t.id);
+      assert.ok(roster.length >= 8 && roster.length <= 15, `${t.id} roster size ${roster.length}`);
+      const ids = new Set(roster.map((x) => x.id));
+      assert.ok(t.startingLineupIds.length >= 5, `${t.id} has fewer than 5 starters`);
+      for (const id of t.startingLineupIds) assert.ok(ids.has(id), `${id} is not on ${t.id}`);
+    }
+    // Every pick is still owned by a league team.
+    const teamIds = new Set(out.teams.map((t) => t.id));
+    for (const fp of out.futurePicks) {
+      assert.ok(teamIds.has(fp.ownerTeamId), 'pick owner is a league team');
+    }
+  }
+  assert.ok(totalTrades > 0, 'expected CPU trades');
+  assert.ok(threeTeamDeals > 0, 'expected at least one CPU three-team deal across 40 seeds');
+});
