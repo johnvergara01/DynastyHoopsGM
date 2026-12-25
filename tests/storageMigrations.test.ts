@@ -146,7 +146,7 @@ test('migrateSnapshot: a legacy v0 save gets every backfill and the current sche
   const migrated = migrateSnapshot(before);
 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(CURRENT_SCHEMA_VERSION, 13);
+  assert.equal(CURRENT_SCHEMA_VERSION, 17);
   // v6 -> v7: in-season saves get a preview of the next draft class.
   assert.equal(migrated.draftPreview?.draftYear, 2027);
   assert.equal(migrated.draftPreview?.prospects.length, draftClassSizeFor(16));
@@ -434,10 +434,15 @@ test('migrateSnapshot: v11 -> v12 applies the new team colors to standard teams 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
   assert.equal(migrated.teams[0].logo.primaryColor, '#00538C');
   assert.equal(migrated.teams[0].logo.secondaryColor, '#B8A26B');
-  assert.equal(migrated.teams[0].logo.shape, v11.teams[0].logo.shape);
+  // v14 -> v15 also applies the name-acronym monogram and name-themed shape.
+  assert.equal(migrated.teams[0].logo.monogram, 'DW');
+  assert.equal(migrated.teams[0].logo.shape, 'shield');
   assert.equal(migrated.teams[1].logo.primaryColor, '#CE1141');
   assert.equal(migrated.teams[1].logo.secondaryColor, '#000000');
+  assert.equal(migrated.teams[1].logo.monogram, 'CW');
+  assert.equal(migrated.teams[1].logo.shape, 'banner');
   assert.equal(migrated.teams[2].logo.primaryColor, v11.teams[2].logo.primaryColor);
+  assert.equal(migrated.teams[2].logo.shape, v11.teams[2].logo.shape, 'custom ids keep their logo');
   assert.equal(JSON.stringify(v11), before, 'input snapshot is not mutated');
 });
 
@@ -464,8 +469,78 @@ test('migrateSnapshot: v12 -> v13 renames standard generated teams to the new na
   assert.equal(migrated.teams[0].name, 'Wranglers');
   assert.equal(migrated.teams[1].name, 'Wind');
   assert.equal(migrated.teams[2].name, v12.teams[2].name);
-  assert.equal(migrated.teams[0].abbreviation, v12.teams[0].abbreviation);
+  // v16 -> v17 also sets the standard abbreviation for the id.
+  assert.equal(migrated.teams[0].abbreviation, 'DAL');
+  assert.equal(migrated.teams[2].abbreviation, v12.teams[2].abbreviation);
   assert.equal(JSON.stringify(v12), before, 'input snapshot is not mutated');
+});
+
+test('migrateSnapshot: v13 -> v14 -> v15 keeps old logos optional and updates standard teams\' monograms and shapes', () => {
+  const { teams, players } = league16();
+  const v13: LeagueSnapshot = {
+    ...makeSnapshotShell(
+      teams.map((t, i) =>
+        i === 0
+          ? {
+              ...t,
+              id: 'team-18',
+              logo: { ...t.logo, monogram: 'OKC', shape: 'diamond' as const },
+            }
+          : i === 1
+            ? { ...t, id: 'team-09', logo: { ...t.logo, monogram: 'LAM', shape: 'shield' as const } }
+            : t
+      ),
+      players
+    ),
+    schemaVersion: 13,
+  };
+  const before = JSON.stringify(v13);
+
+  const migrated = migrateSnapshot(v13);
+
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  // v14 -> v15: name-acronym monograms and name-themed shapes for standard ids.
+  assert.equal(migrated.teams[0].logo.monogram, 'OCB');
+  assert.equal(migrated.teams[0].logo.shape, 'octagon');
+  assert.equal(migrated.teams[1].logo.monogram, 'LAS');
+  assert.equal(migrated.teams[1].logo.shape, 'star');
+  assert.equal(migrated.teams[2].logo.monogram, 'E3');
+  assert.equal(migrated.teams[2].logo.shape, 'circle');
+  // v13 -> v14: no start-of-season snapshot is backfilled on old saves.
+  for (const p of migrated.players) assert.equal(p.seasonStartRatings, undefined);
+  assert.equal(JSON.stringify(v13), before, 'input snapshot is not mutated');
+});
+
+test('migrateSnapshot: v16 -> v17 fixes stale standard team abbreviations', () => {
+  const { teams, players } = league16();
+  const v16: LeagueSnapshot = {
+    ...makeSnapshotShell(
+      teams.map((t, i) =>
+        i === 0
+          ? { ...t, id: 'team-05', abbreviation: 'SFA' }
+          : i === 1
+            ? { ...t, id: 'team-09', abbreviation: 'LAM' }
+            : i === 2
+              ? { ...t, id: 'team-15', abbreviation: 'NOL' }
+              : i === 3
+                ? { ...t, id: 'team-01', abbreviation: 'DAL' }
+                : t
+      ),
+      players
+    ),
+    schemaVersion: 16,
+  };
+  const before = JSON.stringify(v16);
+
+  const migrated = migrateSnapshot(v16);
+
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal(migrated.teams[0].abbreviation, 'SFS');
+  assert.equal(migrated.teams[1].abbreviation, 'LAS');
+  assert.equal(migrated.teams[2].abbreviation, 'NOC');
+  assert.equal(migrated.teams[3].abbreviation, 'DAL');
+  assert.equal(migrated.teams[4].abbreviation, v16.teams[4].abbreviation, 'custom ids keep their abbreviation');
+  assert.equal(JSON.stringify(v16), before, 'input snapshot is not mutated');
 });
 
 test('migrateSnapshot: current and future versions are returned unchanged', () => {
@@ -498,6 +573,7 @@ test('buildCloudStateJson: includes every snapshot field in the cloud payload', 
     'pendingTradeOffer',
     'players',
     'playoffs',
+    'prospectScouting',
     'schedule',
     'schemaVersion',
     'seasonGoals',
@@ -546,7 +622,7 @@ test('buildCloudStateJson: a minimal snapshot fills defaults for optional fields
 });
 
 test('cloud push then pull round-trips every field', () => {
-  const snap = syncedSnapshot();
+  const snap = { ...syncedSnapshot(), prospectScouting: { prospect: { visits: 2, lastWindow: 202601 } } };
   const row: CloudLeagueRow = {
     id: 'league-1',
     name: 'Test League',
@@ -575,6 +651,7 @@ test('cloud push then pull round-trips every field', () => {
   assert.deepEqual(pulled.teams, snap.teams);
   assert.deepEqual(pulled.players, snap.players);
   assert.deepEqual(pulled.schedule, snap.schedule);
+  assert.deepEqual(pulled.prospectScouting, snap.prospectScouting ?? {});
   assert.deepEqual(pulled.news, snap.news);
   assert.equal(pulled.newsSeenKey, snap.newsSeenKey);
   assert.deepEqual(pulled.watchlistIds, snap.watchlistIds);

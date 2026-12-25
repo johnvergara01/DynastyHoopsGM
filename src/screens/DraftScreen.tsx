@@ -5,12 +5,15 @@ import { PlayerQuickView } from '../components/PlayerQuickView';
 import { PlayerPortrait } from '../components/PlayerPortrait';
 import { getPlayerArchetype } from '../engine/archetype';
 import { prospectValue } from '../engine/draft';
+import { prospectCeilingRange } from '../engine/scouting';
+import { scoutedRatings, scoutingConfidence, canScoutProspect } from '../engine/prospectScouting';
 import { LeagueSnapshot, Player, Position } from '../engine/types';
 import { Theme, useTheme } from '../theme';
 import { ratingValueColor } from '../utils/grades';
 
 interface DraftScreenProps {
   snapshot: LeagueSnapshot;
+  onScout?: (id: string) => void;
 }
 
 const POSITIONS: (Position | 'ALL')[] = ['ALL', 'PG', 'SG', 'SF', 'PF', 'C'];
@@ -35,7 +38,7 @@ function isGenerational(p: Player): boolean {
  * draft itself it lists the prospects still available; otherwise it shows the
  * class preview saved on the snapshot. Tap a prospect for his scouting report.
  */
-export function DraftScreen({ snapshot }: DraftScreenProps) {
+export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [pos, setPos] = useState<Position | 'ALL'>('ALL');
@@ -57,8 +60,10 @@ export function DraftScreen({ snapshot }: DraftScreenProps) {
     return preview?.prospects ?? [];
   }, [liveDraft, lotteryPhase, off, draftDone, preview]);
   const ranked = useMemo(
-    () => [...available].sort((a, b) => prospectValue(b) - prospectValue(a)),
-    [available]
+    () => [...available].sort((a, b) =>
+      prospectValue({ ...b, ratings: scoutedRatings(b, scoutingConfidence(snapshot, b.id)) }) -
+      prospectValue({ ...a, ratings: scoutedRatings(a, scoutingConfidence(snapshot, a.id)) })),
+    [available, snapshot]
   );
   const rankById = useMemo(() => {
     const map = new Map<string, number>();
@@ -129,7 +134,9 @@ export function DraftScreen({ snapshot }: DraftScreenProps) {
       <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
         {shown.map((p) => {
           const rank = rankById.get(p.id) ?? 0;
-          const gen = isGenerational(p);
+          const confidence = scoutingConfidence(snapshot, p.id);
+          const estimate = { ...p, ratings: scoutedRatings(p, confidence) };
+          const gen = isGenerational(estimate);
           return (
             <TouchableOpacity
               key={p.id}
@@ -150,12 +157,12 @@ export function DraftScreen({ snapshot }: DraftScreenProps) {
               </View>
               <View style={styles.rightCol}>
                 <Text style={styles.ovrPot}>
-                  <Text style={{ color: ratingValueColor(p.ratings.overall) }}>
-                    {p.ratings.overall}
+                  <Text style={{ color: ratingValueColor(estimate.ratings.overall) }}>
+                    {estimate.ratings.overall}
                   </Text>
                   <Text style={styles.potText}> / </Text>
-                  <Text style={{ color: ratingValueColor(p.ratings.potential) }}>
-                    {p.ratings.potential}
+                  <Text style={{ color: ratingValueColor(estimate.ratings.potential) }}>
+                    {prospectCeilingRange(p, confidence)}
                   </Text>
                 </Text>
                 <Text style={[styles.proj, gen && styles.projGen]}>
@@ -171,6 +178,9 @@ export function DraftScreen({ snapshot }: DraftScreenProps) {
       </ScrollView>
 
       <PlayerQuickView
+        scoutingConfidence={scouted ? scoutingConfidence(snapshot, scouted.id) : 0.4}
+        canScout={!!scouted && canScoutProspect(snapshot, scouted.id)}
+        onScout={onScout}
         player={scouted}
         teams={snapshot.teams}
         uncontractedLabel="Draft Prospect"

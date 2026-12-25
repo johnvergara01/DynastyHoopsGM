@@ -8,6 +8,9 @@ import { fireEvent, render, screen } from '@testing-library/react-native';
 
 import { BoxScoreModal } from '../../src/components/BoxScoreModal';
 import { PlayerQuickView } from '../../src/components/PlayerQuickView';
+import { TeamLogo } from '../../src/components/TeamLogo';
+import { TEAM_EMBLEMS } from '../../src/components/teamLogoArtwork';
+import { LEAGUE_TEAM_COLORS, LEAGUE_TEAM_LOGOS } from '../../src/engine/generateLeague';
 import { makeGameBox, makeTestLeague } from './fixtures';
 
 describe('PlayerQuickView', () => {
@@ -62,24 +65,38 @@ describe('BoxScoreModal', () => {
     expect(screen.getByText('Dynamos vs Comets')).toBeTruthy();
     expect(screen.getByText('98')).toBeTruthy();
     expect(screen.getByText('101')).toBeTruthy();
-    expect(screen.getByText('Marcus Reed')).toBeTruthy();
-    expect(screen.getByText('Eli Vance')).toBeTruthy();
-    expect(screen.getByText('Harbor Comets')).toBeTruthy();
+    // Yahoo-style scoreboard: quarter columns and total header.
+    expect(screen.getByText('T')).toBeTruthy();
+    expect(screen.getAllByText('25').length).toBe(5);
+    // Player stats start on the home team, with one team table at a time.
+    expect(screen.getByText('PLAYER STATS')).toBeTruthy();
     expect(screen.getByText('Metro Dynamos')).toBeTruthy();
-    // ESPN-style stat table: shared column headers, split FG/3PT/FT values,
-    // one horizontal stats ScrollView per team, and a Team totals row.
-    expect(screen.getAllByText('PLAYER').length).toBe(2);
-    expect(screen.getAllByText('MIN').length).toBe(2);
-    expect(screen.getAllByText('PTS').length).toBe(2);
-    expect(screen.getAllByText('FG').length).toBe(2);
-    expect(screen.getAllByText('3PT').length).toBe(2);
-    expect(screen.getAllByText('FT').length).toBe(2);
-    // Each value appears for the player row and again in the Team totals row.
-    expect(screen.getAllByText('8/16').length).toBe(4);
-    expect(screen.getAllByText('2/5').length).toBe(4);
-    expect(screen.getAllByText('2/2').length).toBe(4);
-    expect(screen.getAllByText('Team').length).toBe(2);
+    expect(screen.getByText('Harbor Comets')).toBeTruthy();
+    expect(screen.getByText('Marcus Reed')).toBeTruthy();
+    expect(screen.queryByText('Eli Vance')).toBeNull();
+    expect(screen.getByText('Starters')).toBeTruthy();
+    // Yahoo-style stat table: shared column headers, split FG/3PT/FT values,
+    // one horizontal stats ScrollView for the selected team, Team Totals row.
+    expect(screen.getAllByText('PLAYER').length).toBe(1);
+    expect(screen.getAllByText('MIN').length).toBe(1);
+    expect(screen.getAllByText('PTS').length).toBe(1);
+    expect(screen.getAllByText('FG').length).toBe(1);
+    expect(screen.getAllByText('3PT').length).toBe(1);
+    expect(screen.getAllByText('FT').length).toBe(1);
+    expect(screen.getByText('OR')).toBeTruthy();
+    expect(screen.getByText('DR')).toBeTruthy();
+    expect(screen.getByText('+/-')).toBeTruthy();
+    // Each value appears for the player row and again in the Team Totals row.
+    expect(screen.getAllByText('8/16').length).toBe(2);
+    expect(screen.getAllByText('2/5').length).toBe(2);
+    expect(screen.getAllByText('2/2').length).toBe(2);
+    expect(screen.getByText('Team Totals')).toBeTruthy();
     expect(screen.getByTestId('box-stats-T1')).toBeTruthy();
+    expect(screen.queryByTestId('box-stats-T2')).toBeNull();
+    // Pressing the other team in the toggle shows its table instead.
+    await fireEvent.press(screen.getByText('Comets'));
+    expect(screen.getByText('Eli Vance')).toBeTruthy();
+    expect(screen.queryByText('Marcus Reed')).toBeNull();
     expect(screen.getByTestId('box-stats-T2')).toBeTruthy();
 
     await fireEvent.press(screen.getByText('Play-by-Play'));
@@ -94,5 +111,50 @@ describe('BoxScoreModal', () => {
       <BoxScoreModal visible title="Old Game" loading={false} box={undefined} onClose={jest.fn()} />
     );
     expect(screen.getByText(/archived for this game/)).toBeTruthy();
+  });
+});
+
+describe('TeamLogo', () => {
+  test('has a bespoke SVG emblem for every generated league team', async () => {
+    const entries = Object.entries(LEAGUE_TEAM_LOGOS);
+    expect(entries.length).toBe(30);
+    await render(
+      <>
+        {entries.map(([id, cfg]) => {
+          expect(TEAM_EMBLEMS[cfg.monogram]).toBeDefined();
+          const colors = LEAGUE_TEAM_COLORS[id];
+          return (
+            <TeamLogo
+              key={id}
+              logo={{
+                primaryColor: colors.primary,
+                secondaryColor: colors.secondary,
+                shape: cfg.shape,
+                monogram: cfg.monogram,
+              }}
+              size={40}
+            />
+          );
+        })}
+      </>
+    );
+    for (const [, cfg] of entries) {
+      expect(screen.getByLabelText(`${cfg.monogram} team logo`)).toBeTruthy();
+    }
+  });
+
+  test('falls back to the monogram text badge for custom teams', async () => {
+    await render(
+      <TeamLogo
+        logo={{
+          primaryColor: '#123456',
+          secondaryColor: '#ABCDEF',
+          shape: 'shield',
+          monogram: 'XYZ',
+        }}
+        size={40}
+      />
+    );
+    expect(screen.getByText('XYZ')).toBeTruthy();
   });
 });

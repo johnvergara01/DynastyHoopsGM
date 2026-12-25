@@ -19,6 +19,7 @@ import {
 } from '../engine/offseason';
 import type { GameSimulationResult } from '../engine/simulateGame';
 import type { LeagueSnapshot } from '../engine/types';
+import { observeProspect } from '../engine/prospectScouting';
 import { OffseasonScreen } from '../screens/OffseasonScreen';
 
 type OffseasonScreenProps = React.ComponentProps<typeof OffseasonScreen>;
@@ -52,6 +53,7 @@ export function OffseasonTab({
   return (
     <OffseasonScreen
       snapshot={snapshot}
+      onScout={(id) => { const next = observeProspect(snapshot, id); if (next !== snapshot) void persist(next); }}
       isBusy={simulating}
       onResign={(playerId, years, salary) => {
         const res = resignPlayer(snapshot, playerId, years, salary);

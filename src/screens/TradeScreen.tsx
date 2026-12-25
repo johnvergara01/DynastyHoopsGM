@@ -1830,10 +1830,16 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
 
       {tradeMode === 'two' && (
       <>
+      <Text style={styles.assetLegend}>
+        Tap player or pick to toggle · ~ = trade value
+      </Text>
       {/* Two-column Asset Picker */}
       <View style={styles.columns}>
         <View style={styles.column}>
-          <Text style={styles.colHeader}>{userTeam?.abbreviation} ASSETS</Text>
+          <View style={styles.colHeaderRow}>
+            {userTeam && <TeamLogo logo={userTeam.logo} size={16} />}
+            <Text style={styles.colHeader}>{userTeam?.abbreviation} ASSETS</Text>
+          </View>
           <ScrollView
             nestedScrollEnabled
             style={styles.columnScroll}
@@ -1853,8 +1859,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                       {p.firstName.charAt(0)}. {p.lastName}
                     </Text>
                     <Text style={[styles.playerOvr, { color: ratingValueColor(p.ratings.overall) }]}>
-            {p.ratings.overall}
-          </Text>
+                      {p.ratings.overall}
+                    </Text>
+                    <Text style={[styles.cardToggle, selected && styles.cardToggleSelected]}>
+                      {selected ? '✓' : '+'}
+                    </Text>
                   </View>
                   <Text style={styles.playerMeta}>
                     {p.position} · {p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~{Math.round(playerTradeValue(p))}
@@ -1977,7 +1986,10 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         </View>
 
         <View style={styles.column}>
-          <Text style={styles.colHeader}>{partnerTeam?.abbreviation} ASSETS</Text>
+          <View style={styles.colHeaderRow}>
+            {partnerTeam && <TeamLogo logo={partnerTeam.logo} size={16} />}
+            <Text style={styles.colHeader}>{partnerTeam?.abbreviation} ASSETS</Text>
+          </View>
           <ScrollView
             nestedScrollEnabled
             style={styles.columnScroll}
@@ -1997,8 +2009,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                       {p.firstName.charAt(0)}. {p.lastName}
                     </Text>
                     <Text style={[styles.playerOvr, { color: ratingValueColor(p.ratings.overall) }]}>
-            {p.ratings.overall}
-          </Text>
+                      {p.ratings.overall}
+                    </Text>
+                    <Text style={[styles.cardToggle, selected && styles.cardToggleSelected]}>
+                      {selected ? '✓' : '+'}
+                    </Text>
                   </View>
                   <Text style={styles.playerMeta}>
                     {p.position} · {p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~{Math.round(playerTradeValue(p))}
@@ -2590,10 +2605,21 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontWeight: '900',
   },
   proposeBtnDisabled: {
-    backgroundColor: t.border,
+    backgroundColor: t.inset,
+    borderWidth: 1,
+    borderColor: t.border,
+    opacity: 0.55,
   },
   proposeBtnTextDisabled: {
-    color: t.textMuted,
+    color: t.textDim,
+  },
+  assetLegend: {
+    color: t.textDim,
+    fontSize: 10,
+    fontWeight: '600',
+    textAlign: 'center',
+    marginBottom: 8,
+    marginTop: -6,
   },
   columns: {
     flexDirection: 'row',
@@ -2605,13 +2631,29 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   columnScroll: {
     maxHeight: 420,
   },
+  colHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginBottom: 8,
+  },
   colHeader: {
     color: t.textMuted,
     fontSize: 12,
     fontWeight: '800',
     letterSpacing: 0.8,
-    marginBottom: 8,
+  },
+  cardToggle: {
+    color: t.textDim,
+    fontSize: 13,
+    fontWeight: '800',
+    marginLeft: 5,
+    width: 14,
     textAlign: 'center',
+  },
+  cardToggleSelected: {
+    color: t.brand,
   },
   pickCard: {
     backgroundColor: t.inset,

@@ -26,6 +26,7 @@ import {
   offStyleOf,
   paceFit,
   profileForRoster,
+  profileForRotation,
   skillFit,
   strategyForStyles,
   suggestedStrategy,
@@ -36,6 +37,14 @@ import { makePlayer } from './helpers';
 
 const close = (a: number, b: number, eps = 1e-9) =>
   assert.ok(Math.abs(a - b) < eps, `${a} is not close to ${b}`);
+
+test('rotation profile weights minutes and excludes injured players', () => {
+  const starter = { ...makePlayer({ id: 'starter', teamId: 'T', ovr: 90 }), rotationMinutes: 30 };
+  const bench = { ...makePlayer({ id: 'bench', teamId: 'T', ovr: 60 }), rotationMinutes: 10 };
+  const hurt = { ...makePlayer({ id: 'hurt', teamId: 'T', ovr: 99,
+    injury: { description: 'Sprain', daysRemaining: 4 } }), rotationMinutes: 40 };
+  close(profileForRotation([starter, bench, hurt]).avgOvr, 82.5);
+});
 
 interface Spec {
   ovr: number;

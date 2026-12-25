@@ -39,6 +39,8 @@
     "analyze:trades": "tsx scripts/analyzeTrades.ts",
     "analyze:styles": "tsx scripts/analyzeStyleSweep.ts",
     "analyze:training": "tsx scripts/analyzeTraining.ts",
+    "analyze:rotations": "tsx scripts/analyzeRotations.ts",
+    "analyze:long": "tsx scripts/analyzeLongLeague.ts",
     "test": "tsx --test tests/*.test.ts",
     "test:ui": "jest"
   },

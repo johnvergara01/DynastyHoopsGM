@@ -76,7 +76,7 @@ import type {
   Player,
   SeasonHistoryEntry,
 } from '../src/engine/types';
-import { makePlayer, makeSnapshotShell, makeTeam, withSeededRandom } from './helpers';
+import { makePlayer, makeRatings, makeSnapshotShell, makeTeam, withSeededRandom } from './helpers';
 
 const SEED = 20261220;
 const CAP = 140_000_000;
@@ -1916,6 +1916,96 @@ test('startNextSeason: new deals play at the agreed salary; older deals get the 
   );
 });
 
+test('beginOffseason: progression is decided from start-of-season ratings and keeps in-season training gains', () => {
+  const SKILLS = [
+    'finishing', 'closeRange', 'midRange', 'threePoint', 'freeThrow',
+    'passing', 'ballHandling', 'offensiveRebounding', 'offenseIQ',
+    'perimeterDefense', 'interiorDefense', 'steals', 'blocks',
+    'defensiveRebounding', 'defenseIQ', 'speed', 'strength',
+    'vertical', 'hustle', 'stamina', 'durability',
+  ] as const;
+
+  const build = (prospect: Player): LeagueSnapshot => {
+    const teams = [
+      makeTeam('EA', { conference: 'East', wins: 1, losses: 0 }),
+      makeTeam('WE', { conference: 'West', wins: 0, losses: 1 }),
+    ];
+    const fillers: Player[] = [];
+    for (let i = 0; i < 5; i++) {
+      fillers.push(makePlayer({ id: `ea-fill-${i}`, teamId: 'EA', ovr: 75, age: 27, salaryM: 8, years: 2 }));
+      fillers.push(makePlayer({ id: `we-fill-${i}`, teamId: 'WE', ovr: 75, age: 27, salaryM: 8, years: 2 }));
+    }
+    return makeSnapshotShell(teams, [prospect, ...fillers], { hallOfFame: [] });
+  };
+
+  // A prospect with start-of-season ratings (startOvr, potential 90) whose
+  // current ratings have moved to currentOvr (in-season training).
+  const prospect = (age: number, startOvr: number, currentOvr: number, snapshot: boolean): Player => {
+    const base = makePlayer({
+      id: 'p1',
+      teamId: 'EA',
+      ovr: startOvr,
+      pot: 90,
+      age,
+      salaryM: 5,
+      years: 2,
+    });
+    return {
+      ...base,
+      seasonStats: { ...base.seasonStats, gamesPlayed: 70, minutes: 2100 },
+      ratings: makeRatings(currentOvr, 90, currentOvr),
+      ...(snapshot ? { seasonStartRatings: makeRatings(startOvr, 90, startOvr) } : {}),
+    };
+  };
+
+  const run = (snap: LeagueSnapshot) =>
+    playerById(withSeededRandom(SEED + 41, () => beginOffseason(snap).snapshot), 'p1');
+
+  // Same start-of-season ratings (70 OVR, potential 90): one prospect trained
+  // up to 74 during the season, the other did not. Both get the same growth
+  // roll, and the trained prospect keeps his +4 training gain on every skill.
+  const untrained = run(build(prospect(21, 70, 70, true)));
+  const trained = run(build(prospect(21, 70, 74, true)));
+  for (const key of SKILLS) {
+    assert.equal(
+      trained.ratings[key],
+      Math.min(99, untrained.ratings[key] + 4),
+      `${key}: in-season training gain is kept`
+    );
+  }
+  assert.equal(trained.ratings.potential, untrained.ratings.potential, 'same ceiling growth');
+  assert.ok(
+    trained.ratings.overall >= untrained.ratings.overall + 3,
+    'the trained prospect keeps his overall gain'
+  );
+  assert.equal(trained.seasonStartRatings, undefined, 'the old snapshot is cleared in the offseason');
+  // The progression report shows the start-of-season overall on the left and
+  // the overall after training plus offseason progression on the right.
+  const trainedEntry = withSeededRandom(SEED + 41, () =>
+    beginOffseason(build(prospect(21, 70, 74, true))).snapshot
+  ).offseason?.report.userTeam.find((e) => e.playerId === 'p1');
+  assert.ok(trainedEntry, 'prospect is in the progression report');
+  assert.equal(trainedEntry.before, 70, 'left number is the start-of-season overall');
+  assert.equal(trainedEntry.after, trained.ratings.overall, 'right number includes training and progression');
+
+  // No snapshot (old save or a player added mid-season): progression falls
+  // back to the current ratings, so a player already at 86 has a smaller gap
+  // to 90 than the same player measured from his start-of-season 70.
+  const runFixed = (snap: LeagueSnapshot) =>
+    playerById(withFixedRandom(0.35, () => beginOffseason(snap).snapshot), 'p1');
+  const noSnapshot = runFixed(build(prospect(25, 70, 86, false)));
+  const fromStart = runFixed(build(prospect(25, 70, 86, true)));
+  let grewMore = false;
+  for (const key of SKILLS) {
+    assert.ok(
+      noSnapshot.ratings[key] <= fromStart.ratings[key],
+      `${key}: fallback growth is no larger than start-based growth`
+    );
+    if (noSnapshot.ratings[key] < fromStart.ratings[key]) grewMore = true;
+  }
+  assert.ok(grewMore, 'start-of-season ratings drive growth when the snapshot exists');
+});
+
 test('startNextSeason: simulates the remaining FA days and resets for the new season', () => {
   const w = getFixture();
   const room = withExtraFas(makeUserRoom(w.postFa), [
@@ -1965,6 +2055,11 @@ test('startNextSeason: simulates the remaining FA days and resets for the new se
     const rosterIds = new Set(next.players.filter((p) => p.teamId === t.id).map((p) => p.id));
     assert.ok(t.startingLineupIds.length >= 5, `${t.id} has 5 starters`);
     for (const id of t.startingLineupIds) assert.ok(rosterIds.has(id), `${id} is on ${t.id}`);
+  }
+
+  // Every player starts the new season with a fresh start-of-season snapshot.
+  for (const p of next.players) {
+    assert.deepEqual(p.seasonStartRatings, p.ratings, `${p.id} captures start-of-season ratings`);
   }
 
   // New 82-game schedule for 2027.

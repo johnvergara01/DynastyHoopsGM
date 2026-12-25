@@ -93,6 +93,7 @@ import { hapticSelection, setHapticsEnabled } from './src/app/haptics';
 import { BusyOverlay } from './src/app/BusyOverlay';
 import { OnboardingModal } from './src/app/OnboardingModal';
 import { OffseasonTab } from './src/app/OffseasonTab';
+import { observeProspect } from './src/engine/prospectScouting';
 import { useSimHandlers } from './src/app/useSimHandlers';
 import type { TeamQuality } from './src/app/OnboardingModal';
 import { PersistController } from './src/app/persistController';
@@ -1487,6 +1488,9 @@ export default function App() {
               onTradeForPlayer={handleTradeForPlayer}
               futurePicks={tradeablePicks}
               seasonYear={snapshot.league.seasonYear}
+              nextOpponentId={snapshot.schedule.filter((g) => !g.played && (g.homeTeamId === snapshot.userTeamId || g.awayTeamId === snapshot.userTeamId))
+                .sort((a, b) => a.gameDay - b.gameDay)
+                .map((g) => g.homeTeamId === snapshot.userTeamId ? g.awayTeamId : g.homeTeamId)[0]}
               onUseTradePackage={handleUseTradePackage}
               onExecuteThreeTeamTrade={handleExecuteThreeTeamTrade}
               onUseThreeTeamTradePackage={handleUseThreeTeamTradePackage}
@@ -1499,6 +1503,7 @@ export default function App() {
           {activeTab === 'league' && (
             <LeagueScreen
               snapshot={snapshot}
+              onScout={(id) => { const next = observeProspect(snapshot, id); if (next !== snapshot) void persist(next); }}
               boxScores={boxScores}
               boxScoreIds={boxScoreIds}
               onLoadBoxScore={handleLoadBoxScore}

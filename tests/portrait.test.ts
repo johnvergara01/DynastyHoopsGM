@@ -55,11 +55,9 @@ test('getPlayerPortrait: Asian last names get East Asian features and valid fiel
     assert.ok(['round', 'narrow'].includes(p.eyeShape));
     assert.ok(['none', 'stubble', 'mustache', 'goatee', 'full'].includes(p.facialHair));
     const acc: PortraitAccessories = p.accessories;
+    assert.deepEqual(Object.keys(acc).sort(), ['glasses', 'headband']);
     assert.equal(typeof acc.headband, 'boolean');
     assert.equal(typeof acc.glasses, 'boolean');
-    assert.equal(typeof acc.earring, 'boolean');
-    assert.equal(typeof acc.chain, 'boolean');
-    assert.ok(acc.earringSide === 'left' || acc.earringSide === 'right');
   }
   assert.ok(heritageSet.size >= 1);
 });
@@ -74,7 +72,7 @@ test('getPlayerPortrait: different players get varied looks and accessories', ()
     skins.add(p.skin);
     hairs.add(p.hairStyle);
     const a = p.accessories;
-    if (a.headband || a.glasses || a.earring || a.chain) withAccessory += 1;
+    if (a.headband || a.glasses) withAccessory += 1;
   }
   assert.ok(skins.size >= 3, 'skin tones vary between players');
   assert.ok(hairs.size >= 4, 'hair styles vary between players');

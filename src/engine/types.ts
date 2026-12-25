@@ -208,6 +208,8 @@ export interface LeagueSnapshot {
   waivers?: WaiverEntry[];
   /** The user's goals for the current season (optional for old saves) */
   seasonGoals?: SeasonGoal[];
+  /** User scouting visits, keyed by prospect id. */
+  prospectScouting?: Record<string, { visits: number; lastWindow: number }>;
   /** Upcoming draft class preview (optional for old saves; created at season start) */
   draftPreview?: DraftPreview | null;
 }
@@ -361,10 +363,20 @@ export interface PlayoffState {
   };
 }
 
+export type TeamLogoShape =
+  | 'shield'
+  | 'circle'
+  | 'diamond'
+  | 'hexagon'
+  | 'octagon'
+  | 'triangle'
+  | 'star'
+  | 'banner';
+
 export interface TeamLogoConfig {
   primaryColor: string;
   secondaryColor: string;
-  shape: 'shield' | 'circle' | 'diamond';
+  shape: TeamLogoShape;
   monogram: string;
 }
 
@@ -405,6 +417,12 @@ export interface DeadMoneyEntry {
 }
 
 export interface Team {
+  /** CPU strategy persists across management cycles to reduce abrupt changes. */
+  franchisePlan?: {
+    direction: 'contender' | 'bubble' | 'rebuilding';
+    pending?: 'contender' | 'bubble' | 'rebuilding';
+    observations?: number;
+  };
   id: string;
   ownerUserId: string | null;
   city: string;
@@ -539,6 +557,8 @@ export interface PlayerAwards {
 }
 
 export interface Player {
+  /** CPU trade cooldown after a recent acquisition. */
+  cpuTradeCooldown?: { seasonYear: number; throughDay: number };
   id: string;
   /** Null when the player is an unsigned free agent */
   teamId: string | null;
@@ -557,6 +577,8 @@ export interface Player {
   fatigue: number;
   rotationMinutes: number;
   ratings: PlayerRatings;
+  /** Ratings at the start of the current season (offseason growth/decline is decided from these; absent on old saves). */
+  seasonStartRatings?: PlayerRatings;
   contract: PlayerContract;
   seasonStats: SeasonStats;
   careerStats?: SeasonStats;
@@ -570,6 +592,8 @@ export interface Player {
   onWaivers?: boolean;
   /** Morale 0-100 (absent = 70). Updated each game day from role, wins and playing time. */
   morale?: number;
+  /** Last club for free-agent continuity preferences. */
+  lastTeamId?: string;
   /** Set when the team bought out this contract; he cannot re-sign with them that season */
   buyoutBlock?: { teamId: string; seasonYear: number };
 }

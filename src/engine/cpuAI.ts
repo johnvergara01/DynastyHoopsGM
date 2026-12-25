@@ -13,6 +13,7 @@ import {
   getContractAsk,
   getContractCapHit,
   getContractLengthPreference,
+  getTeamDirection,
   getSalaryFloor,
   MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
@@ -23,13 +24,14 @@ import {
   TRADE_STAR_OVR,
   TradeContext,
   validateTrade,
+  waivePlayer,
 } from './gmActions';
 import { FutureDraftPick, PendingTradeOffer, PickProtection, Player, Position, Team } from './types';
 import { pickStateKey } from './pickStateKey';
 import { isTwoWayPlayer } from './twoWayRules';
 import { executeThreeTeamTrade, ThreeTeamTradeInput } from './threeTeamTrades';
 import { scoutTeam } from './scouting';
-import { coachNudge, profileForRoster, suggestedStrategy } from './teamStyle';
+import { coachNudge, profileForRotation, suggestedStrategy } from './teamStyle';
 
 const STARTER_POSITIONS: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
 const MINUTE_DISTRIBUTION = [35, 34, 32, 31, 30, 22, 18, 15, 13, 10]; // Sums to 240
@@ -38,6 +40,23 @@ const MINUTE_DISTRIBUTION = [35, 34, 32, 31, 30, 22, 18, 15, 13, 10]; // Sums to
 function cpuOfferYears(p: Player): number {
   const pref = getContractLengthPreference(p).preferredYears;
   return pref > 1 && Math.random() < 0.5 ? pref - 1 : pref;
+}
+
+/** Project next-year guaranteed charges using the league cap rollover rules. */
+export function projectedPayroll(team: Team, players: Player[], yearsAhead: number): number {
+  return players.filter((p) => p.teamId === team.id && p.contract.yearsRemaining > yearsAhead)
+    .reduce((sum, p) => {
+      const c = p.contract;
+      const charge = c.over36 && c.yearsRemaining - c.over36.zeroYears <= yearsAhead
+        ? 0 : getContractCapHit(c);
+      return sum + charge;
+    }, 0) + (team.deadMoney ?? []).reduce(
+      (sum, d) => sum + (d.yearsRemaining > yearsAhead ? d.annualSalary : 0), 0
+    );
+}
+
+export function nextYearPayroll(team: Team, players: Player[]): number {
+  return projectedPayroll(team, players, 1);
 }
 
 /**
@@ -49,11 +68,15 @@ export function optimizeTeamLineupAndRotation(
   allPlayers: Player[]
 ): { team: Team; players: Player[] } {
   const roster = allPlayers
-    .filter((p) => p.teamId === team.id)
+    .filter((p) => p.teamId === team.id && !(p.injury && p.injury.daysRemaining > 0))
     .sort((a, b) => b.ratings.overall - a.ratings.overall);
 
   if (roster.length === 0) {
-    return { team, players: allPlayers };
+    if (!allPlayers.some((p) => p.teamId === team.id)) return { team, players: allPlayers };
+    return {
+      team: { ...team, startingLineupIds: [] },
+      players: allPlayers.map((p) => p.teamId === team.id ? { ...p, rotationMinutes: 0 } : p),
+    };
   }
 
   const starterIds: string[] = [];
@@ -115,8 +138,9 @@ export function runCpuRosterManagement(
   players: Player[],
   salaryCap: number,
   userTeamId: string
-): { teams: Team[]; players: Player[] } {
+): { teams: Team[]; players: Player[]; waivedPlayerIds: string[] } {
   let currentPlayers = players.map((p) => ({ ...p }));
+  const waivedPlayerIds: string[] = [];
   const updatedTeams: Team[] = [];
   const capScale = capScaleFor(salaryCap);
 
@@ -131,13 +155,30 @@ export function runCpuRosterManagement(
       .filter((p) => p.teamId === team.id)
       .sort((a, b) => b.ratings.overall - a.ratings.overall);
 
+    const observed = getTeamDirection(
+      team.id, teams.map((t) => t.id === team.id ? { ...t, franchisePlan: undefined } : t), currentPlayers
+    )?.mode ?? 'bubble';
+    const previous = team.franchisePlan;
+    const plan: NonNullable<Team['franchisePlan']> =
+      !previous || previous.direction === observed || previous.pending === observed
+        ? { direction: observed }
+        : { direction: previous.direction, pending: observed, observations: 1 };
     let freeAgents = currentPlayers
       .filter((p) => p.teamId === null && !p.onWaivers)
-      .sort((a, b) => b.ratings.overall - a.ratings.overall);
+      .sort((a, b) => {
+        const fitValue = (p: Player) => {
+          const depth = roster.filter((r) =>
+            r.position === p.position || r.secondaryPosition === p.position
+          ).length;
+          const youth = plan.direction === 'rebuilding' ? Math.max(-1, Math.min(2, (27 - p.age) * 0.4)) : 0;
+          return p.ratings.overall + Math.max(-2, 2 - depth) + youth;
+        };
+        return fitValue(b) - fitValue(a);
+      });
 
     // Teams carry their exceptions through this function; they are reset each startNextSeason.
     const mle = midLevelExceptionAmount(salaryCap);
-    let teamState = team;
+    let teamState: Team = { ...team, franchisePlan: plan };
     // True cap room only (or a minimum deal at the player's own minimum) —
     // over-cap signings must use an exception.
     // `charge` is the first-season cap charge (over-36 deals charge early years more).
@@ -235,7 +276,14 @@ export function runCpuRosterManagement(
         const years = cpuOfferYears(fa);
         const sal = getContractAsk(fa, capScale, years);
         const charge = firstYearCapHit(fa.age, sal, years);
-        const projected = payroll - getContractCapHit(worstPlayer.contract) + charge;
+        const projected = payroll + charge;
+        let strainsFutureCap = false;
+        for (let year = 1; year < Math.min(years, 4); year++) {
+          const futurePayroll = projectedPayroll(teamState, currentPlayers, year);
+          const futureApron = secondApronLine(salaryCap * Math.pow(1.03, year));
+          if (futurePayroll <= futureApron && futurePayroll + sal > futureApron) strainsFutureCap = true;
+        }
+        if (strainsFutureCap) continue;
         if (fitsCapRoom(charge, projected, fa)) {
           upgrade = fa;
           upgradeYears = years;
@@ -253,28 +301,24 @@ export function runCpuRosterManagement(
       if (upgrade && roster.length <= MAX_ROSTER_SIZE) {
         const years = upgradeYears;
         const sal = getContractAsk(upgrade, capScale, years);
-        consumeException(upgradeException, firstYearCapHit(upgrade.age, sal, years));
-        currentPlayers = currentPlayers.map((p) => {
-          if (p.id === worstPlayer.id) {
-            return {
-              ...p,
-              teamId: null,
-              rotationMinutes: 0,
-              contract: { annualSalary: 0, yearsRemaining: 0, playerOption: false },
-            };
-          }
-          if (p.id === upgrade!.id) {
-            return {
-              ...p,
-              teamId: team.id,
-              contract: {
-                ...buildContract(upgrade!.age, sal, years),
-                signedThisOffseason: true,
-              },
-            };
-          }
-          return p;
-        });
+        const released = waivePlayer(worstPlayer.id, team.id, currentPlayers, [teamState]);
+        if (released.ok && released.data) {
+          teamState = released.data.teams[0];
+          consumeException(upgradeException, firstYearCapHit(upgrade.age, sal, years));
+          waivedPlayerIds.push(worstPlayer.id);
+          // The caller registers the waiver window for in-season releases.
+          currentPlayers = released.data.players.map((p) => {
+            if (p.id === worstPlayer.id) {
+              return p;
+            }
+            if (p.id === upgrade!.id) {
+              return { ...p, teamId: team.id, contract: {
+                ...buildContract(upgrade!.age, sal, years), signedThisOffseason: true,
+              } };
+            }
+            return p;
+          });
+        }
       }
     }
 
@@ -282,7 +326,7 @@ export function runCpuRosterManagement(
     // team style toward what the roster is built for
     const optimized = optimizeTeamLineupAndRotation(team, currentPlayers);
     currentPlayers = optimized.players;
-    const prof = profileForRoster(
+    const prof = profileForRotation(
       currentPlayers.filter((p) => p.teamId === team.id)
     );
     updatedTeams.push({
@@ -292,7 +336,7 @@ export function runCpuRosterManagement(
     });
   }
 
-  return { teams: updatedTeams, players: currentPlayers };
+  return { teams: updatedTeams, players: currentPlayers, waivedPlayerIds };
 }
 
 export interface CpuTradeOutcome {
@@ -1089,7 +1133,8 @@ export function runCpuTrades(
   userTeamId: string,
   seasonYear: number,
   maxTrades = 2,
-  salaryCap = 140_000_000
+  salaryCap = 140_000_000,
+  gameDay = 0
 ): CpuTradeOutcome {
   let curTeams = teams;
   let curPlayers = players;
@@ -1121,7 +1166,20 @@ export function runCpuTrades(
     packageCache.clear();
     evenSwapCache.clear();
   };
-  const rosterOf = (id: string) => ctx.rosterByTeam.get(id) ?? [];
+  const rosterOf = (id: string) => (ctx.rosterByTeam.get(id) ?? []).filter((p) =>
+    !p.cpuTradeCooldown || p.cpuTradeCooldown.seasonYear !== seasonYear ||
+    p.cpuTradeCooldown.throughDay < gameDay
+  );
+  const acceptMovedPlayers = (next: Player[]): Player[] | null => {
+    const before = new Map(curPlayers.map((p) => [p.id, p]));
+    for (const p of next) {
+      const old = before.get(p.id);
+      if (old && old.teamId !== p.teamId && old.cpuTradeCooldown?.seasonYear === seasonYear &&
+          old.cpuTradeCooldown.throughDay >= gameDay) return null;
+    }
+    return next.map((p) => before.get(p.id)?.teamId !== p.teamId
+      ? { ...p, cpuTradeCooldown: { seasonYear, throughDay: gameDay + 20 } } : p);
+  };
   const dirOf = (id: string) => ctx.directionByTeam.get(id);
 
   const applyResult = (res: {
@@ -1129,7 +1187,9 @@ export function runCpuTrades(
     data?: { players: Player[]; teams: Team[]; futurePicks: FutureDraftPick[] };
   }): boolean => {
     if (!res.ok || !res.data) return false;
-    curPlayers = res.data.players;
+    const moved = acceptMovedPlayers(res.data.players);
+    if (!moved) return false;
+    curPlayers = moved;
     curTeams = res.data.teams;
     curPicks = res.data.futurePicks;
     rebuild();
@@ -1161,8 +1221,9 @@ export function runCpuTrades(
         threeTeamTries += 1;
         const thirdId = randOf(thirdPool);
         const deal = findCpuThreeTeamDeal(ctx, [sellerId, buyerId, thirdId], userTeamId);
-        if (deal) {
-          curPlayers = deal.result.players;
+        const moved = deal ? acceptMovedPlayers(deal.result.players) : null;
+        if (deal && moved) {
+          curPlayers = moved;
           curTeams = deal.result.teams;
           curPicks = deal.result.futurePicks;
           rebuild();

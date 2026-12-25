@@ -6,11 +6,12 @@ import {
 } from './playoffs';
 import {
   FATIGUE_RECOVERY_PER_REST_DAY,
+  FATIGUE_RECOVERY_AFTER_GAME,
   isPastTradeDeadline,
   simulateCurrentGameDay,
   tradeDeadlineDay,
 } from './schedule';
-import { processWaiversDay } from './waivers';
+import { processWaiversDay, WAIVER_WINDOW_DAYS } from './waivers';
 import { awardRaceCheckpoints, midseasonAwardRaceNews } from './awardRace';
 import { GameInjuryEvent, GameSimulationResult } from './simulateGame';
 import {
@@ -25,7 +26,7 @@ import {
 import { LeagueNewsItem, LeagueSnapshot, Player, Team } from './types';
 import { applyMoraleDay } from './morale';
 import { isTwoWayPlayer } from './twoWayRules';
-import { applyTrainingProgress } from './training';
+import { applyTrainingProgress, suggestedTraining } from './training';
 
 const MAX_NEWS_ITEMS = 100;
 
@@ -398,7 +399,8 @@ export interface LeagueDayResult {
  */
 export function simulateLeagueDay(
   snapshot: LeagueSnapshot,
-  advanceTimestamp = true
+  advanceTimestamp = true,
+  diagnostics?: { skipTraining?: boolean; skipCpuManagement?: boolean }
 ): LeagueDayResult {
   const current = maybeStartPlayoffs(snapshot);
   const phase = getSeasonPhase(current);
@@ -446,7 +448,7 @@ export function simulateLeagueDay(
     }
     const withFatigue = counted.map((p) => {
       const f = fatigueByPlayer.get(p.id);
-      if (f !== undefined) return { ...p, fatigue: f };
+      if (f !== undefined) return { ...p, fatigue: Math.max(0, f - FATIGUE_RECOVERY_AFTER_GAME) };
       if (p.teamId && playedTeamIds.has(p.teamId)) return p;
       return {
         ...p,
@@ -533,6 +535,7 @@ export function simulateLeagueDay(
   let nextTeams = sim.teams;
   let nextPlayers = sim.players;
   let nextFuturePicks = pre.futurePicks ?? [];
+  let nextWaivers = pre.waivers ?? [];
   let nextOffer = pre.pendingTradeOffer ?? null;
   const cpuNews: LeagueNewsItem[] = [];
 
@@ -560,13 +563,24 @@ export function simulateLeagueDay(
   // while the window is open, with a deadline-day spike.
   const cpuCycleDay = sim.league.currentGameDay % 10 === 0;
   const deadlineTradeDay = isDeadlineDay && !deadlinePassed;
-  if (cpuCycleDay || deadlineTradeDay) {
+  if ((cpuCycleDay || deadlineTradeDay) && !diagnostics?.skipCpuManagement) {
     const ai = runCpuRosterManagement(
       nextTeams,
       nextPlayers,
       sim.league.salaryCap,
       current.userTeamId
     );
+    const beforeAi = new Map(nextPlayers.map((p) => [p.id, p.teamId]));
+    nextWaivers = [
+      ...nextWaivers,
+      ...ai.waivedPlayerIds.flatMap((playerId) => {
+        const formerTeamId = beforeAi.get(playerId);
+        return formerTeamId ? [{
+          playerId, formerTeamId, waivedGameDay: dayJustPlayed,
+          expiresGameDay: dayJustPlayed + WAIVER_WINDOW_DAYS,
+        }] : [];
+      }),
+    ];
     nextTeams = ai.teams;
     nextPlayers = ai.players;
 
@@ -579,7 +593,8 @@ export function simulateLeagueDay(
         current.userTeamId,
         current.league.seasonYear,
         deadlineTradeDay ? 5 : 2,
-        sim.league.salaryCap
+        sim.league.salaryCap,
+        dayJustPlayed
       );
       nextTeams = deals.teams;
       nextPlayers = deals.players;
@@ -650,6 +665,7 @@ export function simulateLeagueDay(
     players: recoverInjuriesOneDay(nextPlayers),
     schedule: sim.schedule,
     futurePicks: nextFuturePicks,
+    waivers: nextWaivers,
     pendingTradeOffer: nextOffer,
     news: prependNews(pre, [...waiverNews, ...cpuNews, ...rsNews, ...raceNews]),
     lastSyncedAt: new Date().toISOString(),
@@ -658,7 +674,22 @@ export function simulateLeagueDay(
   // Daily morale drift, plus one small training block every 10th game day
   // (the same cadence as CPU roster management). Pure, no-ops when unchanged.
   next = applyMoraleDay(next);
-  if (dayJustPlayed % 10 === 0) next = applyTrainingProgress(next);
+  if (dayJustPlayed % 10 === 0 && !diagnostics?.skipTraining) {
+    const rosters = new Map<string, Player[]>();
+    for (const p of next.players) {
+      if (!p.teamId) continue;
+      const roster = rosters.get(p.teamId) ?? [];
+      roster.push(p);
+      rosters.set(p.teamId, roster);
+    }
+    next = { ...next, teams: next.teams.map((team) => {
+      if (team.id === next.userTeamId || team.ownerUserId) return team;
+      const plan = suggestedTraining(rosters.get(team.id) ?? []);
+      const intensity = team.franchisePlan?.direction === 'contender' ? 'low' : plan.intensity;
+      return { ...team, trainingFocus: plan.focus, trainingIntensity: intensity };
+    }) };
+    next = applyTrainingProgress(next);
+  }
 
   return { snapshot: next, results: sim.results, simulated: true };
 }

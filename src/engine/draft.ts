@@ -1,3 +1,4 @@
+import { scoutedRatings } from './prospectScouting';
 import {
   createRookiePlayer,
   gaussianRandom,
@@ -508,11 +509,16 @@ export function computeDraftOrder(
 }
 
 /** CPU front offices rank by value with some scouting noise. */
-export function aiChooseProspect(prospects: Player[]): Player {
+export function aiChooseProspect(prospects: Player[], roster: Player[] = []): Player {
   let best = prospects[0];
   let bestScore = -Infinity;
   for (const p of prospects) {
-    const score = prospectValue(p) + gaussianRandom(0, 2.5);
+    const positionDepth = roster.filter((r) =>
+      r.position === p.position || r.secondaryPosition === p.position
+    ).length;
+    // Keep fit modest so a clearly superior prospect remains the preferred pick.
+    const fit = roster.length ? Math.max(-1.5, 1.5 - positionDepth) : 0;
+    const score = prospectValue({ ...p, ratings: scoutedRatings(p) }) + fit + gaussianRandom(0, 2.5);
     if (score > bestScore) {
       bestScore = score;
       best = p;
@@ -639,7 +645,7 @@ export function simulateDraftStep(
     if (isUser && stopAtUser) return { snapshot, progress: false };
     const prospect = isUser
       ? (bestAvailableProspect(ctx.prospects) as Player)
-      : aiChooseProspect(ctx.prospects);
+      : aiChooseProspect(ctx.prospects, snapshot.players.filter((p) => p.teamId === slot.teamId));
     makePick(ctx, slot, prospect);
     return { snapshot: applyContext(snapshot, ctx), progress: true };
   }

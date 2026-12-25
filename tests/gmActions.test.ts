@@ -240,6 +240,18 @@ test('generated league age curve: high overalls sit in prime and veteran years, 
   assert.ok(youngGap >= 8, `young potential gap ${youngGap.toFixed(1)}`);
 });
 
+test('generated league always has at least one MVP-caliber (97+ OVR) player', () => {
+  for (const seed of [1, 2, 3, 4, 5, 9, 11, 17, 23, 42]) {
+    const { players } = withSeededRandom(seed, () => generateBellCurveLeague(30, 14, 50));
+    const mvpCaliber = players.filter((p) => p.ratings.overall >= 97);
+    assert.ok(mvpCaliber.length >= 1, `seed ${seed}: no 97+ player`);
+    for (const p of mvpCaliber) {
+      assert.ok(p.ratings.potential >= p.ratings.overall, `${p.id} potential below overall`);
+      assert.ok(p.age <= 31, `${p.id} MVP-caliber player age ${p.age}`);
+    }
+  }
+});
+
 test('star salaries: 86+ OVR all get max or close-to-max contracts', () => {
   const star = (ovr: number) =>
     makePlayer({ id: `star-${ovr}`, teamId: null, pos: 'SF', ovr, pot: ovr, age: 27, salaryM: 0, years: 0 });

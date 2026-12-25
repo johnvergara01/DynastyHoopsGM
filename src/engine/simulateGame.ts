@@ -5,8 +5,9 @@ import {
   OffStyle,
   offStyleOf,
   paceFit,
-  profileForRoster,
+  profileForRotation,
   RosterSkill,
+  scoringGravity,
   skillFit,
   TeamStyleProfile,
 } from './teamStyle';
@@ -33,6 +34,10 @@ export interface PlayerBoxScore {
   ftAttempted: number;
   /** Personal fouls committed (optional for legacy stored box scores) */
   fouls?: number;
+  /** True when the player started the game (optional for legacy saves) */
+  isStarter?: boolean;
+  /** Plus-minus while on the court (optional for legacy saves) */
+  plusMinus?: number;
   fatigueEnd: number;
 }
 
@@ -51,6 +56,8 @@ export interface GameSimulationResult {
   possessions: number;
   /** Number of overtime periods played (0 for a regulation game) */
   overtimes?: number;
+  /** Points per period: 4 regulation quarters, then one entry per overtime */
+  quarterScores?: { home: number[]; away: number[] };
   boxScores: Record<string, PlayerBoxScore>;
   playByPlay: string[];
   injuries?: GameInjuryEvent[];
@@ -63,6 +70,13 @@ const clamp = (val: number, min: number, max: number) =>
   Math.max(min, Math.min(max, val));
 
 export const DEFAULT_SHOT_RATING_COEFFICIENT = 0.0045;
+
+/** A team enters the penalty on its fifth regulation foul or fourth overtime
+ * foul, and on its second foul in the final two minutes of either period. */
+export function isTeamInPenalty(fouls: number, lastTwoFouls: number, overtime: boolean): boolean {
+  return fouls > (overtime ? 3 : 4) || lastTwoFouls > 1;
+}
+
 
 /** Floor weight so zero-weight pick candidates stay selectable. */
 const MIN_PICK_WEIGHT = 0.0001;
@@ -151,12 +165,13 @@ const TURNOVER_RATING_WEIGHT = 0.002;
 const TURNOVER_PROB_MIN = 0.055;
 const TURNOVER_PROB_MAX = 0.28;
 const STEAL_ON_TURNOVER_PROB = 0.55;
-const HANDLER_HANDLE_WEIGHT = 0.6;
-const HANDLER_PASS_WEIGHT = 0.4;
+const HANDLER_HANDLE_WEIGHT = 0.5;
+const HANDLER_PASS_WEIGHT = 0.3;
+const HANDLER_GRAVITY_WEIGHT = 0.2;
 const DEFENDER_PERIMETER_WEIGHT = 0.6;
 const DEFENDER_STEAL_WEIGHT = 0.4;
 const HELIOCENTRIC_HANDLER_BASE = 40;
-const HELIOCENTRIC_HANDLER_EXPONENT = 1.8;
+const HELIOCENTRIC_HANDLER_EXPONENT = 1.4;
 const HELIOCENTRIC_STAMINA_BASE = 1.2;
 const HELIOCENTRIC_STAMINA_COST_MIN = 0.35;
 const HELIOCENTRIC_STAMINA_COST_MAX = 1.1;
@@ -164,9 +179,15 @@ const HELIOCENTRIC_STAMINA_COST_WEIGHT = 0.08;
 const PASS_TENDENCY_BASE = 0.58;
 const PASS_TENDENCY_MIN = 0.15;
 const PASS_TENDENCY_MAX = 0.82;
-const PASSER_IQ_WEIGHT = 0.4;
-const PASSER_THREE_WEIGHT = 0.3;
-const PASSER_FINISHING_WEIGHT = 0.3;
+// Shot-volume hierarchy: better scorers shoot more and pass less.
+// Handler pass tendency drops as his scoring gravity rises above the pivot.
+const PASS_GRAVITY_PIVOT = 78;
+const PASS_GRAVITY_WEIGHT = 0.016;
+// Pass targets are picked by scoring gravity (weight = (gravity / base) ^ exp).
+const SHOOTER_GRAVITY_BASE = 70;
+const SHOOTER_GRAVITY_EXPONENT = 2.4;
+// Heliocentric extra handler weight for the on-court top scorer (x (1 + boost * conc)).
+const HELIOCENTRIC_FEATURE_BOOST = 0.7;
 // Matchups, shooting fouls, blocks and assists
 const MISMATCH_MIN_WEIGHT = 8;
 const PNR_MISMATCH_BASE = 120;
@@ -280,6 +301,8 @@ function createEmptyBoxScore(player: Player): PlayerBoxScore {
     ftMade: 0,
     ftAttempted: 0,
     fouls: 0,
+    isStarter: false,
+    plusMinus: 0,
     fatigueEnd: player.fatigue,
   };
 }
@@ -327,8 +350,7 @@ function buildLineupPrep(roster: Player[], startingIds: string[]): LineupPrep {
     roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0).map((p) => p.id)
   );
   const healthySorted = sortedRoster.filter((p) => healthyIds.has(p.id));
-  // With fewer than five healthy players the whole roster is available.
-  const availableSorted = healthySorted.length >= 5 ? healthySorted : sortedRoster;
+  const availableSorted = healthySorted;
   const rotationSorted = availableSorted.filter((p) => p.rotationMinutes > 0);
   const ids = new Set(startingIds);
   return {
@@ -571,7 +593,8 @@ function baseMakeProbability(
   defenderFouls = 0,
   zoneLineupAvgDef?: number,
   shotRatingCoefficient = DEFAULT_SHOT_RATING_COEFFICIENT,
-  zoneBlend = DEFAULT_ZONE_BLEND
+  zoneBlend = DEFAULT_ZONE_BLEND,
+  defenderFatigue = defender.fatigue ?? 0
 ): number {
   const sr = shooter.ratings;
   const dr = defender.ratings;
@@ -596,7 +619,7 @@ function baseMakeProbability(
 
   // Foul trouble (5+) makes a defender less effective — they play tentatively
   const defFatigue =
-    fatigue + (defenderFouls >= FOUL_TROUBLE_FOULS ? FOUL_TROUBLE_FATIGUE : 0);
+    defenderFatigue + (defenderFouls >= FOUL_TROUBLE_FOULS ? FOUL_TROUBLE_FATIGUE : 0);
   const defEff = effectiveRating(defBase, dr.defenseIQ, defFatigue);
   const diff = (offEff - defEff) * shotRatingCoefficient;
 
@@ -747,7 +770,9 @@ function buildTeamPlan(
   const rebFit = skillFit(rel('avgRebounding'));
   const passFit = skillFit(rel('avgPassing'));
   const offIqFit = skillFit(rel('avgOffIQ'));
-  const ownStar = starFactor(prof);
+  // Heliocentric looks at the best scorer's shot gravity, so a star big man
+  // with modest ball handling still draws the offense the same way a guard does.
+  const helioStar = clamp((prof.topOffenseGap - 5) / 10, 0, 1);
 
   // Opponent fits: every style effect scales with who is on the other side.
   const oppPerimFit = skillFit(oppRel('perimeterOff'));
@@ -770,7 +795,7 @@ function buildTeamPlan(
   // A zone hides weak links more when the roster lacks two-way defenders.
   const zoneBlend = 0.35 + 0.35 * (1 - Math.min(perD, intD));
   // Heliocentric concentration grows with the gap between star and roster.
-  const helioConc = offStyle === 'heliocentric' ? 0.4 + 0.6 * ownStar : 0;
+  const helioConc = offStyle === 'heliocentric' ? 0.4 + 0.6 * helioStar : 0;
 
   // Offense: shot diet follows the dial, scaled by whether the roster can
   // actually shoot it. Mismatched styles lose efficiency at make time.
@@ -946,10 +971,11 @@ export function simulateGame(
   awayRoster: Player[],
   totalPossessions?: number,
   shotRatingCoefficient = DEFAULT_SHOT_RATING_COEFFICIENT,
-  balancedPossessionAllocation = true
+  balancedPossessionAllocation = true,
+  rotationMode: 'incremental' | 'window' | 'possession' = 'incremental'
 ): GameSimulationResult {
-  const homeProfile = profileForRoster(homeRoster);
-  const awayProfile = profileForRoster(awayRoster);
+  const homeProfile = profileForRotation(homeRoster);
+  const awayProfile = profileForRotation(awayRoster);
   // Team chemistry (average rotation morale) nudges shooting by at most ±1.5%.
   // Rosters with no morale values are at the baseline, so the multiplier is 1.
   const homeChemistry = chemistrySimModifier(teamChemistryFromRoster(homeRoster));
@@ -981,10 +1007,24 @@ export function simulateGame(
   }
   const homeLineupPrep = buildLineupPrep(homeRoster, homeTeam.startingLineupIds);
   const awayLineupPrep = buildLineupPrep(awayRoster, awayTeam.startingLineupIds);
+  for (const id of homeTeam.startingLineupIds) {
+    if (boxScores[id]) boxScores[id].isStarter = true;
+  }
+  for (const id of awayTeam.startingLineupIds) {
+    if (boxScores[id]) boxScores[id].isStarter = true;
+  }
 
   const playByPlay: string[] = [];
   let homeScore = 0;
   let awayScore = 0;
+  // Points per period (4 quarters, then one slot per overtime).
+  const homeQuarterScores = [0, 0, 0, 0];
+  const awayQuarterScores = [0, 0, 0, 0];
+  let quarterCursor = 0;
+  let homeUnit: Player[] = [];
+  let awayUnit: Player[] = [];
+  let rotationAt = -1;
+  let wasGarbage = false;
 
   // Each possession advances 48 game minutes / total possessions across both teams
   const minsPerPossession = REGULATION_MINUTES / gamePossessions;
@@ -1038,6 +1078,12 @@ export function simulateGame(
   );
   const quarterLabels = ['2nd Quarter', '3rd Quarter', '4th Quarter'];
   let quarterIdx = 0;
+  // Team penalties reset each period, including overtime.
+  const homeTeamFouls: number[] = [];
+  const awayTeamFouls: number[] = [];
+  const homeLastTwoFouls: number[] = [];
+  const awayLastTwoFouls: number[] = [];
+
 
   while (true) {
     if (poss >= possessionsToPlay) {
@@ -1055,15 +1101,25 @@ export function simulateGame(
           boxScores[shooter.id].ftAttempted += 1;
           boxScores[shooter.id].ftMade += 1;
           boxScores[shooter.id].points += 1;
+          // The shooter's team scored, so the shooter is plus one.
+          boxScores[shooter.id].plusMinus = (boxScores[shooter.id].plusMinus ?? 0) + 1;
           playByPlay.push(
             `${shooter.lastName} hits the go-ahead free throw in overtime ${overtimes}.`
           );
         }
-        if (homeWins) homeScore += 1;
-        else awayScore += 1;
+        if (homeWins) {
+          homeScore += 1;
+          homeQuarterScores[homeQuarterScores.length - 1] += 1;
+        } else {
+          awayScore += 1;
+          awayQuarterScores[awayQuarterScores.length - 1] += 1;
+        }
         break;
       }
       overtimes += 1;
+      homeQuarterScores.push(0);
+      awayQuarterScores.push(0);
+      quarterCursor = 3 + overtimes;
       possessionsToPlay += otPossessions;
       if (balancedPossessionAllocation) {
         allocationsRemaining += otPossessions;
@@ -1080,6 +1136,7 @@ export function simulateGame(
     ) {
       playByPlay.push(`--- ${quarterLabels[quarterIdx]} ---`);
       quarterIdx += 1;
+      quarterCursor = quarterIdx;
     }
 
     // Possession share follows each team's effective pace (fast teams get
@@ -1092,30 +1149,107 @@ export function simulateGame(
       if (homeHasBall) homePossessionsRemaining--;
     }
     poss += 1;
-    const offenseTeam = homeHasBall ? homeTeam : awayTeam;
-    const defenseTeam = homeHasBall ? awayTeam : homeTeam;
-    const offenseRoster = homeHasBall ? homeRoster : awayRoster;
-    const defenseRoster = homeHasBall ? awayRoster : homeRoster;
 
     // Garbage time: decided game late in regulation -> deep bench plays
     const garbageTime =
       poss > regulationPossessions * GARBAGE_TIME_POSSESSION_SHARE &&
       Math.abs(homeScore - awayScore) > GARBAGE_TIME_MARGIN;
 
-    const offLineup = selectActiveLineup(
-      offenseRoster,
-      offenseTeam.startingLineupIds,
-      boxScores,
-      garbageTime,
-      homeHasBall ? homeLineupPrep : awayLineupPrep
-    );
-    const defLineup = selectActiveLineup(
-      defenseRoster,
-      defenseTeam.startingLineupIds,
-      boxScores,
-      garbageTime,
-      homeHasBall ? awayLineupPrep : homeLineupPrep
-    );
+    const rotationPriority = (p: Player) => {
+      const bs = boxScores[p.id];
+      return p.rotationMinutes - (bs?.minutes ?? 0) -
+        (bs?.fatigueEnd ?? p.fatigue) * LINEUP_FATIGUE_WEIGHT -
+        Math.max(0, (bs?.fouls ?? 0) - 3) * 1.5;
+    };
+    const updateUnit = (old: Player[], proposed: Player[]) => {
+      if (old.length !== 5 || old.some((p) => (boxScores[p.id].fouls ?? 0) >= FOUL_OUT_COUNT)) return proposed;
+      if (rotationMode === 'window') {
+        const ids = new Set(proposed.map((p) => p.id));
+        const retained = [...old].sort((a, b) => Number(ids.has(b.id)) - Number(ids.has(a.id))).slice(0, 3);
+        const kept = new Set(retained.map((p) => p.id));
+        return [...retained, ...proposed.filter((p) => !kept.has(p.id))].slice(0, 5);
+      }
+      const unit = [...old];
+      const incoming = proposed.filter((p) => !unit.some((q) => q.id === p.id))
+        .sort((a, b) => rotationPriority(b) - rotationPriority(a));
+      for (const p of incoming.slice(0, 2)) {
+        const candidates = unit.filter((q) => !proposed.some((r) => r.id === q.id));
+        candidates.sort((a, b) => rotationPriority(a) - rotationPriority(b));
+        const out = candidates[0];
+        if (!out) break;
+        // Avoid changing a unit for a marginal difference.
+        if (rotationPriority(p) < rotationPriority(out) + 1) continue;
+        unit[unit.findIndex((q) => q.id === out.id)] = p;
+      }
+      return unit;
+    };
+    const closingUnit = (roster: Player[], fallback: Player[]) => {
+      const eligible = roster.filter((p) => (!p.injury || p.injury.daysRemaining <= 0) &&
+        (boxScores[p.id].fouls ?? 0) < FOUL_OUT_COUNT);
+      if (eligible.length < 5) return fallback;
+      const score = (p: Player) => p.ratings.overall * 0.7 + p.ratings.offenseIQ * 0.15 +
+        p.ratings.defenseIQ * 0.15 - boxScores[p.id].fatigueEnd * 0.12 -
+        Math.max(0, (boxScores[p.id].fouls ?? 0) - 4) * 2;
+      const remaining = [...eligible].sort((a, b) => score(b) - score(a));
+      const unit: Player[] = [];
+      while (unit.length < 5 && remaining.length) {
+        let best = 0;
+        let bestScore = -Infinity;
+        for (let i = 0; i < remaining.length; i++) {
+          const p = remaining[i];
+          const duplicate = unit.some((q) => q.position === p.position);
+          const value = score(p) - (duplicate ? 5 : 0);
+          if (value > bestScore) { best = i; bestScore = value; }
+        }
+        unit.push(remaining.splice(best, 1)[0]);
+      }
+      return unit;
+    };
+    const foulOut = (unit: Player[]) => unit.some((p) => (boxScores[p.id].fouls ?? 0) >= FOUL_OUT_COUNT);
+    const closing = rotationMode === 'incremental' && possessionsToPlay - poss <= 4 && Math.abs(homeScore - awayScore) <= 6;
+    if (closing && !garbageTime) {
+      if (rotationAt !== poss - 1 || rotationAt < 0 || foulOut(homeUnit) || foulOut(awayUnit)) {
+        homeUnit = closingUnit(homeRoster, homeUnit);
+        awayUnit = closingUnit(awayRoster, awayUnit);
+      }
+      rotationAt = poss;
+    } else if (rotationAt < 0 || poss - rotationAt >= (rotationMode === 'possession' ? 1 : 4) || garbageTime !== wasGarbage) {
+      const homeProposed = selectActiveLineup(homeRoster, homeTeam.startingLineupIds, boxScores, garbageTime, homeLineupPrep);
+      const awayProposed = selectActiveLineup(awayRoster, awayTeam.startingLineupIds, boxScores, garbageTime, awayLineupPrep);
+      homeUnit = rotationMode === 'possession' || garbageTime !== wasGarbage ? homeProposed : updateUnit(homeUnit, homeProposed);
+      awayUnit = rotationMode === 'possession' || garbageTime !== wasGarbage ? awayProposed : updateUnit(awayUnit, awayProposed);
+      rotationAt = poss;
+      wasGarbage = garbageTime;
+    } else {
+      if (foulOut(homeUnit)) homeUnit = selectActiveLineup(homeRoster, homeTeam.startingLineupIds, boxScores, garbageTime, homeLineupPrep);
+      if (foulOut(awayUnit)) awayUnit = selectActiveLineup(awayRoster, awayTeam.startingLineupIds, boxScores, garbageTime, awayLineupPrep);
+    }
+    const offLineup = homeHasBall ? homeUnit : awayUnit;
+    const defLineup = homeHasBall ? awayUnit : homeUnit;
+
+    // Adds points to the score, the current period and the plus-minus of every
+    // player on the court. Home players gain the home differential (plus when
+    // home scores, minus when away scores); away players get the opposite.
+    const addPoints = (pts: number) => {
+      const homeDelta = homeHasBall ? pts : -pts;
+      const homeOnCourt = homeHasBall ? offLineup : defLineup;
+      const awayOnCourt = homeHasBall ? defLineup : offLineup;
+      for (const p of homeOnCourt) {
+        const bs = boxScores[p.id];
+        bs.plusMinus = (bs.plusMinus ?? 0) + homeDelta;
+      }
+      for (const p of awayOnCourt) {
+        const bs = boxScores[p.id];
+        bs.plusMinus = (bs.plusMinus ?? 0) - homeDelta;
+      }
+      if (homeHasBall) {
+        homeScore += pts;
+        homeQuarterScores[quarterCursor] += pts;
+      } else {
+        awayScore += pts;
+        awayQuarterScores[quarterCursor] += pts;
+      }
+    };
 
     for (const p of offLineup) onCourtStamp[rosterIndex.get(p.id) as number] = poss;
     for (const p of defLineup) onCourtStamp[rosterIndex.get(p.id) as number] = poss;
@@ -1133,18 +1267,38 @@ export function simulateGame(
     const defPlan = homeHasBall ? awayPlan : homePlan;
 
     // 1. Choose ball handler / primary creator (Heliocentric concentrates on top creator)
+    let featuredIdx = 0;
+    let bestCreator = -Infinity;
+    if (offPlan.offStyle === 'heliocentric') {
+      for (let i = 0; i < offLineup.length; i++) {
+        const p = offLineup[i];
+        // The featured player is the on-court player with the highest shot gravity.
+        const gravity = scoringGravity(p);
+        if (gravity > bestCreator) {
+          bestCreator = gravity;
+          featuredIdx = i;
+        }
+      }
+    }
     for (let i = 0; i < offLineup.length; i++) {
       const p = offLineup[i];
       const base =
         p.ratings.ballHandling * HANDLER_HANDLE_WEIGHT +
-        p.ratings.passing * HANDLER_PASS_WEIGHT;
-      pickWeights[i] =
-        offPlan.offStyle === 'heliocentric'
-          ? Math.pow(
-              base / HELIOCENTRIC_HANDLER_BASE,
-              1 + HELIOCENTRIC_HANDLER_EXPONENT * offPlan.helioConc
-            ) * HELIOCENTRIC_HANDLER_BASE
-          : base;
+        p.ratings.passing * HANDLER_PASS_WEIGHT +
+        scoringGravity(p) * HANDLER_GRAVITY_WEIGHT;
+      if (offPlan.offStyle === 'heliocentric') {
+        let w =
+          Math.pow(
+            base / HELIOCENTRIC_HANDLER_BASE,
+            1 + HELIOCENTRIC_HANDLER_EXPONENT * offPlan.helioConc
+          ) * HELIOCENTRIC_HANDLER_BASE;
+        if (i === featuredIdx) {
+          w *= 1 + HELIOCENTRIC_FEATURE_BOOST * offPlan.helioConc;
+        }
+        pickWeights[i] = w;
+      } else {
+        pickWeights[i] = base;
+      }
     }
     const handler = offLineup[weightedIndex(offLineup.length)];
     if (offPlan.offStyle === 'heliocentric') {
@@ -1168,6 +1322,58 @@ export function simulateGame(
     }
     const primaryDefender = defLineup[weightedIndex(defLineup.length)];
 
+    // Estimate time from the remaining possession budget. This keeps the
+    // decision proportional to game pace and overtime length.
+    const remaining = possessionsToPlay - poss;
+    const secondsPerPossession = poss > regulationPossessions
+      ? (OVERTIME_MINUTES * 60) / otPossessions
+      : (REGULATION_MINUTES * 60) / regulationPossessions;
+    const secondsLeft = (remaining + 1) * secondsPerPossession;
+    const offenseLead = homeHasBall ? homeScore - awayScore : awayScore - homeScore;
+    const periodEnd = quarterCursor < 4
+      ? Math.floor(regulationPossessions * (quarterCursor + 1) / 4)
+      : possessionsToPlay;
+    const inLastTwo = (periodEnd - poss + 1) * secondsPerPossession <= 120;
+    const teamFouls = homeHasBall ? awayTeamFouls : homeTeamFouls;
+    const lastTwoFouls = homeHasBall ? awayLastTwoFouls : homeLastTwoFouls;
+    const recordTeamFoul = () => {
+      teamFouls[quarterCursor] = (teamFouls[quarterCursor] ?? 0) + 1;
+      if (inLastTwo) lastTwoFouls[quarterCursor] = (lastTwoFouls[quarterCursor] ?? 0) + 1;
+      return isTeamInPenalty(teamFouls[quarterCursor], lastTwoFouls[quarterCursor] ?? 0, quarterCursor >= 4);
+    };
+    // A foul is useful when the defense is behind and time is running out.
+    // Avoid fouling when a normal stop can still preserve several possessions.
+    const foulChance = secondsLeft <= 35 && offenseLead >= 1 && offenseLead <= 8
+      ? (offenseLead >= 4 ? 0.82 : secondsLeft <= 20 ? 0.56 : 0.12)
+      : 0;
+    if (foulChance > 0 && Math.random() < foulChance) {
+      const defenderBox = boxScores[primaryDefender.id];
+      defenderBox.fouls = (defenderBox.fouls ?? 0) + 1;
+      if (defenderBox.fouls >= FOUL_OUT_COUNT) {
+        if (homeHasBall) awayLineupPrep.hasFoulOuts = true;
+        else homeLineupPrep.hasFoulOuts = true;
+      }
+      const inPenalty = recordTeamFoul();
+      if (!inPenalty) {
+        playByPlay.push(`${primaryDefender.lastName} fouls to stop the clock. Inbound.`);
+        // The offense retains possession after the inbound.
+      } else {
+        const ftPct = clamp(handler.ratings.freeThrow / 100, FREE_THROW_MIN, FREE_THROW_MAX);
+        let made = 0;
+        for (let i = 0; i < 2; i++) {
+          boxScores[handler.id].ftAttempted++;
+          if (Math.random() < ftPct) {
+            boxScores[handler.id].ftMade++;
+            boxScores[handler.id].points++;
+            made++;
+          }
+        }
+        addPoints(made);
+        playByPlay.push(`${primaryDefender.lastName} intentionally fouls; ${handler.lastName} makes ${made}/2.`);
+        continue;
+      }
+    }
+
     // 2. Check for turnover / steal (Blitz/Trap specifically pressures Heliocentric)
     const handlerFatigue = boxScores[handler.id].fatigueEnd;
     const handleEff = effectiveRating(
@@ -1181,12 +1387,13 @@ export function simulateGame(
       boxScores[primaryDefender.id].fatigueEnd
     );
     const blitzVsHelio = defPlan.blitzVsHelioPressure;
+    const protectingLead = secondsLeft <= 40 && offenseLead > 0;
     const tovProb = clamp(
       BASE_TURNOVER_PROB +
         (stealEff - handleEff) * TURNOVER_RATING_WEIGHT +
         offPlan.paceRisk +
         defPlan.tovPressure +
-        blitzVsHelio,
+        blitzVsHelio - (protectingLead ? 0.015 : 0),
       TURNOVER_PROB_MIN,
       TURNOVER_PROB_MAX
     );
@@ -1206,8 +1413,13 @@ export function simulateGame(
     let shooter = handler;
     let passer: Player | null = null;
     const passScale = offPlan.passScale;
+    // Stars pass less than role players: a high scoring gravity lowers the
+    // handler's pass tendency before passing skill and style scale it.
+    const passBase =
+      PASS_TENDENCY_BASE -
+      (scoringGravity(handler) - PASS_GRAVITY_PIVOT) * PASS_GRAVITY_WEIGHT;
     const passWeight = clamp(
-      (handler.ratings.passing / 100) * PASS_TENDENCY_BASE * passScale,
+      (handler.ratings.passing / 100) * passBase * passScale * (protectingLead ? 1.12 : 1),
       PASS_TENDENCY_MIN,
       PASS_TENDENCY_MAX
     );
@@ -1215,10 +1427,11 @@ export function simulateGame(
       const teammates = offLineup.filter((p) => p.id !== handler.id);
       for (let i = 0; i < teammates.length; i++) {
         const p = teammates[i];
-        pickWeights[i] =
-          p.ratings.offenseIQ * PASSER_IQ_WEIGHT +
-          p.ratings.threePoint * PASSER_THREE_WEIGHT +
-          p.ratings.finishing * PASSER_FINISHING_WEIGHT;
+        // Better scorers are more likely pass targets.
+        pickWeights[i] = Math.pow(
+          scoringGravity(p) / SHOOTER_GRAVITY_BASE,
+          SHOOTER_GRAVITY_EXPONENT
+        );
       }
       shooter = teammates[weightedIndex(teammates.length)];
       passer = handler;
@@ -1260,7 +1473,10 @@ export function simulateGame(
 
     // 4. Select shot zone & resolve shot attempt. The offense's style dial
     // and the defense's funnel both reshape the shot distribution.
-    const zone = chooseShotZone(
+    const trailingLate = secondsLeft <= 25 && offenseLead < 0 && offenseLead >= -3;
+    const zone = trailingLate && offenseLead === -3 && Math.random() < 0.85
+      ? 'three'
+      : chooseShotZone(
       shooter,
       boxScores[shooter.id].fatigueEnd,
       offPlan.threeWMult * defPlan.funnelThree,
@@ -1320,7 +1536,8 @@ export function simulateGame(
         boxScores[matchupDefender.id]?.fouls ?? 0,
         zoneLineupAvgDef,
         shotRatingCoefficient,
-        defPlan.zoneBlend
+        defPlan.zoneBlend,
+        boxScores[matchupDefender.id].fatigueEnd
       ) *
         offPlan.makeMult *
         defPlan.makeMod(zone) *
@@ -1335,6 +1552,7 @@ export function simulateGame(
     const foulProb =
       zone === 'inside' || zone === 'close' ? FOUL_PROB_PAINT : FOUL_PROB_PERIMETER;
     if (Math.random() < foulProb) {
+      recordTeamFoul();
       const madeAndOne =
         Math.random() < clamp(makeProb * AND_ONE_FACTOR, AND_ONE_MIN, AND_ONE_MAX);
       if (madeAndOne) {
@@ -1345,8 +1563,7 @@ export function simulateGame(
           boxScores[shooter.id].threePtMade += 1;
         }
         boxScores[shooter.id].points += pointsValue;
-        if (homeHasBall) homeScore += pointsValue;
-        else awayScore += pointsValue;
+        addPoints(pointsValue);
       }
       const freeThrows = madeAndOne ? 1 : zone === 'three' ? 3 : 2;
       const ftPct = clamp(shooter.ratings.freeThrow / 100, FREE_THROW_MIN, FREE_THROW_MAX);
@@ -1361,8 +1578,7 @@ export function simulateGame(
       }
       const defenderFouls = (boxScores[matchupDefender.id].fouls ?? 0) + 1;
       boxScores[matchupDefender.id].fouls = defenderFouls;
-      if (homeHasBall) homeScore += madeFTs;
-      else awayScore += madeFTs;
+      addPoints(madeFTs);
       if (defenderFouls >= FOUL_OUT_COUNT) {
         if (homeHasBall) awayLineupPrep.hasFoulOuts = true;
         else homeLineupPrep.hasFoulOuts = true;
@@ -1411,8 +1627,7 @@ export function simulateGame(
       if (zone === 'three') boxScores[shooter.id].threePtMade += 1;
       boxScores[shooter.id].points += pointsValue;
 
-      if (homeHasBall) homeScore += pointsValue;
-      else awayScore += pointsValue;
+      addPoints(pointsValue);
 
       if (
         passer &&
@@ -1449,7 +1664,11 @@ export function simulateGame(
             putbackDef,
             'inside',
             boxScores[reb.rebounder.id].fatigueEnd,
-            boxScores[putbackDef.id]?.fouls ?? 0
+            boxScores[putbackDef.id]?.fouls ?? 0,
+            undefined,
+            shotRatingCoefficient,
+            defPlan.zoneBlend,
+            boxScores[putbackDef.id].fatigueEnd
           ) *
             offPlan.makeMult *
             defPlan.makeMod('inside'),
@@ -1459,8 +1678,7 @@ export function simulateGame(
         if (Math.random() < putbackProb) {
           boxScores[reb.rebounder.id].fgMade += 1;
           boxScores[reb.rebounder.id].points += 2;
-          if (homeHasBall) homeScore += 2;
-          else awayScore += 2;
+          addPoints(2);
           playByPlay.push(`${reb.rebounder.lastName} scores on the putback!`);
         }
       }
@@ -1534,6 +1752,7 @@ export function simulateGame(
     awayScore,
     possessions: possessionsToPlay,
     overtimes,
+    quarterScores: { home: homeQuarterScores, away: awayQuarterScores },
     boxScores,
     playByPlay,
     injuries,

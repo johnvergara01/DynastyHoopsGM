@@ -36,9 +36,6 @@ export type FacialHair = 'none' | 'stubble' | 'mustache' | 'goatee' | 'full';
 export interface PortraitAccessories {
   headband: boolean;
   glasses: boolean;
-  earring: boolean;
-  earringSide: 'left' | 'right';
-  chain: boolean;
 }
 
 export interface PlayerPortrait {
@@ -275,13 +272,10 @@ export function getPlayerPortrait(
 
   const mouth = pick(rng, ['smile', 'smile', 'smirk', 'neutral', 'grin'] as const);
 
-  // Accessories: about half of the players wear at least one.
+  // On-court accessories only (no jewelry).
   const accessories: PortraitAccessories = {
     headband: rng() < 0.26,
     glasses: rng() < 0.13,
-    earring: rng() < 0.18,
-    earringSide: rng() < 0.5 ? 'left' : 'right',
-    chain: rng() < 0.16,
   };
 
   return {

@@ -45,7 +45,9 @@ export function createLeagueShellSnapshot(
     players: [],
     schedule: [],
     futurePicks: [],
-    userTeamId: teams[0].id,
+    // Highlight a random franchise in the picker instead of always the first
+    // team (Dallas Wranglers). Picking a team overwrites this.
+    userTeamId: teams[Math.floor(Math.random() * teams.length)].id,
     lastSyncedAt: new Date().toISOString(),
   };
 }
@@ -77,7 +79,7 @@ export function dealLeagueSnapshot(
   return {
     ...shell,
     teams: shell.teams,
-    players,
+    players: players.map((p) => ({ ...p, seasonStartRatings: { ...p.ratings } })),
     schedule: generateSeasonSchedule(shell.teams, 82, seasonYear),
     futurePicks: generateFutureDraftPicks(shell.teams, seasonYear, FUTURE_DRAFT_YEARS),
     // The next rookie class is generated now so League > Draft can preview it

@@ -307,18 +307,21 @@ export function DashboardScreen({
               {userTeam.city} {userTeam.name}
             </Text>
             <Text style={styles.teamMeta}>
-              {userTeam.conference} #{confRank} • {userTeam.wins}-{userTeam.losses} • Cap:{' '}
-              {capSpace >= 0 ? `$${(capSpace / 1e6).toFixed(1)}M space` : `-$${(Math.abs(capSpace) / 1e6).toFixed(1)}M over`}
+              {userTeam.conference} #{confRank} • {userTeam.wins}-{userTeam.losses}
+              {userTeam.retiredNumbers && userTeam.retiredNumbers.length > 0
+                ? ` • Retired: ${userTeam.retiredNumbers.map((n) => `#${n}`).join(', ')}`
+                : ''}
+            </Text>
+            <Text style={styles.teamMetaSub}>
+              Cap:{' '}
+              {capSpace >= 0
+                ? `$${(capSpace / 1e6).toFixed(1)}M space`
+                : `$${(Math.abs(capSpace) / 1e6).toFixed(1)}M over`}
               {deadMoney > 0 ? ` • Dead $${(deadMoney / 1e6).toFixed(1)}M` : ''}
               {apronTierLabel(payroll, league.salaryCap)
                 ? ` • ${apronTierLabel(payroll, league.salaryCap)}`
                 : ''}
             </Text>
-            {userTeam.retiredNumbers && userTeam.retiredNumbers.length > 0 && (
-              <Text style={styles.teamMeta}>
-                Retired: {userTeam.retiredNumbers.map((n) => `#${n}`).join(', ')}
-              </Text>
-            )}
           </View>
           <TouchableOpacity
             style={styles.settingsBtn}
@@ -380,10 +383,24 @@ export function DashboardScreen({
 
         <View style={styles.clockRow}>
           <View>
-            <Text style={styles.clockLabel}>NEXT SERVER SIM</Text>
-            <Text style={styles.clockValue}>{formatCountdown(msToNextSim)}</Text>
+            <Text style={styles.clockLabel}>
+              {isCloudConfigured ? 'NEXT SERVER SIM' : 'LOCAL SIM CLOCK'}
+            </Text>
+            <Text
+              style={[
+                styles.clockValue,
+                !isCloudConfigured && styles.clockValueLocal,
+              ]}
+            >
+              {formatCountdown(msToNextSim)}
+            </Text>
             <Text style={styles.clockSub}>
-              Clock: {serverTimeSource === 'supabase-server' ? 'Authoritative Server' : 'Local Fallback'} • Interval: {league.simIntervalHours}h
+              {serverTimeSource === 'supabase-server'
+                ? 'Authoritative Server'
+                : isCloudConfigured
+                  ? 'Local Fallback'
+                  : 'Play at your own pace'}{' '}
+              • Interval: {league.simIntervalHours}h
             </Text>
           </View>
         </View>
@@ -545,6 +562,10 @@ export function DashboardScreen({
           <Text style={styles.cardTitle}>SEASON GOALS</Text>
           {snapshot.seasonGoals.map((g) => {
             const graded = g.met !== undefined;
+            const winProgress =
+              !graded && g.kind === 'wins' && g.target && g.target > 0
+                ? Math.min(1, userTeam.wins / g.target)
+                : null;
             return (
               <View key={g.id} style={styles.goalRow}>
                 <Text
@@ -556,13 +577,50 @@ export function DashboardScreen({
                   {graded ? (g.met ? '✓' : '✗') : '•'}
                 </Text>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.goalText}>{g.text}</Text>
+                  <View style={styles.goalTopRow}>
+                    <Text style={styles.goalText}>{g.text}</Text>
+                    <View
+                      style={[
+                        styles.goalPill,
+                        graded
+                          ? g.met
+                            ? styles.goalPillMet
+                            : styles.goalPillMissed
+                          : styles.goalPillPending,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.goalPillText,
+                          graded
+                            ? g.met
+                              ? { color: theme.success }
+                              : { color: theme.danger }
+                            : { color: theme.textMuted },
+                        ]}
+                      >
+                        {graded ? (g.met ? 'MET' : 'MISSED') : 'ACTIVE'}
+                      </Text>
+                    </View>
+                  </View>
                   {graded ? (
                     g.resultText ? <Text style={styles.goalSub}>{g.resultText}</Text> : null
                   ) : g.kind === 'wins' && g.target !== undefined ? (
-                    <Text style={styles.goalSub}>
-                      {userTeam.wins} wins so far (need {g.target})
-                    </Text>
+                    <>
+                      <Text style={styles.goalSub}>
+                        {userTeam.wins} wins so far (need {g.target})
+                      </Text>
+                      {winProgress !== null && (
+                        <View style={styles.goalTrack}>
+                          <View
+                            style={[
+                              styles.goalFill,
+                              { width: `${Math.round(winProgress * 100)}%` },
+                            ]}
+                          />
+                        </View>
+                      )}
+                    </>
                   ) : null}
                 </View>
               </View>
@@ -679,9 +737,19 @@ export function DashboardScreen({
                     key={g.seriesId}
                     style={[styles.gameRow, isUserGame && styles.userGameRow]}
                   >
-                    <Text style={styles.gameCellTeam}>{away?.abbreviation}</Text>
+                    <View style={styles.gameTeamCell}>
+                      {away && <TeamLogo logo={away.logo} size={18} />}
+                      <Text style={styles.gameCellTeam} numberOfLines={1}>
+                        {away?.abbreviation}
+                      </Text>
+                    </View>
                     <Text style={styles.gameCellAt}>@</Text>
-                    <Text style={styles.gameCellTeam}>{home?.abbreviation}</Text>
+                    <View style={styles.gameTeamCell}>
+                      {home && <TeamLogo logo={home.logo} size={18} />}
+                      <Text style={styles.gameCellTeam} numberOfLines={1}>
+                        {home?.abbreviation}
+                      </Text>
+                    </View>
                     <Text style={styles.gameStatus}>
                       G{g.gameNumber} • {g.seriesText}
                     </Text>
@@ -702,13 +770,19 @@ export function DashboardScreen({
                   key={g.id}
                   style={[styles.gameRow, isUserGame && styles.userGameRow]}
                 >
-                  <Text style={styles.gameCellTeam}>
-                    {away?.abbreviation} ({away?.wins}-{away?.losses})
-                  </Text>
+                  <View style={styles.gameTeamCell}>
+                    {away && <TeamLogo logo={away.logo} size={18} />}
+                    <Text style={styles.gameCellTeam} numberOfLines={1}>
+                      {away?.abbreviation} ({away?.wins}-{away?.losses})
+                    </Text>
+                  </View>
                   <Text style={styles.gameCellAt}>@</Text>
-                  <Text style={styles.gameCellTeam}>
-                    {home?.abbreviation} ({home?.wins}-{home?.losses})
-                  </Text>
+                  <View style={styles.gameTeamCell}>
+                    {home && <TeamLogo logo={home.logo} size={18} />}
+                    <Text style={styles.gameCellTeam} numberOfLines={1}>
+                      {home?.abbreviation} ({home?.wins}-{home?.losses})
+                    </Text>
+                  </View>
                   <Text style={styles.gameStatus}>
                     {g.played ? `${g.awayScore}-${g.homeScore}` : 'UPCOMING'}
                   </Text>
@@ -766,8 +840,31 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg },
   goalRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: 8 },
   goalMark: { width: 18, fontSize: 14, fontWeight: '700', marginTop: 1 },
-  goalText: { color: t.text, fontSize: 14, fontWeight: '600' },
-  goalSub: { color: t.textMuted, fontSize: 12, marginTop: 1 },
+  goalTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  goalText: { color: t.text, fontSize: 14, fontWeight: '600', flex: 1 },
+  goalSub: { color: t.textMuted, fontSize: 12, marginTop: 2 },
+  goalPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 4,
+    borderWidth: 1,
+  },
+  goalPillPending: { backgroundColor: t.inset, borderColor: t.border },
+  goalPillMet: { backgroundColor: t.successSoft, borderColor: t.success },
+  goalPillMissed: { backgroundColor: t.dangerSoft, borderColor: t.danger },
+  goalPillText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.4 },
+  goalTrack: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: t.inset,
+    marginTop: 6,
+    overflow: 'hidden',
+  },
+  goalFill: {
+    height: '100%',
+    backgroundColor: t.accent,
+    borderRadius: 2,
+  },
   content: { padding: 12, gap: 12, paddingBottom: 28 },
   franchiseCard: {
     backgroundColor: t.card,
@@ -780,6 +877,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   franchiseInfo: { flex: 1 },
   teamTitle: { color: t.text, fontSize: 18, fontWeight: '800', marginTop: 2 },
   teamMeta: { color: t.textBody, fontSize: 13, marginTop: 2 },
+  teamMetaSub: { color: t.textMuted, fontSize: 12, marginTop: 2 },
   settingsBtn: {
     backgroundColor: t.inset,
     borderWidth: 1,
@@ -842,6 +940,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   clockRow: { marginBottom: 12 },
   clockLabel: { color: t.textMuted, fontSize: 11, fontWeight: '700' },
   clockValue: { color: t.success, fontSize: 22, fontWeight: '800', fontVariant: ['tabular-nums'], marginTop: 2 },
+  clockValueLocal: { color: t.textBody, fontSize: 18, fontWeight: '700' },
   clockSub: { color: t.textMuted, fontSize: 12, marginTop: 2 },
   actionRow: { flexDirection: 'row', gap: 8 },
   primaryBtn: {
@@ -927,7 +1026,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   userGameRow: {
     backgroundColor: t.accentSoft,
   },
-  gameCellTeam: { color: t.text, fontSize: 13, fontWeight: '700', flex: 1 },
+  gameTeamCell: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
+  gameCellTeam: { color: t.text, fontSize: 13, fontWeight: '700', flexShrink: 1 },
   gameCellAt: { color: t.textDim, fontSize: 12, marginHorizontal: 6 },
   gameStatus: { color: t.textMuted, fontSize: 12, fontWeight: '600' },
   scoreVal: { color: t.text, fontSize: 14, fontWeight: '800', width: 32, textAlign: 'center' },

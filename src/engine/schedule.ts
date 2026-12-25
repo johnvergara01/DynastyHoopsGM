@@ -24,6 +24,8 @@ export function forfeitWinScore(winnerRoster: Player[], loserRoster: Player[]): 
 
 /** Fatigue recovered per game day without playing (~3 days to fully rest) */
 export const FATIGUE_RECOVERY_PER_REST_DAY = 22;
+/** Recovery between game days after playing. */
+export const FATIGUE_RECOVERY_AFTER_GAME = 12;
 
 export function isRegularSeasonComplete(schedule: ScheduledGame[]): boolean {
   return schedule.length > 0 && schedule.every((g) => g.played);
@@ -361,8 +363,9 @@ export function simulateCurrentGameDay(
 
     // A team that can't field a lineup forfeits. The game is still marked played so
     // the season can always finish. If both teams are short, it's a no-decision.
-    const homeShort = homeRoster.length < MIN_PLAYABLE_ROSTER;
-    const awayShort = awayRoster.length < MIN_PLAYABLE_ROSTER;
+    const playable = (p: Player) => !p.injury || p.injury.daysRemaining <= 0;
+    const homeShort = homeRoster.filter(playable).length < MIN_PLAYABLE_ROSTER;
+    const awayShort = awayRoster.filter(playable).length < MIN_PLAYABLE_ROSTER;
     if (homeShort || awayShort) {
       if (homeShort && awayShort) {
         return { ...game, played: true, forfeit: true, homeScore: 0, awayScore: 0 };
@@ -465,8 +468,9 @@ export function simulateCurrentGameDay(
 
   // Players whose team didn't play today recover ~22 fatigue points
   for (const p of playerMap.values()) {
-    if (p.teamId && playedTeamIds.has(p.teamId)) continue;
-    p.fatigue = Math.max(0, (p.fatigue ?? 0) - FATIGUE_RECOVERY_PER_REST_DAY);
+    const played = p.teamId && playedTeamIds.has(p.teamId);
+    p.fatigue = Math.max(0, (p.fatigue ?? 0) -
+      (played ? FATIGUE_RECOVERY_AFTER_GAME : FATIGUE_RECOVERY_PER_REST_DAY));
   }
 
   const nextSimTimestamp = advanceTimestamp

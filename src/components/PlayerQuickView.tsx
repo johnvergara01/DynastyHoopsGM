@@ -3,6 +3,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Text } from './AppText';
 import { PlayerPortrait } from './PlayerPortrait';
 import { playerTradeValue } from '../engine/gmActions';
+import { prospectCeilingRange, scoutedRatings } from '../engine/prospectScouting';
 import { Player, PlayerRatings, Team } from '../engine/types';
 import { ratingGrade, ratingGradeColor, ratingValueColor } from '../utils/grades';
 import { Theme, useTheme } from '../theme';
@@ -55,6 +56,9 @@ interface PlayerQuickViewProps {
   /** Shown instead of "Free Agent" when the player has no team (e.g. draft prospect) */
   uncontractedLabel?: string;
   onClose: () => void;
+  scoutingConfidence?: number;
+  canScout?: boolean;
+  onScout?: (id: string) => void;
 }
 
 /** Long-press player detail card — shared by trade, draft, and free agency. */
@@ -63,6 +67,9 @@ export function PlayerQuickView({
   teams = [],
   uncontractedLabel = 'Free Agent',
   onClose,
+  scoutingConfidence = 0.4,
+  canScout = false,
+  onScout,
 }: PlayerQuickViewProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -85,6 +92,9 @@ export function PlayerQuickView({
         <View style={styles.modalCard}>
           {player && (() => {
             const p = player;
+            const isProspect = uncontractedLabel === 'Draft Prospect' && !p.teamId;
+            const confidence = scoutingConfidence;
+            const ratings = isProspect ? scoutedRatings(p, confidence) : p.ratings;
             const pTeam = teams.find((t) => t.id === p.teamId);
             const gp = p.seasonStats?.gamesPlayed ?? 0;
             const perGame = (n: number) => (gp > 0 ? (n / gp).toFixed(1) : '—');
@@ -112,10 +122,10 @@ export function PlayerQuickView({
                       <Text
                         style={[
                           styles.qvStatNum,
-                          { color: ratingValueColor(p.ratings.overall) },
+                          { color: ratingValueColor(ratings.overall) },
                         ]}
                       >
-                        {p.ratings.overall}
+                        {ratings.overall}
                       </Text>
                       <Text style={styles.qvStatLabel}>OVR</Text>
                     </View>
@@ -123,18 +133,25 @@ export function PlayerQuickView({
                       <Text
                         style={[
                           styles.qvStatNum,
-                          { color: ratingValueColor(p.ratings.potential) },
+                          { color: ratingValueColor(ratings.potential) },
                         ]}
                       >
-                        {p.ratings.potential}
+                        {isProspect ? prospectCeilingRange(p, confidence) : p.ratings.potential}
                       </Text>
                       <Text style={styles.qvStatLabel}>POT</Text>
                     </View>
                     <View style={styles.qvStatBox}>
-                      <Text style={styles.qvStatNum}>~{Math.round(playerTradeValue(p))}</Text>
+                      <Text style={styles.qvStatNum}>~{Math.round(playerTradeValue(isProspect ? { ...p, ratings } : p))}</Text>
                       <Text style={styles.qvStatLabel}>VALUE</Text>
                     </View>
                   </View>
+                  {isProspect && (
+                    <Pressable disabled={!canScout || !onScout} onPress={() => onScout?.(p.id)}>
+                      <Text style={styles.qvStatLabel}>
+                        {confidence >= 0.9 ? 'Scouting complete' : `${canScout && onScout ? 'Scout prospect' : 'Next scouting window'} · ${Math.round(confidence * 100)}% confidence`}
+                      </Text>
+                    </Pressable>
+                  )}
                   <Text style={styles.qvContract}>
                     {p.teamId
                       ? `${fmtMoney(p.contract.annualSalary)}/yr · ${p.contract.yearsRemaining}y`
@@ -160,7 +177,7 @@ export function PlayerQuickView({
                       <Text style={styles.qvGroupTitle}>{g.title}</Text>
                       <View style={styles.qvRatingsGrid}>
                         {g.rows.map(([key, label]) => {
-                          const grade = ratingGrade(p.ratings[key]);
+                          const grade = ratingGrade(ratings[key]);
                           return (
                             <View key={key} style={styles.qvRatingCell}>
                               <Text style={styles.qvRatingLabel}>{label}</Text>
@@ -170,7 +187,7 @@ export function PlayerQuickView({
                                   grade && { color: ratingGradeColor(grade) },
                                 ]}
                               >
-                                {grade ?? p.ratings[key]}
+                                {grade ?? ratings[key]}
                               </Text>
                             </View>
                           );

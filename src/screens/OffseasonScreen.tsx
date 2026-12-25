@@ -8,10 +8,13 @@ import {
 } from 'react-native';
 import { Text } from '../components/AppText';
 import { PlayerQuickView } from '../components/PlayerQuickView';
+import { scoutingConfidence, canScoutProspect, scoutedRatings } from '../engine/prospectScouting';
 import { TeamLogo } from '../components/TeamLogo';
 import { ratingValueColor } from '../utils/grades';
 import { bestAvailableProspect, getOnTheClock, prospectValue } from '../engine/draft';
 import { projectMockDraft } from '../engine/mockDraft';
+import { freeAgentTeamPreference } from '../engine/freeAgency';
+import { prospectCeilingRange } from '../engine/scouting';
 import {
   capScaleFor,
   getContractAsk,
@@ -41,6 +44,7 @@ import {
 import { Theme, useTheme } from '../theme';
 
 interface OffseasonScreenProps {
+  onScout?: (id: string) => void;
   snapshot: LeagueSnapshot;
   isBusy: boolean;
   onResign: (playerId: string, years: number, salary: number) => boolean;
@@ -119,6 +123,7 @@ function ProgressionLine({ e }: { e: OffseasonProgressionEntry }) {
 }
 
 export function OffseasonScreen({
+  onScout,
   snapshot,
   isBusy,
   onResign,
@@ -261,17 +266,19 @@ export function OffseasonScreen({
     () =>
       off && off.phase === 'draft'
         ? projectMockDraft(
-            off,
+            { ...off, prospects: off.prospects.map((p) => ({ ...p, ratings: scoutedRatings(p, scoutingConfidence(snapshot, p.id)) })) },
             teams,
             players,
             off.draftOrder.filter((slot) => slot.playerId === null).length
           )
         : [],
-    [off, teams, players]
+    [off, teams, players, snapshot]
   );
   const draftProspects = useMemo(
-    () => (off ? [...off.prospects].sort((a, b) => prospectValue(b) - prospectValue(a)) : []),
-    [off]
+    () => (off ? [...off.prospects].sort((a, b) =>
+      prospectValue({ ...b, ratings: scoutedRatings(b, scoutingConfidence(snapshot, b.id)) }) -
+      prospectValue({ ...a, ratings: scoutedRatings(a, scoutingConfidence(snapshot, a.id)) })) : []),
+    [off, snapshot]
   );
   // News lines about the user's team (or the user's own actions) get highlighted.
   const userNewsPattern = useMemo(
@@ -729,9 +736,9 @@ export function OffseasonScreen({
                     </Text>
                   </View>
                   <Text style={styles.ovrPot}>
-                    <Text style={{ color: ratingValueColor(p.ratings.overall) }}>{p.ratings.overall}</Text>
+                    <Text style={{ color: ratingValueColor(scoutedRatings(p, scoutingConfidence(snapshot, p.id)).overall) }}>{scoutedRatings(p, scoutingConfidence(snapshot, p.id)).overall}</Text>
                     <Text style={styles.potText}> / </Text>
-                    <Text style={{ color: ratingValueColor(p.ratings.potential) }}>{p.ratings.potential}</Text>
+                    <Text style={{ color: ratingValueColor(p.ratings.potential) }}>{prospectCeilingRange(p, scoutingConfidence(snapshot, p.id))}</Text>
                   </Text>
                 </TouchableOpacity>
               );
@@ -782,14 +789,14 @@ export function OffseasonScreen({
                     </Text>
                     {p.fillsNeed && <Text style={styles.needTag}>NEED</Text>}
                     <Text style={styles.boardMeta}>
-                      {p.position} {p.overall}/{p.potential}
+                      {p.position} ~{p.overall}/~{p.potential}
                     </Text>
                   </View>
                 );
               })
             )}
             <Text style={styles.mutedText}>
-              Projected best available, leaning toward each team&apos;s top position need.
+              Estimates reflect your scouting confidence. Projected best available, leaning toward each team&apos;s top position need.
             </Text>
           </View>
         )}
@@ -857,7 +864,7 @@ export function OffseasonScreen({
           </Text>
           <Text style={styles.mutedText}>
             Make an offer to a free agent — he decides when the next free-agency day is simulated,
-            and signs with the higher of your offer and any rival offer. Players want a certain
+            and weighs salary, role, continuity and contract length against rival offers. Players want a certain
             contract length; the ask rises the further the offer is from it. Unhappy players ask
             for more money, and at {MORALE_REFUSAL_THRESHOLD} morale or below they refuse to
             sign. Over the cap you can only sign minimum-salary players (up to 115% of the cap
@@ -1010,6 +1017,13 @@ export function OffseasonScreen({
                     <Text style={styles.askText}>
                       Asks {fmtM(askForYears)}/yr for {fmtYears(offerYears)}
                     </Text>
+                    {userTeam && (
+                      <Text style={styles.mutedText}>
+                        Team fit: {freeAgentTeamPreference(p, userTeam, userRoster, offerYears) > 0.025
+                          ? 'favorable' : freeAgentTeamPreference(p, userTeam, userRoster, offerYears) < -0.01
+                            ? 'limited opportunity' : 'neutral'}
+                      </Text>
+                    )}
                     {offerSalary < askForYears && (
                       <Text style={styles.warnText}>
                         Below his asking price — he may reject and wait for a better offer.
@@ -1162,6 +1176,9 @@ export function OffseasonScreen({
       </View>
 
       <PlayerQuickView
+        scoutingConfidence={quickView?.p ? scoutingConfidence(snapshot, quickView.p.id) : 0.4}
+        canScout={!!quickView?.p && canScoutProspect(snapshot, quickView.p.id)}
+        onScout={onScout}
         player={quickView?.p ?? null}
         teams={teams}
         uncontractedLabel={quickView?.label ?? 'Free Agent'}

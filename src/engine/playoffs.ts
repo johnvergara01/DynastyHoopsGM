@@ -395,8 +395,9 @@ export function simulatePlayoffDay(
     let forfeit = false;
     const stats = { ...series.playerStats };
 
-    const homeShort = homeRoster.length < MIN_PLAYABLE_ROSTER;
-    const awayShort = awayRoster.length < MIN_PLAYABLE_ROSTER;
+    const playable = (p: Player) => !p.injury || p.injury.daysRemaining <= 0;
+    const homeShort = homeRoster.filter(playable).length < MIN_PLAYABLE_ROSTER;
+    const awayShort = awayRoster.filter(playable).length < MIN_PLAYABLE_ROSTER;
     if (homeShort || awayShort) {
       // A team that can't field a lineup forfeits (if both can't, the higher seed wins).
       // The awarded score scales with roster strength instead of a fixed 20-0.

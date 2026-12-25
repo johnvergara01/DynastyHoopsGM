@@ -64,6 +64,21 @@ function hash01(key: string): number {
 const faValue = (p: Player): number =>
   p.ratings.overall + (p.age <= 24 ? Math.max(0, p.ratings.potential - p.ratings.overall) * 0.3 : 0);
 
+/** Bounded preferences can offset a small salary difference between viable bids. */
+export function freeAgentTeamPreference(player: Player, team: Team, players: Player[], years: number): number {
+  const roster = players.filter((p) => p.teamId === team.id && !isTwoWayPlayer(p));
+  const peers = roster.filter((p) => p.position === player.position || p.secondaryPosition === player.position);
+  const ahead = peers.filter((p) => p.ratings.overall >= player.ratings.overall).length;
+  const role = Math.max(-1, Math.min(1, 0.8 - ahead * 0.55));
+  const direction = team.franchisePlan?.direction;
+  const contention = direction === 'contender' ? 1 : direction === 'rebuilding' ? -1 : 0;
+  const ageWeight = Math.max(-1, Math.min(1, (player.age - 26) / 7));
+  const continuity = player.lastTeamId === team.id ? 1 : 0;
+  const security = Math.min(1, Math.max(0, (years - 1) / 3));
+  return Math.max(-0.06, Math.min(0.06, role * 0.025 + contention * ageWeight * 0.025 +
+    continuity * 0.025 + security * 0.01 - 0.005));
+}
+
 export interface RivalOffer {
   teamId: string;
   salary: number;
@@ -79,6 +94,7 @@ export interface RivalOffer {
 export interface RivalOfferContext {
   rosterCountByTeam: Map<string, number>;
   payrollByTeam: Map<string, number>;
+  rosterByTeam: Map<string, Player[]>;
 }
 
 /**
@@ -92,8 +108,12 @@ export function buildRivalOfferContext(
 ): RivalOfferContext {
   const rosterCountByTeam = new Map<string, number>();
   const payrollByTeam = new Map<string, number>();
+  const rosterByTeam = new Map<string, Player[]>();
   for (const p of players) {
     if (!p.teamId) continue;
+    const roster = rosterByTeam.get(p.teamId) ?? [];
+    roster.push(p);
+    rosterByTeam.set(p.teamId, roster);
     // Roster counts cover standard players only (two-way deals do not count).
     if (!isTwoWayPlayer(p)) {
       rosterCountByTeam.set(p.teamId, (rosterCountByTeam.get(p.teamId) ?? 0) + 1);
@@ -104,7 +124,7 @@ export function buildRivalOfferContext(
     const dead = (t.deadMoney ?? []).reduce((sum, d) => sum + d.annualSalary, 0);
     if (dead > 0) payrollByTeam.set(t.id, (payrollByTeam.get(t.id) ?? 0) + dead);
   }
-  return { rosterCountByTeam, payrollByTeam };
+  return { rosterCountByTeam, payrollByTeam, rosterByTeam };
 }
 
 export function bestRivalOffer(
@@ -139,10 +159,11 @@ export function bestRivalOffer(
 
   // Roster count + payroll are the same for every team; build them once per call
   // (or reuse maps built by the caller for several free agents on one snapshot).
-  const { rosterCountByTeam, payrollByTeam } =
+  const { rosterCountByTeam, payrollByTeam, rosterByTeam } =
     context ?? buildRivalOfferContext(snapshot.players, snapshot.teams);
 
   let best: RivalOffer | null = null;
+  let bestScore = -Infinity;
   for (const team of snapshot.teams) {
     if (team.id === snapshot.userTeamId || team.ownerUserId) continue;
     if (isBlockedFromTeam(player, team.id, off.seasonYear)) continue;
@@ -176,7 +197,9 @@ export function bestRivalOffer(
       !fitsCap && !usesTpe && !overSecondApron && !team.usedMidLevelException && charge <= mle;
     if (!fitsCap && !usesTpe && !usesMle) continue;
 
-    if (!best || salary > best.salary) {
+    const score = salary * (1 + freeAgentTeamPreference(player, team, rosterByTeam.get(team.id) ?? [], years));
+    if (score > bestScore) {
+      bestScore = score;
       best = { teamId: team.id, salary, years };
     }
   }
@@ -349,8 +372,11 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     const rivalAccepted =
       rival !== null &&
       acceptsContractOffer(player, rival.salary, rival.years, capScale, off.freeAgencyDay);
-    const userPreferred =
-      userAccepted && (!rival || !rivalAccepted || offer.salary >= rival.salary);
+    const userTeam = teams.find((t) => t.id === userTeamId);
+    const rivalClub = rival && teams.find((t) => t.id === rival.teamId);
+    const userScore = offer.salary * (1 + (userTeam ? freeAgentTeamPreference(player, userTeam, players, offer.years) : 0));
+    const rivalScore = rival ? rival.salary * (1 + (rivalClub ? freeAgentTeamPreference(player, rivalClub, players, rival.years) : 0)) : 0;
+    const userPreferred = userAccepted && (!rival || !rivalAccepted || userScore >= rivalScore);
     let userSignError: string | undefined;
 
     if (userPreferred) {
@@ -464,18 +490,18 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       const tag = usedException === 'mle' ? ' (MLE)' : usedException === 'tpe' ? ' (TPE)' : '';
       const userNote = !userAccepted
         ? `your offer: ${userTerms} — he wanted about $${(demand / 1e6).toFixed(1)}M/yr for ${pref.preferredYears}y`
-        : offer.salary < rival.salary
-          ? `your offer: ${userTerms} — the rival paid more`
+        : userScore < rivalScore
+          ? `your offer: ${userTerms} — ${rival.salary > offer.salary ? 'the rival paid more' : 'the rival offered a better fit'}`
           : `your offer: ${userTerms} could not be completed${userSignError ? `: ${userSignError}` : ''}`;
       // The user's better offer was accepted by the player but could not be
       // completed (roster full, cap, ...), so the rival signs him — not an outbid.
       const signedAfterUserFailed =
-        userAccepted && offer.salary >= rival.salary && Boolean(userSignError);
+        userAccepted && userScore >= rivalScore && Boolean(userSignError);
       if (player.ratings.overall >= FA_SIGNING_NEWS_MIN_OVR) {
         news.unshift(
           signedAfterUserFailed
             ? `FA Day ${day} - ${rivalTeam.abbreviation} signs ${name} (${player.position}, ${player.ratings.overall} OVR)${tag}: ${rival.years}y, $${(sal / 1e6).toFixed(1)}M (${userNote})`
-            : `FA Day ${day} - ${rivalTeam.abbreviation} outbids you for ${name} (${player.position}, ${player.ratings.overall} OVR)${tag}: ${rival.years}y, $${(sal / 1e6).toFixed(1)}M (${userNote})`
+            : `FA Day ${day} - ${rivalTeam.abbreviation} ${rival.salary > offer.salary ? 'outbids you for' : 'signs'} ${name} (${player.position}, ${player.ratings.overall} OVR)${tag}: ${rival.years}y, $${(sal / 1e6).toFixed(1)}M (${userNote})`
         );
       }
       continue;
@@ -567,7 +593,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       return pref;
     };
     const overSecondApron = teamPayroll > secondApronLine(cap);
-    const targetIdx = pool.findIndex((fa) => {
+    const eligible = (fa: Player) => {
       if (isBlockedFromTeam(fa, baseTeam.id, snapshot.league.seasonYear)) return false;
       if (refusesContract(fa)) return false;
       const years = yearsFor(fa);
@@ -582,7 +608,18 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       const fits = fitsCap(charge, fa) || exceptionFits;
       if (!fits) return false;
       return sal >= acceptableFor(fa, years);
-    });
+    };
+    let targetIdx = -1;
+    let bestFit = -Infinity;
+    let checked = 0;
+    const teamRoster = players.filter((p) => p.teamId === baseTeam.id);
+    for (let i = 0; i < pool.length && checked < 12; i++) {
+      const fa = pool[i];
+      if (!eligible(fa)) continue;
+      checked++;
+      const fit = faValue(fa) + 8 * freeAgentTeamPreference(fa, baseTeam, teamRoster, yearsFor(fa));
+      if (fit > bestFit) { bestFit = fit; targetIdx = i; }
+    }
     if (targetIdx === -1) continue;
     const target = pool[targetIdx];
 

@@ -39,6 +39,7 @@ export interface CloudStateJson {
   waivers: WaiverEntry[];
   seasonGoals: SeasonGoal[];
   draftPreview: DraftPreview | null;
+  prospectScouting: NonNullable<LeagueSnapshot['prospectScouting']>;
 }
 
 /** Field list of the snapshot that travels in `leagues.state_json`. */
@@ -61,6 +62,7 @@ export function buildCloudStateJson(snapshot: LeagueSnapshot): CloudStateJson {
     waivers: snapshot.waivers ?? [],
     seasonGoals: snapshot.seasonGoals ?? [],
     draftPreview: snapshot.draftPreview ?? null,
+    prospectScouting: snapshot.prospectScouting ?? {},
   };
 }
 
@@ -111,6 +113,7 @@ export function snapshotFromCloudRow(
     waivers: stateJson.waivers ?? [],
     seasonGoals: stateJson.seasonGoals,
     draftPreview: stateJson.draftPreview ?? null,
+    prospectScouting: stateJson.prospectScouting ?? {},
     userTeamId,
     lastSyncedAt,
     cloudRev: row.rev ?? 0,

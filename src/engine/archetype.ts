@@ -15,36 +15,33 @@ function isBigRole(p: Player): boolean {
 
 const ELITE = 87; // A- or better in grades.ts
 
-// The 21 graded attributes. `overall`, `potential` and any hidden ratings are
-// not graded skill attributes and never count toward the elite total.
+// The 16 graded attributes used for archetypes. `overall`, `potential`,
+// free-throw shooting, offensive/defensive IQ, stamina, durability and any
+// hidden ratings never count toward the elite total.
 type GradedAttribute =
   | 'finishing'
   | 'closeRange'
   | 'midRange'
   | 'threePoint'
-  | 'freeThrow'
   | 'passing'
   | 'ballHandling'
-  | 'offenseIQ'
   | 'perimeterDefense'
   | 'interiorDefense'
   | 'steals'
   | 'blocks'
-  | 'defenseIQ'
   | 'offensiveRebounding'
   | 'defensiveRebounding'
   | 'speed'
   | 'strength'
   | 'vertical'
-  | 'hustle'
-  | 'stamina'
-  | 'durability';
+  | 'hustle';
 
 type SkillLabelName =
   | 'Lobber and Jammer'
   | 'Two-Way Big'
   | 'Paint Beast'
   | 'Three-Level Scorer'
+  | 'Inside-Out Scorer'
   | 'Inside Scorer'
   | 'Lob Threat'
   | 'Freight Train'
@@ -52,7 +49,6 @@ type SkillLabelName =
   | 'Bruiser'
   | 'Crafty Finisher'
   | 'Put-Back Finisher'
-  | 'And-One Finisher'
   | 'Finisher'
   | 'Post-Up Scorer'
   | 'Post Scorer'
@@ -62,19 +58,16 @@ type SkillLabelName =
   | 'Sharpshooter'
   | 'Shot Creator'
   | 'Mid-Range Scorer'
-  | 'Free-Throw Shooter'
   | 'Floor General'
   | 'Point Forward'
   | 'Point Center'
-  | 'Offensive Hub'
   | 'Two-Way Playmaker'
   | 'Outlet Passer'
   | 'Passer'
   | 'Breakdown Artist'
   | 'Ball Handler'
-  | 'High Offensive IQ'
+  | 'Versatile Defender'
   | 'Lockdown Defender'
-  | 'Defensive Stopper'
   | 'Pickpocket'
   | 'Pest'
   | 'Chaser'
@@ -82,28 +75,21 @@ type SkillLabelName =
   | 'Perimeter Defender'
   | 'Ball Hawk'
   | 'Paint Protector'
-  | 'Defensive Anchor'
   | 'Shot Blocker'
   | 'Rim Protector'
   | 'Interior Anchor'
   | 'Clean-Up Big'
   | 'Post Defender'
   | 'Interior Defender'
-  | 'High Defensive IQ'
   | 'Dominant Rebounder'
   | 'Glass Cleaner'
   | 'Second-Chance Specialist'
   | 'Offensive Rebounder'
   | 'Athletic Freak'
-  | 'Track Star'
   | 'Speedster'
   | 'High Flyer'
   | 'Enforcer'
-  | 'High Motor'
-  | 'Hustler'
-  | 'Workhorse'
-  | 'Marathon Man'
-  | 'Iron Man';
+  | 'Hustler';
 
 interface SkillLabel {
   label: SkillLabelName;
@@ -139,6 +125,18 @@ function eliteStrengthLabels(
     out.push({ label, score });
   };
 
+  // A defender who is elite at both perimeter defense and paint defense gets
+  // one combined label instead of a perimeter word on a paint label.
+  if ((has('perimeterDefense') || has('steals')) && (has('blocks') || has('interiorDefense'))) {
+    add('Versatile Defender', [
+      'perimeterDefense',
+      'steals',
+      'blocks',
+      'interiorDefense',
+      'strength',
+    ]);
+  }
+
   // Inside scoring and scoring combinations.
   if (has('passing') && has('finishing') && has('vertical')) {
     // A player who can throw the lob and also finish it at the rim.
@@ -165,17 +163,13 @@ function eliteStrengthLabels(
       'offensiveRebounding',
     ]);
   } else if (has('finishing') && has('midRange') && has('threePoint')) {
-    // All three levels of scoring: also absorbs close-range scoring and
-    // free-throw shooting when elite.
-    add('Three-Level Scorer', [
-      'finishing',
-      'closeRange',
-      'midRange',
-      'threePoint',
-      'freeThrow',
-    ]);
+    // All three levels of scoring: also absorbs close-range scoring when elite.
+    add('Three-Level Scorer', ['finishing', 'closeRange', 'midRange', 'threePoint']);
   }
-  if (has('finishing') && has('closeRange')) {
+  if ((has('finishing') || has('closeRange')) && has('threePoint')) {
+    // Scores inside and from three-point range: an inside-out scorer.
+    add('Inside-Out Scorer', ['finishing', 'closeRange', 'midRange', 'threePoint']);
+  } else if (has('finishing') && has('closeRange')) {
     add('Inside Scorer', ['finishing', 'closeRange']);
   } else if (big && has('finishing') && has('vertical')) {
     // A big who finishes above the rim on lobs and put-backs.
@@ -199,9 +193,6 @@ function eliteStrengthLabels(
   } else if (has('finishing') && has('offensiveRebounding')) {
     // A finisher who scores right after an offensive board.
     add('Put-Back Finisher', ['finishing', 'offensiveRebounding']);
-  } else if (has('finishing') && has('freeThrow')) {
-    // A finisher who draws fouls and makes the free throws.
-    add('And-One Finisher', ['finishing', 'freeThrow']);
   } else if (has('finishing')) {
     add('Finisher', ['finishing']);
   } else if (has('closeRange') && has('midRange')) {
@@ -219,37 +210,33 @@ function eliteStrengthLabels(
   const steals = has('steals');
   if (three && has('midRange')) {
     // Elite three-point and mid-range shooting without elite finishing.
-    add('Perimeter Scorer', ['threePoint', 'midRange', 'freeThrow']);
+    add('Perimeter Scorer', ['threePoint', 'midRange']);
   } else if (three && big) {
     // A big man who shoots the three stretches the floor.
-    add('Stretch Big', ['threePoint', 'freeThrow']);
+    add('Stretch Big', ['threePoint']);
   } else if (three && (perim || steals)) {
     add('3&D', ['threePoint', 'perimeterDefense', 'steals']);
-  } else if (three) add('Sharpshooter', ['threePoint', 'freeThrow']);
+  } else if (three) add('Sharpshooter', ['threePoint']);
   if (has('midRange') && has('ballHandling')) {
     // A shot creator scores off the dribble from mid-range.
-    add('Shot Creator', ['midRange', 'ballHandling', 'freeThrow']);
+    add('Shot Creator', ['midRange', 'ballHandling']);
   } else if (has('midRange')) {
-    add('Mid-Range Scorer', ['midRange', 'freeThrow']);
+    add('Mid-Range Scorer', ['midRange']);
   }
-  if (has('freeThrow')) add('Free-Throw Shooter', ['freeThrow']);
 
   // Playmaking.
   if (has('passing') && has('ballHandling')) {
-    // Floor General also absorbs elite offensive IQ.
-    add('Floor General', ['passing', 'ballHandling', 'offenseIQ']);
+    add('Floor General', ['passing', 'ballHandling']);
   } else if (wing && has('passing')) {
     // A wing who runs the offense from the perimeter.
-    add('Point Forward', ['passing', 'offenseIQ']);
+    add('Point Forward', ['passing']);
   } else if (big && has('passing')) {
     // A big who runs the offense from the post or the top of the key.
-    add('Point Center', ['passing', 'offenseIQ']);
-  } else if (has('passing') && has('offenseIQ')) {
-    // Elite passing with elite offensive IQ runs the whole offense.
-    add('Offensive Hub', ['passing', 'offenseIQ']);
+    add('Point Center', ['passing']);
   } else if (has('passing') && has('steals')) {
-    // Passing and active hands on both ends.
-    add('Two-Way Playmaker', ['passing', 'steals']);
+    // Passing and active hands on both ends. Perimeter defense is absorbed so
+    // no second defensive label stacks onto a two-way label.
+    add('Two-Way Playmaker', ['passing', 'steals', 'perimeterDefense']);
   } else if (has('passing') && has('defensiveRebounding')) {
     // Grabbing a defensive board and passing ahead starts the break.
     add('Outlet Passer', ['passing', 'defensiveRebounding']);
@@ -262,18 +249,12 @@ function eliteStrengthLabels(
   } else if (has('ballHandling')) {
     add('Ball Handler', ['ballHandling']);
   }
-  if (has('offenseIQ')) add('High Offensive IQ', ['offenseIQ']);
 
   // Defense.
   const perimLeft = has('perimeterDefense');
   const stealsLeft = has('steals');
-  const defIQ = has('defenseIQ');
   if (perimLeft && stealsLeft) {
-    // Lockdown Defender also absorbs elite defensive IQ.
-    add('Lockdown Defender', ['perimeterDefense', 'steals', 'defenseIQ']);
-  } else if ((perimLeft || stealsLeft) && defIQ) {
-    // Perimeter defense or steals with elite defensive IQ is a stopper.
-    add('Defensive Stopper', ['perimeterDefense', 'steals', 'defenseIQ']);
+    add('Lockdown Defender', ['perimeterDefense', 'steals']);
   } else if (stealsLeft && has('speed')) {
     // Quick hands and quick feet turn steals into easy points.
     add('Pickpocket', ['steals', 'speed']);
@@ -300,9 +281,6 @@ function eliteStrengthLabels(
       'offensiveRebounding',
       'strength',
     ]);
-  } else if (has('blocks') && has('defenseIQ')) {
-    // Shot blocking plus elite defensive IQ anchors the whole defense.
-    add('Defensive Anchor', ['blocks', 'interiorDefense', 'defenseIQ', 'strength']);
   } else if (has('blocks') && has('vertical')) {
     // Shot blocking with elite bounce.
     add('Shot Blocker', ['blocks', 'interiorDefense', 'vertical', 'strength']);
@@ -316,7 +294,7 @@ function eliteStrengthLabels(
       'offensiveRebounding',
       'strength',
     ]);
-  } else if (has('interiorDefense') && has('offensiveRebounding')) {
+  } else if (big && has('interiorDefense') && has('offensiveRebounding')) {
     // Interior defense plus work on the offensive glass cleans up misses.
     add('Clean-Up Big', ['interiorDefense', 'offensiveRebounding', 'strength']);
   } else if (has('interiorDefense') && has('strength')) {
@@ -325,7 +303,6 @@ function eliteStrengthLabels(
   } else if (has('interiorDefense')) {
     add('Interior Defender', ['interiorDefense']);
   }
-  if (has('defenseIQ')) add('High Defensive IQ', ['defenseIQ']);
 
   // Rebounding.
   if (has('defensiveRebounding') && has('offensiveRebounding')) {
@@ -349,23 +326,10 @@ function eliteStrengthLabels(
   const speedLeft = has('speed');
   const verticalLeft = has('vertical');
   if (speedLeft && verticalLeft) add('Athletic Freak', ['speed', 'vertical']);
-  else if (speedLeft && has('stamina')) add('Track Star', ['speed', 'stamina']);
   else if (speedLeft) add('Speedster', ['speed']);
   else if (verticalLeft) add('High Flyer', ['vertical']);
   if (has('strength')) add('Enforcer', ['strength']);
-  if (has('hustle') && has('stamina')) {
-    // Hustle plus a non-stop motor.
-    add('High Motor', ['hustle', 'stamina']);
-  } else if (has('hustle')) {
-    add('Hustler', ['hustle']);
-  }
-  if (has('stamina') && has('durability')) {
-    // A player who never gets tired and never misses games.
-    add('Workhorse', ['stamina', 'durability']);
-  } else if (has('stamina')) {
-    add('Marathon Man', ['stamina']);
-  }
-  if (has('durability')) add('Iron Man', ['durability']);
+  if (has('hustle')) add('Hustler', ['hustle']);
 
   // Every player shows at most two skill labels. Keep the two best labels,
   // ranked by average elite rating; ties keep the category order above.
@@ -387,6 +351,7 @@ const SKILL_MODIFIERS: Record<SkillLabelName, { modifier: string; priority: numb
   'Two-Way Big': { modifier: 'Two-Way', priority: 0 },
   'Paint Beast': { modifier: 'Paint-Beast', priority: 0 },
   'Three-Level Scorer': { modifier: 'Three-Level', priority: 1 },
+  'Inside-Out Scorer': { modifier: 'Inside-Out', priority: 1 },
   'Inside Scorer': { modifier: 'Inside-Scoring', priority: 1 },
   'Lob Threat': { modifier: 'Lob-Finishing', priority: 0 },
   'Freight Train': { modifier: 'Freight-Train', priority: 0 },
@@ -394,7 +359,6 @@ const SKILL_MODIFIERS: Record<SkillLabelName, { modifier: string; priority: numb
   Bruiser: { modifier: 'Bruising', priority: 3 },
   'Crafty Finisher': { modifier: 'Crafty', priority: 2 },
   'Put-Back Finisher': { modifier: 'Put-Back', priority: 2 },
-  'And-One Finisher': { modifier: 'And-One', priority: 2 },
   Finisher: { modifier: 'Finishing', priority: 3 },
   'Post-Up Scorer': { modifier: 'Post-Up', priority: 1 },
   'Post Scorer': { modifier: 'Post-Scoring', priority: 1 },
@@ -404,54 +368,109 @@ const SKILL_MODIFIERS: Record<SkillLabelName, { modifier: string; priority: numb
   Sharpshooter: { modifier: 'Sharpshooting', priority: 5 },
   'Shot Creator': { modifier: 'Shot-Creating', priority: 4 },
   'Mid-Range Scorer': { modifier: 'Mid-Range', priority: 1 },
-  'Free-Throw Shooter': { modifier: 'Free-Throw-Shooting', priority: 4 },
   'Floor General': { modifier: 'Floor-General', priority: 2 },
   'Point Forward': { modifier: 'Point-Forward', priority: 2 },
   'Point Center': { modifier: 'Point-Center', priority: 2 },
-  'Offensive Hub': { modifier: 'Offensive-Hub', priority: 2 },
   'Two-Way Playmaker': { modifier: 'Playmaking', priority: 2 },
   'Outlet Passer': { modifier: 'Outlet-Passing', priority: 2 },
   Passer: { modifier: 'Passing', priority: 4 },
   'Breakdown Artist': { modifier: 'Breakdown', priority: 2 },
   'Ball Handler': { modifier: 'Ball-Handling', priority: 4 },
-  'High Offensive IQ': { modifier: 'High-IQ', priority: 6 },
   'Lockdown Defender': { modifier: 'Lockdown', priority: 4 },
-  'Defensive Stopper': { modifier: 'Perimeter-Stopping', priority: 3 },
   Pickpocket: { modifier: 'Pickpocketing', priority: 3 },
   Pest: { modifier: 'Pestering', priority: 3 },
   Chaser: { modifier: 'Chasing', priority: 3 },
   'Perimeter Pest': { modifier: 'Perimeter-Pestering', priority: 3 },
   'Perimeter Defender': { modifier: 'Perimeter-Defending', priority: 4 },
   'Ball Hawk': { modifier: 'Ball-Hawking', priority: 5 },
+  'Versatile Defender': { modifier: 'Versatile', priority: 0 },
   'Paint Protector': { modifier: 'Paint-Protecting', priority: 4 },
-  'Defensive Anchor': { modifier: 'Defensive-Anchoring', priority: 1 },
   'Shot Blocker': { modifier: 'Shot-Blocking', priority: 4 },
   'Rim Protector': { modifier: 'Rim-Protecting', priority: 4 },
   'Interior Anchor': { modifier: 'Interior-Anchoring', priority: 1 },
   'Clean-Up Big': { modifier: 'Clean-Up', priority: 1 },
   'Post Defender': { modifier: 'Post-Defending', priority: 1 },
   'Interior Defender': { modifier: 'Interior-Defending', priority: 1 },
-  'High Defensive IQ': { modifier: 'High-Defensive-IQ', priority: 6 },
   'Dominant Rebounder': { modifier: 'Rebounding', priority: 2 },
   'Glass Cleaner': { modifier: 'Glass-Cleaning', priority: 3 },
   'Second-Chance Specialist': { modifier: 'Second-Chance', priority: 2 },
   'Offensive Rebounder': { modifier: 'Offensive-Rebounding', priority: 1 },
   'Athletic Freak': { modifier: 'Athletic', priority: 6 },
-  'Track Star': { modifier: 'Fast', priority: 1 },
   Speedster: { modifier: 'Speedy', priority: 6 },
   'High Flyer': { modifier: 'High-Flying', priority: 6 },
   Enforcer: { modifier: 'Strong', priority: 1 },
-  'High Motor': { modifier: 'High-Motor', priority: 3 },
   Hustler: { modifier: 'Hustling', priority: 3 },
-  Workhorse: { modifier: 'Workhorse', priority: 3 },
-  'Marathon Man': { modifier: 'Marathon', priority: 1 },
-  'Iron Man': { modifier: 'Iron-Man', priority: 3 },
 };
+
+// Labels that already mean elite play on both ends of the floor.
+const TWO_WAY_LABELS = new Set<SkillLabelName>(['Two-Way Big', 'Two-Way Playmaker']);
+
+// Defensive skill labels. These pair with an offensive label as a two-way
+// label, and a second defensive label on a two-way label is dropped.
+const DEFENSIVE_LABELS = new Set<SkillLabelName>([
+  'Versatile Defender',
+  'Lockdown Defender',
+  'Pickpocket',
+  'Pest',
+  'Chaser',
+  'Perimeter Pest',
+  'Perimeter Defender',
+  'Ball Hawk',
+  'Paint Protector',
+  'Shot Blocker',
+  'Rim Protector',
+  'Interior Anchor',
+  'Clean-Up Big',
+  'Post Defender',
+  'Interior Defender',
+]);
+
+// Offensive skill labels (scoring, creation and playmaking).
+const OFFENSIVE_LABELS = new Set<SkillLabelName>([
+  'Lobber and Jammer',
+  'Three-Level Scorer',
+  'Inside-Out Scorer',
+  'Inside Scorer',
+  'Lob Threat',
+  'Freight Train',
+  'Slasher',
+  'Bruiser',
+  'Crafty Finisher',
+  'Put-Back Finisher',
+  'Finisher',
+  'Post-Up Scorer',
+  'Post Scorer',
+  'Perimeter Scorer',
+  'Stretch Big',
+  'Sharpshooter',
+  'Shot Creator',
+  'Mid-Range Scorer',
+  'Floor General',
+  'Point Forward',
+  'Point Center',
+  'Outlet Passer',
+  'Passer',
+  'Breakdown Artist',
+  'Ball Handler',
+]);
 
 /** Joins skill labels into one phrase: one label stays, two merge. */
 function joinSkillLabels(labels: SkillLabelName[]): string {
   if (labels.length === 2) {
     const [a, b] = labels;
+    // A two-way label already covers both ends, so a defensive label is redundant.
+    if (TWO_WAY_LABELS.has(a) && DEFENSIVE_LABELS.has(b)) return a;
+    if (TWO_WAY_LABELS.has(b) && DEFENSIVE_LABELS.has(a)) return b;
+    // Elite offense plus elite defense is a two-way player. The label keeps
+    // the scoring style: "Two-Way Slasher", "Two-Way Perimeter Scorer".
+    const aDef = DEFENSIVE_LABELS.has(a);
+    const bDef = DEFENSIVE_LABELS.has(b);
+    if (aDef !== bDef) {
+      const offense = aDef ? b : a;
+      if (OFFENSIVE_LABELS.has(offense)) {
+        return `Two-Way ${offense}`;
+      }
+    }
     const ma = SKILL_MODIFIERS[a];
     const mb = SKILL_MODIFIERS[b];
     return ma.priority >= mb.priority ? `${ma.modifier} ${b}` : `${mb.modifier} ${a}`;
@@ -460,15 +479,20 @@ function joinSkillLabels(labels: SkillLabelName[]): string {
 }
 
 /**
- * Derives a two-part NBA-style archetype label:
+ * Derives an NBA-style archetype label:
  *  1. Skill style built only from attributes graded A- or better (87+).
  *     Every elite attribute contributes a skill label, and no sub-A-
- *     attribute adds one. For example, passing and ball handling at A with
- *     no other A- attributes reads "Floor General", without any other skill.
+ *     attribute adds one. Free-throw shooting, both IQ ratings, stamina and
+ *     durability are not considered: they never add a label and are never
+ *     absorbed. For example, passing and ball handling at A with no other
+ *     A- attributes reads "Floor General".
  *     A player shows at most two skill labels, merged into one combined
  *     label: the two best by average elite rating.
+ *     When a skill label exists, it is the whole archetype: the overall tier
+ *     is not appended ("Bruising Interior Anchor", not "... Starter").
  *  2. Overall tier from the overall color band (97+ MVP, 90-96 Superstar,
- *     83-89 All-Star, 73-82 Starter, 66-72 Rotation, 65 and under Reserve).
+ *     83-89 All-Star, 73-82 Starter, 66-72 Rotation, 65 and under Reserve)
+ *     only for fallbacks with no A- attribute, such as "Rotation Wing".
  */
 export function getPlayerArchetype(player: Player): string {
   const r = player.ratings;
@@ -479,7 +503,7 @@ export function getPlayerArchetype(player: Player): string {
 
   const strengths = eliteStrengthLabels(r, wing, big);
   if (strengths.length > 0) {
-    return `${joinSkillLabels(strengths.map((s) => s.label))} ${tier}`;
+    return joinSkillLabels(strengths.map((s) => s.label));
   }
 
   // Honest fallbacks when no attribute reaches A-.

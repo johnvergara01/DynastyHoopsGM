@@ -1,4 +1,4 @@
-import { runCpuRosterManagement, runCpuTrades } from './cpuAI';
+import { projectedPayroll, runCpuRosterManagement, runCpuTrades } from './cpuAI';
 import {
   computeDraftOrder,
   draftClassSizeFor,
@@ -40,6 +40,8 @@ import {
   minimumSalaryError,
   minimumSalaryFor,
   shouldPlayerRetire,
+  shouldRetire,
+  secondApronLine,
   signFreeAgent,
 } from './gmActions';
 import { autoCompletePlayoffs } from './leagueDay';
@@ -306,6 +308,36 @@ function dynamicPotential(ctx: PotentialContext): {
   return { potential: nextPotential, change, reason };
 }
 
+const PROGRESSION_SKILL_KEYS: (keyof Omit<PlayerRatings, 'overall' | 'potential'>)[] = [
+  'finishing', 'closeRange', 'midRange', 'threePoint', 'freeThrow',
+  'passing', 'ballHandling', 'offensiveRebounding', 'offenseIQ',
+  'perimeterDefense', 'interiorDefense', 'steals', 'blocks',
+  'defensiveRebounding', 'defenseIQ', 'speed', 'strength',
+  'vertical', 'hustle', 'stamina', 'durability',
+];
+
+/**
+ * Applies an offseason progression result (computed from the player's
+ * start-of-season ratings) on top of his current ratings, so in-season
+ * training gains are kept. The overall is recomputed, capped at potential
+ * through age 27, and potential never sits below overall.
+ */
+function applyProgressionDelta(
+  start: PlayerRatings,
+  current: PlayerRatings,
+  target: PlayerRatings,
+  age: number
+): PlayerRatings {
+  const next: PlayerRatings = { ...current, potential: target.potential };
+  for (const key of PROGRESSION_SKILL_KEYS) {
+    next[key] = clamp(current[key] + (target[key] - start[key]), 35, 99);
+  }
+  next.overall = recalculateOverall(next);
+  if (age <= 27 && next.overall > next.potential) next.overall = next.potential;
+  if (next.potential < next.overall) next.potential = next.overall;
+  return next;
+}
+
 function progressPlayerRatings(
   ratings: PlayerRatings,
   age: number,
@@ -570,10 +602,14 @@ export function* beginOffseasonSteps(
     const majorInjury = longestInjuryDays >= 21;
     // Dynamic potential: a major injury lowers the ceiling; a big role or a
     // breakout season raises it.
+    // Growth/decline is decided from the ratings at the start of the season,
+    // not from where in-season training moved them; old saves (no snapshot)
+    // and players added mid-season fall back to their current ratings.
+    const startRatings = p.seasonStartRatings ?? p.ratings;
     const potentialUpdate = dynamicPotential({
       age: p.age,
-      overall: p.ratings.overall,
-      potential: p.ratings.potential,
+      overall: startRatings.overall,
+      potential: startRatings.potential,
       seasonStats: p.seasonStats,
       careerStats: p.careerStats,
       longestInjuryDays,
@@ -582,13 +618,14 @@ export function* beginOffseasonSteps(
       isRoy: !!roy && roy.player.id === p.id,
       isMvp: p.id === mvp.player.id,
     });
-    const nextRatings = progressPlayerRatings(
-      { ...p.ratings, potential: potentialUpdate.potential },
+    const progressTarget = progressPlayerRatings(
+      { ...startRatings, potential: potentialUpdate.potential },
       nextAge,
       majorInjury,
       p.seasonStats.gamesPlayed,
       p.seasonStats.minutes
     );
+    const nextRatings = applyProgressionDelta(startRatings, p.ratings, progressTarget, nextAge);
     if (potentialUpdate.reason === 'injury' && potentialUpdate.change <= -2) {
       potentialNews.push(
         `${p.firstName} ${p.lastName}: major injury lowers his potential to ${nextRatings.potential}`
@@ -640,7 +677,9 @@ export function* beginOffseasonSteps(
       name: `${p.firstName} ${p.lastName}`,
       teamId: p.teamId,
       age: nextAge,
-      before: p.ratings.overall,
+      // Start-of-season overall -> overall after in-season training and
+      // offseason progression.
+      before: startRatings.overall,
       after: nextRatings.overall,
     });
 
@@ -701,8 +740,11 @@ export function* beginOffseasonSteps(
     // A season only counts toward years in the league when the player got on
     // the court (at least one minute); a DNP season does not add a year.
     const playedThisSeason = p.seasonStats.minutes > 0;
+    // The season-start snapshot is captured again when the next season starts.
+    const playerFields: Player = { ...p };
+    delete playerFields.seasonStartRatings;
     nextPlayers.push({
-      ...p,
+      ...playerFields,
       age: nextAge,
       yearsPro: getYearsInLeague(p) + (playedThisSeason ? 1 : 0),
       fatigue: 0,
@@ -1018,7 +1060,7 @@ export function resignPlayer(
 }
 
 function releaseToFreeAgency(p: Player): Player {
-  return { ...p, teamId: null, rotationMinutes: 0, contract: { ...NO_CONTRACT } };
+  return { ...p, lastTeamId: p.teamId ?? p.lastTeamId, teamId: null, rotationMinutes: 0, contract: { ...NO_CONTRACT } };
 }
 
 export function releaseExpiringPlayer(
@@ -1129,9 +1171,11 @@ export function declineTeamOption(
   };
 }
 
-function aiResignProbability(p: Player): number {
+function aiResignProbability(p: Player, team?: Team): number {
   let prob = clamp(0.35 + (p.ratings.overall - 65) * 0.02, 0.1, 0.95);
   if (p.age >= 33) prob *= 0.6;
+  if (team?.franchisePlan?.direction === 'rebuilding' && p.age >= 28) prob *= 0.65;
+  if (team?.franchisePlan?.direction === 'contender' && p.ratings.overall >= 80) prob = Math.min(0.98, prob + 0.1);
   return prob;
 }
 
@@ -1202,7 +1246,7 @@ function* drawDraftLotterySteps(
       return releaseToFreeAgency(p);
     }
 
-    if (!refusesContract(p) && Math.random() < aiResignProbability(p)) {
+    if (!refusesContract(p) && Math.random() < aiResignProbability(p, team)) {
       const prefYears = getContractLengthPreference(p).preferredYears;
       // Teams sometimes re-sign a player to a shorter deal than he would prefer.
       const years = prefYears > 1 && Math.random() < 0.3 ? prefYears - 1 : prefYears;
@@ -1213,6 +1257,13 @@ function* drawDraftLotterySteps(
             100_000
         ) * 100_000;
       const ask = Math.min(maxSalaryFor(snapshot.league.salaryCap), rawAsk);
+      if (team && years > 1) {
+        for (let year = 1; year < Math.min(years, 4); year++) {
+          const payroll = projectedPayroll(team, snapshot.players, year);
+          const apron = secondApronLine(snapshot.league.salaryCap * Math.pow(1.03, year));
+          if (payroll <= apron && payroll + ask > apron) return releaseToFreeAgency(p);
+        }
+      }
       if (p.ratings.overall >= 75) {
         news.push(`${abbrOf(snapshot.teams, p.teamId)} re-signs ${name} (${p.ratings.overall} OVR): ${years}y, ${fmtM(ask)}`);
       }
@@ -1447,6 +1498,11 @@ export function* startNextSeasonSteps(
   // trades use it (not the old cap and not the fixed base cap).
   const nextSalaryCap = Math.round(league.salaryCap * 1.03);
   const aiManaged = runCpuRosterManagement(resetTeams, players, nextSalaryCap, userTeamId);
+  // Offseason releases enter free agency immediately; guarantees remain on the books.
+  const releasedIds = new Set(aiManaged.waivedPlayerIds);
+  const releasedPlayers = aiManaged.players.map((p) => releasedIds.has(p.id)
+    ? { ...p, onWaivers: false, contract: { annualSalary: 0, yearsRemaining: 0, playerOption: false } }
+    : p);
   yield { label: 'Building the new season schedule...', snapshot };
   const nextSeasonYear = league.seasonYear + 1;
   const schedule = generateSeasonSchedule(aiManaged.teams, 82, nextSeasonYear);
@@ -1461,7 +1517,7 @@ export function* startNextSeasonSteps(
   yield { label: 'Running CPU trades...', snapshot };
   const cpuDeals = runCpuTrades(
     aiManaged.teams,
-    aiManaged.players,
+    releasedPlayers,
     rolledFuturePicks,
     userTeamId,
     nextSeasonYear,
@@ -1469,12 +1525,12 @@ export function* startNextSeasonSteps(
     nextSalaryCap
   );
 
-  // Bad leftover free agents retire instead of piling up in the free-agent pool
-  // (mainly undrafted rookies who are not good enough to stick in the league).
+  // Remove unsigned players below the hard floor, including newly generated
+  // undrafted rookies. The annual voluntary roll already happened at season end.
   // Buyout blocks only last one season, so the new league year clears them.
   const keptPlayers = clearBuyoutBlocks(
     cpuDeals.players.filter(
-      (p) => p.teamId !== null || !shouldPlayerRetire(p.age, p.ratings.overall)
+      (p) => p.teamId !== null || !shouldRetire(p.age, p.ratings.overall)
     )
   );
   const retiredFreeAgents = cpuDeals.players.length - keptPlayers.length;
@@ -1503,6 +1559,7 @@ export function* startNextSeasonSteps(
         ...p,
         fatigue: 0,
         onWaivers: false,
+        seasonStartRatings: { ...p.ratings },
         contract:
           !signedThisOffseason && contract.annualSalary > MIN_VETERAN_SALARY
             ? {
@@ -1528,6 +1585,7 @@ export function* startNextSeasonSteps(
     offseason: null,
     pendingTradeOffer: null,
     waivers: [],
+    prospectScouting: {},
     // Preview the next rookie class for the new season (the draft after this one).
     draftPreview: {
       draftYear: nextSeasonYear + 1,

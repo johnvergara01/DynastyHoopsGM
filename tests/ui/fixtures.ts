@@ -211,6 +211,8 @@ export function makeBoxScore(
     ftMade: 2,
     ftAttempted: 2,
     fouls: 2,
+    isStarter: true,
+    plusMinus: 4,
     fatigueEnd: 20,
   };
 }
@@ -223,6 +225,7 @@ export function makeGameBox(): GameSimulationResult {
     awayScore: 98,
     possessions: 96,
     overtimes: 0,
+    quarterScores: { home: [25, 26, 25, 25], away: [24, 24, 25, 25] },
     boxScores: {
       'T1-p1': makeBoxScore(USER_TEAM_ID, 'T1-p1', 'Marcus Reed', 28),
       'T2-p1': makeBoxScore(PARTNER_TEAM_ID, 'T2-p1', 'Eli Vance', 24),

@@ -1,4 +1,4 @@
-import { Player, PlayerContract, PlayerRatings, Position, SeasonStats, Team, DefensiveSchemeStyle } from './types';
+import { Player, PlayerContract, PlayerRatings, Position, SeasonStats, Team, DefensiveSchemeStyle, TeamLogoShape } from './types';
 import { offStyleOf, OffStyle, profileForRoster, strategyForStyles, suggestedStrategy } from './teamStyle';
 import {
   buildContract,
@@ -135,43 +135,47 @@ function drawName(usedNames: Set<string>): { firstName: string; lastName: string
 const CITIES: {
   city: string;
   name: string;
+  /** 3-letter scoreboard code (city based). */
   abbr: string;
+  /** Name acronym shown on the team logo (city + nickname initials). */
+  monogram: string;
   conf: 'East' | 'West';
   primary: string;
   secondary: string;
-  shape: 'shield' | 'circle' | 'diamond';
+  shape: TeamLogoShape;
 }[] = [
-  // Colors are inspired by the real-life NBA team in each city.
-  { city: 'Dallas', name: 'Wranglers', abbr: 'DAL', conf: 'West', primary: '#00538C', secondary: '#B8A26B', shape: 'shield' },
-  { city: 'Chicago', name: 'Wind', abbr: 'CHI', conf: 'East', primary: '#CE1141', secondary: '#000000', shape: 'diamond' },
-  { city: 'Denver', name: 'Summit', abbr: 'DEN', conf: 'West', primary: '#0E2240', secondary: '#FEC524', shape: 'circle' },
-  { city: 'Boston', name: 'Forge', abbr: 'BOS', conf: 'East', primary: '#007A33', secondary: '#BA9653', shape: 'shield' },
-  { city: 'San Francisco', name: 'Seals', abbr: 'SFA', conf: 'West', primary: '#1D428A', secondary: '#FFC72C', shape: 'diamond' },
-  { city: 'Houston', name: 'Roughnecks', abbr: 'HOU', conf: 'West', primary: '#CE1141', secondary: '#000000', shape: 'shield' },
-  { city: 'Toronto', name: 'Towers', abbr: 'TOR', conf: 'East', primary: '#753BBD', secondary: '#CE1141', shape: 'circle' },
-  { city: 'Phoenix', name: 'Firebirds', abbr: 'PHX', conf: 'West', primary: '#1D1160', secondary: '#E56020', shape: 'diamond' },
-  { city: 'Los Angeles', name: 'Stars', abbr: 'LAM', conf: 'West', primary: '#552583', secondary: '#FDB927', shape: 'shield' },
-  { city: 'Memphis', name: 'Blues', abbr: 'MEM', conf: 'West', primary: '#5D76A9', secondary: '#F5B112', shape: 'circle' },
-  { city: 'Philadelphia', name: 'Liberty', abbr: 'PHI', conf: 'East', primary: '#006BB6', secondary: '#ED174C', shape: 'shield' },
-  { city: 'Minneapolis', name: 'Frost', abbr: 'MIN', conf: 'West', primary: '#0C2340', secondary: '#78BE20', shape: 'diamond' },
-  { city: 'Miami', name: 'Tides', abbr: 'MIA', conf: 'East', primary: '#98002E', secondary: '#F9A01B', shape: 'shield' },
-  { city: 'Milwaukee', name: 'Brewmasters', abbr: 'MIL', conf: 'East', primary: '#00471B', secondary: '#EEE1C6', shape: 'circle' },
-  { city: 'New Orleans', name: 'Crescent', abbr: 'NOL', conf: 'West', primary: '#0C2340', secondary: '#C8102E', shape: 'diamond' },
-  { city: 'Charlotte', name: 'Speed', abbr: 'CHA', conf: 'East', primary: '#00788C', secondary: '#1D1160', shape: 'circle' },
-  { city: 'Cleveland', name: 'Rockers', abbr: 'CLE', conf: 'East', primary: '#860038', secondary: '#FDBB30', shape: 'shield' },
-  { city: 'Oklahoma City', name: 'Bison', abbr: 'OKC', conf: 'West', primary: '#007AC1', secondary: '#EF3B24', shape: 'diamond' },
-  { city: 'Detroit', name: 'Foundry', abbr: 'DET', conf: 'East', primary: '#C8102E', secondary: '#1D42BA', shape: 'shield' },
-  { city: 'Inglewood', name: 'Aviators', abbr: 'ING', conf: 'West', primary: '#C8102E', secondary: '#1D428A', shape: 'circle' },
-  { city: 'Portland', name: 'Pioneers', abbr: 'POR', conf: 'West', primary: '#E03A3E', secondary: '#000000', shape: 'diamond' },
-  { city: 'Brooklyn', name: 'Bridges', abbr: 'BKN', conf: 'East', primary: '#000000', secondary: '#FFFFFF', shape: 'circle' },
-  { city: 'Sacramento', name: 'Gold', abbr: 'SAC', conf: 'West', primary: '#5A2D81', secondary: '#63727A', shape: 'shield' },
-  { city: 'Orlando', name: 'Orbit', abbr: 'ORL', conf: 'East', primary: '#0077C0', secondary: '#C4CED4', shape: 'diamond' },
-  { city: 'Washington', name: 'Capitol', abbr: 'WAS', conf: 'East', primary: '#002B5C', secondary: '#E31837', shape: 'shield' },
-  { city: 'New York', name: 'Empire', abbr: 'NYK', conf: 'East', primary: '#006BB6', secondary: '#F58426', shape: 'circle' },
-  { city: 'San Antonio', name: 'Missions', abbr: 'SAS', conf: 'West', primary: '#000000', secondary: '#C4CED4', shape: 'shield' },
-  { city: 'Indianapolis', name: 'Racers', abbr: 'IND', conf: 'East', primary: '#002D62', secondary: '#FDBB30', shape: 'diamond' },
-  { city: 'Atlanta', name: 'Phoenix', abbr: 'ATL', conf: 'East', primary: '#E03A3E', secondary: '#C1D32F', shape: 'shield' },
-  { city: 'Salt Lake City', name: 'Alpine', abbr: 'SLC', conf: 'West', primary: '#002B5C', secondary: '#F9A01B', shape: 'circle' },
+  // Colors are inspired by the real-life NBA team in each city. Logo
+  // monograms are the team's name acronym; shapes are picked to match the name.
+  { city: 'Dallas', name: 'Wranglers', abbr: 'DAL', monogram: 'DW', conf: 'West', primary: '#00538C', secondary: '#B8A26B', shape: 'shield' },
+  { city: 'Chicago', name: 'Wind', abbr: 'CHI', monogram: 'CW', conf: 'East', primary: '#CE1141', secondary: '#000000', shape: 'banner' },
+  { city: 'Denver', name: 'Summit', abbr: 'DEN', monogram: 'DS', conf: 'West', primary: '#0E2240', secondary: '#FEC524', shape: 'triangle' },
+  { city: 'Boston', name: 'Forge', abbr: 'BOS', monogram: 'BF', conf: 'East', primary: '#007A33', secondary: '#BA9653', shape: 'hexagon' },
+  { city: 'San Francisco', name: 'Seals', abbr: 'SFS', monogram: 'SFS', conf: 'West', primary: '#1D428A', secondary: '#FFC72C', shape: 'circle' },
+  { city: 'Houston', name: 'Roughnecks', abbr: 'HOU', monogram: 'HR', conf: 'West', primary: '#CE1141', secondary: '#000000', shape: 'octagon' },
+  { city: 'Toronto', name: 'Towers', abbr: 'TOR', monogram: 'TT', conf: 'East', primary: '#753BBD', secondary: '#CE1141', shape: 'circle' },
+  { city: 'Phoenix', name: 'Firebirds', abbr: 'PHX', monogram: 'PF', conf: 'West', primary: '#1D1160', secondary: '#E56020', shape: 'diamond' },
+  { city: 'Los Angeles', name: 'Stars', abbr: 'LAS', monogram: 'LAS', conf: 'West', primary: '#552583', secondary: '#FDB927', shape: 'star' },
+  { city: 'Memphis', name: 'Blues', abbr: 'MEM', monogram: 'MB', conf: 'West', primary: '#5D76A9', secondary: '#F5B112', shape: 'circle' },
+  { city: 'Philadelphia', name: 'Liberty', abbr: 'PHI', monogram: 'PL', conf: 'East', primary: '#006BB6', secondary: '#ED174C', shape: 'shield' },
+  { city: 'Minneapolis', name: 'Frost', abbr: 'MIN', monogram: 'MF', conf: 'West', primary: '#0C2340', secondary: '#78BE20', shape: 'diamond' },
+  { city: 'Miami', name: 'Tides', abbr: 'MIA', monogram: 'MT', conf: 'East', primary: '#98002E', secondary: '#F9A01B', shape: 'shield' },
+  { city: 'Milwaukee', name: 'Brewmasters', abbr: 'MIL', monogram: 'MBR', conf: 'East', primary: '#00471B', secondary: '#EEE1C6', shape: 'circle' },
+  { city: 'New Orleans', name: 'Crescent', abbr: 'NOC', monogram: 'NOC', conf: 'West', primary: '#0C2340', secondary: '#C8102E', shape: 'circle' },
+  { city: 'Charlotte', name: 'Speed', abbr: 'CHA', monogram: 'CS', conf: 'East', primary: '#00788C', secondary: '#1D1160', shape: 'circle' },
+  { city: 'Cleveland', name: 'Rockers', abbr: 'CLE', monogram: 'CR', conf: 'East', primary: '#860038', secondary: '#FDBB30', shape: 'star' },
+  { city: 'Oklahoma City', name: 'Bison', abbr: 'OKC', monogram: 'OCB', conf: 'West', primary: '#007AC1', secondary: '#EF3B24', shape: 'octagon' },
+  { city: 'Detroit', name: 'Foundry', abbr: 'DET', monogram: 'DF', conf: 'East', primary: '#C8102E', secondary: '#1D42BA', shape: 'hexagon' },
+  { city: 'Inglewood', name: 'Aviators', abbr: 'ING', monogram: 'IA', conf: 'West', primary: '#C8102E', secondary: '#1D428A', shape: 'circle' },
+  { city: 'Portland', name: 'Pioneers', abbr: 'POR', monogram: 'PP', conf: 'West', primary: '#E03A3E', secondary: '#000000', shape: 'diamond' },
+  { city: 'Brooklyn', name: 'Bridges', abbr: 'BKN', monogram: 'BB', conf: 'East', primary: '#000000', secondary: '#FFFFFF', shape: 'circle' },
+  { city: 'Sacramento', name: 'Gold', abbr: 'SAC', monogram: 'SG', conf: 'West', primary: '#5A2D81', secondary: '#63727A', shape: 'shield' },
+  { city: 'Orlando', name: 'Orbit', abbr: 'ORL', monogram: 'OO', conf: 'East', primary: '#0077C0', secondary: '#C4CED4', shape: 'circle' },
+  { city: 'Washington', name: 'Capitol', abbr: 'WAS', monogram: 'WC', conf: 'East', primary: '#002B5C', secondary: '#E31837', shape: 'banner' },
+  { city: 'New York', name: 'Empire', abbr: 'NYK', monogram: 'NYE', conf: 'East', primary: '#006BB6', secondary: '#F58426', shape: 'shield' },
+  { city: 'San Antonio', name: 'Missions', abbr: 'SAS', monogram: 'SAM', conf: 'West', primary: '#000000', secondary: '#C4CED4', shape: 'banner' },
+  { city: 'Indianapolis', name: 'Racers', abbr: 'IND', monogram: 'IR', conf: 'East', primary: '#002D62', secondary: '#FDBB30', shape: 'diamond' },
+  { city: 'Atlanta', name: 'Phoenix', abbr: 'ATL', monogram: 'AP', conf: 'East', primary: '#E03A3E', secondary: '#C1D32F', shape: 'star' },
+  { city: 'Salt Lake City', name: 'Alpine', abbr: 'SLC', monogram: 'SLA', conf: 'West', primary: '#002B5C', secondary: '#F9A01B', shape: 'triangle' },
 ];
 
 /**
@@ -182,6 +186,10 @@ const CITIES: {
 export const LEAGUE_TEAM_COLORS: Record<string, { primary: string; secondary: string }> = {};
 /** Team names keyed by generated team id (used by the v12 -> v13 rename migration). */
 export const LEAGUE_TEAM_NAMES: Record<string, string> = {};
+/** Team abbreviations keyed by generated team id (used by the v16 -> v17 fix migration). */
+export const LEAGUE_TEAM_ABBR: Record<string, string> = {};
+/** Logo monogram + shape keyed by generated team id (used by the logo migration). */
+export const LEAGUE_TEAM_LOGOS: Record<string, { monogram: string; shape: TeamLogoShape }> = {};
 CITIES.forEach((cfg, idx) => {
   const id = `team-${String(idx + 1).padStart(2, '0')}`;
   LEAGUE_TEAM_COLORS[id] = {
@@ -189,6 +197,8 @@ CITIES.forEach((cfg, idx) => {
     secondary: cfg.secondary,
   };
   LEAGUE_TEAM_NAMES[id] = cfg.name.trim();
+  LEAGUE_TEAM_ABBR[id] = cfg.abbr;
+  LEAGUE_TEAM_LOGOS[id] = { monogram: cfg.monogram, shape: cfg.shape };
 });
 
 const clamp = (val: number, min: number, max: number) =>
@@ -651,6 +661,61 @@ export type TeamQualityPreference = 'contender' | 'average' | 'rebuilding';
  */
 export const DEFAULT_TEAM_TARGET_SPREAD = 5.2;
 
+/**
+ * Minimum overall for an MVP-caliber player (the game's MVP tier: 97+).
+ * Every freshly generated league pool is guaranteed at least one.
+ */
+export const MVP_CALIBER_OVERALL = 97;
+
+const SKILL_KEYS: (keyof Omit<PlayerRatings, 'overall' | 'potential'>)[] = [
+  'finishing', 'closeRange', 'midRange', 'threePoint', 'freeThrow', 'passing',
+  'ballHandling', 'offensiveRebounding', 'offenseIQ', 'perimeterDefense',
+  'interiorDefense', 'steals', 'blocks', 'defensiveRebounding', 'defenseIQ',
+  'speed', 'strength', 'vertical', 'hustle', 'stamina', 'durability',
+];
+
+/**
+ * Raises every skill evenly (clamped 35-99) until the overall reaches the
+ * target, then keeps potential at least equal to the new overall. Draws no
+ * random numbers, so seeded leagues keep their random stream.
+ */
+export function raiseRatingsToOverall(ratings: PlayerRatings, target: number): PlayerRatings {
+  const next: PlayerRatings = { ...ratings };
+  for (let guard = 0; guard < 25 && next.overall < target; guard++) {
+    const shortfall = target - next.overall;
+    for (const key of SKILL_KEYS) {
+      next[key] = Math.round(clamp(next[key] + shortfall, 35, 99));
+    }
+    next.overall = recalculateOverall(next);
+  }
+  next.potential = Math.min(99, Math.max(next.potential, next.overall));
+  return next;
+}
+
+/**
+ * Guarantees at least one MVP-caliber (97+ overall) player in the initial pool.
+ * Normally the pool already has one; if not, the best prime-age player (24-31,
+ * or the best player overall if none) is raised to the threshold so the boost
+ * never creates a very young 85+ standout. He then gets the star max contract
+ * (built deterministically, so no random draws are added to the generator).
+ */
+function ensureMvpCaliberPlayer(pool: Player[], capScale = 1): void {
+  if (pool.length === 0) return;
+  if (pool.some((p) => p.ratings.overall >= MVP_CALIBER_OVERALL)) return;
+  const prime = pool.filter((p) => p.age >= 24 && p.age <= 31);
+  const candidates = prime.length > 0 ? prime : pool;
+  const best = candidates.reduce((a, b) => (b.ratings.overall > a.ratings.overall ? b : a));
+  best.ratings = raiseRatingsToOverall(best.ratings, MVP_CALIBER_OVERALL);
+  const rostered = best.teamId !== null;
+  best.contract = buildContract(
+    best.age,
+    Math.round(MAX_SALARY * capScale),
+    rostered ? 4 : 0,
+    false,
+    false
+  );
+}
+
 export function generateBellCurvePlayers(
   teams: Team[],
   maxPlayersPerTeam = 15,
@@ -816,6 +881,10 @@ export function generateBellCurvePlayers(
     }
   }
 
+  // Guarantee an MVP-caliber player after rosters and contracts are set, so
+  // the seeded deal order and every other player stay exactly as generated.
+  ensureMvpCaliberPlayer(pool, capScale);
+
   return pool;
 }
 
@@ -839,7 +908,7 @@ export function generateLeagueTeams(teamCount = 30): Team[] {
       primaryColor: cfg.primary,
       secondaryColor: cfg.secondary,
       shape: cfg.shape,
-      monogram: cfg.abbr,
+      monogram: cfg.monogram,
     },
     startingLineupIds: [],
   }));

@@ -14,6 +14,8 @@ import assert from 'node:assert/strict';
 
 import {
   generateCpuTradeOffer,
+  nextYearPayroll,
+  projectedPayroll,
   optimizeTeamLineupAndRotation,
   runCpuRosterManagement,
   runCpuTrades,
@@ -34,6 +36,33 @@ import { makePlayer, makeTeam, picksFor, withSeededRandom, type PlayerOpts } fro
 
 const CAP = 140_000_000;
 const POSITIONS: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
+
+test('next-year payroll includes continuing contracts and dead money', () => {
+  const team = { ...makeTeam('AAA'), deadMoney: [
+    { playerId: 'old', annualSalary: 2_000_000, yearsRemaining: 2 },
+    { playerId: 'ending', annualSalary: 1_000_000, yearsRemaining: 1 },
+  ] };
+  const roster = [
+    makePlayer({ id: 'a', teamId: 'AAA', ovr: 80, salaryM: 10, years: 3 }),
+    makePlayer({ id: 'b', teamId: 'AAA', ovr: 75, salaryM: 5, years: 1 }),
+  ];
+  assert.equal(nextYearPayroll(team, roster), 12_000_000);
+  assert.equal(projectedPayroll(team, roster, 2), 10_000_000);
+});
+
+test('CPU rotation excludes injured players and clears their minutes', () => {
+  const team = makeTeam('AAA');
+  const injured = makePlayer({
+    id: 'hurt', teamId: 'AAA', ovr: 95,
+    injury: { description: 'Ankle Sprain', daysRemaining: 5 },
+  });
+  const healthy = POSITIONS.map((pos, i) => makePlayer({
+    id: `healthy-${i}`, teamId: 'AAA', pos, ovr: 75,
+  }));
+  const result = optimizeTeamLineupAndRotation(team, [injured, ...healthy]);
+  assert.equal(result.team.startingLineupIds.includes('hurt'), false);
+  assert.equal(result.players.find((p) => p.id === 'hurt')?.rotationMinutes, 0);
+});
 
 function p(
   id: string,
@@ -448,10 +477,10 @@ test('runCpuRosterManagement: spends a traded-player exception, and swaps in a b
   assert.ok(released);
   assert.equal(released.teamId, null);
   assert.equal(released.rotationMinutes, 0);
-  assert.deepEqual(released.contract, {
-    annualSalary: 0,
-    yearsRemaining: 0,
-    playerOption: false,
+  assert.equal(released.onWaivers, true);
+  assert.ok(out.waivedPlayerIds.includes('worst'));
+  assert.deepEqual(out.teams[0].deadMoney?.find((d) => d.playerId === 'worst'), {
+    playerId: 'worst', annualSalary: 10_000_000, yearsRemaining: 3,
   });
 });
 
@@ -819,9 +848,9 @@ test('runCpuTrades: CPU deals can carry protected picks and swap rights', () => 
     // directional CPU trade path runs.
     const teams = ai.teams.map((t, i) =>
       i === 2
-        ? { ...t, wins: 20, losses: 5 }
+        ? { ...t, wins: 20, losses: 5, franchisePlan: { direction: 'contender' as const } }
         : i === 1
-          ? { ...t, wins: 2, losses: 23 }
+          ? { ...t, wins: 2, losses: 23, franchisePlan: { direction: 'rebuilding' as const } }
           : t
     );
     const picks = generateFutureDraftPicks(teams, 2026);
@@ -833,7 +862,7 @@ test('runCpuTrades: CPU deals can carry protected picks and swap rights', () => 
   let protectedPicks = 0;
   let swapRights = 0;
 
-  for (let seed = 1; seed <= 20; seed++) {
+  for (let seed = 1; seed <= 100; seed++) {
     const w = JSON.parse(pristine) as typeof world;
     const out = withSeededRandom(seed, () =>
       runCpuTrades(w.teams, w.players, w.picks, w.teams[0].id, 2026, 2, CAP)

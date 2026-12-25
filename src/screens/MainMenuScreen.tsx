@@ -1,9 +1,11 @@
 import React, { useMemo } from 'react';
-import { Alert, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { Alert, ImageBackground, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Text } from '../components/AppText';
 import { TeamLogo } from '../components/TeamLogo';
 import type { LeagueSnapshot } from '../engine/types';
 import { Theme, useTheme } from '../theme';
+
+const MAIN_MENU_BG = require('../../assets/main-menu-bg.jpg');
 
 interface MainMenuScreenProps {
   snapshot: LeagueSnapshot;
@@ -43,8 +45,8 @@ export function MainMenuScreen({
     );
   };
 
-  return (
-    <View style={styles.screen}>
+  const content = (
+    <>
       <TouchableOpacity
         style={styles.settingsBtn}
         onPress={onOpenSettings}
@@ -111,8 +113,22 @@ export function MainMenuScreen({
           </>
         )}
       </View>
-    </View>
+    </>
   );
+
+  if (theme.mode === 'dark') {
+    return (
+      <ImageBackground
+        source={MAIN_MENU_BG}
+        resizeMode="cover"
+        style={styles.screen}
+      >
+        {content}
+      </ImageBackground>
+    );
+  }
+
+  return <View style={styles.screen}>{content}</View>;
 }
 
 const makeStyles = (t: Theme) => StyleSheet.create({

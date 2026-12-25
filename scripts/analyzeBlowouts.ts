@@ -863,7 +863,10 @@ function pregameFor(
   };
 }
 
-function buildSeasonRows(seed: number): { rows: SeasonRow[]; seasonSummaries: string[] } {
+function buildSeasonRows(
+  seed: number,
+  variant: 'baseline' | 'no-training' | 'no-cpu' | 'reset-fatigue' = 'baseline'
+): { rows: SeasonRow[]; seasonSummaries: string[] } {
   const rows: SeasonRow[] = [];
   const seasonSummaries: string[] = [];
   withSeededRandom(seed, () => {
@@ -894,7 +897,13 @@ function buildSeasonRows(seed: number): { rows: SeasonRow[]; seasonSummaries: st
           }
         }
 
-        const dayRes = simulateLeagueDay(snap);
+        if (variant === 'reset-fatigue') {
+          snap = { ...snap, players: snap.players.map((p) => ({ ...p, fatigue: 0 })) };
+        }
+        const dayRes = simulateLeagueDay(snap, false, {
+          skipTraining: variant === 'no-training',
+          skipCpuManagement: variant === 'no-cpu',
+        });
         snap = dayRes.snapshot;
 
         for (const game of gamesToday) {
@@ -1120,3 +1129,11 @@ if (sections.has('levers')) runSpreadLevers();
 if (sections.has('coeff')) runCoefficientSensitivity();
 if (sections.has('paired')) runPairedDecomposition();
 if (sections.has('season')) runSeasonAnalysis();
+if (sections.has('isolate')) {
+  for (const variant of ['baseline', 'no-training', 'no-cpu', 'reset-fatigue'] as const) {
+    console.log(`\n=== ${variant} ===`);
+    for (const seed of SEASON_SEEDS) {
+      console.log(buildSeasonRows(seed, variant).seasonSummaries.join('\n'));
+    }
+  }
+}

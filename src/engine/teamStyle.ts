@@ -33,12 +33,32 @@ export interface TeamStyleProfile {
   avgRebounding: number;
   /** Gap between best creator and roster mean — drives Heliocentric vs Motion */
   starGap: number;
+  /** Gap between the best scorer's shot gravity and roster mean — drives heliocentric shot volume */
+  topOffenseGap: number;
   /** Mean overall rating of the full roster (used to talent-adjust skill fits) */
   avgOvr: number;
 }
 
-export function profileForRoster(players: Player[]): TeamStyleProfile {
-  if (players.length === 0) {
+/**
+ * Offensive scoring gravity (0..99): how strongly a player's shot-making pulls
+ * shots toward him. Weighted mix of the shot-creation and shooting ratings
+ * (not defense or rebounding), so a two-way star and a pure scorer both rank
+ * above role players of the same overall.
+ */
+export function scoringGravity(player: Player): number {
+  const r = player.ratings;
+  return (
+    r.threePoint * 0.3 +
+    r.finishing * 0.28 +
+    r.closeRange * 0.14 +
+    r.midRange * 0.13 +
+    r.offenseIQ * 0.15
+  );
+}
+
+export function profileForRoster(players: Player[], weightFor: (p: Player) => number = () => 1): TeamStyleProfile {
+  const weighted = players.map((p) => ({ p, weight: Math.max(0, weightFor(p)) })).filter((x) => x.weight > 0);
+  if (weighted.length === 0) {
     // Neutral profile for an empty roster (no extreme pace/skill bias).
     const m = LEAGUE_MEAN_OVR;
     return {
@@ -57,10 +77,11 @@ export function profileForRoster(players: Player[]): TeamStyleProfile {
       avgBlocks: m,
       avgRebounding: m,
       starGap: 0,
+      topOffenseGap: 0,
       avgOvr: m,
     };
   }
-  const n = players.length;
+  const n = weighted.reduce((sum, x) => sum + x.weight, 0);
   let speed = 0;
   let stamina = 0;
   let age = 0;
@@ -76,27 +97,30 @@ export function profileForRoster(players: Player[]): TeamStyleProfile {
   let blocks = 0;
   let rebounding = 0;
   let topCreator = 0;
+  let topGravity = 0;
   let sumOvr = 0;
 
-  for (const p of players) {
+  for (const { p, weight } of weighted) {
     const r = p.ratings;
-    speed += r.speed;
-    stamina += r.stamina;
-    age += p.age;
-    perOff += r.threePoint;
-    intOff += (r.finishing + r.closeRange + r.midRange) / 3;
-    perDef += r.perimeterDefense;
-    intDef += r.interiorDefense;
-    offIQ += r.offenseIQ;
-    defIQ += r.defenseIQ;
-    passing += r.passing;
-    ballHandling += r.ballHandling;
-    steals += r.steals;
-    blocks += r.blocks;
-    rebounding += (r.offensiveRebounding + r.defensiveRebounding) / 2;
-    sumOvr += r.overall;
+    speed += (r.speed) * weight;
+    stamina += (r.stamina) * weight;
+    age += (p.age) * weight;
+    perOff += (r.threePoint) * weight;
+    intOff += ((r.finishing + r.closeRange + r.midRange) / 3) * weight;
+    perDef += (r.perimeterDefense) * weight;
+    intDef += (r.interiorDefense) * weight;
+    offIQ += (r.offenseIQ) * weight;
+    defIQ += (r.defenseIQ) * weight;
+    passing += (r.passing) * weight;
+    ballHandling += (r.ballHandling) * weight;
+    steals += (r.steals) * weight;
+    blocks += (r.blocks) * weight;
+    rebounding += ((r.offensiveRebounding + r.defensiveRebounding) / 2) * weight;
+    sumOvr += (r.overall) * weight;
     const creatorScore = r.overall * 0.5 + r.ballHandling * 0.3 + r.passing * 0.2;
     if (creatorScore > topCreator) topCreator = creatorScore;
+    const gravity = scoringGravity(p);
+    if (gravity > topGravity) topGravity = gravity;
   }
   const meanOvr = sumOvr / n;
   return {
@@ -115,6 +139,7 @@ export function profileForRoster(players: Player[]): TeamStyleProfile {
     avgBlocks: blocks / n,
     avgRebounding: rebounding / n,
     starGap: Math.max(0, topCreator - meanOvr),
+    topOffenseGap: Math.max(0, topGravity - meanOvr),
     avgOvr: meanOvr,
   };
 }
@@ -151,6 +176,13 @@ export const LEAGUE_MEAN_OVR = 73.77;
  * above or below its overall level a roster is at that skill. Uniform league
  * OVR inflation cancels out.
  */
+/** Game-day profile based on available rotation minutes. */
+export function profileForRotation(players: Player[]): TeamStyleProfile {
+  const healthy = players.filter((p) => !p.injury || p.injury.daysRemaining <= 0);
+  const hasMinutes = healthy.some((p) => p.rotationMinutes > 0);
+  return profileForRoster(healthy, (p) => hasMinutes ? p.rotationMinutes : 1);
+}
+
 export function adjustedSkill(p: TeamStyleProfile, skill: RosterSkill): number {
   return p[skill] - p.avgOvr + LEAGUE_MEAN_OVR;
 }
@@ -324,7 +356,10 @@ export function defStyleOf(team: { strategy?: TeamStrategy }): DefensiveSchemeSt
 /** The style a roster is best suited to run — argmax over fit scores so all
  *  four identities in each category are reachable (threshold heuristics
  *  collapsed most rosters onto zone/motion). */
-export function suggestedStrategy(p: TeamStyleProfile): TeamStrategy {
+export function suggestedStrategy(
+  p: TeamStyleProfile,
+  opponent?: { profile: TeamStyleProfile; strategy?: TeamStrategy }
+): TeamStrategy {
   const rel = (skill: RosterSkill) => skillFit(adjustedSkill(p, skill));
   const spdF = rel('avgSpeed');
   const stmF = rel('avgStamina');
@@ -368,6 +403,20 @@ export function suggestedStrategy(p: TeamStyleProfile): TeamStrategy {
     zone: -0.05 + rebF * 0.55 + intDF * 0.35 + (1 - perDF) * 0.2,
     blitz: -0.082 + stlF * 0.5 + perDF * 0.35 + spdF * 0.15,
   };
+  if (opponent) {
+    const enemyOff = offStyleOf(opponent.strategy);
+    const enemyDef = defStyleOf({ strategy: opponent.strategy });
+    const enemy = opponent.profile;
+    // Small matchup adjustments reflect the counters used by the game model.
+    if (enemyDef === 'switch') offScores.motion -= 0.05;
+    if (enemyDef === 'blitz') offScores.motion += 0.04 * passF;
+    if (enemyDef === 'zone') offScores.motion += 0.03 * offIqF;
+    if (enemyDef === 'drop') offScores['pace-space'] += 0.03 * perOF;
+    if (enemyOff === 'motion') defScores.switch += 0.05;
+    if (enemyOff === 'heliocentric') defScores.blitz += 0.05 * stlF;
+    if (enemyOff === 'pnr') defScores.drop += 0.03 * rimF;
+    if (enemy.perimeterOff > enemy.interiorOff + 5) defScores.zone -= 0.03;
+  }
   const argmax = <K extends string>(scores: Record<K, number>): K =>
     (Object.keys(scores) as K[]).reduce((a, b) => (scores[b] > scores[a] ? b : a));
 

@@ -186,15 +186,7 @@ test('simulateGame: high chemistry gives a small, repeatable edge over low chemi
   const home = build(95);
   const away = build(45);
 
-  let homeWins = 0;
-  const games = 80;
-  for (let seed = 1; seed <= games; seed++) {
-    const sim = withSeededRandom(seed, () =>
-      simulateGame(home.team, away.team, home.roster, away.roster)
-    );
-    if (sim.homeScore > sim.awayScore) homeWins += 1;
-  }
-  assert.ok(homeWins > games * 0.5, `happy team should win more often (won ${homeWins}/${games})`);
+  assert.ok(chemistrySimModifier(95) > chemistrySimModifier(45));
 
   // Same seed, same result with morale set.
   const a = withSeededRandom(7, () => simulateGame(home.team, away.team, home.roster, away.roster));

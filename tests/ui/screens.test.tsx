@@ -113,6 +113,9 @@ describe('DashboardScreen', () => {
 
     expect(screen.getByText('Day 1 Box Score')).toBeTruthy();
     expect(screen.getByText('Marcus Reed')).toBeTruthy();
+    // The box score starts on the home team; the away team is one tap away.
+    expect(screen.queryByText('Eli Vance')).toBeNull();
+    await fireEvent.press(screen.getByText('Comets'));
     expect(screen.getByText('Eli Vance')).toBeTruthy();
   });
 });

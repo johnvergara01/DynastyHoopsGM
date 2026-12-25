@@ -104,7 +104,14 @@ export function OnboardingModal({
             nestedScrollEnabled
           >
             {CONFERENCES.map(([conf, label]) => {
-              const confTeams = teams.filter((t) => t.conference === conf);
+              // Same order as the other team lists: city, then name.
+              const confTeams = teams
+                .filter((t) => t.conference === conf)
+                .sort(
+                  (a, b) =>
+                    a.city.toLowerCase().localeCompare(b.city.toLowerCase()) ||
+                    a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+                );
               if (confTeams.length === 0) return null;
               return (
                 <View key={conf} style={styles.conferenceGroup}>

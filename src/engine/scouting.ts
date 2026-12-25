@@ -1,6 +1,8 @@
 import { estimateFreeAgentSalary, getTeamDirection } from './gmActions';
 import { Player, Position, Team } from './types';
 
+export { prospectCeilingRange } from './prospectScouting';
+
 export type TeamMode = 'contender' | 'bubble' | 'rebuilding';
 
 export interface TradeBlockEntry {

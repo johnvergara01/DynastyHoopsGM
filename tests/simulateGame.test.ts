@@ -1,4 +1,5 @@
 /// <reference types="node" />
+import { isTeamInPenalty } from '../src/engine/simulateGame';
 /**
  * Invariant tests for the possession game sim (src/engine/simulateGame.ts).
  * The sim is tuned often, so these tests check structural rules only:
@@ -162,6 +163,44 @@ function checkGame(
 
   assert.equal(homePoints, sim.homeScore, 'home box-score points sum to the team score');
   assert.equal(awayPoints, sim.awayScore, 'away box-score points sum to the team score');
+
+  // Quarter scores cover every period and add up to the final score.
+  assert.ok(sim.quarterScores, 'quarter scores are recorded');
+  assert.equal(sim.quarterScores.home.length, 4 + (sim.overtimes ?? 0), 'quarter slots');
+  assert.equal(sim.quarterScores.away.length, 4 + (sim.overtimes ?? 0), 'quarter slots');
+  assert.equal(
+    sim.quarterScores.home.reduce((a, b) => a + b, 0),
+    sim.homeScore,
+    'home quarter scores sum to the final score'
+  );
+  assert.equal(
+    sim.quarterScores.away.reduce((a, b) => a + b, 0),
+    sim.awayScore,
+    'away quarter scores sum to the final score'
+  );
+  let homePlusMinus = 0;
+  let awayPlusMinus = 0;
+  for (const box of Object.values(sim.boxScores)) {
+    assert.equal(typeof box.isStarter, 'boolean', `${box.playerId}: starter flag`);
+    assert.ok(Number.isFinite(box.plusMinus), `${box.playerId}: plus-minus recorded`);
+    if (box.teamId === m.homeTeam.id) homePlusMinus += box.plusMinus ?? 0;
+    else awayPlusMinus += box.plusMinus ?? 0;
+  }
+  // Five players are on the court for each team at every score, so each
+  // team's plus-minus sums to 5 x its point differential (the last-second
+  // overtime free throw credits one shooter only, so skip the overtime cap).
+  if ((sim.overtimes ?? 0) < 8) {
+    const diff = sim.homeScore - sim.awayScore;
+    assert.equal(homePlusMinus, 5 * diff, 'home plus-minus matches the score margin');
+    assert.equal(awayPlusMinus, -5 * diff, 'away plus-minus matches the score margin');
+  }
+  // The five starters get the starter flag on each side.
+  for (const team of [m.homeTeam, m.awayTeam]) {
+    const starters = Object.values(sim.boxScores).filter(
+      (b) => b.teamId === team.id && b.isStarter
+    );
+    assert.equal(starters.length, 5, `${team.id}: five starters flagged`);
+  }
 
   // 48 minutes x 5 players = 240 player-minutes per team (480 both sides);
   // each 5-minute overtime adds 25 per team (50 both sides). Small rounding slack.
@@ -359,4 +398,13 @@ test('a team with fewer than five players forfeits in simulateCurrentGameDay', (
     assert.equal(t.wins, 0);
     assert.equal(t.losses, 0);
   }
+});
+
+test('team penalty thresholds reset by period and differ in overtime', () => {
+  assert.equal(isTeamInPenalty(4, 0, false), false);
+  assert.equal(isTeamInPenalty(5, 0, false), true);
+  assert.equal(isTeamInPenalty(3, 0, true), false);
+  assert.equal(isTeamInPenalty(4, 0, true), true);
+  assert.equal(isTeamInPenalty(2, 1, false), false);
+  assert.equal(isTeamInPenalty(2, 2, false), true);
 });

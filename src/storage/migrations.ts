@@ -10,7 +10,9 @@ import {
   generateDraftClass,
 } from '../engine/draft';
 import {
+  LEAGUE_TEAM_ABBR,
   LEAGUE_TEAM_COLORS,
+  LEAGUE_TEAM_LOGOS,
   LEAGUE_TEAM_NAMES,
   secondaryPositionFor,
 } from '../engine/generateLeague';
@@ -23,7 +25,7 @@ import type { LeagueSnapshot, Team, TeamStrategy } from '../engine/types';
  * step to MIGRATION_STEPS whenever the snapshot shape changes. Saves without
  * a `schemaVersion` are version 0.
  */
-export const CURRENT_SCHEMA_VERSION = 13;
+export const CURRENT_SCHEMA_VERSION = 17;
 
 /**
  * v0 -> v1: all backfills that existed before schemaVersion was introduced
@@ -270,6 +272,55 @@ export function migrateV12ToV13(snapshot: LeagueSnapshot): LeagueSnapshot {
   return changed ? { ...snapshot, teams } : snapshot;
 }
 
+/**
+ * v13 -> v14: optional `Player.seasonStartRatings` was added (start-of-season
+ * snapshot that offseason progression is computed from). Old saves have no
+ * snapshot; progression falls back to current ratings until the next season
+ * starts, and the field is nested on players so it travels in cloud
+ * `state_json` with no mapping change.
+ */
+export function migrateV13ToV14(snapshot: LeagueSnapshot): LeagueSnapshot {
+  return snapshot;
+}
+
+/**
+ * v14 -> v15: standard generated teams (`team-01` .. `team-30`) get logo
+ * monograms that are the acronym of their current name (city + nickname
+ * initials) and name-themed logo shapes. Custom team ids stay unchanged.
+ */
+export function migrateV14ToV15(snapshot: LeagueSnapshot): LeagueSnapshot {
+  let changed = false;
+  const teams = snapshot.teams.map((t) => {
+    const cfg = LEAGUE_TEAM_LOGOS[t.id];
+    if (!cfg) return t;
+    if (t.logo.monogram === cfg.monogram && t.logo.shape === cfg.shape) return t;
+    changed = true;
+    return { ...t, logo: { ...t.logo, monogram: cfg.monogram, shape: cfg.shape } };
+  });
+  return changed ? { ...snapshot, teams } : snapshot;
+}
+
+/** v15 -> v16: scouting visits are optional and begin empty. */
+export function migrateV15ToV16(snapshot: LeagueSnapshot): LeagueSnapshot {
+  return { ...snapshot, prospectScouting: snapshot.prospectScouting ?? {} };
+}
+
+/**
+ * v16 -> v17: three standard teams had abbreviations left over from old
+ * nicknames (San Francisco SFA, Los Angeles LAM, New Orleans NOL). They now
+ * match the team name acronym (SFS, LAS, NOC). Custom team ids stay unchanged.
+ */
+export function migrateV16ToV17(snapshot: LeagueSnapshot): LeagueSnapshot {
+  let changed = false;
+  const teams = snapshot.teams.map((t) => {
+    const abbr = LEAGUE_TEAM_ABBR[t.id];
+    if (!abbr || t.abbreviation === abbr) return t;
+    changed = true;
+    return { ...t, abbreviation: abbr };
+  });
+  return changed ? { ...snapshot, teams } : snapshot;
+}
+
 export type SnapshotMigration = (snapshot: LeagueSnapshot) => LeagueSnapshot;
 
 /** Ordered migrations: MIGRATION_STEPS[i] upgrades version i to i + 1. */
@@ -287,6 +338,10 @@ export const MIGRATION_STEPS: SnapshotMigration[] = [
   migrateV10ToV11,
   migrateV11ToV12,
   migrateV12ToV13,
+  migrateV13ToV14,
+  migrateV14ToV15,
+  migrateV15ToV16,
+  migrateV16ToV17,
 ];
 
 /**

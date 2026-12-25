@@ -1,3 +1,4 @@
+import { scoutedRatings } from './prospectScouting';
 import { FutureDraftPick, PickProtection, Player, PlayerContract, Position, Team } from './types';
 import { pickStateKey } from './pickStateKey';
 import { moraleAskFactor, refusesContract } from './morale';
@@ -1074,12 +1075,12 @@ function computeTeamDirection(
   const prior = rosterPriorPct(strength);
   const gp = team.wins + team.losses;
   const blendedPct = (team.wins + prior * EARLY_PRIOR_GAMES) / (gp + EARLY_PRIOR_GAMES);
-  const mode: TeamDirection['mode'] =
-    blendedPct >= 0.58 ? 'contender' : blendedPct <= 0.42 ? 'rebuilding' : 'bubble';
+  const mode: TeamDirection['mode'] = team.franchisePlan?.direction ??
+    (blendedPct >= 0.58 ? 'contender' : blendedPct <= 0.42 ? 'rebuilding' : 'bubble');
   let tier: TeamTier;
-  if (blendedPct >= 0.58) {
+  if (mode === 'contender') {
     tier = blendedPct >= 0.66 || (strength >= 80 && blendedPct >= 0.6) ? 'title' : 'contender';
-  } else if (blendedPct >= 0.42) {
+  } else if (mode === 'bubble') {
     tier = blendedPct >= 0.5 ? 'playoff' : 'playin';
   } else {
     tier = blendedPct >= 0.3 ? 'rebuild' : 'tank';
@@ -1265,7 +1266,9 @@ function playerAssetValues(p: Player, teamId: string, ctx: TradeContext): Player
   const dir = ctx.directionByTeam.get(teamId);
   const team = ctx.teamById.get(teamId);
   const roster = ctx.rosterByTeam.get(teamId) ?? [];
-  const base = playerTradeValue(p);
+  const evaluation = p.teamId !== teamId && getYearsInLeague(p) <= 1
+    ? { ...p, ratings: scoutedRatings(p, 0.7) } : p;
+  const base = playerTradeValue(evaluation);
   const fit =
     p.teamId === teamId
       ? team && dir

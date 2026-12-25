@@ -106,7 +106,7 @@ export function StandingsScreen({
       </View>
 
       {tab !== 'Leaders' ? (
-        <View style={styles.tableWrap}>
+        <View style={[styles.tableWrap, styles.standingsWrap]}>
           <View style={[styles.row, styles.headerRow]}>
             <Text style={[styles.cell, styles.rkCol, styles.bold]}>RK</Text>
             <Text style={[styles.cell, styles.teamCol, styles.bold]}>TEAM</Text>
@@ -118,29 +118,38 @@ export function StandingsScreen({
           <FlatList
             data={conferenceStandings}
             keyExtractor={(item) => item.team.id}
+            scrollEnabled={conferenceStandings.length > 15}
             renderItem={({ item }) => {
               const isUser = item.team.id === userTeamId;
               const isPlayoffCut = item.rank === 8;
               return (
-                <View
-                  style={[
-                    styles.row,
-                    isUser && styles.userRow,
-                    isPlayoffCut && styles.cutlineRow,
-                  ]}
-                >
-                  <Text style={[styles.cell, styles.rkCol]}>{item.rank}</Text>
-                  <View style={[styles.teamCol, styles.teamCell]}>
-                    <TeamLogo logo={item.team.logo} size={22} />
-                    <Text style={styles.teamName} numberOfLines={1}>
-                      {item.team.city} {item.team.name}
-                    </Text>
+                <>
+                  <View
+                    style={[
+                      styles.row,
+                      isUser && styles.userRow,
+                    ]}
+                  >
+                    <Text style={[styles.cell, styles.rkCol]}>{item.rank}</Text>
+                    <View style={[styles.teamCol, styles.teamCell]}>
+                      <TeamLogo logo={item.team.logo} size={22} />
+                      <Text style={styles.teamName} numberOfLines={1}>
+                        {item.team.city} {item.team.name}
+                      </Text>
+                    </View>
+                    <Text style={[styles.cell, styles.numCol]}>{item.team.wins}</Text>
+                    <Text style={[styles.cell, styles.numCol]}>{item.team.losses}</Text>
+                    <Text style={[styles.cell, styles.pctCol]}>{item.pct}</Text>
+                    <Text style={[styles.cell, styles.gbCol]}>{item.gb}</Text>
                   </View>
-                  <Text style={[styles.cell, styles.numCol]}>{item.team.wins}</Text>
-                  <Text style={[styles.cell, styles.numCol]}>{item.team.losses}</Text>
-                  <Text style={[styles.cell, styles.pctCol]}>{item.pct}</Text>
-                  <Text style={[styles.cell, styles.gbCol]}>{item.gb}</Text>
-                </View>
+                  {isPlayoffCut && (
+                    <View style={styles.playoffDividerRow}>
+                      <View style={styles.playoffDividerLine} />
+                      <Text style={styles.playoffDividerLabel}>PLAYOFF LINE</Text>
+                      <View style={styles.playoffDividerLine} />
+                    </View>
+                  )}
+                </>
               );
             }}
           />
@@ -232,6 +241,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderWidth: 1,
     borderColor: t.border,
   },
+  standingsWrap: {
+    flex: 0,
+    flexGrow: 0,
+    flexShrink: 1,
+  },
   statFilterRow: {
     flexDirection: 'row',
     gap: 6,
@@ -262,8 +276,31 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     backgroundColor: t.card,
     borderBottomColor: t.border,
   },
-  userRow: { backgroundColor: t.accentSoft },
-  cutlineRow: { borderBottomWidth: 2, borderBottomColor: t.brand },
+  userRow: {
+    backgroundColor: t.accentSoft,
+    borderLeftWidth: 3,
+    borderLeftColor: t.accent,
+  },
+  playoffDividerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 2,
+    backgroundColor: t.inset,
+  },
+  playoffDividerLine: {
+    flex: 1,
+    height: 1.5,
+    backgroundColor: t.brand,
+    opacity: 0.75,
+  },
+  playoffDividerLabel: {
+    color: t.brand,
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+  },
   cell: {
     color: t.textBody,
     fontSize: 13,

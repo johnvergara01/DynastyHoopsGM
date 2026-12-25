@@ -13,6 +13,7 @@ import { StandingsScreen } from './StandingsScreen';
 
 interface LeagueScreenProps {
   snapshot: LeagueSnapshot;
+  onScout?: (id: string) => void;
   /** Session cache of fetched/simulated box scores (history loads on demand) */
   boxScores: Record<string, GameSimulationResult>;
   /** Ids of all box scores in local storage (for "has box" checks) */
@@ -39,6 +40,7 @@ const SEGMENTS: { id: Seg; label: string }[] = [
 /** League tab: news wire (with history/HoF), draft scouting, standings, playoffs, and schedule. */
 export function LeagueScreen({
   snapshot,
+  onScout,
   boxScores,
   boxScoreIds,
   onLoadBoxScore,
@@ -105,7 +107,7 @@ export function LeagueScreen({
             )}
           </View>
         )}
-        {seg === 'draft' && <DraftScreen snapshot={snapshot} />}
+        {seg === 'draft' && <DraftScreen snapshot={snapshot} onScout={onScout} />}
         {seg === 'standings' && (
           <StandingsScreen
             teams={snapshot.teams}
