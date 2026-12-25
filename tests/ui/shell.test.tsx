@@ -79,6 +79,28 @@ describe('SettingsModal', () => {
     expect(onSelectUserTeam).toHaveBeenCalledWith('T2');
     expect(onClose).toHaveBeenCalled();
   });
+
+  test('auto-stop long sims toggle lives in settings', async () => {
+    const onToggleStopOnEvents = jest.fn();
+    const baseProps = {
+      visible: true,
+      onClose: jest.fn(),
+      snapshot: makeTestLeague(),
+      hasLeague: true,
+      isCloudConfigured: false,
+      cloudOffline: false,
+      isSyncing: false,
+      onSyncServer: jest.fn(),
+      onJoinCloudLeague: jest.fn(),
+      onNewLeague: jest.fn(),
+      onToggleStopOnEvents,
+    };
+    await render(<SettingsModal {...baseProps} stopOnEvents />);
+
+    await fireEvent.press(screen.getByLabelText('Auto-stop long sims off'));
+    expect(onToggleStopOnEvents).toHaveBeenCalledWith(false);
+    expect(screen.getByLabelText('Auto-stop long sims on')).toBeTruthy();
+  });
 });
 
 describe('TabBar', () => {

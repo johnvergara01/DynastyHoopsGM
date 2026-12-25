@@ -9,8 +9,6 @@ import { Text } from '../components/AppText';
 import { BoxScoreModal } from '../components/BoxScoreModal';
 import { TeamLogo } from '../components/TeamLogo';
 import { GameSimulationResult } from '../engine/simulateGame';
-import { apronTierLabel, getTeamPayroll } from '../engine/gmActions';
-import { computeMilestones } from '../engine/milestones';
 import {
   getPlayoffGamesOnDay,
   getPlayoffSlate,
@@ -50,9 +48,6 @@ interface DashboardScreenProps {
   boxScoreIds?: ReadonlySet<string>;
   /** Fetches a single game's box score from storage */
   onLoadBoxScore?: (gameId: string) => Promise<GameSimulationResult | null>;
-  /** Auto-stop long sims on trade offers, deadline, playoffs or injuries. */
-  stopOnEvents?: boolean;
-  onToggleStopOnEvents?: (value: boolean) => void;
 }
 
 interface RecentRow {
@@ -68,6 +63,16 @@ interface RecentRow {
   isUser: boolean;
   tag: string;
   seriesLabel: string;
+}
+
+interface TodayRow {
+  key: string;
+  away?: Team;
+  home?: Team;
+  awayLabel: string;
+  homeLabel: string;
+  isUser: boolean;
+  status: string;
 }
 
 const EMPTY_BOX_SCORES: Record<string, GameSimulationResult> = {};
@@ -97,16 +102,17 @@ export function DashboardScreen({
   onOpenSettings,
   boxScores = EMPTY_BOX_SCORES,
   onLoadBoxScore,
-  stopOnEvents = true,
-  onToggleStopOnEvents,
 }: DashboardScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
-  const { league, teams, players, schedule, userTeamId } = snapshot;
+  const { league, teams, schedule, userTeamId } = snapshot;
   const [nowMs, setNowMs] = useState(() => Date.now() + serverOffsetMs);
   const [inspectedRow, setInspectedRow] = useState<RecentRow | null>(null);
   const [inspectedBox, setInspectedBox] = useState<GameSimulationResult | undefined>();
   const [boxLoading, setBoxLoading] = useState(false);
+  const [showMoreSimKey, setShowMoreSimKey] = useState<string | null>(null);
+  const [showAllTodayKey, setShowAllTodayKey] = useState<string | null>(null);
+  const [showAllRecentKey, setShowAllRecentKey] = useState<string | null>(null);
   const inspectSeq = useRef(0);
 
   useEffect(() => {
@@ -125,18 +131,6 @@ export function DashboardScreen({
     () => new Map<string, Team>(teams.map((t) => [t.id, t])),
     [teams]
   );
-
-  const payroll = useMemo(
-    () => getTeamPayroll(userTeam.id, players, teams),
-    [userTeam.id, players, teams]
-  );
-
-  const deadMoney = useMemo(
-    () => (userTeam.deadMoney ?? []).reduce((sum, d) => sum + d.annualSalary, 0),
-    [userTeam]
-  );
-
-  const milestones = useMemo(() => computeMilestones(snapshot), [snapshot]);
 
   const confRank = useMemo(() => {
     const confTeams = sortStandings(
@@ -158,7 +152,6 @@ export function DashboardScreen({
 
   const nextSimMs = Date.parse(league.nextSimTimestamp);
   const msToNextSim = Number.isNaN(nextSimMs) ? NaN : nextSimMs - nowMs;
-  const capSpace = league.salaryCap - payroll;
   const remainingDays = useMemo(() => {
     const unplayedDays = new Set(
       schedule.filter((g) => !g.played).map((g) => g.gameDay)
@@ -168,6 +161,13 @@ export function DashboardScreen({
 
   const phase = getSeasonPhase(snapshot);
   const playoffs = snapshot.playoffs ?? null;
+
+  // Expanded lists collapse again when the day or phase changes: the stored
+  // key only matches the current day.
+  const dayKey = `${phase}:${league.currentGameDay}`;
+  const showMoreSim = showMoreSimKey === dayKey;
+  const showAllToday = showAllTodayKey === dayKey;
+  const showAllRecent = showAllRecentKey === dayKey;
 
   // Game-day banner: your team plays today. Regular season uses unplayed
   // schedule games; playoffs use the live slate for the current round (playoff
@@ -220,6 +220,42 @@ export function DashboardScreen({
       ? teamMap.get(playoffs.championId)
       : undefined;
 
+  const todayRows = useMemo<TodayRow[]>(() => {
+    if (phase === 'playoffs') {
+      return playoffSlate.map((g) => {
+        const away = teamMap.get(g.awayTeamId);
+        const home = teamMap.get(g.homeTeamId);
+        return {
+          key: g.seriesId,
+          away,
+          home,
+          awayLabel: away?.abbreviation ?? '',
+          homeLabel: home?.abbreviation ?? '',
+          isUser: g.awayTeamId === userTeam.id || g.homeTeamId === userTeam.id,
+          status: `G${g.gameNumber} · ${g.seriesText}`,
+        };
+      });
+    }
+    return todayGames.map((g) => {
+      const away = teamMap.get(g.awayTeamId);
+      const home = teamMap.get(g.homeTeamId);
+      return {
+        key: g.id,
+        away,
+        home,
+        awayLabel: away ? `${away.abbreviation} (${away.wins}-${away.losses})` : '',
+        homeLabel: home ? `${home.abbreviation} (${home.wins}-${home.losses})` : '',
+        isUser: g.awayTeamId === userTeam.id || g.homeTeamId === userTeam.id,
+        status: g.played ? `${g.awayScore}-${g.homeScore}` : 'UPCOMING',
+      };
+    });
+  }, [phase, playoffSlate, todayGames, teamMap, userTeam.id]);
+
+  const userTodayCount = todayRows.filter((r) => r.isUser).length;
+  const visibleTodayRows = showAllToday
+    ? todayRows
+    : todayRows.filter((r) => r.isUser);
+
   // Last day's final scores: playoff games once the bracket exists, with a
   // fallback to the final regular-season slate on the day the playoffs open.
   const recentRows = useMemo<RecentRow[]>(() => {
@@ -261,6 +297,9 @@ export function DashboardScreen({
     }));
   }, [playoffs, recentGames, teamMap, league.currentGameDay, userTeam.id]);
 
+  const userRecentRows = recentRows.filter((r) => r.isUser);
+  const otherRecentRows = recentRows.filter((r) => !r.isUser);
+
   // Fetch the tapped game's box score on demand (history isn't in memory).
   const inspectGame = (row: RecentRow) => {
     setInspectedRow(row);
@@ -295,32 +334,53 @@ export function DashboardScreen({
     setBoxLoading(false);
   };
 
+  const phaseTitle =
+    phase === 'regular'
+      ? `SEASON ${league.seasonYear} · DAY ${league.currentGameDay}`
+      : phase === 'playoffs' && playoffs
+        ? `${league.seasonYear} PLAYOFFS · ${roundName(playoffs.round).toUpperCase()}`
+        : phase === 'offseason'
+          ? `${league.seasonYear} OFFSEASON · ${OFFSEASON_LABELS[snapshot.offseason?.phase ?? 'resign'].toUpperCase()}`
+          : `${league.seasonYear} PLAYOFFS COMPLETE`;
+
+  const syncLabel = cloudOffline ? 'Offline' : isCloudConfigured ? 'Cloud' : 'Local';
+  const syncColor = cloudOffline
+    ? theme.warning
+    : isCloudConfigured
+      ? theme.success
+      : theme.textDim;
+
+  const renderRecentRow = (r: RecentRow) => (
+    <TouchableOpacity
+      key={r.key}
+      style={[styles.gameRow, r.isUser && styles.userGameRow]}
+      onPress={() => inspectGame(r)}
+      accessibilityRole="button"
+      accessibilityLabel={`View box score: ${r.away} at ${r.home}`}
+    >
+      <Text style={styles.gameCellTeam}>{r.away}</Text>
+      <Text style={styles.scoreVal}>{r.awayScore}</Text>
+      <Text style={styles.gameCellAt}>-</Text>
+      <Text style={styles.scoreVal}>{r.homeScore}</Text>
+      <Text style={styles.gameCellTeam}>{r.home}</Text>
+      {r.tag !== '' && <Text style={styles.gameStatus}>{r.tag}</Text>}
+      <Text style={styles.boxChevron}>›</Text>
+    </TouchableOpacity>
+  );
+
   return (
     <>
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       {/* User Franchise Header */}
       <View style={styles.franchiseCard}>
         <View style={styles.franchiseRow}>
-          <TeamLogo logo={userTeam.logo} size={54} />
+          <TeamLogo logo={userTeam.logo} size={48} />
           <View style={styles.franchiseInfo}>
             <Text style={styles.teamTitle}>
               {userTeam.city} {userTeam.name}
             </Text>
             <Text style={styles.teamMeta}>
-              {userTeam.conference} #{confRank} • {userTeam.wins}-{userTeam.losses}
-              {userTeam.retiredNumbers && userTeam.retiredNumbers.length > 0
-                ? ` • Retired: ${userTeam.retiredNumbers.map((n) => `#${n}`).join(', ')}`
-                : ''}
-            </Text>
-            <Text style={styles.teamMetaSub}>
-              Cap:{' '}
-              {capSpace >= 0
-                ? `$${(capSpace / 1e6).toFixed(1)}M space`
-                : `$${(Math.abs(capSpace) / 1e6).toFixed(1)}M over`}
-              {deadMoney > 0 ? ` • Dead $${(deadMoney / 1e6).toFixed(1)}M` : ''}
-              {apronTierLabel(payroll, league.salaryCap)
-                ? ` • ${apronTierLabel(payroll, league.salaryCap)}`
-                : ''}
+              {userTeam.wins}-{userTeam.losses} · {userTeam.conference} #{confRank}
             </Text>
           </View>
           <TouchableOpacity
@@ -336,73 +396,60 @@ export function DashboardScreen({
         </View>
       </View>
 
-      {/* Game-day banner: your team plays today */}
-      {gameDayBanner && (
-        <View style={styles.gameDayBanner}>
-          <Text style={styles.gameDayText}>
-            {gameDayBanner.isPlayoff ? 'PLAYOFF GAME DAY' : 'GAME DAY'} —{' '}
-            {gameDayBanner.isHome ? 'vs' : '@'} {gameDayBanner.oppLabel}
+      {/* Champion banner (season finished) */}
+      {phase === 'finished' && playoffs && (
+        <View style={styles.championCard}>
+          <Text style={styles.championEmoji}>🏆</Text>
+          {champion && <TeamLogo logo={champion.logo} size={48} />}
+          <Text style={styles.championName}>
+            {champion ? `${champion.city} ${champion.name}` : 'League Champions'}
           </Text>
-          <Text style={styles.gameDaySub}>
-            Sim the day to play this game
-          </Text>
+          <Text style={styles.championSub}>{playoffs.seasonYear} Champions</Text>
+          {playoffs.finalsMvp && (
+            <Text style={styles.championMvp}>
+              Finals MVP: {playoffs.finalsMvp.name} ({playoffs.finalsMvp.statsLine})
+            </Text>
+          )}
         </View>
       )}
 
-      {/* Server Time & Multiplayer Sync Card */}
+      {/* Today card: phase, tonight's game, next sim and the sim controls */}
       <View style={styles.card}>
         <View style={styles.cardHeader}>
-          <Text style={styles.cardTitle}>
-            {phase === 'regular'
-              ? `SEASON ${league.seasonYear} • GAME DAY ${league.currentGameDay}`
-              : phase === 'playoffs' && playoffs
-                ? `${league.seasonYear} PLAYOFFS • ${roundName(playoffs.round).toUpperCase()}`
-                : phase === 'offseason'
-                  ? `${league.seasonYear} OFFSEASON • ${OFFSEASON_LABELS[snapshot.offseason?.phase ?? 'resign'].toUpperCase()}`
-                  : `${league.seasonYear} PLAYOFFS COMPLETE`}
-          </Text>
-          <View
-            style={[
-              styles.badge,
-              cloudOffline
-                ? styles.badgeOffline
-                : isCloudConfigured
-                  ? styles.badgeCloud
-                  : styles.badgeLocal,
-            ]}
-          >
-            <Text style={styles.badgeText}>
-              {cloudOffline
-                ? 'OFFLINE — SAVED LOCALLY'
-                : isCloudConfigured
-                  ? 'CLOUD + LOCAL'
-                  : 'LOCAL MODE'}
-            </Text>
+          <Text style={styles.cardTitle}>{phaseTitle}</Text>
+          <View style={styles.syncPill}>
+            <View style={[styles.syncDot, { backgroundColor: syncColor }]} />
+            <Text style={styles.syncText}>{syncLabel}</Text>
           </View>
         </View>
 
-        <View style={styles.clockRow}>
-          <View>
-            <Text style={styles.clockLabel}>
-              {isCloudConfigured ? 'NEXT SERVER SIM' : 'LOCAL SIM CLOCK'}
+        {gameDayBanner && (
+          <Text style={styles.todayLine}>
+            {gameDayBanner.isPlayoff ? 'PLAYOFF GAME' : 'TONIGHT'}{' '}
+            {gameDayBanner.isHome ? 'vs' : '@'} {gameDayBanner.oppLabel}
+          </Text>
+        )}
+
+        <View style={styles.statusRow}>
+          {isCloudConfigured ? (
+            <Text style={styles.clockLine}>
+              Next sim {formatCountdown(msToNextSim)} · every {league.simIntervalHours}h
+              {serverTimeSource === 'local-clock' ? ' (local clock)' : ''}
             </Text>
-            <Text
-              style={[
-                styles.clockValue,
-                !isCloudConfigured && styles.clockValueLocal,
-              ]}
+          ) : (
+            <Text style={styles.clockLine}>Play at your own pace</Text>
+          )}
+          {isCloudConfigured && (
+            <TouchableOpacity
+              onPress={onSyncServerTime}
+              disabled={isSyncing}
+              accessibilityRole="button"
+              accessibilityLabel="Sync server time"
+              style={isSyncing && styles.disabledBtn}
             >
-              {formatCountdown(msToNextSim)}
-            </Text>
-            <Text style={styles.clockSub}>
-              {serverTimeSource === 'supabase-server'
-                ? 'Authoritative Server'
-                : isCloudConfigured
-                  ? 'Local Fallback'
-                  : 'Play at your own pace'}{' '}
-              • Interval: {league.simIntervalHours}h
-            </Text>
-          </View>
+              <Text style={styles.linkBtn}>{isSyncing ? 'Syncing…' : 'Sync'}</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
         {phase !== 'regular' && userPlayoffStatus.label !== '' && (
@@ -443,115 +490,90 @@ export function DashboardScreen({
           </TouchableOpacity>
         ) : phase === 'playoffs' ? (
           <>
-            <View style={styles.actionRow}>
-              <TouchableOpacity
-                style={[styles.primaryBtn, isSyncing && styles.disabledBtn]}
-                onPress={() => onSimulatePlayoffs('day')}
-                disabled={isSyncing}
-              >
-                <Text style={styles.primaryBtnText}>Sim Playoff Day</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.secondaryBtn, isSyncing && styles.disabledBtn]}
-                onPress={onSyncServerTime}
-                disabled={isSyncing}
-              >
-                <Text style={styles.secondaryBtnText}>
-                  {isSyncing ? 'Syncing...' : 'Sync Server'}
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.qolRow}>
-              <TouchableOpacity
-                style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
-                onPress={() => onSimulatePlayoffs('round')}
-                disabled={isSyncing}
-              >
-                <Text style={styles.qolBtnText}>Sim Round</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
-                onPress={() => onSimulatePlayoffs('end')}
-                disabled={isSyncing}
-              >
-                <Text style={styles.qolBtnText}>Sim to Champion</Text>
-              </TouchableOpacity>
-            </View>
+            <TouchableOpacity
+              style={[styles.primaryBtn, isSyncing && styles.disabledBtn]}
+              onPress={() => onSimulatePlayoffs('day')}
+              disabled={isSyncing}
+            >
+              <Text style={styles.primaryBtnText}>Sim Playoff Day</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.moreToggle}
+              onPress={() => setShowMoreSimKey(showMoreSim ? null : dayKey)}
+              accessibilityRole="button"
+              accessibilityLabel="More sim options"
+            >
+              <Text style={styles.moreToggleText}>
+                {showMoreSim ? 'Hide options ▴' : 'More sims ▾'}
+              </Text>
+            </TouchableOpacity>
+            {showMoreSim && (
+              <View style={styles.qolRow}>
+                <TouchableOpacity
+                  style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
+                  onPress={() => onSimulatePlayoffs('round')}
+                  disabled={isSyncing}
+                >
+                  <Text style={styles.qolBtnText}>Sim Round</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
+                  onPress={() => onSimulatePlayoffs('end')}
+                  disabled={isSyncing}
+                >
+                  <Text style={styles.qolBtnText}>Sim to Champion</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </>
         ) : (
           <>
-            <View style={styles.actionRow}>
-              <TouchableOpacity
-                style={[styles.primaryBtn, isSyncing && styles.disabledBtn]}
-                onPress={() => onSimulateDays(1)}
-                disabled={isSyncing}
-              >
-                <Text style={styles.primaryBtnText}>
-                  {isSyncing ? 'Simulating...' : `Sim Day ${league.currentGameDay}`}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.secondaryBtn, isSyncing && styles.disabledBtn]}
-                onPress={onSyncServerTime}
-                disabled={isSyncing}
-              >
-                <Text style={styles.secondaryBtnText}>
-                  {isSyncing ? 'Syncing...' : 'Sync Server'}
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.qolRow}>
-              <TouchableOpacity
-                style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
-                onPress={() => onSimulateDays(7)}
-                disabled={isSyncing}
-              >
-                <Text style={styles.qolBtnText}>Sim Week (7d)</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
-                onPress={() => onSimulateDays(30)}
-                disabled={isSyncing}
-              >
-                <Text style={styles.qolBtnText}>Sim Month (30d)</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
-                onPress={() => onSimulateDays(Math.max(1, remainingDays))}
-                disabled={isSyncing}
-              >
-                <Text style={styles.qolBtnText}>
-                  Sim Season ({remainingDays}d)
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.autoStopRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.autoStopLabel}>Auto-stop long sims</Text>
-                <Text style={styles.autoStopHint}>
-                  Stops on trade offers, trade deadline, playoffs or season-ending injuries.
-                </Text>
-              </View>
-              <TouchableOpacity
-                accessibilityRole="switch"
-                accessibilityLabel="Auto-stop long sims"
-                accessibilityState={{ checked: stopOnEvents }}
-                onPress={() => onToggleStopOnEvents?.(!stopOnEvents)}
-                style={[styles.autoStopBtn, stopOnEvents && styles.autoStopBtnOn]}
-              >
-                <Text
-                  style={[
-                    styles.autoStopBtnText,
-                    stopOnEvents && styles.autoStopBtnTextOn,
-                  ]}
+            <TouchableOpacity
+              style={[styles.primaryBtn, isSyncing && styles.disabledBtn]}
+              onPress={() => onSimulateDays(1)}
+              disabled={isSyncing}
+            >
+              <Text style={styles.primaryBtnText}>
+                {isSyncing ? 'Simulating...' : `Sim Day ${league.currentGameDay}`}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.moreToggle}
+              onPress={() => setShowMoreSimKey(showMoreSim ? null : dayKey)}
+              accessibilityRole="button"
+              accessibilityLabel="More sim options"
+            >
+              <Text style={styles.moreToggleText}>
+                {showMoreSim ? 'Hide options ▴' : 'More sims ▾'}
+              </Text>
+            </TouchableOpacity>
+            {showMoreSim && (
+              <View style={styles.qolRow}>
+                <TouchableOpacity
+                  style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
+                  onPress={() => onSimulateDays(7)}
+                  disabled={isSyncing}
                 >
-                  {stopOnEvents ? 'ON' : 'OFF'}
-                </Text>
-              </TouchableOpacity>
-            </View>
+                  <Text style={styles.qolBtnText}>7 days</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
+                  onPress={() => onSimulateDays(30)}
+                  disabled={isSyncing}
+                >
+                  <Text style={styles.qolBtnText}>30 days</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
+                  onPress={() => onSimulateDays(Math.max(1, remainingDays))}
+                  disabled={isSyncing}
+                >
+                  <Text style={styles.qolBtnText}>
+                    Rest of season ({remainingDays}d)
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </>
         )}
       </View>
@@ -562,260 +584,139 @@ export function DashboardScreen({
           <Text style={styles.cardTitle}>SEASON GOALS</Text>
           {snapshot.seasonGoals.map((g) => {
             const graded = g.met !== undefined;
-            const winProgress =
+            const winTarget =
               !graded && g.kind === 'wins' && g.target && g.target > 0
-                ? Math.min(1, userTeam.wins / g.target)
+                ? g.target
                 : null;
+            const winProgress =
+              winTarget !== null ? Math.min(1, userTeam.wins / winTarget) : null;
             return (
-              <View key={g.id} style={styles.goalRow}>
-                <Text
-                  style={[
-                    styles.goalMark,
-                    { color: graded ? (g.met ? theme.success : theme.danger) : theme.textMuted },
-                  ]}
-                >
-                  {graded ? (g.met ? '✓' : '✗') : '•'}
-                </Text>
-                <View style={{ flex: 1 }}>
-                  <View style={styles.goalTopRow}>
-                    <Text style={styles.goalText}>{g.text}</Text>
-                    <View
+              <View key={g.id} style={styles.goalItem}>
+                <View style={styles.goalRow}>
+                  <Text
+                    style={[
+                      styles.goalMark,
+                      { color: graded ? (g.met ? theme.success : theme.danger) : theme.textMuted },
+                    ]}
+                  >
+                    {graded ? (g.met ? '✓' : '✗') : '•'}
+                  </Text>
+                  <Text style={styles.goalText} numberOfLines={2}>
+                    {g.text}
+                  </Text>
+                  {winTarget !== null ? (
+                    <Text style={styles.goalProgress}>
+                      {userTeam.wins}/{winTarget}
+                    </Text>
+                  ) : graded ? (
+                    <Text
                       style={[
-                        styles.goalPill,
-                        graded
-                          ? g.met
-                            ? styles.goalPillMet
-                            : styles.goalPillMissed
-                          : styles.goalPillPending,
+                        styles.goalResult,
+                        { color: g.met ? theme.success : theme.danger },
                       ]}
                     >
-                      <Text
-                        style={[
-                          styles.goalPillText,
-                          graded
-                            ? g.met
-                              ? { color: theme.success }
-                              : { color: theme.danger }
-                            : { color: theme.textMuted },
-                        ]}
-                      >
-                        {graded ? (g.met ? 'MET' : 'MISSED') : 'ACTIVE'}
-                      </Text>
-                    </View>
-                  </View>
-                  {graded ? (
-                    g.resultText ? <Text style={styles.goalSub}>{g.resultText}</Text> : null
-                  ) : g.kind === 'wins' && g.target !== undefined ? (
-                    <>
-                      <Text style={styles.goalSub}>
-                        {userTeam.wins} wins so far (need {g.target})
-                      </Text>
-                      {winProgress !== null && (
-                        <View style={styles.goalTrack}>
-                          <View
-                            style={[
-                              styles.goalFill,
-                              { width: `${Math.round(winProgress * 100)}%` },
-                            ]}
-                          />
-                        </View>
-                      )}
-                    </>
+                      {g.met ? 'MET' : 'MISSED'}
+                    </Text>
                   ) : null}
                 </View>
+                {winProgress !== null && (
+                  <View style={styles.goalTrack}>
+                    <View
+                      style={[styles.goalFill, { width: `${Math.round(winProgress * 100)}%` }]}
+                    />
+                  </View>
+                )}
+                {graded && g.resultText ? (
+                  <Text style={styles.goalSub}>{g.resultText}</Text>
+                ) : null}
               </View>
             );
           })}
         </View>
       )}
 
-      {/* Franchise Milestones */}
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>FRANCHISE MILESTONES</Text>
-        {milestones.length === 0 ? (
-          <Text style={styles.historySub}>
-            Win a title, reach the Finals, or develop a Hall of Famer to start
-            your legacy.
-          </Text>
-        ) : (
-          milestones.slice(0, 10).map((m, i) => (
-            <View key={i} style={styles.historyRow}>
-              <Text style={styles.historyYear}>{m.icon}</Text>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.historyChamp}>{m.title}</Text>
-                {m.detail ? (
-                  <Text style={styles.historySub}>{m.detail}</Text>
-                ) : null}
-              </View>
-            </View>
-          ))
-        )}
-        {milestones.length > 10 && (
-          <Text style={styles.historySub}>
-            +{milestones.length - 10} more in franchise history
-          </Text>
-        )}
-      </View>
-
-      {/* Franchise History */}
-      {snapshot.history && snapshot.history.length > 0 && (
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>CHAMPIONS & MVP HISTORY</Text>
-          {snapshot.history.slice(0, 5).map((h) => (
-            <View key={h.seasonYear} style={styles.historyRow}>
-              <Text style={styles.historyYear}>{h.seasonYear}</Text>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.historyChamp}>
-                  🏆 {h.championName} ({h.finalsScore} vs {h.runnerUpName})
-                </Text>
-                <Text style={styles.historySub}>
-                  {h.finalsMvpName ? `Finals MVP: ${h.finalsMvpName} • ` : ''}
-                  MVP: {h.mvpName} ({h.mvpStatsLine}) • You: {h.userRecord}
-                  {h.userPlayoffResult ? ` (${h.userPlayoffResult})` : ''}
-                </Text>
-                {(h.royName || h.dpoyName) && (
-                  <Text style={styles.historySub}>
-                    {h.royName ? `ROY: ${h.royName}${h.royStatsLine ? ` (${h.royStatsLine})` : ''} • ` : ''}
-                    {h.dpoyName ? `DPOY: ${h.dpoyName}${h.dpoyStatsLine ? ` (${h.dpoyStatsLine})` : ''}` : ''}
-                  </Text>
-                )}
-              </View>
-            </View>
-          ))}
-        </View>
-      )}
-
-      {/* League News Ticker */}
-      {snapshot.news && snapshot.news.length > 0 && (
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>LEAGUE NEWS</Text>
-          {snapshot.news.slice(0, 8).map((item, i) => (
-            <Text key={i} style={styles.newsLine} numberOfLines={2}>
-              {item.seasonYear}
-              {item.gameDay ? ` R${item.gameDay}` : ''} — {item.text}
-            </Text>
-          ))}
-        </View>
-      )}
-
-      {/* Champion banner */}
-      {(phase === 'finished' || phase === 'offseason') && playoffs && (
-        <View style={styles.championCard}>
-          <Text style={styles.championEmoji}>🏆</Text>
-          {champion && <TeamLogo logo={champion.logo} size={48} />}
-          <Text style={styles.championName}>
-            {champion ? `${champion.city} ${champion.name}` : 'League Champions'}
-          </Text>
-          <Text style={styles.championSub}>{playoffs.seasonYear} Champions</Text>
-          {playoffs.finalsMvp && (
-            <Text style={styles.championMvp}>
-              Finals MVP: {playoffs.finalsMvp.name} ({playoffs.finalsMvp.statsLine})
-            </Text>
-          )}
-        </View>
-      )}
-
-      {/* Today's Slate */}
+      {/* Tonight's slate (collapsed to your game; expand to see all) */}
       {(phase === 'regular' || phase === 'playoffs') && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>
-            {phase === 'playoffs'
-              ? `DAY ${league.currentGameDay} PLAYOFF GAMES (${playoffSlate.length})`
-              : `DAY ${league.currentGameDay} MATCHUPS (${todayGames.length})`}
-          </Text>
-          {phase === 'playoffs' ? (
-            playoffSlate.length === 0 ? (
-              <Text style={styles.emptyText}>No games scheduled.</Text>
-            ) : (
-              playoffSlate.map((g) => {
-                const away = teamMap.get(g.awayTeamId);
-                const home = teamMap.get(g.homeTeamId);
-                const isUserGame =
-                  g.awayTeamId === userTeam.id || g.homeTeamId === userTeam.id;
-                return (
-                  <View
-                    key={g.seriesId}
-                    style={[styles.gameRow, isUserGame && styles.userGameRow]}
-                  >
-                    <View style={styles.gameTeamCell}>
-                      {away && <TeamLogo logo={away.logo} size={18} />}
-                      <Text style={styles.gameCellTeam} numberOfLines={1}>
-                        {away?.abbreviation}
-                      </Text>
-                    </View>
-                    <Text style={styles.gameCellAt}>@</Text>
-                    <View style={styles.gameTeamCell}>
-                      {home && <TeamLogo logo={home.logo} size={18} />}
-                      <Text style={styles.gameCellTeam} numberOfLines={1}>
-                        {home?.abbreviation}
-                      </Text>
-                    </View>
-                    <Text style={styles.gameStatus}>
-                      G{g.gameNumber} • {g.seriesText}
-                    </Text>
-                  </View>
-                );
-              })
-            )
-          ) : todayGames.length === 0 ? (
-            <Text style={styles.emptyText}>Regular season complete!</Text>
+          <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>
+              {phase === 'playoffs' ? `PLAYOFFS · DAY ${league.currentGameDay}` : 'TONIGHT'}
+            </Text>
+            {todayRows.length > 0 && (
+              <Text style={styles.countText}>
+                {todayRows.length} {todayRows.length === 1 ? 'game' : 'games'}
+              </Text>
+            )}
+          </View>
+          {todayRows.length === 0 ? (
+            <Text style={styles.emptyText}>
+              {phase === 'playoffs' ? 'No games today.' : 'Regular season complete!'}
+            </Text>
           ) : (
-            todayGames.map((g) => {
-              const away = teamMap.get(g.awayTeamId);
-              const home = teamMap.get(g.homeTeamId);
-              const isUserGame =
-                g.awayTeamId === userTeam.id || g.homeTeamId === userTeam.id;
-              return (
+            <>
+              {visibleTodayRows.map((r) => (
                 <View
-                  key={g.id}
-                  style={[styles.gameRow, isUserGame && styles.userGameRow]}
+                  key={r.key}
+                  style={[styles.gameRow, r.isUser && styles.userGameRow]}
                 >
                   <View style={styles.gameTeamCell}>
-                    {away && <TeamLogo logo={away.logo} size={18} />}
+                    {r.away && <TeamLogo logo={r.away.logo} size={18} />}
                     <Text style={styles.gameCellTeam} numberOfLines={1}>
-                      {away?.abbreviation} ({away?.wins}-{away?.losses})
+                      {r.awayLabel}
                     </Text>
                   </View>
                   <Text style={styles.gameCellAt}>@</Text>
                   <View style={styles.gameTeamCell}>
-                    {home && <TeamLogo logo={home.logo} size={18} />}
+                    {r.home && <TeamLogo logo={r.home.logo} size={18} />}
                     <Text style={styles.gameCellTeam} numberOfLines={1}>
-                      {home?.abbreviation} ({home?.wins}-{home?.losses})
+                      {r.homeLabel}
                     </Text>
                   </View>
-                  <Text style={styles.gameStatus}>
-                    {g.played ? `${g.awayScore}-${g.homeScore}` : 'UPCOMING'}
-                  </Text>
+                  <Text style={styles.gameStatus}>{r.status}</Text>
                 </View>
-              );
-            })
+              ))}
+              {userTodayCount === 0 && !showAllToday && (
+                <Text style={styles.emptyText}>No game for you today.</Text>
+              )}
+              {todayRows.length > userTodayCount && (
+                <TouchableOpacity
+                  style={styles.moreToggle}
+                  onPress={() => setShowAllTodayKey(showAllToday ? null : dayKey)}
+                  accessibilityRole="button"
+                  accessibilityLabel={showAllToday ? 'Show fewer games' : 'Show all games'}
+                >
+                  <Text style={styles.moreToggleText}>
+                    {showAllToday ? 'Show less ▴' : `Show all ${todayRows.length} ▾`}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </>
           )}
         </View>
       )}
 
-      {/* Previous Day Results */}
+      {/* Last night's results (your game in full; the rest expand) */}
       {recentRows.length > 0 && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>
-            DAY {league.currentGameDay - 1} FINAL SCORES
-          </Text>
-          {recentRows.map((r) => (
+          <Text style={styles.cardTitle}>LAST NIGHT</Text>
+          {userRecentRows.map(renderRecentRow)}
+          {showAllRecent && otherRecentRows.map(renderRecentRow)}
+          {otherRecentRows.length > 0 && (
             <TouchableOpacity
-              key={r.key}
-              style={[styles.gameRow, r.isUser && styles.userGameRow]}
-              onPress={() => inspectGame(r)}
+              style={styles.moreToggle}
+              onPress={() => setShowAllRecentKey(showAllRecent ? null : dayKey)}
               accessibilityRole="button"
-              accessibilityLabel={`View box score: ${r.away} at ${r.home}`}
+              accessibilityLabel={showAllRecent ? 'Show fewer results' : 'Show other results'}
             >
-              <Text style={styles.gameCellTeam}>{r.away}</Text>
-              <Text style={styles.scoreVal}>{r.awayScore}</Text>
-              <Text style={styles.gameCellAt}>-</Text>
-              <Text style={styles.scoreVal}>{r.homeScore}</Text>
-              <Text style={styles.gameCellTeam}>{r.home}</Text>
-              {r.tag !== '' && <Text style={styles.gameStatus}>{r.tag}</Text>}
-              <Text style={styles.boxChevron}>›</Text>
+              <Text style={styles.moreToggleText}>
+                {showAllRecent
+                  ? 'Show less ▴'
+                  : `Other ${otherRecentRows.length} ${
+                      otherRecentRows.length === 1 ? 'game' : 'games'
+                    } ▾`}
+              </Text>
             </TouchableOpacity>
-          ))}
+          )}
         </View>
       )}
 
@@ -838,33 +739,6 @@ export function DashboardScreen({
 
 const makeStyles = (t: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg },
-  goalRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: 8 },
-  goalMark: { width: 18, fontSize: 14, fontWeight: '700', marginTop: 1 },
-  goalTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  goalText: { color: t.text, fontSize: 14, fontWeight: '600', flex: 1 },
-  goalSub: { color: t.textMuted, fontSize: 12, marginTop: 2 },
-  goalPill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 4,
-    borderWidth: 1,
-  },
-  goalPillPending: { backgroundColor: t.inset, borderColor: t.border },
-  goalPillMet: { backgroundColor: t.successSoft, borderColor: t.success },
-  goalPillMissed: { backgroundColor: t.dangerSoft, borderColor: t.danger },
-  goalPillText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.4 },
-  goalTrack: {
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: t.inset,
-    marginTop: 6,
-    overflow: 'hidden',
-  },
-  goalFill: {
-    height: '100%',
-    backgroundColor: t.accent,
-    borderRadius: 2,
-  },
   content: { padding: 12, gap: 12, paddingBottom: 28 },
   franchiseCard: {
     backgroundColor: t.card,
@@ -875,9 +749,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   franchiseRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   franchiseInfo: { flex: 1 },
-  teamTitle: { color: t.text, fontSize: 18, fontWeight: '800', marginTop: 2 },
+  teamTitle: { color: t.text, fontSize: 18, fontWeight: '800' },
   teamMeta: { color: t.textBody, fontSize: 13, marginTop: 2 },
-  teamMetaSub: { color: t.textMuted, fontSize: 12, marginTop: 2 },
   settingsBtn: {
     backgroundColor: t.inset,
     borderWidth: 1,
@@ -905,114 +778,79 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 8,
+    marginBottom: 6,
+    gap: 8,
   },
   cardTitle: {
     color: t.textMuted,
     fontSize: 12,
     fontWeight: '800',
     letterSpacing: 0.8,
-    marginBottom: 6,
   },
-  badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 4 },
-  badgeCloud: { backgroundColor: t.successSoft },
-  badgeOffline: { backgroundColor: t.warning },
-  badgeLocal: { backgroundColor: t.border },
-  badgeText: { color: t.text, fontSize: 11, fontWeight: '700' },
-  gameDayBanner: {
-    backgroundColor: t.accentSoft,
-    borderRadius: 10,
-    marginHorizontal: 12,
-    marginBottom: 10,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: t.accentBorder,
+  countText: { color: t.textDim, fontSize: 11, fontWeight: '700' },
+  syncPill: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  syncDot: { width: 7, height: 7, borderRadius: 4 },
+  syncText: { color: t.textMuted, fontSize: 11, fontWeight: '700' },
+  todayLine: { color: t.text, fontSize: 17, fontWeight: '800', marginTop: 2 },
+  statusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: 4,
+    marginBottom: 12,
   },
-  gameDayText: { color: t.text, fontSize: 15, fontWeight: '800' },
-  gameDaySub: { color: t.accentText, fontSize: 12, marginTop: 2 },
-  newsLine: {
-    color: t.textBody,
-    fontSize: 13,
-    paddingVertical: 4,
-    borderBottomWidth: 1,
-    borderBottomColor: t.borderSoft,
-  },
-  clockRow: { marginBottom: 12 },
-  clockLabel: { color: t.textMuted, fontSize: 11, fontWeight: '700' },
-  clockValue: { color: t.success, fontSize: 22, fontWeight: '800', fontVariant: ['tabular-nums'], marginTop: 2 },
-  clockValueLocal: { color: t.textBody, fontSize: 18, fontWeight: '700' },
-  clockSub: { color: t.textMuted, fontSize: 12, marginTop: 2 },
-  actionRow: { flexDirection: 'row', gap: 8 },
+  clockLine: { color: t.textMuted, fontSize: 12, flex: 1 },
+  linkBtn: { color: t.accentText, fontSize: 12, fontWeight: '700' },
   primaryBtn: {
-    flex: 2,
+    width: '100%',
     backgroundColor: t.accent,
-    paddingVertical: 10,
+    paddingVertical: 12,
     borderRadius: 8,
     alignItems: 'center',
   },
-  primaryBtnText: { color: t.onAccent, fontWeight: '700', fontSize: 14 },
-  secondaryBtn: {
-    flex: 1,
-    backgroundColor: t.border,
-    paddingVertical: 10,
-    borderRadius: 8,
-    alignItems: 'center',
-  },
-  secondaryBtnText: { color: t.textBody, fontWeight: '700', fontSize: 14 },
-  qolRow: { flexDirection: 'row', gap: 6, marginTop: 8 },
+  primaryBtnText: { color: t.onAccent, fontWeight: '700', fontSize: 15 },
+  moreToggle: { paddingVertical: 8, alignItems: 'center' },
+  moreToggleText: { color: t.accentText, fontSize: 12, fontWeight: '700' },
+  qolRow: { flexDirection: 'row', gap: 6, marginTop: 2 },
   qolBtn: {
     flex: 1,
     backgroundColor: t.inset,
     borderWidth: 1,
     borderColor: t.border,
-    paddingVertical: 8,
+    paddingVertical: 9,
     borderRadius: 6,
     alignItems: 'center',
   },
   qolBtnText: { color: t.textBody, fontSize: 12, fontWeight: '700' },
-  autoStopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 8,
-    paddingVertical: 6,
-    paddingHorizontal: 8,
-    borderRadius: 6,
-    backgroundColor: t.inset,
-    borderWidth: 1,
-    borderColor: t.border,
-  },
-  autoStopLabel: { color: t.text, fontSize: 12, fontWeight: '700' },
-  autoStopHint: { color: t.textMuted, fontSize: 10, marginTop: 1 },
-  autoStopBtn: {
-    minWidth: 44,
-    paddingVertical: 5,
-    paddingHorizontal: 8,
-    borderRadius: 5,
-    alignItems: 'center',
-    backgroundColor: t.border,
-  },
-  autoStopBtnOn: { backgroundColor: t.accent },
-  autoStopBtnText: { color: t.textBody, fontSize: 11, fontWeight: '800' },
-  autoStopBtnTextOn: { color: t.onAccent },
+  disabledBtn: { opacity: 0.5 },
   seasonEndBtn: {
     backgroundColor: t.success,
     paddingVertical: 12,
     borderRadius: 8,
     alignItems: 'center',
   },
-  historyRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: t.border,
+  goalItem: { marginTop: 8 },
+  goalRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  goalMark: { width: 14, fontSize: 13, fontWeight: '700', textAlign: 'center' },
+  goalText: { color: t.text, fontSize: 13, fontWeight: '600', flex: 1 },
+  goalProgress: {
+    color: t.textBody,
+    fontSize: 12,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
-  historyYear: { color: t.goldLight, fontSize: 14, fontWeight: '800', width: 42 },
-  historyChamp: { color: t.text, fontSize: 13, fontWeight: '700' },
-  historySub: { color: t.textMuted, fontSize: 12, marginTop: 1 },
-  disabledBtn: { opacity: 0.5 },
+  goalResult: { fontSize: 10, fontWeight: '800', letterSpacing: 0.4 },
+  goalSub: { color: t.textMuted, fontSize: 12, marginTop: 2, marginLeft: 20 },
+  goalTrack: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: t.inset,
+    marginTop: 4,
+    marginLeft: 20,
+    overflow: 'hidden',
+  },
+  goalFill: { height: '100%', backgroundColor: t.accent, borderRadius: 2 },
   gameRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1032,16 +870,16 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   gameStatus: { color: t.textMuted, fontSize: 12, fontWeight: '600' },
   scoreVal: { color: t.text, fontSize: 14, fontWeight: '800', width: 32, textAlign: 'center' },
   boxChevron: { color: t.textDim, fontSize: 18, fontWeight: '700', marginLeft: 6 },
-  emptyText: { color: t.textMuted, fontSize: 13, paddingVertical: 8 },
+  emptyText: { color: t.textMuted, fontSize: 13, paddingVertical: 6 },
   statusPill: {
     borderRadius: 8,
     paddingVertical: 7,
     paddingHorizontal: 10,
     marginBottom: 10,
   },
-  statusAlive: { backgroundColor: t.accentSoft, borderWidth: 1, borderColor:t.accentBorder },
-  statusOut: { backgroundColor: t.inset, borderWidth: 1, borderColor:t.textFaint },
-  statusChamp: { backgroundColor: t.warningSoft, borderWidth: 1, borderColor:t.goldLight },
+  statusAlive: { backgroundColor: t.accentSoft, borderWidth: 1, borderColor: t.accentBorder },
+  statusOut: { backgroundColor: t.inset, borderWidth: 1, borderColor: t.textFaint },
+  statusChamp: { backgroundColor: t.warningSoft, borderWidth: 1, borderColor: t.goldLight },
   statusText: { color: t.text, fontSize: 13, fontWeight: '700' },
   championCard: {
     alignItems: 'center',

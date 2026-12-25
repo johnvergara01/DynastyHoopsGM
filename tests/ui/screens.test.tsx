@@ -44,7 +44,9 @@ describe('DashboardScreen', () => {
 
     expect(screen.getByText('Metro Dynamos')).toBeTruthy();
     expect(screen.getByText('Sim Day 1')).toBeTruthy();
-    expect(screen.getByText('Sync Server')).toBeTruthy();
+    expect(screen.getByText('Play at your own pace')).toBeTruthy();
+    // Long-sim options stay hidden until asked for.
+    expect(screen.queryByText('7 days')).toBeNull();
     // One button next to the team status (settings gear); no GM Setup / ?.
     expect(screen.getAllByLabelText('Open settings')).toHaveLength(1);
     expect(screen.queryByText('GM Setup')).toBeNull();
@@ -58,30 +60,25 @@ describe('DashboardScreen', () => {
     const { props, onSimulateDays } = renderDashboard();
     await render(<DashboardScreen {...props} />);
 
-    await fireEvent.press(screen.getByText('Sim Week (7d)'));
-    expect(onSimulateDays).toHaveBeenCalledWith(7);
-
-    await fireEvent.press(screen.getByText('Sim Month (30d)'));
-    expect(onSimulateDays).toHaveBeenCalledWith(30);
-
     await fireEvent.press(screen.getByText('Sim Day 1'));
     expect(onSimulateDays).toHaveBeenCalledWith(1);
+
+    await fireEvent.press(screen.getByLabelText('More sim options'));
+    await fireEvent.press(screen.getByText('7 days'));
+    expect(onSimulateDays).toHaveBeenCalledWith(7);
+
+    await fireEvent.press(screen.getByText('30 days'));
+    expect(onSimulateDays).toHaveBeenCalledWith(30);
   });
 
-  test('auto-stop toggle shows its state and toggles', async () => {
-    const onToggleStopOnEvents = jest.fn();
-    const { props } = renderDashboard({ onToggleStopOnEvents, stopOnEvents: true });
+  test('the hub no longer repeats milestones, history or news', async () => {
+    const { props } = renderDashboard();
     await render(<DashboardScreen {...props} />);
 
-    expect(screen.getByText('Auto-stop long sims')).toBeTruthy();
-    expect(screen.getByText('ON')).toBeTruthy();
-    await fireEvent.press(screen.getByLabelText('Auto-stop long sims'));
-    expect(onToggleStopOnEvents).toHaveBeenCalledWith(false);
-
-    await render(<DashboardScreen {...props} stopOnEvents={false} />);
-    expect(screen.getByText('OFF')).toBeTruthy();
-    await fireEvent.press(screen.getByLabelText('Auto-stop long sims'));
-    expect(onToggleStopOnEvents).toHaveBeenLastCalledWith(true);
+    expect(screen.queryByText('FRANCHISE MILESTONES')).toBeNull();
+    expect(screen.queryByText('CHAMPIONS & MVP HISTORY')).toBeNull();
+    expect(screen.queryByText('LEAGUE NEWS')).toBeNull();
+    expect(screen.queryByText('Auto-stop long sims')).toBeNull();
   });
 
   test('previous day results open the box score modal on tap', async () => {
@@ -108,7 +105,7 @@ describe('DashboardScreen', () => {
     });
     await render(<DashboardScreen {...props} />);
 
-    expect(screen.getByText('DAY 1 FINAL SCORES')).toBeTruthy();
+    expect(screen.getByText('LAST NIGHT')).toBeTruthy();
     await fireEvent.press(screen.getByLabelText('View box score: T2 at T1'));
 
     expect(screen.getByText('Day 1 Box Score')).toBeTruthy();

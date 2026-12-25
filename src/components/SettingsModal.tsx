@@ -32,6 +32,9 @@ interface SettingsModalProps {
   onSelectUserTeam?: (teamId: string) => void;
   /** This device's multiplayer GM id (claims teams in shared leagues) */
   playerId?: string | null;
+  /** Auto-stop long sims on trade offers, deadline, playoffs or injuries */
+  stopOnEvents?: boolean;
+  onToggleStopOnEvents?: (value: boolean) => void;
 }
 
 type Panel = 'settings' | 'help' | 'intro' | 'teams';
@@ -50,6 +53,8 @@ export function SettingsModal({
   onNewLeague,
   onSelectUserTeam,
   playerId,
+  stopOnEvents = true,
+  onToggleStopOnEvents,
 }: SettingsModalProps) {
   const {
     theme,
@@ -220,6 +225,40 @@ export function SettingsModal({
                 </View>
               </View>
               <Text style={styles.hint}>Scales in-game text to 115%.</Text>
+
+              {onToggleStopOnEvents && (
+                <>
+                  <Text style={styles.sectionLabel}>SIMULATION</Text>
+                  <View style={styles.toggleRow}>
+                    <Text style={styles.toggleLabel}>Auto-stop long sims</Text>
+                    <View style={styles.toggleGroup}>
+                      {[false, true].map((v) => (
+                        <TouchableOpacity
+                          key={String(v)}
+                          style={[styles.toggleBtn, stopOnEvents === v && styles.toggleBtnActive]}
+                          onPress={() => onToggleStopOnEvents(v)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Auto-stop long sims ${v ? 'on' : 'off'}`}
+                          accessibilityState={{ selected: stopOnEvents === v }}
+                        >
+                          <Text
+                            style={[
+                              styles.toggleBtnText,
+                              stopOnEvents === v && styles.toggleBtnTextActive,
+                            ]}
+                          >
+                            {v ? 'On' : 'Off'}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </View>
+                  <Text style={styles.hint}>
+                    Stops long sims on trade offers, trade deadline, playoffs or
+                    season-ending injuries.
+                  </Text>
+                </>
+              )}
 
               <Text style={styles.sectionLabel}>FEEDBACK</Text>
               <View style={styles.toggleRow}>

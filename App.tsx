@@ -1378,6 +1378,8 @@ export default function App() {
       onNewLeague={handleNewLeagueFromMenu}
       onSelectUserTeam={handleSelectUserTeam}
       playerId={playerId}
+      stopOnEvents={appSettings.stopSimOnEvents}
+      onToggleStopOnEvents={(v) => updateAppSetting('stopSimOnEvents', v)}
     />
   );
 
@@ -1461,8 +1463,6 @@ export default function App() {
               onOpenOffseason={() => setActiveTab('hub')}
               onSyncServerTime={handleSyncServer}
               onOpenSettings={() => setSettingsOpen(true)}
-              stopOnEvents={appSettings.stopSimOnEvents}
-              onToggleStopOnEvents={(v) => updateAppSetting('stopSimOnEvents', v)}
             />
           ) : null}
 

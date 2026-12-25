@@ -1801,3 +1801,11 @@ Final verification: 352/352 Node tests, 38/38 UI tests, lint, TypeScript and fiv
 5. **Run multi-seed 30-season audits.** Check championship parity, salary inflation, draft success, injuries and aging across multiple leagues.
 
 Recommended order is 1 and 2 first, followed by 3, 4 and 5. Use the findings to guide tuning before adding more gameplay complexity.
+
+### §230 · 2026-12-25 — Hub page cleanup (Option B: "Today" hub)
+
+- `DashboardScreen` now shows only what the GM does now: header (name, record, seed, settings gear), champion banner while the season is finished, one "today" card (phase, tonight's game, next sim, Sim Day, "More sims ▾" for 7 / 30 days and rest of season, Sync only in cloud mode), a compact season-goals list, tonight's slate collapsed to the user's game, and "Last night" collapsed to the user's result with "Other N games ▾" expanding the rest.
+- Removed from the hub: standalone game-day banner, cap / dead-money / apron / retired-numbers lines, the server-time clock block, the auto-stop toggle, Season Milestones, Champions & MVP History and League News (they live in the League tab: History and News).
+- Auto-stop long sims moved to Settings → SIMULATION (`SettingsModal` props `stopOnEvents` / `onToggleStopOnEvents`, wired from `App.tsx`).
+- Expanded lists key on `phase:currentGameDay` so they collapse again on the next day.
+- Verification: `npx tsc --noEmit`, `npx expo lint`, `npm run test:ui` (39/39). UI tests updated for the new hub text and the Settings toggle. The hub was not viewed on a device or emulator.
