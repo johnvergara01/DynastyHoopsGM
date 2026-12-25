@@ -398,10 +398,55 @@ test('getPlayerArchetype: new elite combinations merge into one label', () => {
     { expected: 'Shot Blocker Rotation', skills: { blocks: 88, vertical: 88 } },
     { expected: 'Workhorse Rotation', skills: { stamina: 88, durability: 88 } },
     { expected: 'Two-Way Big Rotation', skills: { finishing: 88, blocks: 88 } },
-    // Two-Way Big absorbs elite close range and interior defense.
+    // Two-Way Big absorbs elite close range, interior defense, rebounding, and strength.
     {
       expected: 'Two-Way Big Rotation',
-      skills: { finishing: 88, closeRange: 88, blocks: 88, interiorDefense: 88 },
+      skills: {
+        finishing: 88,
+        closeRange: 88,
+        blocks: 88,
+        interiorDefense: 88,
+        defensiveRebounding: 88,
+        offensiveRebounding: 88,
+        strength: 88,
+      },
+    },
+    // Paint Beast merges post scoring, rim protection, and rebounding.
+    {
+      expected: 'Paint Beast Rotation',
+      skills: {
+        closeRange: 88,
+        strength: 88,
+        blocks: 88,
+        interiorDefense: 88,
+        defensiveRebounding: 88,
+        offensiveRebounding: 88,
+      },
+    },
+    // Paint Protector absorbs offensive rebounding and strength too.
+    {
+      expected: 'Paint Protector Rotation',
+      skills: { blocks: 88, offensiveRebounding: 88, strength: 88 },
+    },
+    // Interior defense plus offensive rebounding is a Clean-Up Big.
+    {
+      expected: 'Clean-Up Big Rotation',
+      skills: { interiorDefense: 88, offensiveRebounding: 88, strength: 88 },
+    },
+    // Interior Anchor absorbs offensive rebounding.
+    {
+      expected: 'Interior Anchor Rotation',
+      skills: { interiorDefense: 88, defensiveRebounding: 88, offensiveRebounding: 88 },
+    },
+    // Post Scorer absorbs offensive rebounding and strength.
+    {
+      expected: 'Post Scorer Rotation',
+      skills: { closeRange: 88, offensiveRebounding: 88, strength: 88 },
+    },
+    // Dominant Rebounder absorbs elite bounce.
+    {
+      expected: 'Dominant Rebounder Rotation',
+      skills: { defensiveRebounding: 88, offensiveRebounding: 88, vertical: 88 },
     },
     // A big with finishing and bounce is a lob threat instead of a Slasher.
     { expected: 'Lob Threat Rotation', skills: { finishing: 88, vertical: 88 } },
@@ -445,6 +490,65 @@ test('getPlayerArchetype: every archetype shows at most the two best labels', ()
         finishing: 93,
         durability: 90,
       },
+    },
+  ]);
+});
+
+test('getPlayerArchetype: every pair merges into one combined label', () => {
+  // Pairs that used to fall back to "A & B" now read as one phrase.
+  checkCases('PG', [
+    {
+      expected: 'Free-Throw-Shooting Floor General Rotation',
+      skills: { passing: 88, ballHandling: 88, freeThrow: 88 },
+    },
+    {
+      expected: 'Pickpocketing Floor General Rotation',
+      skills: { passing: 88, ballHandling: 88, steals: 88, speed: 88 },
+    },
+    {
+      expected: 'Speedy Floor General Rotation',
+      skills: { passing: 88, ballHandling: 88, speed: 88 },
+    },
+  ]);
+  checkCases('SF', [
+    {
+      expected: 'Iron-Man Three-Level Scorer Rotation',
+      skills: { finishing: 88, midRange: 88, threePoint: 88, durability: 88 },
+    },
+    {
+      expected: 'Three-Level Enforcer Rotation',
+      skills: { finishing: 88, midRange: 88, threePoint: 88, strength: 88 },
+    },
+  ]);
+  checkCases('C', [
+    {
+      expected: 'Perimeter-Defending Two-Way Big Rotation',
+      skills: { finishing: 88, blocks: 88, perimeterDefense: 88 },
+    },
+    {
+      expected: 'Marathon Two-Way Big Rotation',
+      skills: { finishing: 88, blocks: 88, stamina: 88 },
+    },
+    {
+      expected: 'Post-Scoring Interior Anchor Rotation',
+      skills: { closeRange: 88, interiorDefense: 88, defensiveRebounding: 88 },
+    },
+    {
+      expected: 'Floor-General Clean-Up Big Rotation',
+      skills: {
+        passing: 88,
+        ballHandling: 88,
+        interiorDefense: 88,
+        offensiveRebounding: 88,
+      },
+    },
+    {
+      expected: 'Free-Throw-Shooting Two-Way Big Rotation',
+      skills: { finishing: 88, blocks: 88, freeThrow: 88 },
+    },
+    {
+      expected: 'Iron-Man Paint Beast Rotation',
+      skills: { closeRange: 88, blocks: 88, durability: 88 },
     },
   ]);
 });

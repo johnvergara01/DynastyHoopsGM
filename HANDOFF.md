@@ -1528,3 +1528,25 @@ IDs are the original section numbers (§3–§90), kept so cross-references in s
 - **Pairing check:** an exhaustive script over all elite attribute sets of size 1–4 and all five positions found 61 labels, 1,249 reachable two-label pairs, 747 as one flowing phrase and 502 that keep ` & ` (mostly two role nouns such as `Enforcer & Iron Man`).
 - **Tests:** `tests/misc.test.ts` adds cases for `Freight Train`, `Put-Back Finisher`, `And-One Finisher`, `Perimeter-Defending Finisher`, and `Ball-Hawking Ball Handler`.
 - **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 338/338 pass in 28 files. Not viewed on a device.
+
+### §207 · 2026-12-24 — Merge more two-label big combos into one label
+
+- **Goal:** fewer players show two skill labels. A seeded 500-player league (seed 424242) had 149 two-label players. Most were bigs with rebounding and defense pairs.
+- **New label:** `Paint Beast` (big with close range + blocks; absorbs strength, interior defense, and both rebounding ratings).
+- **New label:** `Clean-Up Big` (interior defense + offensive rebounding; absorbs strength).
+- **Wider absorption:**
+  - `Two-Way Big` now also absorbs both rebounding ratings and strength.
+  - `Paint Protector` now covers offensive rebounding as well, and absorbs strength; `Defensive Anchor`, `Shot Blocker`, and `Rim Protector` also absorb strength.
+  - `Post Scorer`, `Post-Up Scorer`, and `Interior Anchor` absorb offensive rebounding.
+  - `Dominant Rebounder` absorbs vertical.
+- **Result:** the same seeded 500-player league now has 116 two-label players (down from 149, about 22% fewer). Distinct pairs are 89, up from 88, because the new labels create a few new pairs.
+- **Tests:** `tests/misc.test.ts` adds cases for `Paint Beast`, `Clean-Up Big`, and the wider absorptions.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 338/338 pass in 28 files. Not viewed on a device.
+
+### §208 · 2026-12-25 — Every archetype shows one combined label
+
+- **One combined label (`src/engine/archetype.ts`):** every skill label now has a modifier form and priority in `SKILL_MODIFIERS`. A new `SkillLabelName` union lists all 63 labels and types the table, so no label can miss an entry. `joinSkillLabels` always returns one phrase when two labels stay: the higher priority becomes the modifier. Examples: `Sharpshooting Floor General`, `Perimeter-Defending Two-Way Big`, `Free-Throw-Shooting Floor General`, `Post-Scoring Interior Anchor`. The ` & ` fallback is gone.
+- **Priority tuning:** `Two-Way Big`, `Paint Beast`, `Lobber and Jammer`, `Lob Threat`, and `Freight Train` sit at priority 0 so they stay the head noun. `Enforcer` uses the modifier `Strong`, `Track Star` uses `Fast`, and `Finisher` rises to priority 3 so it stays above `Floor General`.
+- **Result:** the seeded 500-player league (seed 424242) has 0 archetypes with ` & ` and 144 distinct labels. An exhaustive sweep of 1–4 elite attributes across PG, SF, and C gave 1,351 distinct outputs, also with 0 ` & `.
+- **Tests:** `tests/misc.test.ts` adds a test for merged pairs (`Free-Throw-Shooting Floor General`, `Pickpocketing Floor General`, `Speedy Floor General`, `Iron-Man Three-Level Scorer`, `Three-Level Enforcer`, `Perimeter-Defending Two-Way Big`, `Marathon Two-Way Big`, `Post-Scoring Interior Anchor`, `Floor-General Clean-Up Big`, `Free-Throw-Shooting Two-Way Big`, `Iron-Man Paint Beast`).
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 339/339 pass in 28 files. Not viewed on a device.
