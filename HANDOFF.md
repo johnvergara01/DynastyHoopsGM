@@ -1459,3 +1459,72 @@ IDs are the original section numbers (§3–§90), kept so cross-references in s
 - **Box score table (`src/components/BoxScoreModal.tsx`):** each team now shows an ESPN-style table. The player column (position tag, name, `PLAYER` header, `Team` totals row) stays fixed on the left. The stats sit in a horizontal `ScrollView` (`testID="box-stats-<teamId>"`) so the user can swipe left and right for all columns. Column order: MIN, FG, 3PT, FT, REB, AST, STL, BLK, TO, PF, PTS. `PTS` is bold at the right end. Shooting stats split into made/attempted (`8/16`, `2/5`, `2/2`). A `Team` totals row sums every stat. Team header gets a color bar and a small `SWIPE ↔` hint.
 - **Tests:** `tests/ui/components.test.tsx` checks the new headers, split shooting values, totals rows, and the two horizontal stat scroll views. 36 UI tests pass.
 - **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm run test:ui` 36/36 pass. The new layout was not viewed in a simulator or device.
+
+### §197 · 2026-12-24 — Archetype cap and new merged labels
+
+- **Cap (`src/engine/archetype.ts`):** when a player has more than three A- (87+) graded attributes and more than two labels, only the two best labels stay. Labels rank by the average rating of the elite attributes that make up each label. The best label shows first. A player with exactly three elite attributes keeps all labels (up to three), and a player whose four elite attributes merge into two labels keeps both. `overall` and `potential` never count toward the elite total.
+- **New merged labels:** `Three-Level Scorer` (finishing + mid-range + three-point; absorbs close range when elite), `Slasher` (finishing + speed or vertical; absorbs both when elite), `Bruiser` (finishing + strength), `Shot Creator` (mid-range + ball handling), `Offensive Hub` (passing + offensive IQ), `Defensive Stopper` (perimeter defense or steals + defensive IQ), `Paint Protector` (blocks + defensive rebounding; absorbs interior defense), and `High Motor` (hustle + stamina).
+- **Absorbed IQ:** `Floor General` now absorbs elite offensive IQ, `Lockdown Defender` absorbs elite defensive IQ, and `Rim Protector` counts elite interior defense in its score while still hiding the separate interior defense label.
+- **Tests:** `tests/misc.test.ts` adds new-combination cases, the exactly-three vs more-than-three cap rule, two-label merges, average-rating ranking, and absorbed labels. `npm test` 338/338 pass in 28 files; `npx tsc --noEmit` and `npx expo lint` clean. Not viewed on a device.
+
+### §198 · 2026-12-24 — More archetype combinations
+
+- **New merged labels (`src/engine/archetype.ts`):** `Perimeter Scorer` (mid-range + three-point when finishing is not elite; takes priority over 3&D and Sharpshooter), `Post Defender` (interior defense + strength), and `Outlet Passer` (passing + defensive rebounding; sits after Floor General and Offensive Hub in the passing chain).
+- **Strength absorbed:** `Post Scorer` now absorbs elite strength, and `Glass Cleaner` and `Dominant Rebounder` include elite strength, so those players do not also get `Enforcer`. `Bruiser` (finishing + strength) and `Slasher` (finishing + speed or vertical) keep priority over strength-only labels.
+- **Tests:** `tests/misc.test.ts` adds cases for the three new labels and the strength absorptions.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 338/338 pass in 28 files. Not viewed on a device.
+
+### §199 · 2026-12-24 — More archetype combinations, round two
+
+- **New merged labels (`src/engine/archetype.ts`):** `Pickpocket` (steals + speed), `Pest` (steals + hustle), `Defensive Anchor` (blocks + defensive IQ; absorbs interior defense), `Interior Anchor` (interior defense + defensive rebounding; absorbs strength; replaces `Interior Defender & Glass Cleaner`), `Second-Chance Specialist` (offensive rebounding + hustle; absorbs strength), `Breakdown Artist` (ball handling + speed), and `Track Star` (speed + stamina). `Offensive Rebounder` now also absorbs elite strength.
+- **Priority:** `Pickpocket` and `Pest` sit after `Lockdown Defender` and `Defensive Stopper` but before `Perimeter Defender` and `Ball Hawk`. `Defensive Anchor` sits after `Paint Protector` and before `Rim Protector`. `Breakdown Artist` sits before `Ball Handler`. `Track Star` sits after `Athletic Freak` and before `Speedster`.
+- **Tests:** `tests/misc.test.ts` updates the interior defense + defensive rebounding case and adds cases for the new labels and absorptions.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 338/338 pass in 28 files. Not viewed on a device.
+
+### §200 · 2026-12-24 — Role-based archetype combinations, round three
+
+- **Role combos (`src/engine/archetype.ts`):** `Stretch Big` (a PF or C with elite three-point; takes priority over 3&D and Sharpshooter for bigs), `Point Forward` (a wing with elite passing), and `Point Center` (a big with elite passing). Point Forward and Point Center absorb elite offensive IQ. Guards still get `Offensive Hub`, `Two-Way Playmaker`, and `Outlet Passer`.
+- **New skill combos:** `Shot Blocker` (blocks + vertical; sits after Defensive Anchor and before Rim Protector), `Two-Way Playmaker` (passing + steals for guards), and `Workhorse` (stamina + durability; sits after High Motor and before Marathon Man).
+- **Free-throw absorption:** `Three-Level Scorer`, `Perimeter Scorer`, `Stretch Big`, and `Sharpshooter` now absorb elite free-throw shooting, so `Free-Throw Shooter` only shows when three-point is not elite.
+- **Tests:** `tests/misc.test.ts` updates role expectations (big three-point shooter is `Stretch Big`, wing passer is `Point Forward`, guard passer is `Passer`, guard passing + steals is `Two-Way Playmaker`) and adds cases for the new labels and free-throw absorption.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 338/338 pass in 28 files. Not viewed on a device.
+
+### §201 · 2026-12-24 — More archetype combinations, round four
+
+- **New merged labels (`src/engine/archetype.ts`):** `Post-Up Scorer` (close range + mid-range; absorbs strength; sits after the finishing labels and before `Post Scorer`), `Crafty Finisher` (finishing + ball handling when passing and mid-range are not elite; sits before `Finisher`), and `Chaser` (perimeter defense + speed; sits after `Pest` and before `Perimeter Defender`).
+- **Free-throw absorption:** `Shot Creator` and `Mid-Range Scorer` now absorb elite free-throw shooting too.
+- **Tests:** `tests/misc.test.ts` adds cases for the new labels, their absorptions, and the rule that a finisher with passing and handling still gets `Floor General`.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 338/338 pass in 28 files. Not viewed on a device.
+
+### §202 · 2026-12-24 — Role and two-way archetype combinations, round five
+
+- **New labels (`src/engine/archetype.ts`):** `Two-Way Big` (a PF or C with elite finishing and blocks; absorbs elite close range and interior defense; takes priority over the other inside scoring labels), `Lob Threat` (a big with elite finishing and vertical; absorbs elite close range; sits before `Slasher`), and `Perimeter Pest` (perimeter defense + hustle; sits after `Chaser` and before `Perimeter Defender`).
+- **Tests:** `tests/misc.test.ts` adds cases for `Two-Way Big` (with absorptions), `Lob Threat`, and `Perimeter Pest`.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 338/338 pass in 28 files. Not viewed on a device.
+
+### §203 · 2026-12-24 — Lobber and Jammer archetype
+
+- **New label (`src/engine/archetype.ts`):** `Lobber and Jammer` = elite passing + finishing + vertical. The player can throw the lob pass and also finish the lob. It sits first in the inside scoring section and absorbs all three attributes.
+- **Not added:** passing + vertical alone gets no combo label, because the two skills do not relate by themselves. It still shows `Point Forward & High Flyer`.
+- **Tests:** `tests/misc.test.ts` adds a `Lobber and Jammer` case and a passing + vertical case.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 338/338 pass in 28 files. Not viewed on a device.
+
+### §204 · 2026-12-24 — Two-label archetypes read as one phrase
+
+- **Phrase join (`src/engine/archetype.ts`):** when a player has two skill labels, `joinSkillLabels` turns clear pairs into one phrase. Examples: `Point Forward & High Flyer` → `High-Flying Point Forward`, `Sharpshooter & Floor General` → `Sharpshooting Floor General`, `Stretch Big & Rim Protector` → `Rim-Protecting Stretch Big`, `Finisher & Lockdown Defender` → `Lockdown Finisher`, `Speedster & Enforcer` → `Speedy Enforcer`, `3&D & Finisher` → `3-and-D Finisher`. Pairs without a clear adjective form still use ` & `, and three or more labels keep the ` & ` list.
+- **Tests:** `tests/misc.test.ts` updates the pair expectations and adds `High-Flying Ball Handler` and `Passing Hustler` cases.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 338/338 pass in 28 files. Not viewed on a device.
+
+### §205 · 2026-12-24 — Every archetype shows at most two labels
+
+- **Cap rule (`src/engine/archetype.ts`):** any player with more than two skill labels keeps only the two best, ranked by average elite rating. Ties keep the earlier category order. The old `eliteCount > 3` condition is gone, so players with exactly three elite attributes are capped too.
+- **Tests:** `tests/misc.test.ts` renames the cap test and updates the three-elite-attribute case: `threePoint`, `passing`, and `strength` at 88 now shows `Sharpshooting Passer` and drops `Enforcer`.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 338/338 pass in 28 files. Not viewed on a device.
+
+### §206 · 2026-12-24 — More inside combinations and phrase-join check
+
+- **New labels (`src/engine/archetype.ts`):** `Freight Train` (finishing + strength + speed; sits before `Slasher`), `Put-Back Finisher` (finishing + offensive rebounding; sits before `Finisher`), and `And-One Finisher` (finishing + free throw; absorbs elite free-throw shooting).
+- **Phrase join fixes:** `Ball Hawk` now outranks `Ball Handler`, so the pair reads `Ball-Hawking Ball Handler` instead of `Ball-Handling Ball Hawk`. Added modifiers for `Perimeter Defender` (`Perimeter-Defending Finisher`), `Workhorse`, and `Iron Man`.
+- **Pairing check:** an exhaustive script over all elite attribute sets of size 1–4 and all five positions found 61 labels, 1,249 reachable two-label pairs, 747 as one flowing phrase and 502 that keep ` & ` (mostly two role nouns such as `Enforcer & Iron Man`).
+- **Tests:** `tests/misc.test.ts` adds cases for `Freight Train`, `Put-Back Finisher`, `And-One Finisher`, `Perimeter-Defending Finisher`, and `Ball-Hawking Ball Handler`.
+- **Checks:** `npx tsc --noEmit` clean, `npx expo lint` clean, `npm test` 338/338 pass in 28 files. Not viewed on a device.

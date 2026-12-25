@@ -148,7 +148,7 @@ test('getPlayerArchetype: each A- attribute adds its own skill label', () => {
     ['midRange', 'Mid-Range Scorer'],
     ['threePoint', 'Sharpshooter'],
     ['freeThrow', 'Free-Throw Shooter'],
-    ['passing', 'Passer'],
+    ['passing', 'Point Forward'],
     ['ballHandling', 'Ball Handler'],
     ['offensiveRebounding', 'Offensive Rebounder'],
     ['offenseIQ', 'High Offensive IQ'],
@@ -171,6 +171,8 @@ test('getPlayerArchetype: each A- attribute adds its own skill label', () => {
     const below = archetypePlayer('SF', { [attr]: 86 });
     assert.equal(getPlayerArchetype(below), 'Rotation Wing', `attribute ${attr} at 86`);
   }
+  // A guard with elite passing and nothing else is a pure Passer.
+  assert.equal(getPlayerArchetype(archetypePlayer('PG', { passing: 87 })), 'Passer Rotation');
 });
 
 test('getPlayerArchetype: combined elite skills merge into one label and keep the rest', () => {
@@ -186,7 +188,7 @@ test('getPlayerArchetype: combined elite skills merge into one label and keep th
     },
     {
       // Passing and handling together make Floor General; scoring stays separate.
-      expected: 'Sharpshooter & Floor General Rotation',
+      expected: 'Sharpshooting Floor General Rotation',
       skills: { passing: 88, ballHandling: 88, threePoint: 88 },
     },
     {
@@ -194,7 +196,7 @@ test('getPlayerArchetype: combined elite skills merge into one label and keep th
       skills: { perimeterDefense: 87, steals: 87 },
     },
     {
-      expected: 'Sharpshooter & Ball Handler Rotation',
+      expected: 'Sharpshooting Ball Handler Rotation',
       skills: { passing: 86, ballHandling: 88, threePoint: 88 },
     },
   ]);
@@ -209,7 +211,7 @@ test('getPlayerArchetype: combined elite skills merge into one label and keep th
       skills: { blocks: 88, interiorDefense: 88 },
     },
     {
-      expected: 'Interior Defender & Glass Cleaner Rotation',
+      expected: 'Interior Anchor Rotation',
       skills: { interiorDefense: 88, defensiveRebounding: 88 },
     },
     {
@@ -225,13 +227,13 @@ test('getPlayerArchetype: combined elite skills merge into one label and keep th
       skills: { finishing: 88, vertical: 83 },
     },
     {
-      expected: 'Sharpshooter & Rim Protector Rotation',
+      expected: 'Rim-Protecting Stretch Big Rotation',
       skills: { threePoint: 88, blocks: 88 },
     },
   ]);
   checkCases('SF', [
     {
-      expected: 'Finisher & Lockdown Defender Starter',
+      expected: 'Lockdown Finisher Starter',
       skills: { finishing: 88, perimeterDefense: 88, steals: 88 },
       opts: { overall: 80 },
     },
@@ -249,8 +251,200 @@ test('getPlayerArchetype: combined elite skills merge into one label and keep th
       skills: { speed: 88, vertical: 88 },
     },
     {
-      expected: 'Speedster & Enforcer Rotation',
+      expected: 'Speedy Enforcer Rotation',
       skills: { speed: 88, strength: 88 },
+    },
+  ]);
+});
+
+test('getPlayerArchetype: new elite combinations merge into one label', () => {
+  checkCases('SF', [
+    {
+      expected: 'Three-Level Scorer Rotation',
+      skills: { finishing: 88, midRange: 88, threePoint: 88 },
+    },
+    {
+      // Four elite attributes merged into one label need no cap.
+      expected: 'Three-Level Scorer Rotation',
+      skills: { finishing: 88, closeRange: 88, midRange: 88, threePoint: 88 },
+    },
+    { expected: 'Slasher Rotation', skills: { finishing: 88, speed: 88 } },
+    { expected: 'Slasher Rotation', skills: { finishing: 88, vertical: 88 } },
+    { expected: 'Slasher Rotation', skills: { finishing: 88, speed: 88, vertical: 88 } },
+    { expected: 'Bruiser Rotation', skills: { finishing: 88, strength: 88 } },
+    { expected: 'Shot Creator Rotation', skills: { midRange: 88, ballHandling: 88 } },
+    { expected: 'Point Forward Rotation', skills: { passing: 88, offenseIQ: 88 } },
+    {
+      expected: 'Defensive Stopper Rotation',
+      skills: { perimeterDefense: 88, defenseIQ: 88 },
+    },
+    { expected: 'Defensive Stopper Rotation', skills: { steals: 88, defenseIQ: 88 } },
+    { expected: 'Paint Protector Rotation', skills: { blocks: 88, defensiveRebounding: 88 } },
+    { expected: 'High Motor Rotation', skills: { hustle: 88, stamina: 88 } },
+    { expected: 'Perimeter Scorer Rotation', skills: { midRange: 88, threePoint: 88 } },
+    { expected: 'Post Defender Rotation', skills: { interiorDefense: 88, strength: 88 } },
+
+    // Elite strength is absorbed by these labels instead of adding Enforcer.
+    { expected: 'Post Scorer Rotation', skills: { closeRange: 88, strength: 88 } },
+    { expected: 'Glass Cleaner Rotation', skills: { defensiveRebounding: 88, strength: 88 } },
+    {
+      expected: 'Dominant Rebounder Rotation',
+      skills: { defensiveRebounding: 88, offensiveRebounding: 88, strength: 88 },
+    },
+    { expected: 'Pickpocket Rotation', skills: { steals: 88, speed: 88 } },
+    { expected: 'Pest Rotation', skills: { steals: 88, hustle: 88 } },
+    { expected: 'Defensive Anchor Rotation', skills: { blocks: 88, defenseIQ: 88 } },
+    // Defense anchor absorbs elite interior defense.
+    {
+      expected: 'Defensive Anchor Rotation',
+      skills: { blocks: 88, interiorDefense: 88, defenseIQ: 88 },
+    },
+    {
+      expected: 'Second-Chance Specialist Rotation',
+      skills: { offensiveRebounding: 88, hustle: 88 },
+    },
+    { expected: 'Breakdown Artist Rotation', skills: { ballHandling: 88, speed: 88 } },
+    { expected: 'Track Star Rotation', skills: { speed: 88, stamina: 88 } },
+    // Interior anchor absorbs elite strength; offensive rebounder does too.
+    {
+      expected: 'Interior Anchor Rotation',
+      skills: { interiorDefense: 88, defensiveRebounding: 88, strength: 88 },
+    },
+    {
+      expected: 'Offensive Rebounder Rotation',
+      skills: { offensiveRebounding: 88, strength: 88 },
+    },
+    { expected: 'Point Forward Rotation', skills: { passing: 88 } },
+    { expected: 'Post-Up Scorer Rotation', skills: { closeRange: 88, midRange: 88 } },
+    // Post-Up Scorer absorbs elite strength.
+    {
+      expected: 'Post-Up Scorer Rotation',
+      skills: { closeRange: 88, midRange: 88, strength: 88 },
+    },
+    { expected: 'Crafty Finisher Rotation', skills: { finishing: 88, ballHandling: 88 } },
+    { expected: 'Chaser Rotation', skills: { perimeterDefense: 88, speed: 88 } },
+    // Free-throw shooting is absorbed by the mid-range labels.
+    {
+      expected: 'Shot Creator Rotation',
+      skills: { midRange: 88, ballHandling: 88, freeThrow: 88 },
+    },
+    {
+      expected: 'Mid-Range Scorer Rotation',
+      skills: { midRange: 88, freeThrow: 88 },
+    },
+    // A finisher who also passes keeps Floor General instead.
+    {
+      expected: 'Finishing Floor General Rotation',
+      skills: { finishing: 88, ballHandling: 88, passing: 88 },
+    },
+    { expected: 'Perimeter Pest Rotation', skills: { perimeterDefense: 88, hustle: 88 } },
+    { expected: 'Freight Train Rotation', skills: { finishing: 88, speed: 88, strength: 88 } },
+    { expected: 'Put-Back Finisher Rotation', skills: { finishing: 88, offensiveRebounding: 88 } },
+    { expected: 'And-One Finisher Rotation', skills: { finishing: 88, freeThrow: 88 } },
+    { expected: 'Perimeter-Defending Finisher Rotation', skills: { finishing: 88, perimeterDefense: 88 } },
+    {
+      expected: 'Lobber and Jammer Rotation',
+      skills: { passing: 88, finishing: 88, vertical: 88 },
+    },
+    // Passing plus bounce without finishing shows two skills as one phrase.
+    {
+      expected: 'High-Flying Point Forward Rotation',
+      skills: { passing: 88, vertical: 88 },
+    },
+  ]);
+  checkCases('PG', [
+    // Floor General absorbs elite offensive IQ.
+    {
+      expected: 'Floor General Rotation',
+      skills: { passing: 88, ballHandling: 88, offenseIQ: 88 },
+    },
+    // Lockdown Defender absorbs elite defensive IQ.
+    {
+      expected: 'Lockdown Defender Rotation',
+      skills: { perimeterDefense: 88, steals: 88, defenseIQ: 88 },
+    },
+  ]);
+  checkCases('C', [
+    // Paint Protector absorbs elite interior defense.
+    {
+      expected: 'Paint Protector Rotation',
+      skills: { blocks: 88, interiorDefense: 88, defensiveRebounding: 88 },
+    },
+  ]);
+  checkCases('PG', [
+    // Breakdown Artist absorbs elite speed.
+    {
+      expected: 'Breakdown Artist Rotation',
+      skills: { ballHandling: 88, speed: 88, vertical: 80 },
+    },
+    // Guards keep the guard-only passing labels.
+    { expected: 'Offensive Hub Rotation', skills: { passing: 88, offenseIQ: 88 } },
+    { expected: 'Outlet Passer Rotation', skills: { passing: 88, defensiveRebounding: 88 } },
+    { expected: 'Two-Way Playmaker Rotation', skills: { passing: 88, steals: 88 } },
+    // Shooting labels absorb elite free-throw shooting.
+    {
+      expected: 'Sharpshooter Rotation',
+      skills: { threePoint: 88, freeThrow: 88 },
+    },
+    {
+      expected: 'Perimeter Scorer Rotation',
+      skills: { midRange: 88, threePoint: 88, freeThrow: 88 },
+    },
+  ]);
+  checkCases('C', [
+    { expected: 'Stretch Big Rotation', skills: { threePoint: 88 } },
+    // Point Center absorbs elite offensive IQ.
+    { expected: 'Point Center Rotation', skills: { passing: 88, offenseIQ: 88 } },
+    { expected: 'Shot Blocker Rotation', skills: { blocks: 88, vertical: 88 } },
+    { expected: 'Workhorse Rotation', skills: { stamina: 88, durability: 88 } },
+    { expected: 'Two-Way Big Rotation', skills: { finishing: 88, blocks: 88 } },
+    // Two-Way Big absorbs elite close range and interior defense.
+    {
+      expected: 'Two-Way Big Rotation',
+      skills: { finishing: 88, closeRange: 88, blocks: 88, interiorDefense: 88 },
+    },
+    // A big with finishing and bounce is a lob threat instead of a Slasher.
+    { expected: 'Lob Threat Rotation', skills: { finishing: 88, vertical: 88 } },
+  ]);
+  checkCases('PG', [
+    { expected: 'High-Flying Ball Handler Rotation', skills: { ballHandling: 88, vertical: 88 } },
+    { expected: 'Passing Hustler Rotation', skills: { passing: 88, hustle: 88 } },
+    { expected: 'Ball-Hawking Ball Handler Rotation', skills: { ballHandling: 88, steals: 88 } },
+  ]);
+});
+
+test('getPlayerArchetype: every archetype shows at most the two best labels', () => {
+  checkCases('PG', [
+    {
+      // Four elite skills -> four labels; keep the two best-rated labels.
+      // Finishing + strength merge into Bruiser (average 91.5), which beats
+      // Sharpshooter (91) and Passer (90), so Enforcer is absorbed.
+      expected: 'Sharpshooting Bruiser Rotation',
+      skills: { finishing: 88, passing: 90, threePoint: 91, strength: 95 },
+    },
+    {
+      // Three elite attributes still cap at two labels; with equal ratings,
+      // the earlier category labels stay (Sharpshooter, Passer).
+      expected: 'Sharpshooting Passer Rotation',
+      skills: { threePoint: 88, passing: 88, strength: 88 },
+    },
+    {
+      // Four elite attributes that merge into two labels need no cut.
+      expected: '3-and-D Floor General Rotation',
+      skills: { threePoint: 88, perimeterDefense: 88, passing: 88, ballHandling: 88 },
+    },
+    {
+      // Multi-attribute labels rank by average elite rating: Floor General is
+      // 91 (95 passing, 87 handling) and loses to Finisher at 93.
+      expected: '3-and-D Finisher Rotation',
+      skills: {
+        passing: 95,
+        ballHandling: 87,
+        threePoint: 94,
+        perimeterDefense: 94,
+        finishing: 93,
+        durability: 90,
+      },
     },
   ]);
 });
