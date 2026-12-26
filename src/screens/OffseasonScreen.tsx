@@ -1,13 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import {
-  Alert,
-  ScrollView,
-  StyleSheet,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import { Text } from '../components/AppText';
+import { Alert, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { DisplayText, Text } from '../components/AppText';
+import { Button, Chip, EmptyState, Icon, IconButton, ModalShell, Reveal, type IconName } from '../components/ui';
+import { hapticSelection, hapticSuccess } from '../app/haptics';
 import { PlayerQuickView } from '../components/PlayerQuickView';
+import { PlayerPortrait } from '../components/PlayerPortrait';
+import { ChangeBar } from '../components/charts';
+import { getPlayerArchetype } from '../engine/archetype';
 import { scoutingConfidence, canScoutProspect, scoutedRatings } from '../engine/prospectScouting';
 import { TeamLogo } from '../components/TeamLogo';
 import { ratingValueColor } from '../utils/grades';
@@ -41,7 +40,7 @@ import {
   Player,
   Position,
 } from '../engine/types';
-import { Theme, useTheme } from '../theme';
+import { Theme, TYPE, useTheme } from '../theme';
 
 interface OffseasonScreenProps {
   onScout?: (id: string) => void;
@@ -80,30 +79,37 @@ const PHASES: { id: OffseasonPhase; label: string }[] = [
 
 const POSITIONS: (Position | 'ALL')[] = ['ALL', 'PG', 'SG', 'SF', 'PF', 'C'];
 
+type HelpTopic = 'options' | 'resign' | 'freeAgency';
+
+const HELP: Record<HelpTopic, { title: string; lines: string[] }> = {
+  options: {
+    title: 'Team Options',
+    lines: [
+      "These players' final season is a team option. Pick it up to keep them at their current salary; decline it and they become free agents.",
+    ],
+  },
+  resign: {
+    title: 'Re-signing',
+    lines: [
+      'Re-signing can take you over the cap. Make an offer: the player signs when the salary meets his asking price for that length — the price rises the further the offer is from the length he prefers.',
+      `Unhappy players ask for more money, and at ${MORALE_REFUSAL_THRESHOLD} morale or below they refuse to re-sign. Players you don't re-sign become free agents and compete on the open market.`,
+    ],
+  },
+  freeAgency: {
+    title: 'Free Agency',
+    lines: [
+      'Make an offer to a free agent — he decides when the next free-agency day is simulated, and weighs salary, role, continuity and contract length against rival offers. Players want a certain contract length; the ask rises the further the offer is from it.',
+      `Unhappy players ask for more money, and at ${MORALE_REFUSAL_THRESHOLD} morale or below they refuse to sign. Over the cap you can only sign minimum-salary players (up to 115% of the cap for others).`,
+    ],
+  },
+};
+
 const fmtM = (n: number) => `$${(n / 1_000_000).toFixed(1)}M`;
 const fmtYears = (n: number) => `${n} year${n === 1 ? '' : 's'}`;
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const fmtHeight = (inches: number) => `${Math.floor(inches / 12)}'${inches % 12}"`;
 
-function Chip({
-  label,
-  active,
-  onPress,
-}: {
-  label: string;
-  active: boolean;
-  onPress: () => void;
-}) {
-  const { theme } = useTheme();
-  const styles = useMemo(() => makeStyles(theme), [theme]);
-  return (
-    <TouchableOpacity style={[styles.chip, active && styles.chipActive]} onPress={onPress}>
-      <Text style={styles.chipText}>{label}</Text>
-    </TouchableOpacity>
-  );
-}
-
-function ProgressionLine({ e }: { e: OffseasonProgressionEntry }) {
+function ProgressionLine({ e, maxAbs }: { e: OffseasonProgressionEntry; maxAbs?: number }) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const d = e.after - e.before;
@@ -115,6 +121,18 @@ function ProgressionLine({ e }: { e: OffseasonProgressionEntry }) {
       <Text style={styles.progVals}>
         {e.before} → <Text style={{ color: ratingValueColor(e.after) }}>{e.after}</Text>
       </Text>
+      <ChangeBar
+        value={d}
+        maxAbs={maxAbs}
+        style={styles.progBar}
+        accessibilityLabel={
+          d > 0
+            ? `${e.name} improved by ${d} overall`
+            : d < 0
+              ? `${e.name} dropped by ${Math.abs(d)} overall`
+              : `${e.name} unchanged`
+        }
+      />
       <Text style={[styles.progDelta, d > 0 ? styles.up : d < 0 ? styles.down : styles.flat]}>
         {d > 0 ? `+${d}` : d === 0 ? '0' : `${d}`}
       </Text>
@@ -153,8 +171,14 @@ export function OffseasonScreen({
   const [resignYears, setResignYears] = useState(2);
   const [draftView, setDraftView] = useState<'prospects' | 'board' | 'mock'>('prospects');
   const [selectedProspectId, setSelectedProspectId] = useState<string | null>(null);
+  const [lotteryReveal, setLotteryReveal] = useState<{
+    order: { teamId: string; pick: number; seedBefore: number }[];
+    revealed: number;
+  } | null>(null);
+  const [draftReveal, setDraftReveal] = useState<{ player: Player; pickNumber: number } | null>(null);
   const [posFilter, setPosFilter] = useState<Position | 'ALL'>('ALL');
   const [showReport, setShowReport] = useState(true);
+  const [helpTopic, setHelpTopic] = useState<HelpTopic | null>(null);
   const [quickView, setQuickView] = useState<{ p: Player; label: string } | null>(null);
   const [offerFor, setOfferFor] = useState<string | null>(null);
   const [offerSalary, setOfferSalary] = useState(0);
@@ -293,8 +317,8 @@ export function OffseasonScreen({
 
   if (!off) {
     return (
-      <View style={styles.screen}>
-        <Text style={styles.emptyText}>The offseason has not started yet.</Text>
+      <View style={[styles.screen, styles.emptyScreen]}>
+        <EmptyState icon="info" title="The offseason has not started yet." />
       </View>
     );
   }
@@ -312,6 +336,15 @@ export function OffseasonScreen({
     id ? playerMap.get(id) : undefined;
   const nextYear = league.seasonYear + 1;
   const faDaysLeft = off.freeAgencyDays - off.freeAgencyDay;
+  const lotteryCurrent = lotteryReveal
+    ? lotteryReveal.order[Math.min(lotteryReveal.revealed, lotteryReveal.order.length) - 1]
+    : undefined;
+  const draftRevealConfidence = draftReveal
+    ? scoutingConfidence(snapshot, draftReveal.player.id)
+    : 0.4;
+  const draftRevealEstimate = draftReveal
+    ? scoutedRatings(draftReveal.player, draftRevealConfidence)
+    : undefined;
 
   const confirm = (title: string, message: string, action: () => void, okLabel = 'Continue') =>
     Alert.alert(title, message, [
@@ -319,18 +352,35 @@ export function OffseasonScreen({
       { text: okLabel, onPress: action },
     ]);
 
+  const emptyRow = (icon: IconName, text: string) => (
+    <EmptyState icon={icon} title={text} style={styles.emptyCompact} />
+  );
+
   // -------------------------------------------------------------------------
   // Phase bodies
   // -------------------------------------------------------------------------
 
-  const renderReport = () => (
+  const renderReport = () => {
+    const maxAbsFor = (entries: OffseasonProgressionEntry[]) =>
+      Math.max(1, ...entries.map((e) => Math.abs(e.after - e.before)));
+    const userSpan = maxAbsFor(off.report.userTeam);
+    const riserSpan = maxAbsFor(off.report.risers.slice(0, 3));
+    const fallerSpan = maxAbsFor(off.report.fallers.slice(0, 3));
+    return (
     <View style={styles.card}>
-      <TouchableOpacity style={styles.cardHeaderRow} onPress={() => setShowReport((v) => !v)}>
+      <TouchableOpacity
+        activeOpacity={0.7}
+        style={styles.cardHeaderRow}
+        onPress={() => {
+          hapticSelection();
+          setShowReport((v) => !v);
+        }}
+      >
         <Text style={styles.cardTitle}>{off.seasonYear} OFFSEASON REPORT</Text>
         <Text style={styles.linkText}>{showReport ? 'Hide' : 'Show'}</Text>
       </TouchableOpacity>
       {showReport && (
-        <>
+        <Reveal>
           <Text style={styles.subTitle}>
             Retirements ({off.report.retiredCount})
           </Text>
@@ -347,21 +397,22 @@ export function OffseasonScreen({
 
           <Text style={styles.subTitle}>Your team&apos;s progression</Text>
           {off.report.userTeam.map((e) => (
-            <ProgressionLine key={e.playerId} e={e} />
+            <ProgressionLine key={e.playerId} e={e} maxAbs={userSpan} />
           ))}
 
           <Text style={styles.subTitle}>Biggest risers around the league</Text>
           {off.report.risers.slice(0, 3).map((e) => (
-            <ProgressionLine key={e.playerId} e={e} />
+            <ProgressionLine key={e.playerId} e={e} maxAbs={riserSpan} />
           ))}
           <Text style={styles.subTitle}>Biggest decliners</Text>
           {off.report.fallers.slice(0, 3).map((e) => (
-            <ProgressionLine key={e.playerId} e={e} />
+            <ProgressionLine key={e.playerId} e={e} maxAbs={fallerSpan} />
           ))}
-        </>
+        </Reveal>
       )}
     </View>
-  );
+    );
+  };
 
   const renderResign = () => (
     <>
@@ -369,10 +420,23 @@ export function OffseasonScreen({
 
       {teamOptions.length > 0 && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>TEAM OPTIONS ({teamOptions.length})</Text>
+          <View style={styles.helpHeaderRow}>
+            <Text style={styles.cardTitle}>TEAM OPTIONS ({teamOptions.length})</Text>
+            <TouchableOpacity activeOpacity={0.7}
+              style={styles.helpBtn}
+              onPress={() => {
+                hapticSelection();
+                setHelpTopic('options');
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Team options rules"
+            >
+              <Icon name="help" size={14} color={theme.accentText} />
+              <Text style={styles.linkText}>Rules</Text>
+            </TouchableOpacity>
+          </View>
           <Text style={styles.mutedText}>
-            These players&apos; final season is a team option. Pick it up to keep them at their
-            current salary; decline it and they become free agents.
+            Pick up to keep them at their salary; decline to let them walk.
           </Text>
           {teamOptions.map((p) => (
             <View key={p.id} style={styles.playerRow}>
@@ -390,17 +454,23 @@ export function OffseasonScreen({
                 <Text style={styles.askText}>Market ask {askingLine(p)}</Text>
               </View>
               <View style={styles.btnCol}>
-                <TouchableOpacity
+                <TouchableOpacity activeOpacity={0.7}
                   style={[styles.smallBtn, isBusy && styles.disabled]}
                   disabled={isBusy}
-                  onPress={() => onExerciseTeamOption(p.id)}
+                  onPress={() => {
+                    hapticSuccess();
+                    onExerciseTeamOption(p.id);
+                  }}
                 >
                   <Text style={styles.smallBtnText}>Pick Up</Text>
                 </TouchableOpacity>
-                <TouchableOpacity
+                <TouchableOpacity activeOpacity={0.7}
                   style={[styles.smallBtn, styles.smallBtnGhost, isBusy && styles.disabled]}
                   disabled={isBusy}
-                  onPress={() => onDeclineTeamOption(p.id)}
+                  onPress={() => {
+                    hapticSuccess();
+                    onDeclineTeamOption(p.id);
+                  }}
                 >
                   <Text style={styles.smallBtnText}>Decline</Text>
                 </TouchableOpacity>
@@ -411,17 +481,27 @@ export function OffseasonScreen({
       )}
 
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>EXPIRING CONTRACTS ({expiring.length})</Text>
+        <View style={styles.helpHeaderRow}>
+          <Text style={styles.cardTitle}>EXPIRING CONTRACTS ({expiring.length})</Text>
+          <TouchableOpacity activeOpacity={0.7}
+            style={styles.helpBtn}
+            onPress={() => {
+              hapticSelection();
+              setHelpTopic('resign');
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Re-signing rules"
+          >
+            <Icon name="help" size={14} color={theme.accentText} />
+            <Text style={styles.linkText}>Rules</Text>
+          </TouchableOpacity>
+        </View>
         <Text style={styles.mutedText}>
-          Re-signing can take you over the cap. Make an offer: the player signs when the salary
-          meets his asking price for that length — the price rises the further the offer is from
-          the length he prefers. Unhappy players ask for more money, and at
-          {MORALE_REFUSAL_THRESHOLD} morale or below they refuse to re-sign. Players you
-          don&apos;t re-sign become free agents and compete on the open market.
+          Offer salary and length; he signs when the salary meets his asking price.
         </Text>
 
         {expiring.length === 0 ? (
-          <Text style={styles.emptyText}>No players on your roster have expiring contracts.</Text>
+          emptyRow('info', 'No players on your roster have expiring contracts.')
         ) : (
           expiring.map((p) => {
             const pref = getContractLengthPreference(p);
@@ -431,9 +511,12 @@ export function OffseasonScreen({
             const editing = resignFor === p.id;
             return (
               <React.Fragment key={p.id}>
-                <TouchableOpacity
+                <TouchableOpacity activeOpacity={0.7}
                   style={styles.playerRow}
-                  onLongPress={() => setQuickView({ p, label: 'Expiring Contract' })}
+                  onLongPress={() => {
+                    hapticSelection();
+                    setQuickView({ p, label: 'Expiring Contract' });
+                  }}
                 >
                   <View style={{ flex: 1 }}>
                     <Text style={styles.pName} numberOfLines={1}>
@@ -454,10 +537,11 @@ export function OffseasonScreen({
                     )}
                   </View>
                   <View style={styles.btnCol}>
-                    <TouchableOpacity
+                    <TouchableOpacity activeOpacity={0.7}
                       style={[styles.smallBtn, isBusy && styles.disabled]}
                       disabled={isBusy}
                       onPress={() => {
+                        hapticSelection();
                         if (editing) {
                           setResignFor(null);
                         } else {
@@ -469,10 +553,11 @@ export function OffseasonScreen({
                     >
                       <Text style={styles.smallBtnText}>{editing ? 'Close' : 'Negotiate'}</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity
+                    <TouchableOpacity activeOpacity={0.7}
                       style={[styles.smallBtn, styles.smallBtnGhost, isBusy && styles.disabled]}
                       disabled={isBusy}
                       onPress={() => {
+                        hapticSelection();
                         setResignFor(null);
                         onLetGo(p.id);
                       }}
@@ -519,14 +604,17 @@ export function OffseasonScreen({
                       {resignYears !== pref.preferredYears ? ` · prefers ${pref.preferredYears}y` : ''}
                     </Text>
                     <View style={styles.btnRow}>
-                      <TouchableOpacity style={styles.secondaryBtn} onPress={() => setResignFor(null)}>
+                      <TouchableOpacity activeOpacity={0.7} style={styles.secondaryBtn} onPress={() => { hapticSelection(); setResignFor(null); }}>
                         <Text style={styles.secondaryBtnText}>Cancel</Text>
                       </TouchableOpacity>
-                      <TouchableOpacity
+                      <TouchableOpacity activeOpacity={0.7}
                         style={[styles.smallBtn, styles.offerSubmit, isBusy && styles.disabled]}
                         disabled={isBusy}
                         onPress={() => {
-                          if (onResign(p.id, resignYears, resignSalary)) setResignFor(null);
+                          if (onResign(p.id, resignYears, resignSalary)) {
+                            hapticSuccess();
+                            setResignFor(null);
+                          }
                         }}
                       >
                         <Text style={styles.smallBtnText}>Submit Offer</Text>
@@ -540,24 +628,36 @@ export function OffseasonScreen({
         )}
       </View>
 
-      <TouchableOpacity
-        style={[styles.primaryBtn, isBusy && styles.disabled]}
+      <Button
+        label="Continue to the Lottery"
         disabled={isBusy}
-        onPress={() =>
-          expiring.length > 0 || teamOptions.length > 0
-            ? confirm(
-                'Undecided players',
-                `${expiring.length > 0 ? `${expiring.length} expiring player${expiring.length === 1 ? '' : 's'} will leave for free agency. ` : ''}${teamOptions.length > 0 ? `${teamOptions.length} team option${teamOptions.length === 1 ? '' : 's'} will be decided automatically. ` : ''}CPU teams will also decide on their own expiring players.`,
-                onAdvanceToLottery,
-                'Go to Lottery'
-              )
-            : onAdvanceToLottery()
-        }
-      >
-        <Text style={styles.primaryBtnText}>Continue to the Lottery</Text>
-      </TouchableOpacity>
+        onPress={() => {
+          hapticSelection();
+          const go = () => {
+            hapticSuccess();
+            onAdvanceToLottery();
+          };
+          if (expiring.length > 0 || teamOptions.length > 0) {
+            confirm(
+              'Undecided players',
+              `${expiring.length > 0 ? `${expiring.length} expiring player${expiring.length === 1 ? '' : 's'} will leave for free agency. ` : ''}${teamOptions.length > 0 ? `${teamOptions.length} team option${teamOptions.length === 1 ? '' : 's'} will be decided automatically. ` : ''}CPU teams will also decide on their own expiring players.`,
+              go,
+              'Go to Lottery'
+            );
+          } else {
+            go();
+          }
+        }}
+      />
     </>
   );
+
+  const makeDraftPick = (prospect: Player) => {
+    const pickNumber = clock?.pick ?? userPick?.pick ?? off.draftOrder.length;
+    setSelectedProspectId(null);
+    setDraftReveal({ player: prospect, pickNumber });
+    onDraftPlayer(prospect.id);
+  };
 
   const renderLottery = () => {
     const renderSlot = (slot: DraftPick) => {
@@ -584,7 +684,27 @@ export function OffseasonScreen({
     return (
       <>
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>{nextYear} DRAFT LOTTERY</Text>
+          <View style={styles.cardHeaderRow}>
+            <Text style={styles.cardTitle}>{nextYear} DRAFT LOTTERY</Text>
+            {off.lottery.length > 0 && (
+              <TouchableOpacity
+                activeOpacity={0.7}
+                style={styles.helpBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Reveal draft lottery picks"
+                onPress={() => {
+                  hapticSelection();
+                  setLotteryReveal({
+                    order: [...off.lottery].sort((a, b) => b.pick - a.pick),
+                    revealed: 1,
+                  });
+                }}
+              >
+                <Text style={styles.linkText}>Reveal picks</Text>
+                <Icon name="chevron-right" size={13} color={theme.accentText} />
+              </TouchableOpacity>
+            )}
+          </View>
           {off.lottery.length > 0 ? (
             off.lottery.map((l) => {
               const t = teamMap.get(l.teamId);
@@ -630,13 +750,14 @@ export function OffseasonScreen({
           )}
         </View>
 
-        <TouchableOpacity
-          style={[styles.primaryBtn, isBusy && styles.disabled]}
+        <Button
+          label="Continue to the Draft"
           disabled={isBusy}
-          onPress={onAdvanceToDraft}
-        >
-          <Text style={styles.primaryBtnText}>Continue to the Draft</Text>
-        </TouchableOpacity>
+          onPress={() => {
+            hapticSelection();
+            onAdvanceToDraft();
+          }}
+        />
       </>
     );
   };
@@ -683,48 +804,65 @@ export function OffseasonScreen({
           )}
 
           <View style={styles.btnRow}>
-            <TouchableOpacity
-              style={[styles.secondaryBtn, (isBusy || !clock || userOnClock) && styles.disabled]}
-              disabled={isBusy || !clock || userOnClock}
-              onPress={() => onSimDraft('to-user')}
-            >
-              <Text style={styles.secondaryBtnText}>Sim to My Pick</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.secondaryBtn, (isBusy || !userOnClock || !bestProspect) && styles.disabled]}
+                                  <Button
+                        label="Sim to My Pick"
+                        variant="secondary"
+                        style={styles.btnFlex}
+                        disabled={isBusy || !clock || userOnClock}
+                        onPress={() => {
+                          hapticSelection();
+                          onSimDraft('to-user');
+                        }}
+                      />
+            <Button
+              label="Auto-Pick Me"
+              variant="secondary"
+              style={styles.btnFlex}
               disabled={isBusy || !userOnClock || !bestProspect}
-              onPress={() => bestProspect && onDraftPlayer(bestProspect.id)}
-            >
-              <Text style={styles.secondaryBtnText}>Auto-Pick Me</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.secondaryBtn, (isBusy || !clock) && styles.disabled]}
+                                      onPress={() => {
+                          if (bestProspect) {
+                            hapticSuccess();
+                            makeDraftPick(bestProspect);
+                          }
+                        }}
+            />
+            <Button
+              label="Sim Draft"
+              variant="secondary"
+              style={styles.btnFlex}
               disabled={isBusy || !clock}
-              onPress={() => onSimDraft('all')}
-            >
-              <Text style={styles.secondaryBtnText}>Sim Draft</Text>
-            </TouchableOpacity>
+              onPress={() => {
+              hapticSelection();
+              onSimDraft('all');
+            }}
+            />
           </View>
         </View>
 
         <View style={styles.chipRow}>
-          <Chip label="Prospects" active={draftView === 'prospects'} onPress={() => setDraftView('prospects')} />
-          <Chip label="Draft Board" active={draftView === 'board'} onPress={() => setDraftView('board')} />
-          <Chip label="Mock" active={draftView === 'mock'} onPress={() => setDraftView('mock')} />
+          <Chip label="Prospects" active={draftView === 'prospects'} onPress={() => { hapticSelection(); setDraftView('prospects'); }} />
+          <Chip label="Draft Board" active={draftView === 'board'} onPress={() => { hapticSelection(); setDraftView('board'); }} />
+          <Chip label="Mock" active={draftView === 'mock'} onPress={() => { hapticSelection(); setDraftView('mock'); }} />
         </View>
 
         {draftView === 'prospects' ? (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>BEST AVAILABLE ({draftProspects.length})</Text>
-            {draftProspects.length === 0 && <Text style={styles.emptyText}>No prospects left.</Text>}
+            {draftProspects.length === 0 && emptyRow('info', 'No prospects left.')}
             {draftProspects.map((p, i) => {
               const isSel = p.id === selectedProspectId;
               return (
-                <TouchableOpacity
+                <TouchableOpacity activeOpacity={0.7}
                   key={p.id}
                   style={[styles.playerRow, isSel && styles.selectedRow]}
-                  onPress={() => setSelectedProspectId(isSel ? null : p.id)}
-                  onLongPress={() => setQuickView({ p, label: 'Draft Prospect' })}
+                  onPress={() => {
+                    hapticSelection();
+                    setSelectedProspectId(isSel ? null : p.id);
+                  }}
+                  onLongPress={() => {
+                    hapticSelection();
+                    setQuickView({ p, label: 'Draft Prospect' });
+                  }}
                 >
                   <Text style={styles.rank}>{i + 1}</Text>
                   <View style={{ flex: 1 }}>
@@ -772,9 +910,7 @@ export function OffseasonScreen({
           <View style={styles.card}>
             <Text style={styles.cardTitle}>MOCK DRAFT</Text>
             {mockDraft.length === 0 ? (
-              <Text style={styles.emptyText}>
-                {clock ? 'No prospects left to project.' : 'The draft is complete.'}
-              </Text>
+              emptyRow('info', clock ? 'No prospects left to project.' : 'The draft is complete.')
             ) : (
               mockDraft.map((p) => {
                 const t = teamMap.get(p.teamId);
@@ -802,53 +938,58 @@ export function OffseasonScreen({
         )}
 
         {draftView === 'prospects' && (
-          <TouchableOpacity
-            style={[styles.primaryBtn, (isBusy || !selected || !userOnClock) && styles.disabled]}
+          <Button
+            label={
+              selected
+                ? `Draft ${selected.firstName} ${selected.lastName}`
+                : userOnClock
+                  ? 'Select a prospect to draft'
+                  : 'Waiting for your pick'
+            }
             disabled={isBusy || !selected || !userOnClock}
             onPress={() => {
               if (!selected) return;
+              hapticSelection();
               if (standardCount >= MAX_ROSTER_SIZE) {
                 confirm(
                   'Roster is full',
                   `You already have ${standardCount} players. You'll need to waive someone before the season starts. Draft ${selected.firstName} ${selected.lastName} anyway?`,
                   () => {
-                    setSelectedProspectId(null);
-                    onDraftPlayer(selected.id);
+                    hapticSuccess();
+                    makeDraftPick(selected);
                   },
                   'Draft'
                 );
               } else {
-                setSelectedProspectId(null);
-                onDraftPlayer(selected.id);
+                hapticSuccess();
+                makeDraftPick(selected);
               }
             }}
-          >
-            <Text style={styles.primaryBtnText}>
-              {selected
-                ? `Draft ${selected.firstName} ${selected.lastName}`
-                : userOnClock
-                  ? 'Select a prospect to draft'
-                  : 'Waiting for your pick'}
-            </Text>
-          </TouchableOpacity>
+          />
         )}
 
-        <TouchableOpacity
-          style={[styles.secondaryBtnWide, isBusy && styles.disabled]}
+        <Button
+          label="Continue to Free Agency"
+          variant="secondary"
           disabled={isBusy}
-          onPress={() =>
-            clock
-              ? confirm(
-                  'Draft not finished',
-                  'Remaining picks (including yours, if you have not picked yet) will be made automatically.',
-                  onAdvanceToFreeAgency,
-                  'Auto-draft & Continue'
-                )
-              : onAdvanceToFreeAgency()
-          }
-        >
-          <Text style={styles.secondaryBtnText}>Continue to Free Agency</Text>
-        </TouchableOpacity>
+          onPress={() => {
+            hapticSelection();
+            const go = () => {
+              hapticSuccess();
+              onAdvanceToFreeAgency();
+            };
+            if (clock) {
+              confirm(
+                'Draft not finished',
+                'Remaining picks (including yours, if you have not picked yet) will be made automatically.',
+                go,
+                'Auto-draft & Continue'
+              );
+            } else {
+              go();
+            }
+          }}
+        />
       </>
     );
   };
@@ -858,33 +999,48 @@ export function OffseasonScreen({
     return (
       <>
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>
-            FREE AGENCY • DAY {Math.min(off.freeAgencyDay + 1, off.freeAgencyDays)}/
-            {off.freeAgencyDays}
-          </Text>
+          <View style={styles.helpHeaderRow}>
+            <Text style={styles.cardTitle}>
+              FREE AGENCY • DAY {Math.min(off.freeAgencyDay + 1, off.freeAgencyDays)}/
+              {off.freeAgencyDays}
+            </Text>
+            <TouchableOpacity activeOpacity={0.7}
+              style={styles.helpBtn}
+              onPress={() => {
+                hapticSelection();
+                setHelpTopic('freeAgency');
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Free agency rules"
+            >
+              <Icon name="help" size={14} color={theme.accentText} />
+              <Text style={styles.linkText}>Rules</Text>
+            </TouchableOpacity>
+          </View>
           <Text style={styles.mutedText}>
-            Make an offer to a free agent — he decides when the next free-agency day is simulated,
-            and weighs salary, role, continuity and contract length against rival offers. Players want a certain
-            contract length; the ask rises the further the offer is from it. Unhappy players ask
-            for more money, and at {MORALE_REFUSAL_THRESHOLD} morale or below they refuse to
-            sign. Over the cap you can only sign minimum-salary players (up to 115% of the cap
-            for others).
+            Make an offer; he weighs it against rival offers.
           </Text>
           <View style={styles.btnRow}>
-            <TouchableOpacity
-              style={[styles.secondaryBtn, (isBusy || daysLeft <= 0) && styles.disabled]}
+            <Button
+              label="Sim 1 Day"
+              variant="secondary"
+              style={styles.btnFlex}
               disabled={isBusy || daysLeft <= 0}
-              onPress={() => onSimFreeAgency(1)}
-            >
-              <Text style={styles.secondaryBtnText}>Sim 1 Day</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.secondaryBtn, (isBusy || daysLeft <= 0) && styles.disabled]}
+              onPress={() => {
+                hapticSelection();
+                onSimFreeAgency(1);
+              }}
+            />
+            <Button
+              label="Finish Free Agency"
+              variant="secondary"
+              style={styles.btnFlex}
               disabled={isBusy || daysLeft <= 0}
-              onPress={() => onSimFreeAgency(daysLeft)}
-            >
-              <Text style={styles.secondaryBtnText}>Finish Free Agency</Text>
-            </TouchableOpacity>
+              onPress={() => {
+                hapticSelection();
+                onSimFreeAgency(daysLeft);
+              }}
+            />
           </View>
         </View>
 
@@ -892,11 +1048,11 @@ export function OffseasonScreen({
           <Text style={styles.cardTitle}>AVAILABLE FREE AGENTS</Text>
           <View style={styles.chipRow}>
             {POSITIONS.map((p) => (
-              <Chip key={p} label={p} active={posFilter === p} onPress={() => setPosFilter(p)} />
+              <Chip key={p} label={p} active={posFilter === p} onPress={() => { hapticSelection(); setPosFilter(p); }} />
             ))}
           </View>
 
-          {freeAgents.length === 0 && <Text style={styles.emptyText}>No free agents found.</Text>}
+          {freeAgents.length === 0 && emptyRow('info', 'No free agents found.')}
           {freeAgents.map((p) => {
             const pref = getContractLengthPreference(p);
             const capScale = capScaleFor(league.salaryCap);
@@ -909,9 +1065,12 @@ export function OffseasonScreen({
             const editing = offerFor === p.id;
             return (
               <React.Fragment key={p.id}>
-                <TouchableOpacity
+                <TouchableOpacity activeOpacity={0.7}
                   style={styles.playerRow}
-                  onLongPress={() => setQuickView({ p, label: 'Free Agent' })}
+                  onLongPress={() => {
+                    hapticSelection();
+                    setQuickView({ p, label: 'Free Agent' });
+                  }}
                 >
                   <View style={{ flex: 1 }}>
                     <Text style={styles.pName} numberOfLines={1}>
@@ -937,20 +1096,24 @@ export function OffseasonScreen({
                         <Text style={styles.pendingText}>
                           Pending: {fmtM(pending.salary)}/yr, {pending.years}y
                         </Text>
-                        <TouchableOpacity
+                        <TouchableOpacity activeOpacity={0.7}
                           style={[styles.smallBtn, styles.smallBtnGhost, isBusy && styles.disabled]}
                           disabled={isBusy}
-                          onPress={() => onWithdrawOffer(p.id)}
+                          onPress={() => {
+                            hapticSelection();
+                            onWithdrawOffer(p.id);
+                          }}
                         >
                           <Text style={styles.smallBtnText}>Withdraw</Text>
                         </TouchableOpacity>
                       </>
                     ) : daysLeft > 0 ? (
                       <>
-                        <TouchableOpacity
+                        <TouchableOpacity activeOpacity={0.7}
                           style={[styles.smallBtn, isBusy && styles.disabled]}
                           disabled={isBusy}
                           onPress={() => {
+                            hapticSelection();
                             setOfferFor(editing ? null : p.id);
                             setOfferSalary(ask);
                             setOfferYears(pref.preferredYears);
@@ -961,10 +1124,11 @@ export function OffseasonScreen({
                         {onSignTwoWay &&
                           isTwoWayEligible(p) &&
                           twoWayCount < MAX_TWO_WAY_PLAYERS && (
-                            <TouchableOpacity
+                            <TouchableOpacity activeOpacity={0.7}
                               style={[styles.smallBtn, styles.smallBtnGhost, isBusy && styles.disabled]}
                               disabled={isBusy}
                               onPress={() => {
+                                hapticSelection();
                                 const res = onSignTwoWay(p.id);
                                 if (res && !res.ok) {
                                   Alert.alert(
@@ -1030,15 +1194,16 @@ export function OffseasonScreen({
                       </Text>
                     )}
                     <View style={styles.btnRow}>
-                      <TouchableOpacity style={styles.secondaryBtn} onPress={() => setOfferFor(null)}>
+                      <TouchableOpacity activeOpacity={0.7} style={styles.secondaryBtn} onPress={() => { hapticSelection(); setOfferFor(null); }}>
                         <Text style={styles.secondaryBtnText}>Cancel</Text>
                       </TouchableOpacity>
-                      <TouchableOpacity
+                      <TouchableOpacity activeOpacity={0.7}
                         style={[styles.smallBtn, styles.offerSubmit, isBusy && styles.disabled]}
                         disabled={isBusy}
                         onPress={() => {
                           const res = onOfferFreeAgent(p.id, offerSalary, offerYears);
                           if (res && !res.ok) return;
+                          hapticSuccess();
                           setOfferFor(null);
                         }}
                       >
@@ -1070,10 +1235,16 @@ export function OffseasonScreen({
             key={p.id}
             style={[styles.step, i === phaseIndex && styles.stepActive, i < phaseIndex && styles.stepDone]}
           >
-            <Text style={[styles.stepText, i === phaseIndex && styles.stepTextActive]}>
-              {i < phaseIndex ? '✓ ' : `${i + 1}. `}
-              {p.label}
-            </Text>
+            {i < phaseIndex ? (
+              <>
+                <Icon name="check" size={12} color={theme.success} />
+                <Text style={styles.stepText}>{p.label}</Text>
+              </>
+            ) : (
+              <Text style={[styles.stepText, i === phaseIndex && styles.stepTextActive]}>
+                {i + 1}. {p.label}
+              </Text>
+            )}
           </View>
         ))}
       </View>
@@ -1081,9 +1252,9 @@ export function OffseasonScreen({
       <View style={styles.summaryCard}>
         <TeamLogo logo={userTeam.logo} size={34} />
         <View style={{ flex: 1 }}>
-          <Text style={styles.summaryTitle}>
+          <DisplayText style={styles.summaryTitle}>
             {userTeam.city} {userTeam.name}
-          </Text>
+          </DisplayText>
           <Text style={styles.mutedText}>
             Roster{' '}
             <Text style={rosterOk ? styles.okText : styles.badText}>
@@ -1103,16 +1274,11 @@ export function OffseasonScreen({
           </Text>
         </View>
         {onOpenSettings && (
-          <TouchableOpacity
-            style={styles.settingsGearBtn}
+          <IconButton
+            icon="settings"
             onPress={onOpenSettings}
-            accessibilityRole="button"
             accessibilityLabel="Open settings"
-          >
-            <Text style={styles.settingsGearText} importantForAccessibility="no">
-              {'\u2699\uFE0E'}
-            </Text>
-          </TouchableOpacity>
+          />
         )}
       </View>
 
@@ -1123,43 +1289,50 @@ export function OffseasonScreen({
 
       <View style={styles.actionRow}>
         {off.phase === 'freeAgency' && (
-          <TouchableOpacity
-            style={[styles.primaryBtn, styles.actionBtn, isBusy && styles.disabled]}
+          <Button
+            label="Start Season"
+            style={styles.actionBtn}
             disabled={isBusy}
-            onPress={() =>
+            onPress={() => {
+              hapticSelection();
               confirm(
                 `Start the ${nextYear} season?`,
                 faDaysLeft > 0
                   ? `Your roster stays as built. Free agency wraps up (${faDaysLeft} day${faDaysLeft === 1 ? '' : 's'} left) and the new schedule begins.`
                   : 'Your roster stays as built and the new schedule begins.',
-                onStartSeason,
+                () => {
+                  hapticSuccess();
+                  onStartSeason();
+                },
                 'Start Season'
-              )
-            }
-          >
-            <Text style={styles.primaryBtnText}>Start Season</Text>
-          </TouchableOpacity>
+              );
+            }}
+          />
         )}
-        <TouchableOpacity
-          style={[styles.secondaryBtnWide, styles.actionBtn, isBusy && styles.disabled]}
+        <Button
+          label="Auto-Pilot Offseason"
+          variant="secondary"
+          style={styles.actionBtn}
           disabled={isBusy}
-          onPress={() =>
+          onPress={() => {
+            hapticSelection();
             confirm(
               'Auto-pilot the offseason?',
               'The CPU makes every remaining decision for you: it keeps your useful expiring players, drafts for you, fills your roster, then starts the season.',
-              onAutoOffseason,
+              () => {
+                hapticSuccess();
+                onAutoOffseason();
+              },
               'Auto-Pilot'
-            )
-          }
-        >
-          <Text style={styles.secondaryBtnText}>Auto-Pilot Offseason</Text>
-        </TouchableOpacity>
+            );
+          }}
+        />
       </View>
 
       <View style={styles.card}>
         <Text style={styles.cardTitle}>OFFSEASON NEWS</Text>
         {off.news.length === 0 ? (
-          <Text style={styles.mutedText}>Nothing yet.</Text>
+          emptyRow('info', 'Nothing yet.')
         ) : (
           off.news.slice(0, 15).map((line, i) => {
             const isUserNews = userNewsPattern.test(line);
@@ -1174,6 +1347,198 @@ export function OffseasonScreen({
           })
         )}
       </View>
+
+      <ModalShell
+        visible={helpTopic !== null}
+        title={helpTopic ? HELP[helpTopic].title : ''}
+        onClose={() => setHelpTopic(null)}
+        closeLabel="Close rules"
+        maxHeight="80%"
+      >
+        {helpTopic && (
+          <ScrollView style={styles.modalScroll}>
+            {HELP[helpTopic].lines.map((line) => (
+              <Text key={line} style={styles.helpText}>
+                {line}
+              </Text>
+            ))}
+          </ScrollView>
+        )}
+      </ModalShell>
+
+      <ModalShell
+        visible={lotteryReveal !== null}
+        title={lotteryReveal ? `${nextYear} Draft Lottery` : 'Draft Lottery'}
+        onClose={() => setLotteryReveal(null)}
+        closeLabel="Close lottery reveal"
+        maxHeight="85%"
+      >
+        {lotteryReveal && lotteryCurrent && (() => {
+          const total = lotteryReveal.order.length;
+          const revealed = Math.min(lotteryReveal.revealed, total);
+          const done = revealed >= total;
+          const t = teamMap.get(lotteryCurrent.teamId);
+          const move = lotteryCurrent.seedBefore - lotteryCurrent.pick;
+          const movement =
+            move > 0
+              ? `Moved up ${move} spot${move === 1 ? '' : 's'} (was #${lotteryCurrent.seedBefore})`
+              : move < 0
+                ? `Slid ${-move} spot${-move === 1 ? '' : 's'} (was #${lotteryCurrent.seedBefore})`
+                : `Stayed at #${lotteryCurrent.pick}`;
+          const shownRows = lotteryReveal.order.slice(0, revealed);
+          return (
+            <ScrollView style={styles.modalScroll}>
+              <View
+                style={styles.revealHero}
+                accessible
+                accessibilityLiveRegion="polite"
+                accessibilityLabel={`Lottery pick ${revealed} of ${total}: pick ${lotteryCurrent.pick}, ${
+                  t ? `${t.city} ${t.name}` : 'unknown team'
+                }. ${movement}`}
+              >
+                <Text style={styles.revealKicker}>
+                  {done
+                    ? `LOTTERY COMPLETE • ${revealed} OF ${total}`
+                    : `PICK ${revealed} OF ${total}`}
+                </Text>
+                <DisplayText style={styles.revealPick}>#{lotteryCurrent.pick}</DisplayText>
+                <View style={styles.revealTeamRow}>
+                  {t && <TeamLogo logo={t.logo} size={30} />}
+                  <Text style={styles.revealTeam}>
+                    {t ? `${t.city} ${t.name}` : 'Unknown team'}
+                  </Text>
+                </View>
+                <Text style={styles.revealMove}>{movement}</Text>
+              </View>
+
+              {!done ? (
+                <View style={styles.revealBtnCol}>
+                  <Button
+                    label="Reveal Next Pick"
+                    onPress={() => {
+                      hapticSelection();
+                      setLotteryReveal({ ...lotteryReveal, revealed: revealed + 1 });
+                    }}
+                  />
+                  <Button
+                    label="Show All"
+                    variant="secondary"
+                    onPress={() => {
+                      hapticSelection();
+                      setLotteryReveal({ ...lotteryReveal, revealed: total });
+                    }}
+                  />
+                </View>
+              ) : (
+                <>
+                  <View style={styles.card}>
+                    {shownRows.map((l) => {
+                      const rowTeam = teamMap.get(l.teamId);
+                      const moved = l.seedBefore !== l.pick;
+                      const up = l.seedBefore > l.pick;
+                      return (
+                        <View
+                          key={`${l.teamId}-${l.pick}`}
+                          style={[styles.boardRow, l.teamId === userTeamId && styles.userRow]}
+                        >
+                          <Text style={styles.rank}>#{l.pick}</Text>
+                          {rowTeam && <TeamLogo logo={rowTeam.logo} size={20} />}
+                          <Text style={styles.boardTeam}>{rowTeam?.abbreviation ?? '???'}</Text>
+                          <Text style={styles.boardPlayer} numberOfLines={1}>
+                            {rowTeam ? `${rowTeam.city} ${rowTeam.name}` : 'Unknown team'}
+                          </Text>
+                          <Text style={styles.boardMeta}>
+                            {moved
+                              ? `${up ? '▲' : '▼'} from #${l.seedBefore}`
+                              : `seed #${l.seedBefore}`}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                  <View style={styles.revealBtnCol}>
+                    <Button
+                      label="Done"
+                      onPress={() => {
+                        hapticSelection();
+                        setLotteryReveal(null);
+                      }}
+                    />
+                  </View>
+                </>
+              )}
+            </ScrollView>
+          );
+        })()}
+      </ModalShell>
+
+      <ModalShell
+        visible={draftReveal !== null}
+        title={draftReveal ? `${nextYear} Draft Pick` : 'Draft Pick'}
+        onClose={() => setDraftReveal(null)}
+        closeLabel="Close draft pick reveal"
+        maxHeight="85%"
+      >
+        {draftReveal && draftRevealEstimate && (
+          <ScrollView style={styles.modalScroll}>
+            <View
+              style={styles.revealHero}
+              accessible
+              accessibilityLabel={`Pick ${draftReveal.pickNumber} is in. ${userTeam.city} ${
+                userTeam.name
+              } select ${draftReveal.player.firstName} ${draftReveal.player.lastName}, ${
+                draftReveal.player.position
+              }. Scouting overall ${draftRevealEstimate.overall}, ceiling ${prospectCeilingRange(
+                draftReveal.player,
+                draftRevealConfidence
+              )}.`}
+            >
+              <Text style={styles.revealKicker}>PICK #{draftReveal.pickNumber} IS IN</Text>
+              <View style={styles.revealTeamRow}>
+                <TeamLogo logo={userTeam.logo} size={28} />
+                <Text style={styles.revealTeam}>
+                  {userTeam.city} {userTeam.name}
+                </Text>
+              </View>
+              <View style={styles.revealPortrait}>
+                <PlayerPortrait player={draftReveal.player} team={userTeam} size={78} />
+              </View>
+              <DisplayText style={styles.revealName}>
+                {draftReveal.player.firstName} {draftReveal.player.lastName}
+              </DisplayText>
+              <Text style={styles.revealMeta}>
+                {draftReveal.player.position}
+                {draftReveal.player.secondaryPosition
+                  ? `/${draftReveal.player.secondaryPosition}`
+                  : ''}{' '}
+                • age {draftReveal.player.age} • {fmtHeight(draftReveal.player.heightInches)} •{' '}
+                {getPlayerArchetype(draftReveal.player)}
+              </Text>
+              <Text style={styles.revealLine}>
+                Scouting OVR{' '}
+                <Text
+                  style={{
+                    color: ratingValueColor(draftRevealEstimate.overall),
+                    fontWeight: '800',
+                  }}
+                >
+                  {draftRevealEstimate.overall}
+                </Text>{' '}
+                • Ceiling {prospectCeilingRange(draftReveal.player, draftRevealConfidence)}
+              </Text>
+            </View>
+            <View style={styles.revealBtnCol}>
+              <Button
+                label="Continue"
+                onPress={() => {
+                  hapticSelection();
+                  setDraftReveal(null);
+                }}
+              />
+            </View>
+          </ScrollView>
+        )}
+      </ModalShell>
 
       <PlayerQuickView
         scoutingConfidence={quickView?.p ? scoutingConfidence(snapshot, quickView.p.id) : 0.4}
@@ -1192,20 +1557,33 @@ export function OffseasonScreen({
 const makeStyles = (t: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg },
   roundTitle: { marginTop: 12 },
-  content: { padding: 10, gap: 10, paddingBottom: 30 },
-  emptyText: { color: t.textMuted, padding: 14, textAlign: 'center', fontSize: 13 },
+  content: {
+    padding: 10,
+    gap: 10,
+    paddingBottom: 30,
+    width: '100%',
+    maxWidth: 760,
+    alignSelf: 'center',
+  },
+  emptyScreen: { alignItems: 'center', justifyContent: 'center' },
+  emptyCompact: { paddingVertical: 12 },
 
   stepper: { flexDirection: 'row', gap: 6 },
   step: {
     flex: 1,
+    flexDirection: 'row',
+    gap: 4,
     backgroundColor: t.card,
     borderRadius: 8,
+    borderWidth: 1,
+    borderColor: 'transparent',
     paddingVertical: 8,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  stepActive: { backgroundColor: t.accentSoft },
+  stepActive: { backgroundColor: t.accentSoft, borderColor: t.accentBorder },
   stepDone: { backgroundColor: t.successSoft },
-  stepText: { color: t.textMuted, fontSize: 12, fontWeight: '700' },
+  stepText: { color: t.textMuted, ...TYPE.meta, fontWeight: '700' },
   stepTextActive: { color: t.accentText },
 
   summaryCard: {
@@ -1217,24 +1595,13 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderWidth: 1,
     borderColor: t.border,
     padding: 10,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
   },
-  summaryTitle: { color: t.text, fontSize: 14, fontWeight: '800' },
-  settingsGearBtn: {
-    backgroundColor: t.inset,
-    borderWidth: 1,
-    borderColor: t.border,
-    borderRadius: 8,
-    minWidth: 44,
-    minHeight: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  settingsGearText: {
-    color: t.textBody,
-    fontSize: 22,
-    lineHeight: 26,
-    textAlign: 'center',
-  },
+  summaryTitle: { color: t.text, fontSize: 20, lineHeight: 24 },
   okText: { color: t.success, fontWeight: '800' },
   badText: { color: t.danger, fontWeight: '800' },
 
@@ -1245,32 +1612,71 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderColor: t.border,
     padding: 10,
     gap: 6,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
   },
   cardHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  cardTitle: { color: t.textMuted, fontSize: 12, fontWeight: '800', letterSpacing: 0.6 },
-  subTitle: { color: t.goldLight, fontSize: 12, fontWeight: '800', marginTop: 6 },
-  mutedText: { color: t.textMuted, fontSize: 12 },
+  helpHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  helpBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    marginVertical: -6,
+  },
+  cardTitle: { color: t.textMuted, ...TYPE.cardTitle, flexShrink: 1 },
+  modalScroll: { flexGrow: 0 },
+  helpText: { color: t.textBody, fontSize: 13, lineHeight: 19, marginBottom: 8 },
+  subTitle: { color: t.goldLight, ...TYPE.cardTitle, marginTop: 6 },
+  mutedText: { color: t.textMuted, ...TYPE.meta },
   linkText: { color: t.accentText, fontSize: 13, fontWeight: '700' },
 
   progRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 },
   progName: { color: t.text, fontSize: 13, fontWeight: '600', flex: 1 },
   progAge: { color: t.textDim, fontWeight: '400' },
   progVals: { color: t.textBody, fontSize: 13, width: 70, textAlign: 'right' },
+  progBar: { width: 54, flexShrink: 0 },
   progDelta: { fontSize: 13, fontWeight: '800', width: 28, textAlign: 'right' },
   up: { color: t.success },
   down: { color: t.danger },
   flat: { color: t.textDim },
 
+  revealHero: { alignItems: 'center', gap: 4, paddingVertical: 6 },
+  revealKicker: { color: t.goldLight, ...TYPE.cardTitle, textAlign: 'center' },
+  revealPick: { color: t.text, fontSize: 48, lineHeight: 52 },
+  revealTeamRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingHorizontal: 8,
+  },
+  revealTeam: { color: t.text, fontSize: 15, fontWeight: '700', flexShrink: 1 },
+  revealMove: { color: t.textBody, ...TYPE.meta, textAlign: 'center' },
+  revealBtnCol: { gap: 8, marginTop: 10, marginBottom: 6 },
+  revealPortrait: { marginTop: 6, marginBottom: 2 },
+  revealName: { color: t.text, fontSize: 28, lineHeight: 32, textAlign: 'center' },
+  revealMeta: { color: t.textMuted, ...TYPE.meta, textAlign: 'center', lineHeight: 17 },
+  revealLine: {
+    color: t.textBody,
+    fontSize: 13,
+    fontWeight: '600',
+    textAlign: 'center',
+    marginTop: 2,
+  },
+
   chipRow: { flexDirection: 'row', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
   chipLabel: { color: t.textMuted, fontSize: 12, fontWeight: '700', marginRight: 2 },
-  chip: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: 6,
-    backgroundColor: t.inset,
-  },
-  chipActive: { backgroundColor: t.accentSoft },
-  chipText: { color: t.textBody, fontSize: 12, fontWeight: '700' },
 
   playerRow: {
     flexDirection: 'row',
@@ -1282,9 +1688,16 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 8,
   },
   selectedRow: { borderWidth: 1, borderColor:t.accentBorder, backgroundColor: t.accentSoft },
-  rank: { color: t.textDim, fontSize: 13, fontWeight: '700', width: 22, textAlign: 'center' },
-  pName: { color: t.text, fontSize: 14, fontWeight: '700' },
-  pMeta: { color: t.textMuted, fontSize: 12, marginTop: 1 },
+  rank: {
+    color: t.textDim,
+    fontSize: 13,
+    fontWeight: '700',
+    width: 34,
+    flexShrink: 0,
+    textAlign: 'center',
+  },
+  pName: { color: t.text, ...TYPE.body, fontWeight: '700' },
+  pMeta: { color: t.textMuted, ...TYPE.meta, marginTop: 1 },
   askText: { color: t.goldLight, fontSize: 12, fontWeight: '700', marginTop: 2 },
   ovrPot: { fontSize: 14, fontWeight: '800' },
   potText: { color: t.textDim },
@@ -1313,13 +1726,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   smallBtnText: { color: t.onAccent, fontSize: 12, fontWeight: '800' },
 
   btnRow: { flexDirection: 'row', gap: 6, marginTop: 4 },
-  primaryBtn: {
-    backgroundColor: t.accent,
-    paddingVertical: 13,
-    borderRadius: 10,
-    alignItems: 'center',
-  },
-  primaryBtnText: { color: t.onAccent, fontSize: 14, fontWeight: '800' },
+  btnFlex: { flex: 1 },
   secondaryBtn: {
     flex: 1,
     backgroundColor: t.border,
@@ -1327,15 +1734,9 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
   },
-  secondaryBtnWide: {
-    backgroundColor: t.border,
-    paddingVertical: 12,
-    borderRadius: 10,
-    alignItems: 'center',
-  },
   secondaryBtnText: { color: t.text, fontSize: 13, fontWeight: '700' },
   actionRow: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
-  actionBtn: { flex: 1, justifyContent: 'center' },
+  actionBtn: { flex: 1 },
   disabled: { opacity: 0.4 },
 
   clockBox: {
@@ -1365,7 +1766,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   boardMeta: { color: t.textMuted, fontSize: 12 },
   needTag: {
     color: t.goldLight,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.5,
     backgroundColor: t.inset,

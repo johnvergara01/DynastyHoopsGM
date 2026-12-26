@@ -1,14 +1,10 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import {
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  View,
-} from 'react-native';
-import { Text } from '../components/AppText';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { DisplayText, Text } from '../components/AppText';
 import { PlayerQuickView } from '../components/PlayerQuickView';
-import { Theme, useTheme } from '../theme';
+import { Button, Chip, EmptyState, Icon, ModalShell, Reveal } from '../components/ui';
+import { TYPE, Theme, useTheme } from '../theme';
+import { hapticSelection, hapticSuccess } from '../app/haptics';
 import { ratingValueColor } from '../utils/grades';
 import { TeamLogo } from '../components/TeamLogo';
 import {
@@ -36,6 +32,7 @@ import {
   PickProtection,
   Player,
   Team,
+  TradeHistoryEntry,
 } from '../engine/types';
 import {
   validateThreeTeamTrade,
@@ -52,6 +49,10 @@ interface TradeScreenProps {
   seasonYear?: number;
   /** True once the trade deadline has passed — proposing is disabled */
   tradeDeadlinePassed?: boolean;
+  /** Regular-season trade deadline game day (undefined during the offseason) */
+  tradeDeadlineDay?: number;
+  /** Current league game day for the deadline countdown */
+  currentGameDay?: number;
   pendingOffer?: PendingTradeOffer | null;
   onRespondToOffer?: (accept: boolean) => { ok: boolean; error?: string };
   /** Pre-select assets on mount (e.g. "Trade for him" or Trade Finder from roster) */
@@ -84,6 +85,8 @@ interface TradeScreenProps {
   ) => { ok: boolean; error?: string };
   /** Executes a three-team trade built on this screen (both CPU teams must accept it). */
   onExecuteThreeTeamTrade?: (input: ThreeTeamTradeInput) => { ok: boolean; error?: string };
+  /** Completed trades involving the user's team, newest first. */
+  tradeHistory?: TradeHistoryEntry[];
 }
 
 /** Draft-time protection choices for an eligible user first-round pick. */
@@ -125,6 +128,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   salaryCap,
   seasonYear = 2026,
   tradeDeadlinePassed = false,
+  tradeDeadlineDay,
+  currentGameDay,
   pendingOffer = null,
   onRespondToOffer,
   initialPartnerId,
@@ -138,6 +143,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   initialThreeTeamTrade,
   onExecuteTrade,
   onExecuteThreeTeamTrade,
+  tradeHistory = [],
 }) => {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -282,6 +288,14 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   // Three-team mode: two partners, a third team's selection, and each selected
   // asset's destination (the other team that receives it).
   const [tradeMode, setTradeMode] = useState<'two' | 'three'>(threePrefill ? 'three' : 'two');
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const sortedHistory = useMemo(
+    () =>
+      [...tradeHistory].sort(
+        (a, b) => b.seasonYear - a.seasonYear || b.gameDay - a.gameDay
+      ),
+    [tradeHistory]
+  );
   const [thirdPartnerId, setThirdPartnerId] = useState<string>(
     threePrefill ? initialThreeTeamTrade!.teamIds[2] : ''
   );
@@ -525,6 +539,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     .reduce((sum, p) => sum + getContractCapHit(p.contract), 0);
 
   const toggleUserPlayer = (id: string) => {
+    hapticSelection();
     setFeedback(null);
     setUserSelected((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
@@ -532,6 +547,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   };
 
   const togglePartnerPlayer = (id: string) => {
+    hapticSelection();
     setFeedback(null);
     setPartnerSelected((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
@@ -539,6 +555,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   };
 
   const toggleUserPick = (id: string) => {
+    hapticSelection();
     setFeedback(null);
     setUserSelectedPicks((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
@@ -546,6 +563,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   };
 
   const setPickProtection = (id: string, patch: Partial<PickProtectionDraft>) => {
+    hapticSelection();
     setFeedback(null);
     if (patch.range !== undefined && patch.range !== null) {
       setUserPickSwaps((prev) => prev.filter((item) => item !== id));
@@ -565,6 +583,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   };
 
   const togglePickSwap = (id: string) => {
+    hapticSelection();
     setFeedback(null);
     setUserPickSwaps((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
@@ -578,6 +597,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   };
 
   const togglePartnerPick = (id: string) => {
+    hapticSelection();
     setFeedback(null);
     setPartnerSelectedPicks((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
@@ -585,6 +605,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   };
 
   const togglePartnerSwap = (id: string) => {
+    hapticSelection();
     setFeedback(null);
     setPartnerPickSwaps((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
@@ -598,6 +619,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   };
 
   const setPartnerPickProtection = (id: string, patch: Partial<PickProtectionDraft>) => {
+    hapticSelection();
     setFeedback(null);
     if (patch.range !== undefined && patch.range !== null) {
       setPartnerPickSwaps((prev) => prev.filter((item) => item !== id));
@@ -617,6 +639,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   };
 
   const handleSelectPartner = (id: string) => {
+    hapticSelection();
     setPartnerId(id);
     // A team cannot be both partners: drop the third team if it collides.
     if (id === thirdPartnerId) setThirdPartnerId('');
@@ -644,6 +667,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       allSwaps
     );
     if (res.ok) {
+      hapticSuccess();
       setUserSelected([]);
       setPartnerSelected([]);
       setUserSelectedPicks([]);
@@ -863,6 +887,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   );
   const applyCounter = () => {
     if (!counter) return;
+    hapticSelection();
     setFeedback(null);
     setUserSelected(counter.userPlayerIds);
     setUserSelectedPicks(counter.userPickIds);
@@ -895,6 +920,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     return chosen && others.includes(chosen) ? chosen : others[0] ?? '';
   };
   const setDest = (id: string, toTeamId: string) => {
+    hapticSelection();
     setFeedback(null);
     setThreeDest((prev) => ({ ...prev, [id]: toTeamId }));
   };
@@ -1112,6 +1138,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     threeVerdicts.every((v) => v.accepted);
 
   const toggleThirdPlayer = (id: string) => {
+    hapticSelection();
     setFeedback(null);
     setThreeDest((prev) => {
       const out = { ...prev };
@@ -1123,6 +1150,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     );
   };
   const toggleThirdPick = (id: string) => {
+    hapticSelection();
     setFeedback(null);
     setThreeDest((prev) => {
       const out = { ...prev };
@@ -1134,6 +1162,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     );
   };
   const handleSelectThirdPartner = (id: string) => {
+    hapticSelection();
     setThirdPartnerId(id);
     setThirdSelected([]);
     setThirdSelectedPicks([]);
@@ -1143,6 +1172,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     setFeedback(null);
   };
   const setThreePickProtection = (id: string, patch: Partial<PickProtectionDraft>) => {
+    hapticSelection();
     setFeedback(null);
     if (patch.range !== undefined && patch.range !== null) {
       setThreePickSwaps((prev) => {
@@ -1166,6 +1196,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     });
   };
   const toggleThreePickSwap = (id: string, holderId: string) => {
+    hapticSelection();
     setFeedback(null);
     setThreePickSwaps((prev) => {
       const out = { ...prev };
@@ -1183,6 +1214,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   };
   const switchTradeMode = (mode: 'two' | 'three') => {
     if (mode === tradeMode) return;
+    hapticSelection();
     setTradeMode(mode);
     setUserSelected([]);
     setPartnerSelected([]);
@@ -1210,6 +1242,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       ...(Object.keys(threeActiveSwaps).length > 0 ? { pickSwaps: threeActiveSwaps } : {}),
     });
     if (res.ok) {
+      hapticSuccess();
       setUserSelected([]);
       setPartnerSelected([]);
       setThirdSelected([]);
@@ -1257,7 +1290,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           return (
             <Pressable
               key={id}
-              style={[styles.protectionChip, active && styles.protectionChipActive]}
+              style={({ pressed }) => [
+                        styles.protectionChip,
+                        active && styles.protectionChipActive,
+                        pressed && styles.pressed,
+                      ]}
               onPress={() => setDest(assetId, id)}
             >
               <Text
@@ -1279,7 +1316,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   ) => (
     <View key={p.id}>
       <Pressable
-        style={[styles.playerCard, selected && styles.playerCardSelected]}
+        style={({ pressed }) => [
+          styles.playerCard,
+          selected && styles.playerCardSelected,
+          pressed && styles.pressed,
+        ]}
         onPress={onToggle}
         onLongPress={() => setQuickViewPlayer(p)}
       >
@@ -1317,7 +1358,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     return (
       <View key={fp.id}>
         <Pressable
-          style={[styles.pickCard, selected && styles.pickCardSelected]}
+          style={({ pressed }) => [
+            styles.pickCard,
+            selected && styles.pickCardSelected,
+            pressed && styles.pressed,
+          ]}
           onPress={onToggle}
         >
           <Text style={styles.pickName}>{formatPickLabel(previewPick)}</Text>
@@ -1337,7 +1382,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                   return (
                     <Pressable
                       key={opt.label}
-                      style={[styles.protectionChip, active && styles.protectionChipActive]}
+                      style={({ pressed }) => [
+                        styles.protectionChip,
+                        active && styles.protectionChipActive,
+                        pressed && styles.pressed,
+                      ]}
                       onPress={() => setThreePickProtection(fp.id, { range: opt.range })}
                     >
                       <Text
@@ -1354,7 +1403,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
               {swapHolders.map((holderId) => (
                 <Pressable
                   key={`swap-${holderId}`}
-                  style={styles.protectionChip}
+                  style={({ pressed }) => [styles.protectionChip, pressed && styles.pressed]}
                   onPress={() => toggleThreePickSwap(fp.id, holderId)}
                 >
                   <Text style={styles.protectionChipText}>
@@ -1370,7 +1419,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                   return (
                     <Pressable
                       key={years}
-                      style={[styles.protectionChip, active && styles.protectionChipActive]}
+                      style={({ pressed }) => [
+                        styles.protectionChip,
+                        active && styles.protectionChipActive,
+                        pressed && styles.pressed,
+                      ]}
                       onPress={() => setThreePickProtection(fp.id, { years })}
                     >
                       <Text
@@ -1389,7 +1442,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                   return (
                     <Pressable
                       key={fb.value}
-                      style={[styles.protectionChip, active && styles.protectionChipActive]}
+                      style={({ pressed }) => [
+                        styles.protectionChip,
+                        active && styles.protectionChipActive,
+                        pressed && styles.pressed,
+                      ]}
                       onPress={() => setThreePickProtection(fp.id, { fallback: fb.value })}
                     >
                       <Text
@@ -1417,7 +1474,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
               return (
                 <Pressable
                   key={`swap-${holderId}`}
-                  style={[styles.protectionChip, active && styles.protectionChipActive]}
+                  style={({ pressed }) => [
+                        styles.protectionChip,
+                        active && styles.protectionChipActive,
+                        pressed && styles.pressed,
+                      ]}
                   onPress={() => toggleThreePickSwap(fp.id, holderId)}
                 >
                   <Text
@@ -1476,18 +1537,65 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       ].join(' + ')
     : '';
 
+  const deadlineDaysLeft =
+    tradeDeadlineDay !== undefined && currentGameDay !== undefined && !tradeDeadlinePassed
+      ? tradeDeadlineDay - currentGameDay
+      : null;
+  const deadlineSoon = deadlineDaysLeft !== null && deadlineDaysLeft <= 3;
+
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       {tradeDeadlinePassed && (
-        <View style={styles.deadlineBanner}>
+        <View style={[styles.deadlineBanner, styles.deadlineRow]}>
+          <Icon name="lock" size={16} color={theme.danger} />
           <Text style={styles.deadlineBannerText}>
-            🔒 Trade deadline has passed — roster moves are closed until the next season.
+            Deadline passed — roster moves locked until next season.
           </Text>
+        </View>
+      )}
+      {deadlineDaysLeft !== null && !tradeDeadlinePassed && (
+        <View
+          style={[
+            styles.deadlineBanner,
+            styles.deadlineCountdown,
+            deadlineSoon && styles.deadlineCountdownSoon,
+          ]}
+          accessibilityRole="text"
+          accessibilityLabel={
+            deadlineDaysLeft <= 0
+              ? `Trade deadline is today, Day ${tradeDeadlineDay}. Last day to make trades.`
+              : deadlineDaysLeft === 1
+                ? `1 game day until the trade deadline on Day ${tradeDeadlineDay}.`
+                : `${deadlineDaysLeft} game days until the trade deadline on Day ${tradeDeadlineDay}.`
+          }
+        >
+          <Icon
+            name={deadlineSoon ? 'alert' : 'info'}
+            size={16}
+            color={deadlineSoon ? theme.warning : theme.accentText}
+          />
+          <View style={styles.deadlineCountdownBody}>
+            <Text style={styles.deadlineCountdownText}>
+              {deadlineDaysLeft <= 0
+                ? 'Trade deadline is today'
+                : deadlineDaysLeft === 1
+                  ? '1 game day until the trade deadline'
+                  : `${deadlineDaysLeft} game days until the trade deadline`}
+            </Text>
+            <Text style={styles.deadlineCountdownSub}>
+              {deadlineDaysLeft <= 0
+                ? 'Today is the last day to make trades.'
+                : `Deadline: Day ${tradeDeadlineDay}`}
+            </Text>
+          </View>
         </View>
       )}
       {visibleOffer && (
         <View style={styles.offerCard}>
-          <Text style={styles.offerTitle}>⚡ TRADE OFFER</Text>
+          <View style={styles.offerTitleRow}>
+            <Icon name="bolt" size={16} color={theme.brand} />
+            <DisplayText style={styles.offerTitle}>TRADE OFFER</DisplayText>
+          </View>
           <Text style={styles.offerTeam}>
             {offerTeam ? `${offerTeam.city} ${offerTeam.name}` : 'A CPU team'} proposes:
           </Text>
@@ -1507,19 +1615,29 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           </Text>
           <View style={styles.offerBtnRow}>
             <Pressable
-              style={[styles.offerBtn, styles.offerAccept]}
+              style={({ pressed }) => [styles.offerBtn, styles.offerAccept, pressed && styles.pressed]}
+              accessibilityRole="button"
+              accessibilityLabel="Accept trade offer"
               onPress={() => {
+                hapticSelection();
                 const res = onRespondToOffer?.(true);
                 if (res && !res.ok && res.error) {
                   setFeedback({ type: 'err', text: res.error });
+                } else {
+                  hapticSuccess();
                 }
               }}
             >
               <Text style={styles.offerBtnText}>Accept</Text>
             </Pressable>
             <Pressable
-              style={[styles.offerBtn, styles.offerDecline]}
-              onPress={() => onRespondToOffer?.(false)}
+              style={({ pressed }) => [styles.offerBtn, styles.offerDecline, pressed && styles.pressed]}
+              accessibilityRole="button"
+              accessibilityLabel="Decline trade offer"
+              onPress={() => {
+                hapticSelection();
+                onRespondToOffer?.(false);
+              }}
             >
               <Text style={styles.offerBtnText}>Decline</Text>
             </Pressable>
@@ -1529,28 +1647,40 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
 
       {/* Trade mode toggle: two-team or three-team deal */}
       <View style={styles.modeRow}>
-        {(['two', 'three'] as const).map((mode) => {
-          const active = tradeMode === mode;
-          return (
-            <Pressable
-              key={mode}
-              style={[styles.modeChip, active && styles.modeChipActive]}
-              onPress={() => switchTradeMode(mode)}
-            >
-              <Text style={[styles.modeChipText, active && styles.modeChipTextActive]}>
-                {mode === 'two' ? '2-Team Trade' : '3-Team Trade'}
-              </Text>
-            </Pressable>
-          );
-        })}
+        {(['two', 'three'] as const).map((mode) => (
+          <Chip
+            key={mode}
+            label={mode === 'two' ? '2-Team Trade' : '3-Team Trade'}
+            active={tradeMode === mode}
+            onPress={() => switchTradeMode(mode)}
+            style={styles.modeChip}
+          />
+        ))}
+        <Pressable
+          style={({ pressed }) => [styles.historyBtn, pressed && styles.pressed]}
+          onPress={() => {
+            hapticSelection();
+            setHistoryOpen(true);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Open trade history"
+        >
+          <Icon name="trade" size={14} color={theme.textBody} />
+          <Text style={styles.historyBtnText}>History</Text>
+        </Pressable>
       </View>
 
       {tradeMode === 'two' && (
         <>
       <Text style={styles.sectionTitle}>SELECT TRADE PARTNER</Text>
       <Pressable
-        style={styles.partnerSelector}
+        style={({ pressed }) => [styles.partnerSelector, pressed && styles.pressed]}
+        accessibilityRole="button"
+        accessibilityLabel={
+          partnerTeam ? `Change trade partner (${partnerTeam.abbreviation})` : 'Select trade partner'
+        }
         onPress={() => {
+          hapticSelection();
           setPickerTarget('partner');
           setPartnerPickerOpen(true);
         }}
@@ -1567,14 +1697,21 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             </Text>
           )}
         </View>
-        <Text style={styles.partnerSelectorChevron}>▾</Text>
+        <Icon name="chevron-down" size={16} color={theme.textMuted} />
       </Pressable>
 
       {scout && (
         <View style={styles.scoutCard}>
           <Pressable
-            style={[styles.scoutHeader, !scoutOpen && styles.scoutHeaderCollapsed]}
-            onPress={() => setScoutOpen((o) => !o)}
+            style={({ pressed }) => [
+              styles.scoutHeader,
+              !scoutOpen && styles.scoutHeaderCollapsed,
+              pressed && styles.pressed,
+            ]}
+            onPress={() => {
+              hapticSelection();
+              setScoutOpen((o) => !o);
+            }}
             accessibilityRole="button"
             accessibilityLabel={scoutOpen ? 'Hide scout report' : 'Show scout report'}
           >
@@ -1591,11 +1728,15 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             >
               <Text style={styles.scoutModeText}>{scout.modeLabel}</Text>
             </View>
-            <Text style={styles.scoutChevron}>{scoutOpen ? '▾' : '▸'}</Text>
+            <Icon
+              name={scoutOpen ? 'chevron-down' : 'chevron-right'}
+              size={16}
+              color={theme.textMuted}
+            />
           </Pressable>
 
           {scoutOpen && (
-            <>
+            <Reveal>
               <Text style={styles.scoutSummary}>{scout.summary}</Text>
 
               {scout.tradeBlock.length > 0 && (
@@ -1629,7 +1770,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                   ))}
                 </>
               )}
-            </>
+            </Reveal>
           )}
         </View>
       )}
@@ -1638,7 +1779,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       <View style={styles.summaryCard}>
         <View style={styles.summaryCol}>
           <Text style={styles.summaryLabel}>{userTeam?.abbreviation} SENDS</Text>
-          <Text style={styles.summaryValue}>{fmtMoney(userOutgoingSalary)}</Text>
+          <DisplayText style={styles.summaryValue}>{fmtMoney(userOutgoingSalary)}</DisplayText>
           <Text style={styles.summarySub}>
             {userSelected.length} player{userSelected.length === 1 ? '' : 's'} ·{' '}
             {userSelectedPicks.length} pick{userSelectedPicks.length === 1 ? '' : 's'}
@@ -1650,7 +1791,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         <View style={styles.summaryDivider} />
         <View style={styles.summaryCol}>
           <Text style={styles.summaryLabel}>{partnerTeam?.abbreviation} SENDS</Text>
-          <Text style={styles.summaryValue}>{fmtMoney(partnerOutgoingSalary)}</Text>
+          <DisplayText style={styles.summaryValue}>{fmtMoney(partnerOutgoingSalary)}</DisplayText>
           <Text style={styles.summarySub}>
             {partnerSelected.length} player{partnerSelected.length === 1 ? '' : 's'} ·{' '}
             {partnerSelectedPicks.length} pick{partnerSelectedPicks.length === 1 ? '' : 's'}
@@ -1663,7 +1804,10 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
 
       {tradeError && anySelection && (
         <View style={[styles.verdictBanner, styles.verdictWarn]}>
-          <Text style={styles.verdictText}>⚠ {tradeError}</Text>
+          <View style={styles.verdictHead}>
+            <Icon name="alert" size={15} color={theme.danger} />
+            <Text style={styles.verdictText}>{tradeError}</Text>
+          </View>
         </View>
       )}
 
@@ -1674,22 +1818,40 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             likelyAccepted ? styles.verdictOk : styles.verdictWarn,
           ]}
         >
-          <Text style={styles.verdictText}>
-            {likelyAccepted
-              ? `${partnerTeam?.abbreviation ?? 'CPU'} likely accepts this deal (they'd get ~${Math.round(partnerReceives)}, give ~${Math.round(partnerGives)})`
-              : `${partnerTeam?.abbreviation ?? 'CPU'} likely declines — ${
-                  acceptance.reasons[0] ?? "they're asking for more than you're offering"
-                } (they'd get ~${Math.round(partnerReceives)}, give ~${Math.round(partnerGives)})`}
+          <View style={styles.verdictHead}>
+            <Icon
+              name={likelyAccepted ? 'check' : 'alert'}
+              size={15}
+              color={likelyAccepted ? theme.success : theme.brand}
+            />
+            <Text style={styles.verdictText}>
+              {likelyAccepted
+                ? `${partnerTeam?.abbreviation ?? 'CPU'} likely accepts`
+                : `${partnerTeam?.abbreviation ?? 'CPU'} likely declines — ${
+                    acceptance.reasons[0] ?? "they're asking for more than you're offering"
+                  }`}
+            </Text>
+          </View>
+          <Text style={styles.verdictDetail}>
+            They&apos;d get ~{Math.round(partnerReceives)}, give ~{Math.round(partnerGives)}
           </Text>
         </View>
       )}
 
       {counter && (
         <View style={[styles.verdictBanner, styles.counterBanner]}>
-          <Text style={styles.verdictText}>
-            {partnerTeam?.abbreviation ?? 'CPU'} counters: add {counterAddLabel || 'more value'} to the offer.
-          </Text>
-          <Pressable style={styles.counterBtn} onPress={applyCounter}>
+          <View style={styles.verdictHead}>
+            <Icon name="bolt" size={15} color={theme.brand} />
+            <Text style={styles.verdictText}>
+              {partnerTeam?.abbreviation ?? 'CPU'} counters: add {counterAddLabel || 'more value'} to the offer.
+            </Text>
+          </View>
+          <Pressable
+            style={({ pressed }) => [styles.counterBtn, pressed && styles.pressed]}
+            accessibilityRole="button"
+            accessibilityLabel="Apply counter offer"
+            onPress={applyCounter}
+          >
             <Text style={styles.counterBtnText}>Apply Counter</Text>
           </Pressable>
         </View>
@@ -1701,8 +1863,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         <>
           <Text style={styles.sectionTitle}>SELECT TRADE PARTNERS</Text>
           <Pressable
-            style={styles.partnerSelector}
+            style={({ pressed }) => [styles.partnerSelector, pressed && styles.pressed]}
+            accessibilityRole="button"
+            accessibilityLabel="Select first trade partner"
             onPress={() => {
+              hapticSelection();
               setPickerTarget('partner');
               setPartnerPickerOpen(true);
             }}
@@ -1719,11 +1884,14 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                 </Text>
               )}
             </View>
-            <Text style={styles.partnerSelectorChevron}>▾</Text>
+            <Icon name="chevron-down" size={16} color={theme.textMuted} />
           </Pressable>
           <Pressable
-            style={styles.partnerSelector}
+            style={({ pressed }) => [styles.partnerSelector, pressed && styles.pressed]}
+            accessibilityRole="button"
+            accessibilityLabel="Select second trade partner"
             onPress={() => {
+              hapticSelection();
               setPickerTarget('third');
               setPartnerPickerOpen(true);
             }}
@@ -1740,15 +1908,15 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                 </Text>
               )}
             </View>
-            <Text style={styles.partnerSelectorChevron}>▾</Text>
+            <Icon name="chevron-down" size={16} color={theme.textMuted} />
           </Pressable>
 
           <View style={styles.threeSummaryCard}>
             <Text style={styles.summaryLabel}>THREE-TEAM TRADE</Text>
             {threeLegs.length === 0 && Object.keys(threeActiveSwaps).length === 0 ? (
               <Text style={styles.threeHint}>
-                Pick assets for at least two teams. Each team must send and receive at least one
-                asset. Tap a selected asset to choose where it goes.
+                Pick assets for at least two teams — each must send and receive one. Tap a
+                selected asset to move it.
               </Text>
             ) : (
               <>
@@ -1775,7 +1943,10 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
 
           {threeError && threeHasAny && (
             <View style={[styles.verdictBanner, styles.verdictWarn]}>
-              <Text style={styles.verdictText}>⚠ {threeError}</Text>
+              <View style={styles.verdictHead}>
+                <Icon name="alert" size={15} color={theme.danger} />
+                <Text style={styles.verdictText}>{threeError}</Text>
+              </View>
             </View>
           )}
           {!threeError &&
@@ -1784,20 +1955,31 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                 key={v.teamId}
                 style={[styles.verdictBanner, v.accepted ? styles.verdictOk : styles.verdictWarn]}
               >
-                <Text style={styles.verdictText}>
-                  {v.accepted
-                    ? `${teamAbbr(v.teamId)} likely accepts this deal (they'd get ~${Math.round(
-                        v.received
-                      )}, give ~${Math.round(v.sent)})`
-                    : `${teamAbbr(v.teamId)} likely declines — ${
-                        v.reasons[0] ?? "they're asking for more than you're offering"
-                      } (they'd get ~${Math.round(v.received)}, give ~${Math.round(v.sent)})`}
+                <View style={styles.verdictHead}>
+                  <Icon
+                    name={v.accepted ? 'check' : 'alert'}
+                    size={15}
+                    color={v.accepted ? theme.success : theme.brand}
+                  />
+                  <Text style={styles.verdictText}>
+                    {v.accepted
+                      ? `${teamAbbr(v.teamId)} likely accepts`
+                      : `${teamAbbr(v.teamId)} likely declines — ${
+                          v.reasons[0] ?? "they're asking for more than you're offering"
+                        }`}
+                  </Text>
+                </View>
+                <Text style={styles.verdictDetail}>
+                  They&apos;d get ~{Math.round(v.received)}, give ~{Math.round(v.sent)}
                 </Text>
               </View>
             ))}
           {!onExecuteThreeTeamTrade && (
             <View style={[styles.verdictBanner, styles.verdictWarn]}>
-              <Text style={styles.verdictText}>Three-team trades are not available right now.</Text>
+              <View style={styles.verdictHead}>
+                <Icon name="info" size={15} color={theme.brand} />
+                <Text style={styles.verdictText}>Three-team trades are not available right now.</Text>
+              </View>
             </View>
           )}
         </>
@@ -1814,19 +1996,19 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         </View>
       )}
 
-      <Pressable
-        style={[styles.proposeBtn, !canSubmitTrade && styles.proposeBtnDisabled]}
-        onPress={tradeMode === 'two' ? handleSubmitTrade : handleSubmitThreeTeamTrade}
-        disabled={!canSubmitTrade}
-      >
-        <Text style={[styles.proposeBtnText, !canSubmitTrade && styles.proposeBtnTextDisabled]}>
-          {tradeDeadlinePassed
+      <Button
+        label={
+          tradeDeadlinePassed
             ? 'Trade Deadline Passed'
             : tradeMode === 'three'
               ? 'Propose & Execute Three-Team Trade'
-              : 'Propose & Execute Trade'}
-        </Text>
-      </Pressable>
+              : 'Propose & Execute Trade'
+        }
+        onPress={tradeMode === 'two' ? handleSubmitTrade : handleSubmitThreeTeamTrade}
+        disabled={!canSubmitTrade}
+        style={[styles.proposeBtn, !canSubmitTrade && styles.proposeBtnDisabled]}
+        textStyle={[styles.proposeBtnText, !canSubmitTrade && styles.proposeBtnTextDisabled]}
+      />
 
       {tradeMode === 'two' && (
       <>
@@ -1836,7 +2018,12 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       {/* Two-column Asset Picker */}
       <View style={styles.columns}>
         <View style={styles.column}>
-          <View style={styles.colHeaderRow}>
+          <View
+            style={[
+              styles.colHeaderRow,
+              { borderBottomColor: userTeam?.logo.primaryColor ?? theme.accent },
+            ]}
+          >
             {userTeam && <TeamLogo logo={userTeam.logo} size={16} />}
             <Text style={styles.colHeader}>{userTeam?.abbreviation} ASSETS</Text>
           </View>
@@ -1850,7 +2037,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
               return (
                 <Pressable
                   key={p.id}
-                  style={[styles.playerCard, selected && styles.playerCardSelected]}
+                  style={({ pressed }) => [
+          styles.playerCard,
+          selected && styles.playerCardSelected,
+          pressed && styles.pressed,
+        ]}
                   onPress={() => toggleUserPlayer(p.id)}
                   onLongPress={() => setQuickViewPlayer(p)}
                 >
@@ -1886,7 +2077,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             return (
               <View key={fp.id}>
                 <Pressable
-                  style={[styles.pickCard, selected && styles.pickCardSelected]}
+                  style={({ pressed }) => [
+            styles.pickCard,
+            selected && styles.pickCardSelected,
+            pressed && styles.pressed,
+          ]}
                   onPress={() => toggleUserPick(fp.id)}
                 >
                   <Text style={styles.pickName}>{formatPickLabel(displayPick)}</Text>
@@ -1905,7 +2100,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                           return (
                             <Pressable
                               key={opt.label}
-                              style={[styles.protectionChip, active && styles.protectionChipActive]}
+                              style={({ pressed }) => [
+                        styles.protectionChip,
+                        active && styles.protectionChipActive,
+                        pressed && styles.pressed,
+                      ]}
                               onPress={() => setPickProtection(fp.id, { range: opt.range })}
                             >
                               <Text
@@ -1921,7 +2120,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                         })}
                       {swapable && (
                         <Pressable
-                          style={[styles.protectionChip, swapOn && styles.protectionChipActive]}
+                          style={({ pressed }) => [
+                          styles.protectionChip,
+                          swapOn && styles.protectionChipActive,
+                          pressed && styles.pressed,
+                        ]}
                           onPress={() => togglePickSwap(fp.id)}
                         >
                           <Text
@@ -1942,7 +2145,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                           return (
                             <Pressable
                               key={years}
-                              style={[styles.protectionChip, active && styles.protectionChipActive]}
+                              style={({ pressed }) => [
+                        styles.protectionChip,
+                        active && styles.protectionChipActive,
+                        pressed && styles.pressed,
+                      ]}
                               onPress={() => setPickProtection(fp.id, { years })}
                             >
                               <Text
@@ -1961,7 +2168,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                           return (
                             <Pressable
                               key={fb.value}
-                              style={[styles.protectionChip, active && styles.protectionChipActive]}
+                              style={({ pressed }) => [
+                        styles.protectionChip,
+                        active && styles.protectionChipActive,
+                        pressed && styles.pressed,
+                      ]}
                               onPress={() => setPickProtection(fp.id, { fallback: fb.value })}
                             >
                               <Text
@@ -1986,7 +2197,12 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         </View>
 
         <View style={styles.column}>
-          <View style={styles.colHeaderRow}>
+          <View
+            style={[
+              styles.colHeaderRow,
+              { borderBottomColor: partnerTeam?.logo.primaryColor ?? theme.accent },
+            ]}
+          >
             {partnerTeam && <TeamLogo logo={partnerTeam.logo} size={16} />}
             <Text style={styles.colHeader}>{partnerTeam?.abbreviation} ASSETS</Text>
           </View>
@@ -2000,7 +2216,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
               return (
                 <Pressable
                   key={p.id}
-                  style={[styles.playerCard, selected && styles.playerCardSelected]}
+                  style={({ pressed }) => [
+          styles.playerCard,
+          selected && styles.playerCardSelected,
+          pressed && styles.pressed,
+        ]}
                   onPress={() => togglePartnerPlayer(p.id)}
                   onLongPress={() => setQuickViewPlayer(p)}
                 >
@@ -2047,7 +2267,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             return (
               <View key={fp.id}>
                 <Pressable
-                  style={[styles.pickCard, selected && styles.pickCardSelected]}
+                  style={({ pressed }) => [
+            styles.pickCard,
+            selected && styles.pickCardSelected,
+            pressed && styles.pressed,
+          ]}
                   onPress={() => togglePartnerPick(fp.id)}
                 >
                   <Text style={styles.pickName}>{formatPickLabel(displayPick)}</Text>
@@ -2066,7 +2290,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                           return (
                             <Pressable
                               key={opt.label}
-                              style={[styles.protectionChip, active && styles.protectionChipActive]}
+                              style={({ pressed }) => [
+                        styles.protectionChip,
+                        active && styles.protectionChipActive,
+                        pressed && styles.pressed,
+                      ]}
                               onPress={() => setPartnerPickProtection(fp.id, { range: opt.range })}
                             >
                               <Text
@@ -2082,7 +2310,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                         })}
                       {partnerSwapable && (
                         <Pressable
-                          style={[styles.protectionChip, partnerSwapOn && styles.protectionChipActive]}
+                          style={({ pressed }) => [
+                          styles.protectionChip,
+                          partnerSwapOn && styles.protectionChipActive,
+                          pressed && styles.pressed,
+                        ]}
                           onPress={() => togglePartnerSwap(fp.id)}
                         >
                           <Text
@@ -2103,7 +2335,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                           return (
                             <Pressable
                               key={years}
-                              style={[styles.protectionChip, active && styles.protectionChipActive]}
+                              style={({ pressed }) => [
+                        styles.protectionChip,
+                        active && styles.protectionChipActive,
+                        pressed && styles.pressed,
+                      ]}
                               onPress={() => setPartnerPickProtection(fp.id, { years })}
                             >
                               <Text
@@ -2122,7 +2358,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                           return (
                             <Pressable
                               key={fb.value}
-                              style={[styles.protectionChip, active && styles.protectionChipActive]}
+                              style={({ pressed }) => [
+                        styles.protectionChip,
+                        active && styles.protectionChipActive,
+                        pressed && styles.pressed,
+                      ]}
                               onPress={() => setPartnerPickProtection(fp.id, { fallback: fb.value })}
                             >
                               <Text
@@ -2162,16 +2402,16 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
               const active = threeAssetTeam === slot.key;
               const count = threeActiveSelectionCount(slot.key);
               return (
-                <Pressable
+                <Chip
                   key={slot.key}
-                  style={[styles.modeChip, active && styles.modeChipActive]}
-                  onPress={() => setThreeAssetTeam(slot.key)}
-                >
-                  <Text style={[styles.modeChipText, active && styles.modeChipTextActive]}>
-                    {slot.label}
-                    {count > 0 ? ` (${count})` : ''}
-                  </Text>
-                </Pressable>
+                  label={`${slot.label}${count > 0 ? ` (${count})` : ''}`}
+                  active={active}
+                  onPress={() => {
+                    hapticSelection();
+                    setThreeAssetTeam(slot.key);
+                  }}
+                  style={styles.modeChip}
+                />
               );
             })}
           </View>
@@ -2236,30 +2476,14 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       )}
 
       {/* Trade partner picker — jump straight to any franchise */}
-      <Modal
+      <ModalShell
         visible={partnerPickerOpen}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setPartnerPickerOpen(false)}
+        title={pickerTarget === 'third' ? 'Choose Third Team' : 'Choose Trade Partner'}
+        onClose={() => setPartnerPickerOpen(false)}
+        closeLabel="Close Trade Partner Picker"
+        variant="sheet"
+        maxHeight="85%"
       >
-        <View style={styles.modalOverlay}>
-          {/* Backdrop is a sibling behind the card, so it never wraps the
-              ScrollView. A Pressable parent can block touch-drag scrolling
-              on Android (the wheel still works, dragging does not). */}
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setPartnerPickerOpen(false)}
-            accessibilityLabel="Close Trade Partner Picker"
-          />
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>
-                {pickerTarget === 'third' ? 'Choose Third Team' : 'Choose Trade Partner'}
-              </Text>
-              <Pressable onPress={() => setPartnerPickerOpen(false)}>
-                <Text style={styles.closeText}>Close</Text>
-              </Pressable>
-            </View>
             <ScrollView style={styles.teamPickerScroll}>
               <View style={styles.teamPickerGrid}>
                 {sortedOtherTeams
@@ -2271,7 +2495,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                   return (
                     <Pressable
                       key={t.id}
-                      style={[styles.teamPickChip, active && styles.teamPickChipActive]}
+                      style={({ pressed }) => [
+                        styles.teamPickChip,
+                        active && styles.teamPickChipActive,
+                        pressed && styles.pressed,
+                      ]}
                       onPress={() => {
                         if (pickerTarget === 'third') handleSelectThirdPartner(t.id);
                         else handleSelectPartner(t.id);
@@ -2299,9 +2527,52 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                 })}
               </View>
             </ScrollView>
-          </View>
-        </View>
-      </Modal>
+      </ModalShell>
+
+      {/* Trade history log — completed trades involving the user's team */}
+      <ModalShell
+        visible={historyOpen}
+        title="Trade History"
+        onClose={() => setHistoryOpen(false)}
+        closeLabel="Close trade history"
+        variant="sheet"
+        maxHeight="85%"
+      >
+        {sortedHistory.length === 0 ? (
+          <EmptyState
+            icon="trade"
+            title="No trades yet."
+            hint="Completed trades with your team will appear here."
+          />
+        ) : (
+          <ScrollView showsVerticalScrollIndicator={false}>
+            {sortedHistory.map((entry) => (
+              <View
+                key={entry.id}
+                style={styles.historyRow}
+                accessible
+                accessibilityLabel={
+                  `${entry.seasonYear}, day ${entry.gameDay}. ` +
+                  `${entry.kind === 'three-team' ? 'Three-team trade' : 'Two-team trade'}. ` +
+                  entry.summary
+                }
+              >
+                <View style={styles.historyRowTop}>
+                  <Text style={styles.historyDate}>
+                    {entry.seasonYear} · Day {entry.gameDay}
+                  </Text>
+                  <View style={styles.historyKind}>
+                    <Text style={styles.historyKindText}>
+                      {entry.kind === 'three-team' ? 'Three-team' : 'Two-team'}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={styles.historySummary}>{entry.summary}</Text>
+              </View>
+            ))}
+          </ScrollView>
+        )}
+      </ModalShell>
 
       {/* Player quick view — long-press any asset card */}
       <PlayerQuickView
@@ -2316,17 +2587,18 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
 const makeStyles = (t: Theme) => StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: t.bgDeep,
+    backgroundColor: t.bg,
   },
   content: {
-    padding: 14,
+    padding: 12,
     paddingBottom: 32,
+    width: '100%',
+    maxWidth: 820,
+    alignSelf: 'center',
   },
   sectionTitle: {
     color: t.textMuted,
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 1,
+    ...TYPE.cardTitle,
     marginBottom: 8,
   },
   partnerSelector: {
@@ -2354,43 +2626,6 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontSize: 11,
     marginTop: 2,
     fontVariant: ['tabular-nums'],
-  },
-  partnerSelectorChevron: {
-    color: t.textDim,
-    fontSize: 14,
-    fontWeight: '900',
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: t.overlayHeavy,
-    justifyContent: 'flex-end',
-  },
-  modalCard: {
-    backgroundColor: t.inset,
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
-    borderWidth: 1,
-    borderColor: t.borderSoft,
-    maxHeight: '80%',
-    paddingBottom: 16,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: t.borderSoft,
-  },
-  modalTitle: {
-    color: t.text,
-    fontSize: 15,
-    fontWeight: '900',
-  },
-  closeText: {
-    color: t.accentText,
-    fontSize: 14,
-    fontWeight: '800',
   },
   teamPickerScroll: {
     flexShrink: 1,
@@ -2431,7 +2666,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   teamPickSub: {
     color: t.textDim,
-    fontSize: 10,
+    fontSize: 11,
     marginTop: 2,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
@@ -2444,6 +2679,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 12,
     padding: 12,
     marginBottom: 10,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
   },
   summaryCol: {
     flex: 1,
@@ -2462,10 +2702,9 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   summaryValue: {
     color: t.text,
-    fontSize: 18,
-    fontWeight: '900',
+    fontSize: 20,
+    lineHeight: 24,
     marginTop: 2,
-    fontVariant: ['tabular-nums'],
   },
   summarySub: {
     color: t.textDim,
@@ -2481,7 +2720,22 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderColor: t.danger,
     marginBottom: 12,
   },
+  deadlineRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   deadlineBannerText: { color: t.danger, fontSize: 13, fontWeight: '700', textAlign: 'center' },
+  deadlineCountdown: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: t.accentSoft,
+    borderColor: t.accentBorder,
+  },
+  deadlineCountdownSoon: {
+    backgroundColor: t.warningSoft,
+    borderColor: t.warning,
+  },
+  deadlineCountdownBody: { flex: 1 },
+  deadlineCountdownText: { color: t.text, fontSize: 13, fontWeight: '700' },
+  deadlineCountdownSub: { color: t.textMuted, fontSize: 11, fontWeight: '600', marginTop: 2 },
   offerCard: {
     backgroundColor: t.card,
     borderRadius: 10,
@@ -2489,12 +2743,22 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderWidth: 1,
     borderColor: t.brand,
     marginBottom: 12,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
+  },
+  offerTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 4,
   },
   offerTitle: {
     color: t.brand,
-    fontSize: 14,
-    fontWeight: '900',
-    marginBottom: 4,
+    fontSize: 18,
+    lineHeight: 22,
   },
   offerTeam: { color: t.text, fontSize: 14, fontWeight: '700', marginBottom: 6 },
   offerLine: { color: t.textBody, fontSize: 13, marginBottom: 3 },
@@ -2513,6 +2777,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     padding: 10,
     marginBottom: 10,
     borderWidth: 1,
+    borderLeftWidth: 4,
+  },
+  verdictHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   verdictOk: {
     backgroundColor: t.successSoft,
@@ -2560,7 +2830,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   protectionChipText: {
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
   },
   protectionChipTextActive: {
@@ -2570,7 +2840,17 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     color: t.text,
     fontSize: 13,
     fontWeight: '700',
-    textAlign: 'center',
+    flex: 1,
+  },
+  verdictDetail: {
+    color: t.textBody,
+    fontSize: 11,
+    marginTop: 3,
+    marginLeft: 21,
+    fontVariant: ['tabular-nums'],
+  },
+  pressed: {
+    opacity: 0.7,
   },
   feedbackBanner: {
     borderRadius: 8,
@@ -2615,7 +2895,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   assetLegend: {
     color: t.textDim,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '600',
     textAlign: 'center',
     marginBottom: 8,
@@ -2637,12 +2917,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     marginBottom: 8,
+    paddingBottom: 5,
+    borderBottomWidth: 2,
   },
   colHeader: {
     color: t.textMuted,
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 0.8,
+    ...TYPE.cardTitle,
   },
   cardToggle: {
     color: t.textDim,
@@ -2663,6 +2943,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 8,
     padding: 9,
     marginBottom: 6,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
   },
   pickCardSelected: {
     backgroundColor: t.accentSoft,
@@ -2686,6 +2971,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 8,
     padding: 9,
     marginBottom: 6,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
   },
   playerCardSelected: {
     backgroundColor: t.card,
@@ -2711,7 +3001,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   playerMeta: {
     color: t.textMuted,
-    fontSize: 11,
+    fontSize: TYPE.small.fontSize,
+    fontWeight: TYPE.small.fontWeight,
     marginTop: 3,
     fontVariant: ['tabular-nums'],
   },
@@ -2722,6 +3013,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 10,
     padding: 12,
     marginBottom: 12,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
   },
   scoutHeader: {
     flexDirection: 'row',
@@ -2731,11 +3027,6 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   scoutHeaderCollapsed: {
     marginBottom: 0,
-  },
-  scoutChevron: {
-    color: t.textMuted,
-    fontSize: 12,
-    marginLeft: 8,
   },
   scoutTitle: {
     color: t.textBody,
@@ -2754,7 +3045,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   scoutModeRebuilding: { backgroundColor: t.dangerSoft },
   scoutModeText: {
     color: t.text,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '900',
     letterSpacing: 0.5,
   },
@@ -2766,7 +3057,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   scoutSection: {
     color: t.textDim,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '900',
     letterSpacing: 1,
     marginTop: 6,
@@ -2797,25 +3088,64 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   modeChip: {
     flex: 1,
-    alignItems: 'center',
-    backgroundColor: t.inset,
-    borderWidth: 1,
-    borderColor: t.border,
-    borderRadius: 8,
-    paddingVertical: 8,
+    borderRadius: 10,
     paddingHorizontal: 8,
   },
-  modeChipActive: {
-    backgroundColor: t.accentSoft,
-    borderColor: t.accentBorder,
+  historyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: t.border,
+    backgroundColor: t.inset,
   },
-  modeChipText: {
+  historyBtnText: {
+    color: t.textBody,
+    ...TYPE.meta,
+    fontWeight: '700',
+  },
+  historyRow: {
+    backgroundColor: t.inset,
+    borderWidth: 1,
+    borderColor: t.borderSoft,
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 8,
+  },
+  historyRowTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 6,
+  },
+  historyDate: {
     color: t.textMuted,
-    fontSize: 12,
-    fontWeight: '800',
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
   },
-  modeChipTextActive: {
+  historyKind: {
+    backgroundColor: t.accentSoft,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  historyKindText: {
     color: t.accentText,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  historySummary: {
+    color: t.text,
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '600',
   },
   threeSummaryCard: {
     backgroundColor: t.inset,
@@ -2824,6 +3154,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 10,
     padding: 12,
     marginBottom: 10,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
   },
   threeLegLine: {
     color: t.textBody,

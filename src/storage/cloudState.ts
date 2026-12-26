@@ -17,6 +17,7 @@ import type {
   SeasonGoal,
   SeasonHistoryEntry,
   Team,
+  TradeHistoryEntry,
   WaiverEntry,
 } from '../engine/types';
 import { CURRENT_SCHEMA_VERSION } from './migrations';
@@ -40,6 +41,7 @@ export interface CloudStateJson {
   seasonGoals: SeasonGoal[];
   draftPreview: DraftPreview | null;
   prospectScouting: NonNullable<LeagueSnapshot['prospectScouting']>;
+  tradeHistory: TradeHistoryEntry[];
 }
 
 /** Field list of the snapshot that travels in `leagues.state_json`. */
@@ -63,6 +65,7 @@ export function buildCloudStateJson(snapshot: LeagueSnapshot): CloudStateJson {
     seasonGoals: snapshot.seasonGoals ?? [],
     draftPreview: snapshot.draftPreview ?? null,
     prospectScouting: snapshot.prospectScouting ?? {},
+    tradeHistory: snapshot.tradeHistory ?? [],
   };
 }
 
@@ -114,6 +117,7 @@ export function snapshotFromCloudRow(
     seasonGoals: stateJson.seasonGoals,
     draftPreview: stateJson.draftPreview ?? null,
     prospectScouting: stateJson.prospectScouting ?? {},
+    tradeHistory: stateJson.tradeHistory ?? [],
     userTeamId,
     lastSyncedAt,
     cloudRev: row.rev ?? 0,

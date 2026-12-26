@@ -212,6 +212,19 @@ export interface LeagueSnapshot {
   prospectScouting?: Record<string, { visits: number; lastWindow: number }>;
   /** Upcoming draft class preview (optional for old saves; created at season start) */
   draftPreview?: DraftPreview | null;
+  /** Completed user trades, newest first (optional for old saves) */
+  tradeHistory?: TradeHistoryEntry[];
+}
+
+/** One completed trade involving the user's team, for the Trade history log. */
+export interface TradeHistoryEntry {
+  id: string;
+  seasonYear: number;
+  gameDay: number;
+  /** Short summary of the assets exchanged */
+  summary: string;
+  /** Two-team or three-team deal */
+  kind: 'two-team' | 'three-team';
 }
 
 export type OffseasonPhase = 'resign' | 'lottery' | 'draft' | 'freeAgency';

@@ -3,6 +3,22 @@ import { TeamLogoConfig } from './engine/types';
 
 export type ThemeMode = 'dark' | 'light';
 
+/** Shared spacing scale (dp). */
+export const SPACE = { xs: 4, sm: 6, md: 8, lg: 12, xl: 16, xxl: 24 } as const;
+
+/** Shared radius scale (dp). */
+export const RADIUS = { sm: 8, md: 10, lg: 12, xl: 14, pill: 999 } as const;
+
+/** Shared type scale. Sizes pair with AppText's Large text scaling. */
+export const TYPE = {
+  title: { fontSize: 18, fontWeight: '800' as const },
+  cardTitle: { fontSize: 12, fontWeight: '800' as const, letterSpacing: 0.8 },
+  body: { fontSize: 14, fontWeight: '600' as const },
+  meta: { fontSize: 12, fontWeight: '600' as const },
+  small: { fontSize: 11, fontWeight: '700' as const },
+  button: { fontSize: 14, fontWeight: '800' as const },
+} as const;
+
 export const THEME_STORAGE_KEY = 'dynastyhoopsgm-theme';
 
 export interface Theme {
@@ -55,6 +71,14 @@ export interface Theme {
   overlay: string;
   overlayHeavy: string;
   overlaySoft: string;
+  /** Raised-surface shadow (zeroed in dark mode, soft in light mode) */
+  cardShadow: {
+    color: string;
+    opacity: number;
+    radius: number;
+    offsetY: number;
+    elevation: number;
+  };
 }
 
 // ---------- color helpers ----------
@@ -87,11 +111,38 @@ export function withAlpha(hex: string, alpha: number): string {
   return `rgba(${r},${g},${b},${alpha})`;
 }
 
+function relativeLuminance(hex: string): number {
+  const [r, g, b] = hexToRgb(hex);
+  const toLinear = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
+/** WCAG contrast ratio between two hex colors (1 to 21). */
+export function contrastRatio(a: string, b: string): number {
+  const la = relativeLuminance(a);
+  const lb = relativeLuminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
 /** Pick readable text color for a solid background. */
 export function textOn(bg: string): string {
-  const [r, g, b] = hexToRgb(bg);
-  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return lum > 0.6 ? '#0F172A' : '#FFFFFF';
+  const white = contrastRatio('#FFFFFF', bg);
+  const dark = contrastRatio('#0F172A', bg);
+  return white >= dark ? '#FFFFFF' : '#0F172A';
+}
+
+/** Nudges a color toward black/white until it reaches 4.5:1 on every background. */
+function ensureReadable(hex: string, backgrounds: string[], preferDarken: boolean): string {
+  let color = hex;
+  for (let i = 0; i < 24; i++) {
+    const worst = Math.min(...backgrounds.map((bg) => contrastRatio(color, bg)));
+    if (worst >= 4.5) return color;
+    color = shade(color, preferDarken ? -0.08 : 0.08);
+  }
+  return preferDarken ? '#000000' : '#FFFFFF';
 }
 
 // ---------- palettes ----------
@@ -105,9 +156,9 @@ const DARK_BASE = {
   borderSoft: '#1E293B',
   text: '#F8FAFC',
   textBody: '#CBD5E1',
-  textMuted: '#94A3B8',
-  textDim: '#64748B',
-  textFaint: '#475569',
+  textMuted: '#A3B2C7',
+  textDim: '#8C9DB5',
+  textFaint: '#64748B',
   brand: '#F59E0B',
   goldLight: '#FBBF24',
   goldPale: '#FDE68A',
@@ -120,6 +171,7 @@ const DARK_BASE = {
   overlay: 'rgba(2,6,23,0.72)',
   overlayHeavy: 'rgba(2,6,23,0.9)',
   overlaySoft: 'rgba(2,6,23,0.6)',
+  cardShadow: { color: '#000000', opacity: 0, radius: 0, offsetY: 0, elevation: 0 },
 };
 
 const LIGHT_BASE = {
@@ -131,21 +183,22 @@ const LIGHT_BASE = {
   borderSoft: '#E2E8F0',
   text: '#0F172A',
   textBody: '#334155',
-  textMuted: '#64748B',
-  textDim: '#94A3B8',
-  textFaint: '#CBD5E1',
-  brand: '#D97706',
-  goldLight: '#B45309',
-  goldPale: '#92400E',
-  success: '#059669',
+  textMuted: '#526077',
+  textDim: '#475569',
+  textFaint: '#94A3B8',
+  brand: '#B45309',
+  goldLight: '#92400E',
+  goldPale: '#78350F',
+  success: '#047857',
   successSoft: '#D1FAE5',
-  danger: '#DC2626',
+  danger: '#B91C1C',
   dangerSoft: '#FEE2E2',
-  warning: '#D97706',
+  warning: '#B45309',
   warningSoft: '#FEF3C7',
   overlay: 'rgba(15,23,42,0.35)',
   overlayHeavy: 'rgba(15,23,42,0.55)',
   overlaySoft: 'rgba(15,23,42,0.25)',
+  cardShadow: { color: '#0F172A', opacity: 0.08, radius: 10, offsetY: 3, elevation: 2 },
 };
 
 const DEFAULT_ACCENT = '#F59E0B';
@@ -186,11 +239,16 @@ export function buildTheme(
     : base;
   const accent = accentLogo?.primaryColor ?? DEFAULT_ACCENT;
   const isDark = mode === 'dark';
+  const accentText = ensureReadable(
+    isDark ? shade(accent, 0.35) : shade(accent, -0.25),
+    [palette.bg, palette.card],
+    !isDark
+  );
   return {
     mode,
     ...palette,
     accent,
-    accentText: isDark ? shade(accent, 0.35) : shade(accent, -0.25),
+    accentText,
     accentSoft: withAlpha(accent, isDark ? 0.22 : 0.14),
     accentBorder: isDark ? shade(accent, 0.3) : shade(accent, -0.1),
     onAccent: textOn(accent),
@@ -208,9 +266,11 @@ export interface ThemeContextValue {
   highContrast: boolean;
   largeText: boolean;
   haptics: boolean;
+  colorBlind: boolean;
   setHighContrast: (v: boolean) => void;
   setLargeText: (v: boolean) => void;
   setHaptics: (v: boolean) => void;
+  setColorBlind: (v: boolean) => void;
 }
 
 export const ThemeContext = React.createContext<ThemeContextValue>({
@@ -220,9 +280,11 @@ export const ThemeContext = React.createContext<ThemeContextValue>({
   highContrast: false,
   largeText: false,
   haptics: true,
+  colorBlind: false,
   setHighContrast: () => {},
   setLargeText: () => {},
   setHaptics: () => {},
+  setColorBlind: () => {},
 });
 
 export function useTheme() {

@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
-  Modal,
   NativeScrollEvent,
   NativeSyntheticEvent,
-  Pressable,
   ScrollView,
   StyleProp,
   StyleSheet,
@@ -12,10 +10,12 @@ import {
   View,
   ViewStyle,
 } from 'react-native';
-import { Text } from '../components/AppText';
+import { DisplayText, Text } from '../components/AppText';
+import { RatingBar } from '../components/charts';
 import { PlayerFilterModal } from '../components/PlayerFilterModal';
 import { PlayerPortrait } from '../components/PlayerPortrait';
 import { TeamLogo } from '../components/TeamLogo';
+import { EmptyState, Icon, ModalShell, Reveal, Skeleton } from '../components/ui';
 import { getPlayerArchetype } from '../engine/archetype';
 import {
   capScaleFor,
@@ -63,7 +63,8 @@ import {
   profileForRoster,
   suggestedStrategy,
 } from '../engine/teamStyle';
-import { Theme, useTheme } from '../theme';
+import { TYPE, textOn, Theme, useTheme, withAlpha } from '../theme';
+import { hapticSelection, hapticSuccess } from '../app/haptics';
 import {
   AttributeFilterKey,
   countActiveFilters,
@@ -486,6 +487,8 @@ interface RosterScreenProps {
   /** Starred players for the watchlist scope */
   watchlistIds?: string[];
   onToggleWatchlist?: (playerId: string) => void;
+  /** Shows skeleton rows while players are still loading (cloud pull / first load). */
+  loading?: boolean;
 }
 
 export function RosterScreen({
@@ -516,6 +519,7 @@ export function RosterScreen({
   onRunBusy,
   watchlistIds = EMPTY_WATCHLIST,
   onToggleWatchlist,
+  loading = false,
 }: RosterScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -575,6 +579,8 @@ export function RosterScreen({
   const [stylePickerAxis, setStylePickerAxis] = useState<'offense' | 'defense' | null>(null);
   const [styleGuideOpen, setStyleGuideOpen] = useState(false);
   const [styleCollapsed, setStyleCollapsed] = useState(true);
+  const [capDetailsOpen, setCapDetailsOpen] = useState(false);
+  const [moreCategoriesOpen, setMoreCategoriesOpen] = useState(false);
   // Render window keyed to the current filter/sort — auto-resets on change
   // without an effect (react-hooks/set-state-in-effect).
   const filterKey = `${selectedScope}|${playerFilterKey(filters)}|${sortKey}|${sortAsc}`;
@@ -587,7 +593,8 @@ export function RosterScreen({
   const toggleCompare = (playerId: string) => {
     setCompareIds((prev) => {
       if (prev.includes(playerId)) return prev.filter((id) => id !== playerId);
-      if (prev.length >= 2) return [prev[1], playerId];
+      // Keep up to three players; adding a fourth drops the oldest pick.
+      if (prev.length >= 3) return [...prev.slice(1), playerId];
       return [...prev, playerId];
     });
   };
@@ -864,6 +871,56 @@ export function RosterScreen({
     return (team?.deadMoney ?? []).reduce((sum, d) => sum + d.annualSalary, 0);
   }, [selectedScope, teams]);
 
+  // Extra cap items stay behind a compact toggle so the team banner stays short.
+  const capDetails = useMemo(() => {
+    if (!selectedTeam) return [];
+    const notes: string[] = [];
+    if (deadMoney > 0) notes.push(`Dead money $${(deadMoney / 1_000_000).toFixed(1)}M`);
+    const apron = apronTierLabel(payroll, salaryCap);
+    if (apron) notes.push(apron);
+    const floor = getSalaryFloor(salaryCap);
+    if (payroll < floor) {
+      notes.push(`Below floor $${(floor / 1_000_000).toFixed(0)}M`);
+    }
+    if (selectedTeam.id === userTeamId && selectedTeam.usedMidLevelException) {
+      notes.push('MLE used');
+    }
+    if (
+      selectedTeam.id === userTeamId &&
+      (selectedTeam.tradeExceptionAmount ?? 0) > 0
+    ) {
+      notes.push(
+        `TPE $${((selectedTeam.tradeExceptionAmount ?? 0) / 1_000_000).toFixed(1)}M`
+      );
+    }
+    if (selectedTeam.id === userTeamId && waiverRank) notes.push(`Waiver #${waiverRank}`);
+    return notes;
+  }, [selectedTeam, deadMoney, payroll, salaryCap, userTeamId, waiverRank]);
+
+  const styleSummary = useMemo(() => {
+    if (!selectedTeam) return '';
+    const parts = [
+      `Offense: ${OFF_STYLE_LABELS[offStyleOf(selectedTeam.strategy)]}`,
+      `Defense: ${DEF_STYLE_LABELS[defStyleOf(selectedTeam)]}`,
+    ];
+    if (selectedTeam.id === userTeamId) {
+      const storedFocus = normalizeTrainingFocus(selectedTeam);
+      const focusValue = storedFocus === 'none' ? 'offense' : storedFocus;
+      const focusLabel =
+        TRAINING_FOCUSES.find((f) => f.value === focusValue)?.label ?? 'Offense';
+      const intensityValue = isRestingTeam(selectedTeam)
+        ? 'rest'
+        : normalizeTrainingIntensity(selectedTeam);
+      const intensityLabel =
+        TRAINING_INTENSITIES.find((i) => i.value === intensityValue)?.label ?? 'Low';
+      parts.push(`Training: ${focusLabel}/${intensityLabel}`);
+    }
+    return parts.join(' · ');
+  }, [selectedTeam, userTeamId]);
+
+  const isSubsetCategory =
+    category === 'offense' || category === 'defense' || category === 'athleticism';
+
   // Sliding render window: keeps the mounted row count bounded while scrolling.
   // Dropped top rows are replaced by a spacer with their measured height, so
   // the layout above the viewport stays the same and visible rows do not jump.
@@ -1094,7 +1151,11 @@ export function RosterScreen({
           >
             <TouchableOpacity
               style={styles.playerCol}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel={`Open ${item.firstName} ${item.lastName}`}
               onPress={() => {
+                hapticSelection();
                 setInspectedPlayerId(item.id);
                 setExtendOpen(false);
               }}
@@ -1106,23 +1167,33 @@ export function RosterScreen({
                   </View>
                 )}
                 <Text style={styles.playerName} numberOfLines={1}>
-                  {watchlistSet.has(item.id) ? '★ ' : ''}
                   {item.firstName} {item.lastName}
                 </Text>
+                {watchlistSet.has(item.id) && (
+                  <Icon name="star-filled" size={11} color={theme.goldLight} />
+                )}
               </View>
-              <Text style={styles.playerMeta}>
-                {teamTag}
-                {item.position}
-                {item.secondaryPosition ? `/${item.secondaryPosition}` : ''}
-                {item.contract.twoWay ? ' • 2W' : ''} •{' '}
-                {formatHeight(item.heightInches)} • #{item.jerseyNumber}
-                {item.injury && item.injury.daysRemaining > 0
-                  ? item.injury.seasonEnding
-                    ? ` • OUT FOR SEASON`
-                    : ` • INJ ${item.injury.daysRemaining}d`
-                  : ''}
-                {item.onWaivers ? ' • ON WAIVERS' : ''}
-              </Text>
+              <View style={styles.playerMetaRow}>
+                <View style={styles.posPill}>
+                  <Text style={styles.posPillText}>
+                    {item.position}
+                    {item.secondaryPosition ? `/${item.secondaryPosition}` : ''}
+                  </Text>
+                </View>
+                <Text style={styles.playerMeta} numberOfLines={1}>
+                  {teamTag}
+                  {item.contract.twoWay ? '• 2W • ' : ''}
+                  {formatHeight(item.heightInches)} • #{item.jerseyNumber}
+                  {item.onWaivers ? ' • ON WAIVERS' : ''}
+                </Text>
+                {item.injury && item.injury.daysRemaining > 0 && (
+                  <View style={styles.injuryPill}>
+                    <Text style={styles.injuryPillText}>
+                      {item.injury.seasonEnding ? 'OUT' : `INJ ${item.injury.daysRemaining}d`}
+                    </Text>
+                  </View>
+                )}
+              </View>
             </TouchableOpacity>
 
             {visibleColumns.map((col) => {
@@ -1165,10 +1236,12 @@ export function RosterScreen({
       colStyles,
       styles,
       recordRowHeight,
+      theme.goldLight,
     ]
   );
 
   const selectScope = (scope: string) => {
+    hapticSelection();
     resetTableWindow();
     setSelectedScopeState(scope);
   };
@@ -1186,6 +1259,7 @@ export function RosterScreen({
   };
 
   const handleSort = (key: SortKey) => {
+    hapticSelection();
     resetTableWindow();
     if (sortKey === key) {
       setSortAsc((prev) => !prev);
@@ -1197,19 +1271,26 @@ export function RosterScreen({
 
   return (
     <View style={styles.wrapper}>
+      {(() => {
+        const bannerBg = selectedTeam ? selectedTeam.logo.primaryColor : theme.border;
+        const bannerFg = selectedTeam ? textOn(bannerBg) : theme.text;
+        return (
       <View
         style={[
           styles.banner,
-          { backgroundColor: selectedTeam ? selectedTeam.logo.primaryColor : theme.border },
+          {
+            backgroundColor: bannerBg,
+            borderColor: withAlpha(bannerFg, 0.16),
+          },
         ]}
       >
         <TouchableOpacity
-          style={styles.navArrow}
+          style={[styles.navArrow, { backgroundColor: withAlpha(bannerFg, 0.16) }]}
           onPress={() => cycleTeam(-1)}
           accessibilityRole="button"
           accessibilityLabel="Previous team or list"
         >
-          <Text style={styles.navArrowText}>◀</Text>
+          <Icon name="chevron-left" size={18} color={bannerFg} />
         </TouchableOpacity>
 
         <TouchableOpacity
@@ -1219,18 +1300,18 @@ export function RosterScreen({
         >
           {selectedTeam && <TeamLogo logo={selectedTeam.logo} size={32} />}
           <View style={styles.bannerTextColumn}>
-            <Text style={styles.bannerTitle}>
+            <Text style={[styles.bannerTitle, { color: bannerFg }]}>
               {selectedTeam
                 ? `${selectedTeam.city} ${selectedTeam.name} (${selectedTeam.abbreviation})`
                 : selectedScope === 'ALL_PLAYERS'
                   ? 'All League Players'
                   : selectedScope === 'WATCHLIST'
-                    ? '⭐ Watchlist'
+                    ? 'Watchlist'
                     : 'Unsigned Free Agents'}
             </Text>
-            <Text style={styles.bannerSub}>
+            <Text style={[styles.bannerSub, { color: withAlpha(bannerFg, 0.85) }]}>
               {selectedTeam
-                ? `${selectedRosterCount}/15 Roster${selectedTwoWayCount > 0 ? ` (+${selectedTwoWayCount}/${MAX_TWO_WAY_PLAYERS} two-way)` : ''} • Payroll: $${(payroll / 1_000_000).toFixed(1)}M / $${(salaryCap / 1_000_000).toFixed(1)}M${deadMoney > 0 ? ` • Dead $${(deadMoney / 1_000_000).toFixed(1)}M` : ''}${apronTierLabel(payroll, salaryCap) ? ` • ${apronTierLabel(payroll, salaryCap)}` : ''}${payroll < getSalaryFloor(salaryCap) ? ` (Floor: $${(getSalaryFloor(salaryCap) / 1_000_000).toFixed(0)}M)` : ''}${selectedTeam.id === userTeamId && selectedTeam.usedMidLevelException ? ' • MLE used' : ''}${selectedTeam.id === userTeamId && (selectedTeam.tradeExceptionAmount ?? 0) > 0 ? ` • TPE $${((selectedTeam.tradeExceptionAmount ?? 0) / 1_000_000).toFixed(1)}M` : ''}${waiverRank ? ` • Waiver #${waiverRank}` : ''}`
+                ? `${selectedRosterCount}/15 Roster${selectedTwoWayCount > 0 ? ` (+${selectedTwoWayCount}/${MAX_TWO_WAY_PLAYERS} two-way)` : ''} • Payroll: $${(payroll / 1_000_000).toFixed(1)}M / $${(salaryCap / 1_000_000).toFixed(1)}M`
                 : selectedScope === 'ALL_PLAYERS'
                   ? `${filteredPlayers.length} Players League-Wide`
                   : selectedScope === 'WATCHLIST'
@@ -1241,14 +1322,46 @@ export function RosterScreen({
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={styles.navArrow}
+          style={[styles.navArrow, { backgroundColor: withAlpha(bannerFg, 0.16) }]}
           onPress={() => cycleTeam(1)}
           accessibilityRole="button"
           accessibilityLabel="Next team or list"
         >
-          <Text style={styles.navArrowText}>▶</Text>
+          <Icon name="chevron-right" size={18} color={bannerFg} />
         </TouchableOpacity>
       </View>
+        );
+      })()}
+
+      {selectedTeam && capDetails.length > 0 && (
+        <View style={styles.capDetailsWrap}>
+                      <TouchableOpacity
+              style={styles.capDetailsToggle}
+              activeOpacity={0.7}
+              onPress={() => {
+                hapticSelection();
+                setCapDetailsOpen((v) => !v);
+              }}
+              accessibilityRole="button"
+            accessibilityLabel={
+              capDetailsOpen ? 'Hide cap details' : 'Show cap details'
+            }
+            accessibilityState={{ expanded: capDetailsOpen }}
+          >
+            <Text style={styles.capDetailsToggleText}>Cap details</Text>
+            <Icon
+              name={capDetailsOpen ? 'chevron-down' : 'chevron-right'}
+              size={14}
+              color={theme.accentText}
+            />
+          </TouchableOpacity>
+          {capDetailsOpen && (
+            <Reveal>
+              <Text style={styles.capDetailsText}>{capDetails.join(' · ')}</Text>
+            </Reveal>
+          )}
+        </View>
+      )}
 
       <ScrollView
         horizontal
@@ -1299,19 +1412,29 @@ export function RosterScreen({
           style={[styles.chip, selectedScope === 'WATCHLIST' && styles.chipActive]}
           onPress={() => selectScope('WATCHLIST')}
         >
-          <Text
-            style={[
-              styles.chipText,
-              selectedScope === 'WATCHLIST' && styles.chipTextActive,
-            ]}
-          >
-            ★ Watchlist ({watchlistIds.length})
-          </Text>
+          <View style={styles.chipContent}>
+            <Icon
+              name={selectedScope === 'WATCHLIST' ? 'star-filled' : 'star'}
+              size={12}
+              color={selectedScope === 'WATCHLIST' ? theme.accentText : theme.textMuted}
+            />
+            <Text
+              style={[
+                styles.chipText,
+                selectedScope === 'WATCHLIST' && styles.chipTextActive,
+              ]}
+            >
+              Watchlist ({watchlistIds.length})
+            </Text>
+          </View>
         </TouchableOpacity>
         {selectedScope === userTeamId && (
           <TouchableOpacity
             style={styles.chip}
-            onPress={() => setLineupEditOpen(true)}
+            onPress={() => {
+              hapticSelection();
+              setLineupEditOpen(true);
+            }}
           >
             <Text style={styles.chipText}>Edit Lineup</Text>
           </TouchableOpacity>
@@ -1323,7 +1446,11 @@ export function RosterScreen({
           <View style={styles.strategyHeader}>
             <TouchableOpacity
               style={styles.strategyToggle}
-              onPress={() => setStyleCollapsed((v) => !v)}
+              activeOpacity={0.7}
+              onPress={() => {
+                hapticSelection();
+                setStyleCollapsed((v) => !v);
+              }}
               accessibilityRole="button"
               accessibilityLabel={styleCollapsed ? 'Expand team style' : 'Collapse team style'}
               accessibilityState={{ expanded: !styleCollapsed }}
@@ -1331,20 +1458,38 @@ export function RosterScreen({
               <Text style={styles.strategyTitle}>
                 TEAM STYLE{selectedTeam.id === userTeamId ? '' : ' (CPU — read only)'}
               </Text>
-              <Text style={styles.strategyCollapseIcon}>{styleCollapsed ? '▸' : '▾'}</Text>
+              <Icon
+                name={styleCollapsed ? 'chevron-right' : 'chevron-down'}
+                size={16}
+                color={theme.textMuted}
+              />
             </TouchableOpacity>
             <View style={styles.strategyHeaderActions}>
               <TouchableOpacity
                 style={styles.strategyHelpBtn}
-                onPress={() => setStyleGuideOpen(true)}
+                onPress={() => {
+                  hapticSelection();
+                  setStyleGuideOpen(true);
+                }}
+                activeOpacity={0.7}
                 accessibilityRole="button"
                 accessibilityLabel="Open style guide"
+                hitSlop={5}
               >
-                <Text style={styles.strategyHelpBtnText}>?</Text>
+                <Icon name="help" size={18} color={theme.textBody} />
               </TouchableOpacity>
               {selectedTeam.id === userTeamId && matchupStyle && onUpdateStrategy && (
-                <TouchableOpacity style={styles.strategyAutoBtn} onPress={() => onUpdateStrategy(matchupStyle)}
-                  accessibilityRole="button" accessibilityLabel="Apply next opponent style">
+                <TouchableOpacity
+                  style={styles.strategyAutoBtn}
+                  onPress={() => {
+                    hapticSelection();
+                    onUpdateStrategy(matchupStyle);
+                  }}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel="Apply next opponent style"
+                  hitSlop={5}
+                >
                   <Text style={styles.strategyAutoBtnText}>NEXT MATCH</Text>
                 </TouchableOpacity>
               )}
@@ -1354,38 +1499,50 @@ export function RosterScreen({
                 suggestedRosterTraining && (
                   <TouchableOpacity
                     style={styles.strategyAutoBtn}
-                    onPress={() =>
+                    onPress={() => {
+                      hapticSelection();
                       onAutoTeamPlan(
                         suggestedTeamStyle,
                         suggestedRosterTraining.focus,
                         suggestedRosterTraining.intensity
-                      )
-                    }
+                      );
+                    }}
+                    activeOpacity={0.7}
                     accessibilityRole="button"
                     accessibilityLabel="Auto team style and training"
+                    hitSlop={5}
                   >
                     <Text style={styles.strategyAutoBtnText}>AUTO</Text>
                   </TouchableOpacity>
                 )}
             </View>
           </View>
+          {styleCollapsed && (
+            <Text style={styles.strategySummary}>{styleSummary}</Text>
+          )}
           {!styleCollapsed && (() => {
             const editable = selectedTeam.id === userTeamId && !!onUpdateStrategy;
             const curOff = offStyleOf(selectedTeam.strategy);
             const curDef = defStyleOf(selectedTeam);
             return (
-              <View style={styles.strategySingleRow}>
+              <Reveal style={styles.strategySingleRow}>
                 <View style={styles.strategySlot}>
                   <Text style={styles.strategyLabel}>OFFENSE</Text>
                   <TouchableOpacity
                     style={[styles.strategySelectBtn, editable && styles.strategySelectBtnEditable]}
                     disabled={!editable}
-                    onPress={() => editable && setStylePickerAxis('offense')}
+                    onPress={() => {
+                      if (!editable) return;
+                      hapticSelection();
+                      setStylePickerAxis('offense');
+                    }}
                   >
                     <Text style={styles.strategySelectBtnText} numberOfLines={1}>
                       {OFF_STYLE_LABELS[curOff]}
-                      {editable ? ' ▾' : ''}
                     </Text>
+                    {editable && (
+                      <Icon name="chevron-down" size={14} color={theme.textMuted} />
+                    )}
                   </TouchableOpacity>
                 </View>
                 <View style={styles.strategySlot}>
@@ -1393,15 +1550,21 @@ export function RosterScreen({
                   <TouchableOpacity
                     style={[styles.strategySelectBtn, editable && styles.strategySelectBtnEditable]}
                     disabled={!editable}
-                    onPress={() => editable && setStylePickerAxis('defense')}
+                    onPress={() => {
+                      if (!editable) return;
+                      hapticSelection();
+                      setStylePickerAxis('defense');
+                    }}
                   >
                     <Text style={styles.strategySelectBtnText} numberOfLines={1}>
                       {DEF_STYLE_LABELS[curDef]}
-                      {editable ? ' ▾' : ''}
                     </Text>
+                    {editable && (
+                      <Icon name="chevron-down" size={14} color={theme.textMuted} />
+                    )}
                   </TouchableOpacity>
                 </View>
-              </View>
+              </Reveal>
             );
           })()}
           {!styleCollapsed && selectedTeam.id === userTeamId && onUpdateTrainingFocus && (() => {
@@ -1414,7 +1577,7 @@ export function RosterScreen({
               ? 'rest'
               : normalizeTrainingIntensity(selectedTeam);
             return (
-              <View style={{ marginTop: 8 }}>
+              <Reveal style={{ marginTop: 8 }}>
                 <Text style={styles.strategyLabel}>TRAINING FOCUS</Text>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
                   {TRAINING_FOCUSES.map((f) => {
@@ -1461,7 +1624,7 @@ export function RosterScreen({
                     </View>
                   </>
                 )}
-              </View>
+              </Reveal>
             );
           })()}
         </View>
@@ -1480,21 +1643,89 @@ export function RosterScreen({
               { id: 'stats', label: 'Season Stats' },
               { id: 'advanced', label: 'Advanced Stats' },
               { id: 'overview', label: 'Contract & Info' },
-              { id: 'offense', label: 'Offense' },
-              { id: 'defense', label: 'Defense' },
-              { id: 'athleticism', label: 'Athleticism' },
             ] as const
           ).map((tab) => (
             <TouchableOpacity
               key={tab.id}
               style={[styles.catTab, category === tab.id && styles.catTabActive]}
-              onPress={() => setCategory(tab.id)}
+              activeOpacity={0.7}
+              onPress={() => {
+                hapticSelection();
+                setCategory(tab.id);
+              }}
             >
               <Text style={[styles.catTabText, category === tab.id && styles.catTabTextActive]}>
                 {tab.label}
               </Text>
             </TouchableOpacity>
           ))}
+          <TouchableOpacity
+            style={[
+              styles.catTab,
+              moreCategoriesOpen && styles.catTabActive,
+              !moreCategoriesOpen && isSubsetCategory && styles.catTabActive,
+            ]}
+            activeOpacity={0.7}
+            onPress={() => {
+              hapticSelection();
+              if (moreCategoriesOpen) {
+                if (isSubsetCategory) setCategory('all');
+                setMoreCategoriesOpen(false);
+              } else {
+                setMoreCategoriesOpen(true);
+              }
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={
+              moreCategoriesOpen ? 'Hide rating groups' : 'Show rating groups'
+            }
+            accessibilityState={{ expanded: moreCategoriesOpen }}
+          >
+            <View style={styles.catTabContent}>
+              <Text
+                style={[
+                  styles.catTabText,
+                  (moreCategoriesOpen || isSubsetCategory) && styles.catTabTextActive,
+                ]}
+              >
+                {moreCategoriesOpen ? 'Hide' : 'Groups'}
+              </Text>
+              <Icon
+                name={moreCategoriesOpen ? 'chevron-down' : 'chevron-right'}
+                size={13}
+                color={
+                  moreCategoriesOpen || isSubsetCategory ? theme.accentText : theme.textMuted
+                }
+              />
+            </View>
+          </TouchableOpacity>
+          {moreCategoriesOpen && (
+            <Reveal style={styles.groupsReveal}>
+              {(
+                [
+                  { id: 'offense', label: 'Offense' },
+                  { id: 'defense', label: 'Defense' },
+                  { id: 'athleticism', label: 'Athleticism' },
+                ] as const
+              ).map((tab) => (
+                <TouchableOpacity
+                  key={tab.id}
+                  style={[styles.catTab, category === tab.id && styles.catTabActive]}
+                  activeOpacity={0.7}
+                  onPress={() => {
+                    hapticSelection();
+                    setCategory(tab.id);
+                  }}
+                >
+                  <Text
+                    style={[styles.catTabText, category === tab.id && styles.catTabTextActive]}
+                  >
+                    {tab.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </Reveal>
+          )}
         </ScrollView>
 
         <TouchableOpacity
@@ -1517,6 +1748,18 @@ export function RosterScreen({
       </View>
 
       <View style={styles.tableWrap}>
+        {loading ? (
+          <View style={styles.tableSkeleton} accessibilityLabel="Loading players">
+            <Skeleton rows={8} />
+          </View>
+        ) : shownPlayers.length === 0 ? (
+          <EmptyState
+            icon="roster"
+            title="No players found."
+            hint="Try another team or clear your filters."
+          />
+        ) : (
+        <>
         <ScrollView
           ref={headerHScrollRef}
           horizontal
@@ -1539,6 +1782,8 @@ export function RosterScreen({
                 <TouchableOpacity
                   key={col.key}
                   style={colStyles[col.key]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Sort by ${col.label}`}
                   onPress={() => handleSort(col.key)}
                 >
                   <Text style={[styles.headerText, active && styles.sortedHeader]}>
@@ -1578,29 +1823,19 @@ export function RosterScreen({
               </View>
             </ScrollView>
           </ScrollView>
+        </>
+        )}
       </View>
 
       {/* Team picker — jump straight to any franchise or free agency */}
       {teamPickerOpen && (
-      <Modal
+      <ModalShell
         visible={teamPickerOpen}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setTeamPickerOpen(false)}
+        onClose={() => setTeamPickerOpen(false)}
+        closeLabel="Close team picker"
+        title="Choose Team"
+        variant="sheet"
       >
-        <View style={styles.modalOverlay}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setTeamPickerOpen(false)}
-            accessibilityLabel="Close team picker"
-          />
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Choose Team</Text>
-              <TouchableOpacity onPress={() => setTeamPickerOpen(false)}>
-                <Text style={styles.closeText}>Close</Text>
-              </TouchableOpacity>
-            </View>
             <ScrollView style={styles.teamPickerScroll}>
               <View style={styles.teamPickerGrid}>
                 <TouchableOpacity
@@ -1657,7 +1892,7 @@ export function RosterScreen({
                       selectedScope === 'WATCHLIST' && styles.teamPickTextActive,
                     ]}
                   >
-                    ⭐ Watchlist ({watchlistIds.length})
+                    Watchlist ({watchlistIds.length})
                   </Text>
                 </TouchableOpacity>
                 {sortedTeams.map((t) => {
@@ -1680,16 +1915,16 @@ export function RosterScreen({
                         numberOfLines={1}
                       >
                         {t.city} {t.name}
-                        {t.id === userTeamId ? ' ★' : ''}
                       </Text>
+                      {t.id === userTeamId && (
+                        <Icon name="star-filled" size={11} color={theme.goldLight} />
+                      )}
                     </TouchableOpacity>
                   );
                 })}
               </View>
             </ScrollView>
-          </View>
-        </View>
-      </Modal>
+      </ModalShell>
       )}
 
       {/* Player filters — edits stay in a draft until Apply or close */}
@@ -1710,79 +1945,88 @@ export function RosterScreen({
 
       {/* Player Detail & GM Action Modal */}
       {inspectedPlayer && (
-      <Modal
+      <ModalShell
         visible={Boolean(inspectedPlayer)}
         animationType="slide"
-        transparent
-        onRequestClose={() => setInspectedPlayerId(null)}
-      >
-        <View style={styles.modalOverlay}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setInspectedPlayerId(null)}
-            accessibilityLabel="Close player details"
-          />
-          {inspectedPlayer && (
-            <View style={[styles.modalCard, styles.playerModalCard]}>
-              <View style={styles.modalHeader}>
-                <View style={styles.playerHero}>
-                  <PlayerPortrait
-                    player={inspectedPlayer}
-                    team={teams.find((t) => t.id === inspectedPlayer.teamId) ?? null}
-                    size={64}
-                  />
-                  <View style={styles.modalHeaderInfo}>
-                  <Text style={styles.modalTitle}>
-                    #{inspectedPlayer.jerseyNumber} {inspectedPlayer.firstName}{' '}
-                    {inspectedPlayer.lastName}
-                  </Text>
-                  <Text style={styles.modalSub}>
-                    {inspectedPlayer.position}
-                    {inspectedPlayer.secondaryPosition
-                      ? `/${inspectedPlayer.secondaryPosition}`
-                      : ''}{' '}
-                    • {formatHeight(inspectedPlayer.heightInches)} • Age{' '}
-                    {inspectedPlayer.age} • OVR{' '}
-                    <Text
-                      style={{
-                        color: ratingValueColor(inspectedPlayer.ratings.overall),
-                        fontWeight: '800',
-                      }}
+        onClose={() => setInspectedPlayerId(null)}
+        closeLabel="Close player details"
+        cardStyle={styles.playerModalCard}
+        title={(() => {
+          const modalTeam = teams.find((t) => t.id === inspectedPlayer.teamId);
+          const teamColor = modalTeam?.logo.primaryColor ?? theme.accent;
+          return (
+            <View style={styles.playerModalTitleWrap}>
+              <View style={[styles.playerTeamBand, { backgroundColor: teamColor }]} />
+              <View style={styles.playerHero}>
+                <PlayerPortrait
+                  player={inspectedPlayer}
+                  team={modalTeam ?? null}
+                  size={64}
+                />
+                <View style={styles.modalHeaderInfo}>
+                  <View style={styles.playerHeroNameRow}>
+                    <View
+                      style={[
+                        styles.jerseyBadge,
+                        { backgroundColor: teamColor, borderColor: teamColor },
+                      ]}
                     >
-                      {inspectedPlayer.ratings.overall}
-                    </Text>{' '}
-                    / POT{' '}
-                    <Text
-                      style={{
-                        color: ratingValueColor(inspectedPlayer.ratings.potential),
-                        fontWeight: '800',
-                      }}
-                    >
-                      {inspectedPlayer.ratings.potential}
-                    </Text>
-                  </Text>
-                  <View style={styles.archetypeBadge}>
-                    <Text style={styles.archetypeBadgeText}>
-                      {getPlayerArchetype(inspectedPlayer)}
+                      <DisplayText style={[styles.jerseyBadgeText, { color: textOn(teamColor) }]}>
+                        #{inspectedPlayer.jerseyNumber}
+                      </DisplayText>
+                    </View>
+                    <Text style={styles.modalTitle} numberOfLines={2}>
+                      {inspectedPlayer.firstName} {inspectedPlayer.lastName}
                     </Text>
                   </View>
-                  </View>
-                </View>
-                <View style={styles.modalHeaderRight}>
-                  {compareIds.length === 2 && (
-                    <TouchableOpacity
-                      style={styles.compareBtn}
-                      onPress={() => setCompareOpen(true)}
-                    >
-                      <Text style={styles.compareBtnText}>Compare →</Text>
-                    </TouchableOpacity>
-                  )}
-                  <TouchableOpacity onPress={() => setInspectedPlayerId(null)}>
-                    <Text style={styles.closeText}>Close</Text>
-                  </TouchableOpacity>
+              <Text style={styles.modalSub}>
+                {inspectedPlayer.position}
+                {inspectedPlayer.secondaryPosition
+                  ? `/${inspectedPlayer.secondaryPosition}`
+                  : ''}{' '}
+                • {formatHeight(inspectedPlayer.heightInches)} • Age{' '}
+                {inspectedPlayer.age} • OVR{' '}
+                <Text
+                  style={{
+                    color: ratingValueColor(inspectedPlayer.ratings.overall),
+                    fontWeight: '800',
+                  }}
+                >
+                  {inspectedPlayer.ratings.overall}
+                </Text>{' '}
+                / POT{' '}
+                <Text
+                  style={{
+                    color: ratingValueColor(inspectedPlayer.ratings.potential),
+                    fontWeight: '800',
+                  }}
+                >
+                  {inspectedPlayer.ratings.potential}
+                </Text>
+              </Text>
+              <View style={styles.archetypeBadge}>
+                <Text style={styles.archetypeBadgeText}>
+                  {getPlayerArchetype(inspectedPlayer)}
+                </Text>
+              </View>
+              {compareIds.length >= 2 && (
+                <TouchableOpacity
+                  style={styles.compareBtn}
+                  onPress={() => setCompareOpen(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Compare ${compareIds.length} players`}
+                >
+                  <Text style={styles.compareBtnText}>
+                    {compareIds.length > 2 ? `Compare (${compareIds.length}) →` : 'Compare →'}
+                  </Text>
+                </TouchableOpacity>
+              )}
                 </View>
               </View>
-
+            </View>
+          );
+        })()}
+      >
               <ScrollView
                 style={styles.playerModalScroll}
                 contentContainerStyle={styles.playerModalScrollContent}
@@ -1843,21 +2087,76 @@ export function RosterScreen({
                 <>
                   <Text style={styles.modalSection}>CAREER & LEGACY</Text>
                   <View style={styles.infoBox}>
-                  <Text style={styles.infoText}>
-                    {inspectedPlayer.careerStats
-                      ? `${inspectedPlayer.careerStats.gamesPlayed} GP • ${statPerGame(inspectedPlayer.careerStats.points, inspectedPlayer.careerStats.gamesPlayed)} PPG • ${statPerGame(inspectedPlayer.careerStats.rebounds, inspectedPlayer.careerStats.gamesPlayed)} RPG • ${statPerGame(inspectedPlayer.careerStats.assists, inspectedPlayer.careerStats.gamesPlayed)} APG`
-                      : 'Rookie / Year 1'}
+                    <Text style={styles.infoText}>
+                      {inspectedPlayer.careerStats
+                        ? `${inspectedPlayer.careerStats.gamesPlayed} GP • ${statPerGame(inspectedPlayer.careerStats.points, inspectedPlayer.careerStats.gamesPlayed)} PPG • ${statPerGame(inspectedPlayer.careerStats.rebounds, inspectedPlayer.careerStats.gamesPlayed)} RPG • ${statPerGame(inspectedPlayer.careerStats.assists, inspectedPlayer.careerStats.gamesPlayed)} APG`
+                        : 'Rookie / Year 1'}
+                    </Text>
                     {inspectedPlayer.awards &&
-                    (inspectedPlayer.awards.championships > 0 ||
-                      inspectedPlayer.awards.mvps > 0 ||
-                      inspectedPlayer.awards.finalsMvps > 0 ||
-                      (inspectedPlayer.awards.roy ?? 0) > 0 ||
-                      (inspectedPlayer.awards.dpoy ?? 0) > 0 ||
-                      (inspectedPlayer.awards.allStar ?? 0) > 0 ||
-                      (inspectedPlayer.awards.allNba ?? 0) > 0)
-                      ? ` | 🏆x${inspectedPlayer.awards.championships} ⭐MVPx${inspectedPlayer.awards.mvps} 🎖️FMVPx${inspectedPlayer.awards.finalsMvps}${(inspectedPlayer.awards.roy ?? 0) > 0 ? ` 🥇ROYx${inspectedPlayer.awards.roy}` : ''}${(inspectedPlayer.awards.dpoy ?? 0) > 0 ? ` 🛡️DPOYx${inspectedPlayer.awards.dpoy}` : ''}${(inspectedPlayer.awards.allNba ?? 0) > 0 ? ` All-NBAx${inspectedPlayer.awards.allNba}` : ''}${(inspectedPlayer.awards.allStar ?? 0) > 0 ? ` ASGx${inspectedPlayer.awards.allStar}` : ''}`
-                      : ''}
-                  </Text>
+                      (inspectedPlayer.awards.championships > 0 ||
+                        inspectedPlayer.awards.mvps > 0 ||
+                        inspectedPlayer.awards.finalsMvps > 0 ||
+                        (inspectedPlayer.awards.roy ?? 0) > 0 ||
+                        (inspectedPlayer.awards.dpoy ?? 0) > 0 ||
+                        (inspectedPlayer.awards.allStar ?? 0) > 0 ||
+                        (inspectedPlayer.awards.allNba ?? 0) > 0) && (
+                        <View style={styles.awardBadgeRow}>
+                          {inspectedPlayer.awards.championships > 0 && (
+                            <View style={styles.awardBadge}>
+                              <Icon name="trophy" size={12} color={theme.goldLight} />
+                              <Text style={styles.awardBadgeText}>
+                                {inspectedPlayer.awards.championships}x Champ
+                              </Text>
+                            </View>
+                          )}
+                          {inspectedPlayer.awards.mvps > 0 && (
+                            <View style={styles.awardBadge}>
+                              <Icon name="star-filled" size={12} color={theme.goldLight} />
+                              <Text style={styles.awardBadgeText}>
+                                {inspectedPlayer.awards.mvps}x MVP
+                              </Text>
+                            </View>
+                          )}
+                          {inspectedPlayer.awards.finalsMvps > 0 && (
+                            <View style={styles.awardBadge}>
+                              <Icon name="star" size={12} color={theme.goldLight} />
+                              <Text style={styles.awardBadgeText}>
+                                {inspectedPlayer.awards.finalsMvps}x FMVP
+                              </Text>
+                            </View>
+                          )}
+                          {(inspectedPlayer.awards.roy ?? 0) > 0 && (
+                            <View style={styles.awardBadge}>
+                              <Icon name="check" size={12} color={theme.success} />
+                              <Text style={styles.awardBadgeText}>
+                                {inspectedPlayer.awards.roy}x ROY
+                              </Text>
+                            </View>
+                          )}
+                          {(inspectedPlayer.awards.dpoy ?? 0) > 0 && (
+                            <View style={styles.awardBadge}>
+                              <Icon name="lock" size={12} color={theme.textBody} />
+                              <Text style={styles.awardBadgeText}>
+                                {inspectedPlayer.awards.dpoy}x DPOY
+                              </Text>
+                            </View>
+                          )}
+                          {(inspectedPlayer.awards.allNba ?? 0) > 0 && (
+                            <View style={styles.awardBadge}>
+                              <Text style={styles.awardBadgeText}>
+                                {inspectedPlayer.awards.allNba}x All-NBA
+                              </Text>
+                            </View>
+                          )}
+                          {(inspectedPlayer.awards.allStar ?? 0) > 0 && (
+                            <View style={styles.awardBadge}>
+                              <Text style={styles.awardBadgeText}>
+                                {inspectedPlayer.awards.allStar}x All-Star
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                      )}
                   </View>
                 </>
               )}
@@ -2043,8 +2342,12 @@ export function RosterScreen({
                                   extendYears,
                                   extendSalary
                                 );
-                                if (res.ok) setExtendOpen(false);
-                                else Alert.alert('Extension', res.error ?? 'The offer was rejected.');
+                                if (res.ok) {
+                                  hapticSuccess();
+                                  setExtendOpen(false);
+                                } else {
+                                  Alert.alert('Extension', res.error ?? 'The offer was rejected.');
+                                }
                               }}
                             >
                               <Text style={styles.extSubmitText}>Submit Offer</Text>
@@ -2183,6 +2486,7 @@ export function RosterScreen({
                         Alert.alert('Waivers', res.error ?? 'Could not claim the player.');
                         return;
                       }
+                      hapticSuccess();
                       setInspectedPlayerId(null);
                     }}
                   >
@@ -2202,6 +2506,7 @@ export function RosterScreen({
                       }
                       return;
                     }
+                    hapticSuccess();
                     setInspectedPlayerId(null);
                   }}
                 >
@@ -2217,18 +2522,42 @@ export function RosterScreen({
                       styles.vsBtnHalf,
                       watchlistIds.includes(inspectedPlayer.id) && styles.watchBtnActive,
                     ]}
-                    onPress={() => onToggleWatchlist(inspectedPlayer.id)}
+                    activeOpacity={0.7}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      watchlistIds.includes(inspectedPlayer.id)
+                        ? `Remove ${inspectedPlayer.firstName} ${inspectedPlayer.lastName} from watchlist`
+                        : `Add ${inspectedPlayer.firstName} ${inspectedPlayer.lastName} to watchlist`
+                    }
+                    accessibilityState={{ selected: watchlistIds.includes(inspectedPlayer.id) }}
+                    onPress={() => {
+                      hapticSelection();
+                      onToggleWatchlist(inspectedPlayer.id);
+                    }}
                   >
-                    <Text
-                      style={[
-                        styles.vsBtnText,
-                        watchlistIds.includes(inspectedPlayer.id) && styles.vsBtnTextActive,
-                      ]}
-                    >
-                      {watchlistIds.includes(inspectedPlayer.id)
-                        ? '★ On Watchlist'
-                        : '☆ Add to Watchlist'}
-                    </Text>
+                    <View style={styles.vsBtnContent}>
+                      <Icon
+                        name={
+                          watchlistIds.includes(inspectedPlayer.id) ? 'star-filled' : 'star'
+                        }
+                        size={14}
+                        color={
+                          watchlistIds.includes(inspectedPlayer.id)
+                            ? theme.accentText
+                            : theme.textBody
+                        }
+                      />
+                      <Text
+                        style={[
+                          styles.vsBtnText,
+                          watchlistIds.includes(inspectedPlayer.id) && styles.vsBtnTextActive,
+                        ]}
+                      >
+                        {watchlistIds.includes(inspectedPlayer.id)
+                          ? 'On Watchlist'
+                          : 'Add to Watchlist'}
+                      </Text>
+                    </View>
                   </TouchableOpacity>
                 )}
                 <TouchableOpacity
@@ -2237,65 +2566,64 @@ export function RosterScreen({
                     styles.vsBtnHalf,
                     compareIds.includes(inspectedPlayer.id) && styles.vsBtnActive,
                   ]}
-                  onPress={() => toggleCompare(inspectedPlayer.id)}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    compareIds.includes(inspectedPlayer.id)
+                      ? `Remove ${inspectedPlayer.firstName} ${inspectedPlayer.lastName} from compare`
+                      : `Add ${inspectedPlayer.firstName} ${inspectedPlayer.lastName} to compare`
+                  }
+                  accessibilityState={{ selected: compareIds.includes(inspectedPlayer.id) }}
+                  onPress={() => {
+                    hapticSelection();
+                    toggleCompare(inspectedPlayer.id);
+                  }}
                 >
-                  <Text
-                    style={[
-                      styles.vsBtnText,
-                      compareIds.includes(inspectedPlayer.id) && styles.vsBtnTextActive,
-                    ]}
-                  >
-                    {compareIds.includes(inspectedPlayer.id)
-                      ? '✓ Added to Compare'
-                      : 'Add to Compare'}
-                  </Text>
+                  <View style={styles.vsBtnContent}>
+                    {compareIds.includes(inspectedPlayer.id) && (
+                      <Icon name="check" size={14} color={theme.accentText} />
+                    )}
+                    <Text
+                      style={[
+                        styles.vsBtnText,
+                        compareIds.includes(inspectedPlayer.id) && styles.vsBtnTextActive,
+                      ]}
+                    >
+                      {compareIds.includes(inspectedPlayer.id)
+                        ? 'Added to Compare'
+                        : 'Add to Compare'}
+                    </Text>
+                  </View>
                 </TouchableOpacity>
               </View>
               </ScrollView>
-            </View>
-          )}
-        </View>
-      </Modal>
+      </ModalShell>
       )}
 
       {/* Trade Finder results Modal */}
       {finderPlayer && (
-      <Modal
+      <ModalShell
         visible={Boolean(finderPlayer)}
-        animationType="slide"
-        transparent
-        onRequestClose={closeTradeFinder}
+        onClose={closeTradeFinder}
+        closeLabel="Close Trade Finder"
+        cardStyle={styles.finderModalCard}
+        title={
+          <View>
+            <Text style={styles.modalTitle}>Trade Finder</Text>
+            <Text style={styles.modalSub}>
+              {finderPlayer.firstName} {finderPlayer.lastName} • {finderPlayer.position} • OVR{' '}
+              <Text
+                style={{
+                  color: ratingValueColor(finderPlayer.ratings.overall),
+                  fontWeight: '800',
+                }}
+              >
+                {finderPlayer.ratings.overall}
+              </Text>
+            </Text>
+          </View>
+        }
       >
-        <View style={styles.modalOverlay}>
-          {/* Backdrop is a sibling behind the card, so it never wraps the
-              ScrollView. A Pressable parent can block touch-drag scrolling
-              on Android (the wheel still works, dragging does not). */}
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={closeTradeFinder}
-            accessibilityLabel="Close Trade Finder"
-          />
-          {finderPlayer && (
-            <View style={[styles.modalCard, styles.finderModalCard]}>
-              <View style={styles.modalHeader}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.modalTitle}>Trade Finder</Text>
-                  <Text style={styles.modalSub}>
-                    {finderPlayer.firstName} {finderPlayer.lastName} • {finderPlayer.position} • OVR{' '}
-                    <Text
-                      style={{
-                        color: ratingValueColor(finderPlayer.ratings.overall),
-                        fontWeight: '800',
-                      }}
-                    >
-                      {finderPlayer.ratings.overall}
-                    </Text>
-                  </Text>
-                </View>
-                <TouchableOpacity onPress={closeTradeFinder}>
-                  <Text style={styles.closeText}>Close</Text>
-                </TouchableOpacity>
-              </View>
               <ScrollView
                 style={styles.finderScroll}
                 contentContainerStyle={styles.finderResults}
@@ -2398,35 +2726,20 @@ export function RosterScreen({
                   </>
                 )}
               </ScrollView>
-            </View>
-          )}
-        </View>
-      </Modal>
+      </ModalShell>
       )}
 
       {/* Offense / Defense Style Picker Modal */}
       {stylePickerAxis !== null && (
-      <Modal
+      <ModalShell
         visible={stylePickerAxis !== null}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setStylePickerAxis(null)}
+        onClose={() => setStylePickerAxis(null)}
+        closeLabel="Close style picker"
+        title={
+          stylePickerAxis === 'offense' ? 'Select Offense Style' : 'Select Defense Style'
+        }
+        variant="sheet"
       >
-        <View style={styles.modalOverlay}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setStylePickerAxis(null)}
-            accessibilityLabel="Close style picker"
-          />
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>
-                {stylePickerAxis === 'offense' ? 'Select Offense Style' : 'Select Defense Style'}
-              </Text>
-              <TouchableOpacity onPress={() => setStylePickerAxis(null)}>
-                <Text style={styles.closeText}>Close</Text>
-              </TouchableOpacity>
-            </View>
             <ScrollView style={styles.teamPickerScroll}>
               {stylePickerAxis === 'offense' &&
                 (Object.keys(OFF_STYLE_DETAILS) as OffStyle[]).map((key) => {
@@ -2474,32 +2787,17 @@ export function RosterScreen({
                   );
                 })}
             </ScrollView>
-          </View>
-        </View>
-      </Modal>
+      </ModalShell>
       )}
 
       {/* Team Style Guide (?) Modal */}
       {styleGuideOpen && (
-      <Modal
+      <ModalShell
         visible={styleGuideOpen}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setStyleGuideOpen(false)}
+        onClose={() => setStyleGuideOpen(false)}
+        closeLabel="Close style guide"
+        title="Team Style & Training Guide"
       >
-        <View style={styles.modalOverlay}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setStyleGuideOpen(false)}
-            accessibilityLabel="Close style guide"
-          />
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Team Style & Training Guide</Text>
-              <TouchableOpacity onPress={() => setStyleGuideOpen(false)}>
-                <Text style={styles.closeText}>Close</Text>
-              </TouchableOpacity>
-            </View>
             <ScrollView style={styles.teamPickerScroll}>
               <Text style={styles.modalSection}>OFFENSE</Text>
               {(Object.keys(OFF_STYLE_DETAILS) as OffStyle[]).map((key) => {
@@ -2553,130 +2851,140 @@ export function RosterScreen({
                 </View>
               ))}
             </ScrollView>
-          </View>
-        </View>
-      </Modal>
+      </ModalShell>
       )}
 
-      {/* Side-by-side player comparison */}
-      {compareOpen && comparePlayers.length === 2 && (
-      <Modal
-        visible={compareOpen && comparePlayers.length === 2}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setCompareOpen(false)}
+      {/* Side-by-side player comparison (2 or 3 players) */}
+      {compareOpen && comparePlayers.length >= 2 && (
+      <ModalShell
+        visible={compareOpen && comparePlayers.length >= 2}
+        onClose={() => setCompareOpen(false)}
+        closeLabel="Close player comparison"
+        title="Player Comparison"
       >
-        <View style={styles.modalOverlay}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setCompareOpen(false)}
-            accessibilityLabel="Close player comparison"
-          />
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Player Comparison</Text>
-              <TouchableOpacity onPress={() => setCompareOpen(false)}>
-                <Text style={styles.closeText}>Close</Text>
+            <View style={styles.cmpTopRow}>
+              <Text style={styles.cmpCount}>
+                {comparePlayers.length} players selected
+              </Text>
+              <TouchableOpacity
+                style={styles.cmpClearBtn}
+                onPress={() => {
+                  setCompareIds([]);
+                  setCompareOpen(false);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Clear player comparison"
+              >
+                <Text style={styles.cmpClearText}>Clear</Text>
               </TouchableOpacity>
             </View>
-            {comparePlayers.length === 2 && (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                <View>
-                  <View style={[styles.cmpRow, styles.cmpHeader]}>
-                    <View style={styles.cmpLabelCell} />
-                    {comparePlayers.map((p) => (
-                      <View key={p.id} style={styles.cmpNameCell}>
-                        <Text style={styles.cmpName} numberOfLines={1}>
-                          {p.firstName} {p.lastName}
-                        </Text>
-                        <Text style={styles.cmpMeta}>
-                          {p.position} • {formatHeight(p.heightInches)} • Age {p.age}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
-                  {COMPARE_ROWS.map((row) => {
-                    const a = row.get(comparePlayers[0]);
-                    const b = row.get(comparePlayers[1]);
-                    const aText = row.format ? row.format(comparePlayers[0]) : String(a);
-                    const bText = row.format ? row.format(comparePlayers[1]) : String(b);
-                    const aWins = a > b;
-                    const bWins = b > a;
-                    const isOverall = row.key === 'overall' || row.key === 'potential';
-                    const aGrade = ATTRIBUTE_RATING_KEYS.has(row.key)
-                      ? ratingGrade(Number(a))
-                      : null;
-                    const bGrade = ATTRIBUTE_RATING_KEYS.has(row.key)
-                      ? ratingGrade(Number(b))
-                      : null;
-                    const aColor = aGrade
-                      ? ratingGradeColor(aGrade)
-                      : isOverall
-                        ? ratingValueColor(Number(a))
-                        : null;
-                    const bColor = bGrade
-                      ? ratingGradeColor(bGrade)
-                      : isOverall
-                        ? ratingValueColor(Number(b))
-                        : null;
-                    return (
-                      <View key={row.key} style={styles.cmpRow}>
-                        <Text style={styles.cmpLabel}>{row.label}</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <View>
+                <View style={[styles.cmpRow, styles.cmpHeader]}>
+                  <View style={styles.cmpLabelCell} />
+                  {comparePlayers.map((p) => (
+                    <View key={p.id} style={styles.cmpNameCell}>
+                      <Text style={styles.cmpName} numberOfLines={1}>
+                        {p.firstName} {p.lastName}
+                      </Text>
+                      <Text style={styles.cmpMeta}>
+                        {p.position} • {formatHeight(p.heightInches)} • Age {p.age}
+                      </Text>
+                      <View style={styles.cmpBarRow}>
+                        <Text style={styles.cmpBarLabel}>OVR</Text>
                         <Text
                           style={[
-                            styles.cmpVal,
-                            aWins && styles.cmpWin,
-                            aColor ? { color: aColor } : null,
+                            styles.cmpBarVal,
+                            { color: ratingValueColor(p.ratings.overall) },
                           ]}
                         >
-                          {aGrade ?? aText}
+                          {p.ratings.overall}
                         </Text>
+                        <RatingBar
+                          value={p.ratings.overall}
+                          color={ratingValueColor(p.ratings.overall)}
+                          height={4}
+                          style={styles.cmpBar}
+                        />
+                      </View>
+                      <View style={styles.cmpBarRow}>
+                        <Text style={styles.cmpBarLabel}>POT</Text>
                         <Text
                           style={[
-                            styles.cmpVal,
-                            bWins && styles.cmpWin,
-                            bColor ? { color: bColor } : null,
+                            styles.cmpBarVal,
+                            { color: ratingValueColor(p.ratings.potential) },
                           ]}
                         >
-                          {bGrade ?? bText}
+                          {p.ratings.potential}
                         </Text>
+                        <RatingBar
+                          value={p.ratings.potential}
+                          color={ratingValueColor(p.ratings.potential)}
+                          height={4}
+                          style={styles.cmpBar}
+                        />
                       </View>
-                    );
-                  })}
+                    </View>
+                  ))}
                 </View>
-              </ScrollView>
-            )}
-          </View>
-        </View>
-      </Modal>
+                {COMPARE_ROWS.map((row) => {
+                  const values = comparePlayers.map((p) => row.get(p));
+                  const best = Math.max(...values);
+                  const hasWinner = values.some((v) => v !== best);
+                  const isOverall = row.key === 'overall' || row.key === 'potential';
+                  return (
+                    <View key={row.key} style={styles.cmpRow}>
+                      <Text style={styles.cmpLabel}>{row.label}</Text>
+                      {comparePlayers.map((p, i) => {
+                        const value = values[i];
+                        const text = row.format ? row.format(p) : String(value);
+                        const wins = hasWinner && value === best;
+                        const grade = ATTRIBUTE_RATING_KEYS.has(row.key)
+                          ? ratingGrade(Number(value))
+                          : null;
+                        const color = grade
+                          ? ratingGradeColor(grade)
+                          : isOverall
+                            ? ratingValueColor(Number(value))
+                            : null;
+                        const shown = grade ?? text;
+                        return (
+                          <Text
+                            key={p.id}
+                            style={[
+                              styles.cmpVal,
+                              wins && styles.cmpWin,
+                              color ? { color } : null,
+                            ]}
+                            accessibilityLabel={`${p.firstName} ${p.lastName} ${row.label}: ${shown}${wins ? ', best' : ''}`}
+                          >
+                            {shown}
+                          </Text>
+                        );
+                      })}
+                    </View>
+                  );
+                })}
+              </View>
+            </ScrollView>
+      </ModalShell>
       )}
       {/* Lineup editor — starters + rotation minutes for the user team */}
       {lineupEditOpen && (
-      <Modal
+      <ModalShell
         visible={lineupEditOpen}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setLineupEditOpen(false)}
+        onClose={() => setLineupEditOpen(false)}
+        closeLabel="Close lineup editor"
+        title={
+          <>
+            <Text style={styles.modalTitle}>Edit Lineup</Text>
+            <Text style={styles.modalSub}>
+              Starters {userStarterIds.length}/5 •{' '}
+              {userRosterSorted.filter((p) => p.rotationMinutes > 0).length} in rotation
+            </Text>
+          </>
+        }
       >
-        <View style={styles.modalOverlay}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setLineupEditOpen(false)}
-            accessibilityLabel="Close lineup editor"
-          />
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <View>
-                <Text style={styles.modalTitle}>Edit Lineup</Text>
-                <Text style={styles.modalSub}>
-                  Starters {userStarterIds.length}/5 •{' '}
-                  {userRosterSorted.filter((p) => p.rotationMinutes > 0).length} in rotation
-                </Text>
-              </View>
-              <TouchableOpacity onPress={() => setLineupEditOpen(false)}>
-                <Text style={styles.closeText}>Done</Text>
-              </TouchableOpacity>
-            </View>
             <View style={styles.posMinRow}>
               {(['PG', 'SG', 'SF', 'PF', 'C'] as const).map((pos) => (
                 <View key={pos} style={styles.posMinBox}>
@@ -2724,7 +3032,11 @@ export function RosterScreen({
                       }
                       accessibilityState={{ selected: isStarter, disabled: starterLocked }}
                     >
-                      <Text style={styles.lineupStarText}>{isStarter ? '★' : '☆'}</Text>
+                      <Icon
+                        name={isStarter ? 'star-filled' : 'star'}
+                        size={18}
+                        color={isStarter ? theme.goldLight : theme.textMuted}
+                      />
                     </TouchableOpacity>
                     <View style={styles.lineupPlayerCol}>
                       <Text style={styles.lineupName} numberOfLines={1}>
@@ -2767,9 +3079,7 @@ export function RosterScreen({
               Tap the star to set starters (max 5). Minutes are per-game rotation targets
               (0–42). Injured players stay listed — they return automatically.
             </Text>
-          </View>
-        </View>
-      </Modal>
+      </ModalShell>
       )}
     </View>
   );
@@ -2861,22 +3171,22 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     marginBottom: 8,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.12)',
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
   },
   navArrow: {
     flexShrink: 0,
-    minWidth: 38,
-    minHeight: 38,
+    minWidth: 44,
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 10,
     paddingVertical: 6,
     backgroundColor: 'rgba(0,0,0,0.28)',
     borderRadius: 6,
-  },
-  navArrowText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '700',
   },
   bannerCenter: {
     flex: 1,
@@ -2900,6 +3210,29 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     lineHeight: 16,
     marginTop: 2,
   },
+  capDetailsWrap: {
+    marginHorizontal: 12,
+    marginBottom: 8,
+  },
+  capDetailsToggle: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 8,
+    paddingHorizontal: 2,
+  },
+  capDetailsToggleText: {
+    color: t.accentText,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  capDetailsText: {
+    color: t.textMuted,
+    fontSize: 12,
+    lineHeight: 16,
+    marginTop: 2,
+  },
   strategyCard: {
     backgroundColor: t.card,
     borderRadius: 10,
@@ -2909,6 +3242,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderWidth: 1,
     borderColor: t.border,
     gap: 8,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
   },
   strategyHeader: {
     flexDirection: 'row',
@@ -2921,11 +3259,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-  },
-  strategyCollapseIcon: {
-    color: t.textMuted,
-    fontSize: 14,
-    fontWeight: '800',
+    minHeight: 36,
   },
   strategyHeaderActions: {
     flexDirection: 'row',
@@ -2936,22 +3270,19 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     backgroundColor: t.inset,
     borderWidth: 1,
     borderColor: t.border,
-    borderRadius: 6,
-    width: 24,
-    height: 22,
+    borderRadius: 8,
+    width: 34,
+    height: 34,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  strategyHelpBtnText: {
-    color: t.textBody,
-    fontSize: 12,
-    fontWeight: '800',
-  },
   strategyAutoBtn: {
     backgroundColor: t.accent,
-    borderRadius: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    minHeight: 34,
+    justifyContent: 'center',
   },
   strategyAutoBtnText: {
     color: t.onAccent,
@@ -2964,6 +3295,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.5,
+  },
+  strategySummary: {
+    color: t.textBody,
+    fontSize: 12,
+    fontWeight: '600',
   },
   strategySingleRow: {
     flexDirection: 'row',
@@ -2979,6 +3315,10 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontWeight: '800',
   },
   strategySelectBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
     backgroundColor: t.inset,
     borderRadius: 6,
     paddingHorizontal: 10,
@@ -3275,6 +3615,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   headerScroll: {
     flexGrow: 0,
     flexShrink: 0,
+    zIndex: 2,
   },
   tableScroll: {
     flex: 1,
@@ -3290,9 +3631,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'transparent',
   },
   catTabActive: {
-    backgroundColor:t.accentSoft,
+    backgroundColor: t.accentSoft,
+    borderColor: t.accentBorder,
   },
   catTabText: {
     color: t.textMuted,
@@ -3301,7 +3645,17 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   catTabTextActive: {
     color: t.accentText,
-    fontWeight: '700',
+    fontWeight: '800',
+  },
+  catTabContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  groupsReveal: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   row: {
     flexDirection: 'row',
@@ -3311,11 +3665,17 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderBottomColor: t.borderSoft,
   },
   altRow: {
-    backgroundColor:t.inset,
+    backgroundColor: t.card,
   },
   headerRow: {
     backgroundColor: t.card,
     borderBottomColor: t.border,
+    borderBottomWidth: 2,
+    shadowColor: '#000000',
+    shadowOpacity: 0.18,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 4,
   },
   playerCol: {
     width: 148,
@@ -3347,10 +3707,49 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontWeight: '700',
     flexShrink: 1,
   },
+  playerMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 2,
+  },
   playerMeta: {
     color: t.textMuted,
-    fontSize: 11,
-    marginTop: 1,
+    fontSize: TYPE.small.fontSize,
+    fontWeight: TYPE.small.fontWeight,
+    flexShrink: 1,
+    fontVariant: ['tabular-nums'],
+  },
+  posPill: {
+    backgroundColor: t.bg,
+    borderWidth: 1,
+    borderColor: t.borderSoft,
+    borderRadius: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+  },
+  posPillText: {
+    color: t.textMuted,
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.3,
+  },
+  injuryPill: {
+    backgroundColor: t.dangerSoft,
+    borderRadius: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+  },
+  injuryPillText: {
+    color: t.danger,
+    fontSize: 8,
+    fontWeight: '800',
+    letterSpacing: 0.2,
+  },
+  chipContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
   cell: {
     paddingVertical: 9,
@@ -3370,18 +3769,10 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     color: t.textBody,
     fontSize: 13,
     textAlign: 'center',
+    fontVariant: ['tabular-nums'],
   },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: t.overlayHeavy,
-    justifyContent: 'center',
-    padding: 16,
-  },
-  modalCard: {
-    backgroundColor: t.card,
-    borderRadius: 12,
-    padding: 16,
-    maxHeight: '88%',
+  tableSkeleton: {
+    padding: 12,
   },
   playerModalCard: {
     maxHeight: '88%',
@@ -3392,15 +3783,33 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   playerModalScrollContent: {
     paddingBottom: 8,
   },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: 12,
+  playerModalTitleWrap: { flex: 1 },
+  playerTeamBand: {
+    height: 4,
+    borderRadius: 2,
+    marginBottom: 10,
   },
   playerHero: { flex: 1, flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  playerHeroNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  jerseyBadge: {
+    minWidth: 34,
+    height: 28,
+    paddingHorizontal: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  jerseyBadgeText: {
+    fontSize: 18,
+    fontWeight: '400',
+    lineHeight: 22,
+  },
   modalHeaderInfo: { flex: 1, paddingRight: 10 },
-  modalHeaderRight: { flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 4 },
   compareBtn: {
     backgroundColor: t.card,
     borderWidth: 1,
@@ -3429,8 +3838,36 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     backgroundColor: t.accentSoft,
     borderColor: t.accentBorder,
   },
+  vsBtnContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   vsBtnText: { color: t.textBody, fontWeight: '700', fontSize: 13 },
   vsBtnTextActive: { color: t.accentText },
+  awardBadgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 8,
+  },
+  awardBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: t.card,
+    borderWidth: 1,
+    borderColor: t.borderSoft,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+  },
+  awardBadgeText: {
+    color: t.textBody,
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   cmpRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -3439,10 +3876,30 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderBottomColor: t.border,
   },
   cmpHeader: { borderBottomWidth: 2, borderBottomColor: t.textFaint },
+  cmpTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  cmpCount: { color: t.textMuted, fontSize: 12, fontWeight: '700' },
+  cmpClearBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: t.border,
+    backgroundColor: t.inset,
+  },
+  cmpClearText: { color: t.textBody, fontSize: 12, fontWeight: '800' },
   cmpLabelCell: { width: 52 },
   cmpNameCell: { width: 130, paddingHorizontal: 6 },
   cmpName: { color: t.text, fontSize: 13, fontWeight: '800' },
-  cmpMeta: { color: t.textMuted, fontSize: 11 },
+  cmpMeta: { color: t.textMuted, fontSize: 11, marginBottom: 4 },
+  cmpBarRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
+  cmpBarLabel: { color: t.textMuted, fontSize: 10, fontWeight: '700', width: 24 },
+  cmpBarVal: { fontSize: 11, fontWeight: '800', width: 20, textAlign: 'right' },
+  cmpBar: { flex: 1, minWidth: 24 },
   cmpLabel: { color: t.textMuted, fontSize: 12, fontWeight: '700', width: 52 },
   cmpVal: {
     color: t.textBody,
@@ -3452,7 +3909,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     textAlign: 'center',
   },
   cmpWin: { color: t.success },
-  modalTitle: { color: t.text, fontSize: 17, fontWeight: '800' },
+  modalTitle: { color: t.text, fontSize: 17, fontWeight: '800', flexShrink: 1 },
   modalSub: { color: t.textMuted, fontSize: 13, marginTop: 2 },
   archetypeBadge: {
     alignSelf: 'flex-start',
@@ -3469,7 +3926,6 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontSize: 12,
     fontWeight: '800',
   },
-  closeText: { color: t.accentText, fontSize: 14, fontWeight: '700' },
   modalSection: {
     color: t.textMuted,
     fontSize: 11,
@@ -3494,8 +3950,13 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderLeftWidth: StyleSheet.hairlineWidth,
     borderLeftColor: t.border,
   },
-  statVal: { color: t.text, fontSize: 14, fontWeight: '800' },
-  statLbl: { color: t.textMuted, fontSize: 10, marginTop: 2 },
+  statVal: {
+    color: t.text,
+    fontSize: 14,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  statLbl: { color: t.textMuted, fontSize: 11, marginTop: 2 },
   noteText: { color: t.textMuted, fontSize: 13, lineHeight: 18, marginTop: 6 },
   infoBox: {
     backgroundColor: t.inset,
@@ -3654,11 +4115,6 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     width: 34,
     alignItems: 'center',
     paddingVertical: 4,
-  },
-  lineupStarText: {
-    color: t.goldLight,
-    fontSize: 22,
-    fontWeight: '800',
   },
   lineupPlayerCol: {
     flex: 1,

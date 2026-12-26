@@ -146,7 +146,7 @@ test('migrateSnapshot: a legacy v0 save gets every backfill and the current sche
   const migrated = migrateSnapshot(before);
 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(CURRENT_SCHEMA_VERSION, 17);
+  assert.equal(CURRENT_SCHEMA_VERSION, 18);
   // v6 -> v7: in-season saves get a preview of the next draft class.
   assert.equal(migrated.draftPreview?.draftYear, 2027);
   assert.equal(migrated.draftPreview?.prospects.length, draftClassSizeFor(16));
@@ -578,6 +578,7 @@ test('buildCloudStateJson: includes every snapshot field in the cloud payload', 
     'schemaVersion',
     'seasonGoals',
     'teams',
+    'tradeHistory',
     'waivers',
     'watchlistIds',
   ]);
@@ -619,6 +620,7 @@ test('buildCloudStateJson: a minimal snapshot fills defaults for optional fields
   assert.deepEqual(stateJson.waivers, []);
   assert.deepEqual(stateJson.seasonGoals, []);
   assert.equal(stateJson.draftPreview, null);
+  assert.deepEqual(stateJson.tradeHistory, []);
 });
 
 test('cloud push then pull round-trips every field', () => {
@@ -665,6 +667,7 @@ test('cloud push then pull round-trips every field', () => {
   assert.deepEqual(pulled.waivers, snap.waivers);
   assert.deepEqual(pulled.seasonGoals, snap.seasonGoals);
   assert.deepEqual(pulled.draftPreview, snap.draftPreview);
+  assert.deepEqual(pulled.tradeHistory, []);
   assert.equal(pulled.userTeamId, 'W1');
   assert.equal(pulled.lastSyncedAt, syncedAt);
   assert.equal(pulled.cloudRev, 7);

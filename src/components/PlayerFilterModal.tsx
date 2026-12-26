@@ -1,7 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Modal,
-  Pressable,
   ScrollView,
   StyleSheet,
   TextInput,
@@ -9,8 +7,10 @@ import {
   View,
 } from 'react-native';
 import { Text } from './AppText';
+import { Button, Icon, ModalShell } from './ui';
+import { hapticSelection, hapticSuccess } from '../app/haptics';
 import type { Player, Position, Team } from '../engine/types';
-import { Theme, useTheme } from '../theme';
+import { Theme, TYPE, useTheme } from '../theme';
 import {
   AGE_SLIDER_MAX,
   AGE_SLIDER_MIN,
@@ -74,15 +74,18 @@ export function PlayerFilterModal({
   const patch = (p: Partial<PlayerFilterState>) =>
     setDraft((prev) => ({ ...prev, ...p }));
 
-  const togglePosFilter = (pos: Position) =>
+  const togglePosFilter = (pos: Position) => {
+    hapticSelection();
     setDraft((prev) => ({
       ...prev,
       posFilters: prev.posFilters.includes(pos)
         ? prev.posFilters.filter((p) => p !== pos)
         : [...prev.posFilters, pos],
     }));
+  };
 
-  const toggleAttr = (key: AttributeFilterKey) =>
+  const toggleAttr = (key: AttributeFilterKey) => {
+    hapticSelection();
     setDraft((prev) => {
       if (prev.attrFilters.some((f) => f.key === key)) {
         return { ...prev, attrFilters: prev.attrFilters.filter((f) => f.key !== key) };
@@ -90,6 +93,7 @@ export function PlayerFilterModal({
       if (prev.attrFilters.length >= MAX_ATTRIBUTE_FILTERS) return prev;
       return { ...prev, attrFilters: [...prev.attrFilters, { key, min: 80 }] };
     });
+  };
 
   const setAttrMin = (key: AttributeFilterKey, min: number) =>
     setDraft((prev) => ({
@@ -104,34 +108,39 @@ export function PlayerFilterModal({
   );
 
   // Every way of closing the window applies the current draft values.
-  const applyAndClose = () => onApply(draft);
+  const applyAndClose = () => {
+    hapticSuccess();
+    onApply(draft);
+  };
 
   return (
-    <Modal visible animationType="slide" transparent onRequestClose={applyAndClose}>
-      <View style={styles.modalOverlay}>
-        {/* Backdrop is a sibling behind the card, so it never wraps the
-            ScrollView. A Pressable parent can block touch-drag scrolling
-            on Android (the wheel still works, dragging does not). */}
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={applyAndClose}
-          accessibilityLabel="Close Filters"
-        />
-        <View style={[styles.modalCard, styles.filterModalCard]}>
-          <View style={styles.modalHeader}>
-            {view !== 'main' ? (
-              <TouchableOpacity onPress={() => setView('main')}>
-                <Text style={styles.backText}>‹ Back</Text>
-              </TouchableOpacity>
-            ) : (
-              <Text style={styles.modalTitle}>
-                Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
-              </Text>
-            )}
-            <TouchableOpacity onPress={applyAndClose}>
-              <Text style={styles.closeText}>Done</Text>
-            </TouchableOpacity>
-          </View>
+    <ModalShell
+      visible
+      animationType="slide"
+      onClose={applyAndClose}
+      closeLabel="Close Filters"
+      maxHeight="88%"
+      variant="sheet"
+      title={
+        view !== 'main' ? (
+          <TouchableOpacity activeOpacity={0.7}
+            onPress={() => {
+              hapticSelection();
+              setView('main');
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Back to filters"
+            hitSlop={10}
+            style={styles.backRow}
+          >
+            <Icon name="chevron-left" size={16} color={theme.accentText} />
+            <Text style={styles.backText}>Back</Text>
+          </TouchableOpacity>
+        ) : (
+          `Filters${activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}`
+        )
+      }
+    >
           {view === 'attr' ? (
             <ScrollView style={styles.filterModalScroll} scrollEnabled={!sliding}>
               <Text style={styles.filterLabel}>
@@ -142,13 +151,16 @@ export function PlayerFilterModal({
                   const active = draft.attrFilters.some((f) => f.key === col.key);
                   const atCap = draft.attrFilters.length >= MAX_ATTRIBUTE_FILTERS;
                   return (
-                    <TouchableOpacity
+                    <TouchableOpacity activeOpacity={0.7}
                       key={col.key}
                       style={[
                         styles.teamPickChip,
                         active && styles.teamPickChipActive,
                         !active && atCap && styles.chipDisabled,
                       ]}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${col.label} attribute filter`}
+                      accessibilityState={{ selected: active, disabled: !active && atCap }}
                       onPress={() => toggleAttr(col.key)}
                     >
                       <Text
@@ -175,7 +187,12 @@ export function PlayerFilterModal({
                   <View key={f.key} style={styles.attrFilterBlock}>
                     <View style={styles.attrFilterHead}>
                       <Text style={styles.filterLabel}>{label} MINIMUM</Text>
-                      <TouchableOpacity onPress={() => toggleAttr(f.key)}>
+                      <TouchableOpacity
+                        activeOpacity={0.7}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${label} attribute filter`}
+                        onPress={() => toggleAttr(f.key)}
+                      >
                         <Text style={styles.attrRemoveText}>Remove</Text>
                       </TouchableOpacity>
                     </View>
@@ -192,8 +209,10 @@ export function PlayerFilterModal({
                 );
               })}
               {draft.attrFilters.length > 0 && (
-                <TouchableOpacity
+                <TouchableOpacity activeOpacity={0.7}
                   style={styles.clearAllBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear attribute filters"
                   onPress={() => patch({ attrFilters: [] })}
                 >
                   <Text style={styles.clearAllBtnText}>Clear Attribute Filters</Text>
@@ -205,33 +224,44 @@ export function PlayerFilterModal({
               <Text style={styles.filterLabel}>CONFERENCE</Text>
               <View style={styles.filterChipWrap}>
                 {CONF_FILTER_OPTIONS.map(([v, label]) => (
-                  <TouchableOpacity
+                  <TouchableOpacity activeOpacity={0.7}
                     key={v}
                     style={[styles.filterChip, draft.confFilter === v && styles.chipActive]}
-                    onPress={() =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        confFilter: v,
-                        teamFilter:
+                    accessibilityRole="button"
+                    accessibilityLabel={`Conference ${label}`}
+                    accessibilityState={{ selected: draft.confFilter === v }}
+                    onPress={() => {
+                        hapticSelection();
+                        setDraft((prev) => ({
+                          ...prev,
+                          confFilter: v,
+                          teamFilter:
                           v !== 'ALL' &&
                           prev.teamFilter &&
                           teams.find((t) => t.id === prev.teamFilter)?.conference !== v
                             ? null
-                            : prev.teamFilter,
-                      }))
-                    }
-                  >
+                                                        : prev.teamFilter,
+                        }));
+                      }}
+                    >
                     <Text style={styles.chipText}>{label}</Text>
                   </TouchableOpacity>
                 ))}
               </View>
               <Text style={styles.filterLabel}>TEAM</Text>
               <View style={styles.teamPickerGrid}>
-                <TouchableOpacity
+                <TouchableOpacity activeOpacity={0.7}
                   style={[
                     styles.teamPickChip,
                     draft.teamFilter === null && styles.teamPickChipActive,
                   ]}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    draft.confFilter === 'ALL'
+                      ? 'All Teams'
+                      : `All ${draft.confFilter} teams`
+                  }
+                  accessibilityState={{ selected: draft.teamFilter === null }}
                   onPress={() => patch({ teamFilter: null })}
                 >
                   <Text
@@ -250,9 +280,12 @@ export function PlayerFilterModal({
                   .map((t) => {
                     const active = t.id === draft.teamFilter;
                     return (
-                      <TouchableOpacity
+                      <TouchableOpacity activeOpacity={0.7}
                         key={t.id}
                         style={[styles.teamPickChip, active && styles.teamPickChipActive]}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${t.city} ${t.name}`}
+                        accessibilityState={{ selected: active }}
                         onPress={() => patch({ teamFilter: t.id })}
                       >
                         <TeamLogo logo={t.logo} size={18} />
@@ -284,6 +317,7 @@ export function PlayerFilterModal({
               <View style={styles.searchRow}>
                 <TextInput
                   style={[styles.searchInput, styles.searchInputRow]}
+                  accessibilityLabel="Search players by name"
                   placeholder="Search by first or last name..."
                   placeholderTextColor={theme.textDim}
                   value={draft.searchText}
@@ -292,8 +326,10 @@ export function PlayerFilterModal({
                   autoCorrect={false}
                 />
                 {draft.searchText.length > 0 && (
-                  <TouchableOpacity
+                  <TouchableOpacity activeOpacity={0.7}
                     style={styles.searchClearBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear player search"
                     onPress={() => patch({ searchText: '' })}
                   >
                     <Text style={styles.searchClearText}>Clear</Text>
@@ -303,19 +339,25 @@ export function PlayerFilterModal({
 
               <Text style={styles.filterLabel}>POSITION</Text>
               <View style={styles.filterChipWrap}>
-                <TouchableOpacity
+                <TouchableOpacity activeOpacity={0.7}
                   style={[styles.filterChip, draft.posFilters.length === 0 && styles.chipActive]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Any position"
+                  accessibilityState={{ selected: draft.posFilters.length === 0 }}
                   onPress={() => patch({ posFilters: [] })}
                 >
                   <Text style={styles.chipText}>Any</Text>
                 </TouchableOpacity>
                 {(['PG', 'SG', 'SF', 'PF', 'C'] as const).map((pos) => (
-                  <TouchableOpacity
+                  <TouchableOpacity activeOpacity={0.7}
                     key={pos}
                     style={[
                       styles.filterChip,
                       draft.posFilters.includes(pos) && styles.chipActive,
                     ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Position ${pos}`}
+                    accessibilityState={{ selected: draft.posFilters.includes(pos) }}
                     onPress={() => togglePosFilter(pos)}
                   >
                     <Text style={styles.chipText}>{pos}</Text>
@@ -323,9 +365,15 @@ export function PlayerFilterModal({
                 ))}
               </View>
               <View style={[styles.filterChipWrap, styles.filterToggleRow]}>
-                <TouchableOpacity
+                <TouchableOpacity activeOpacity={0.7}
                   style={[styles.filterChip, draft.includeSecondaryPos && styles.chipActive]}
-                  onPress={() => patch({ includeSecondaryPos: !draft.includeSecondaryPos })}
+                  accessibilityRole="button"
+                  accessibilityLabel="Include secondary positions"
+                  accessibilityState={{ selected: draft.includeSecondaryPos }}
+                  onPress={() => {
+                    hapticSelection();
+                    patch({ includeSecondaryPos: !draft.includeSecondaryPos });
+                  }}
                 >
                   <Text style={styles.chipText}>
                     {draft.includeSecondaryPos
@@ -435,9 +483,15 @@ export function PlayerFilterModal({
                 onSlidingChange={setSliding}
               />
               <View style={[styles.filterChipWrap, styles.filterToggleRow]}>
-                <TouchableOpacity
+                <TouchableOpacity activeOpacity={0.7}
                   style={[styles.filterChip, draft.expiringOnly && styles.chipActive]}
-                  onPress={() => patch({ expiringOnly: !draft.expiringOnly })}
+                  accessibilityRole="button"
+                  accessibilityLabel="Expiring contracts only"
+                  accessibilityState={{ selected: draft.expiringOnly }}
+                  onPress={() => {
+                    hapticSelection();
+                    patch({ expiringOnly: !draft.expiringOnly });
+                  }}
                 >
                   <Text style={styles.chipText}>
                     {draft.expiringOnly
@@ -450,10 +504,16 @@ export function PlayerFilterModal({
               <Text style={styles.filterLabel}>INJURY</Text>
               <View style={styles.filterChipWrap}>
                 {INJURY_FILTER_OPTIONS.map(([v, label]) => (
-                  <TouchableOpacity
+                  <TouchableOpacity activeOpacity={0.7}
                     key={v}
                     style={[styles.filterChip, draft.injuryFilter === v && styles.chipActive]}
-                    onPress={() => patch({ injuryFilter: v })}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Injury filter ${label}`}
+                    accessibilityState={{ selected: draft.injuryFilter === v }}
+                    onPress={() => {
+                    hapticSelection();
+                    patch({ injuryFilter: v });
+                  }}
                   >
                     <Text style={styles.chipText}>{label}</Text>
                   </TouchableOpacity>
@@ -461,12 +521,17 @@ export function PlayerFilterModal({
               </View>
 
               <Text style={styles.filterLabel}>ATTRIBUTE</Text>
-              <TouchableOpacity
+              <TouchableOpacity activeOpacity={0.7}
                 style={[
                   styles.filterRowBtn,
                   draft.attrFilters.length > 0 && styles.filterRowBtnActive,
                 ]}
-                onPress={() => setView('attr')}
+                accessibilityRole="button"
+                accessibilityLabel="Attribute filters"
+                onPress={() => {
+                  hapticSelection();
+                  setView('attr');
+                }}
               >
                 <Text style={styles.filterRowBtnText}>
                   {draft.attrFilters.length === 0
@@ -480,19 +545,24 @@ export function PlayerFilterModal({
                         )
                         .join(' · ')}
                 </Text>
-                <Text style={styles.filterRowBtnChevron}>›</Text>
+                <Icon name="chevron-right" size={16} color={theme.textDim} />
               </TouchableOpacity>
 
               {allowTeamFilter && (
                 <>
                   <Text style={styles.filterLabel}>TEAM</Text>
-                  <TouchableOpacity
+                  <TouchableOpacity activeOpacity={0.7}
                     style={[
                       styles.filterRowBtn,
                       (draft.teamFilter !== null || draft.confFilter !== 'ALL') &&
                         styles.filterRowBtnActive,
                     ]}
-                    onPress={() => setView('team')}
+                    accessibilityRole="button"
+                    accessibilityLabel="Team filters"
+                    onPress={() => {
+                      hapticSelection();
+                      setView('team');
+                    }}
                   >
                     <Text style={styles.filterRowBtnText}>
                       {draft.teamFilter
@@ -505,14 +575,16 @@ export function PlayerFilterModal({
                             ? 'Eastern Conference'
                             : 'Western Conference'}
                     </Text>
-                    <Text style={styles.filterRowBtnChevron}>›</Text>
+                    <Icon name="chevron-right" size={16} color={theme.textDim} />
                   </TouchableOpacity>
                 </>
               )}
 
               {activeFilterCount > 0 && (
-                <TouchableOpacity
+                <TouchableOpacity activeOpacity={0.7}
                   style={styles.clearAllBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear all filters"
                   onPress={() => setDraft(DEFAULT_PLAYER_FILTERS)}
                 >
                   <Text style={styles.clearAllBtnText}>Clear All Filters</Text>
@@ -520,48 +592,24 @@ export function PlayerFilterModal({
               )}
             </ScrollView>
           )}
-          <View style={styles.footer}>
-            <TouchableOpacity style={styles.applyBtn} onPress={applyAndClose}>
-              <Text style={styles.applyBtnText}>
-                {activeFilterCount > 0
-                  ? `Apply Filters (${activeFilterCount})`
-                  : 'Apply Filters'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </View>
+      <View style={styles.footer}>
+        <Button
+          label={
+            activeFilterCount > 0 ? `Apply Filters (${activeFilterCount})` : 'Apply Filters'
+          }
+          onPress={applyAndClose}
+        />
       </View>
-    </Modal>
+    </ModalShell>
   );
 }
 
 const makeStyles = (t: Theme) =>
   StyleSheet.create({
-    modalOverlay: {
-      flex: 1,
-      backgroundColor: t.overlayHeavy,
-      justifyContent: 'center',
-      padding: 16,
-    },
-    modalCard: {
-      backgroundColor: t.card,
-      borderRadius: 12,
-      padding: 16,
-    },
-    filterModalCard: {
-      maxHeight: '88%',
-    },
-    modalHeader: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'flex-start',
-      marginBottom: 12,
-    },
-    modalTitle: { color: t.text, fontSize: 17, fontWeight: '800' },
-    closeText: { color: t.accentText, fontSize: 14, fontWeight: '700' },
+    backRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
     backText: {
       color: t.accentText,
-      fontSize: 14,
+      ...TYPE.body,
       fontWeight: '800',
     },
     filterModalScroll: {
@@ -571,7 +619,7 @@ const makeStyles = (t: Theme) =>
     },
     filterLabel: {
       color: t.textDim,
-      fontSize: 11,
+      ...TYPE.small,
       fontWeight: '900',
       letterSpacing: 0.5,
       marginTop: 12,
@@ -579,7 +627,7 @@ const makeStyles = (t: Theme) =>
     },
     filterCount: {
       color: t.textBody,
-      fontSize: 12,
+      ...TYPE.meta,
       fontWeight: '700',
       marginTop: 8,
     },
@@ -628,6 +676,7 @@ const makeStyles = (t: Theme) =>
     },
     chipText: {
       color: t.text,
+      ...TYPE.meta,
       fontSize: 13,
       fontWeight: '700',
     },
@@ -654,11 +703,6 @@ const makeStyles = (t: Theme) =>
       fontWeight: '700',
       flexShrink: 1,
     },
-    filterRowBtnChevron: {
-      color: t.textDim,
-      fontSize: 16,
-      fontWeight: '900',
-    },
     teamPickerGrid: {
       flexDirection: 'row',
       flexWrap: 'wrap',
@@ -683,6 +727,7 @@ const makeStyles = (t: Theme) =>
     },
     teamPickText: {
       color: t.textBody,
+      ...TYPE.meta,
       fontSize: 13,
       fontWeight: '700',
       flexShrink: 1,
@@ -720,25 +765,13 @@ const makeStyles = (t: Theme) =>
     },
     clearAllBtnText: {
       color: t.danger,
+      ...TYPE.meta,
       fontSize: 13,
       fontWeight: '800',
     },
     footer: {
       paddingTop: 10,
-      paddingHorizontal: 14,
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: t.border,
-    },
-    applyBtn: {
-      backgroundColor: t.accent,
-      borderRadius: 10,
-      paddingVertical: 13,
-      alignItems: 'center',
-    },
-    applyBtnText: {
-      color: t.onAccent,
-      fontSize: 14,
-      fontWeight: '900',
-      letterSpacing: 0.5,
     },
   });

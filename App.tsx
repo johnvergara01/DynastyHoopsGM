@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   AppState,
   StyleSheet,
   View,
 } from 'react-native';
-import { Text } from './src/components/AppText';
+import { useFonts, BebasNeue_400Regular } from '@expo-google-fonts/bebas-neue';
+import { DisplayText, Text } from './src/components/AppText';
+import { Icon, Reveal, Skeleton } from './src/components/ui';
 import { SettingsModal } from './src/components/SettingsModal';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -37,7 +38,7 @@ import {
 import { simulateLeagueDay } from './src/engine/leagueDay';
 import { beginOffseasonSteps } from './src/engine/offseason';
 import { getSeasonPhase } from './src/engine/playoffs';
-import { isPastTradeDeadline } from './src/engine/schedule';
+import { isPastTradeDeadline, tradeDeadlineDay } from './src/engine/schedule';
 import { ensureSeasonGoals, generateSeasonGoals } from './src/engine/seasonGoals';
 import { GameSimulationResult } from './src/engine/simulateGame';
 import { claimWaiverPlayer, waivePlayerToWire } from './src/engine/waivers';
@@ -53,6 +54,7 @@ import {
   LeagueSnapshot,
   PickProtection,
   TeamStrategy,
+  TradeHistoryEntry,
   TrainingFocus,
   TrainingIntensity,
 } from './src/engine/types';
@@ -91,6 +93,14 @@ import {
 } from './src/app/appSettings';
 import { hapticSelection, setHapticsEnabled } from './src/app/haptics';
 import { BusyOverlay } from './src/app/BusyOverlay';
+import {
+  GameDaySplash,
+  type GameSplashData,
+  type GameSplashResult,
+} from './src/app/GameDaySplash';
+import { detectMilestone, MilestoneBanner, type MilestoneData } from './src/app/MilestoneBanner';
+import { UndoToast } from './src/app/UndoToast';
+import { HubTourModal } from './src/app/HubTourModal';
 import { OnboardingModal } from './src/app/OnboardingModal';
 import { OffseasonTab } from './src/app/OffseasonTab';
 import { observeProspect } from './src/engine/prospectScouting';
@@ -119,6 +129,7 @@ import {
 const EMPTY_IDS: string[] = [];
 
 export default function App() {
+  const [fontsLoaded, fontError] = useFonts({ BebasNeue_400Regular });
   const [snapshot, setSnapshot] = useState<LeagueSnapshot | null>(null);
   const [cloudOffline, setCloudOffline] = useState(false);
   const catchingUpRef = useRef(false);
@@ -143,6 +154,7 @@ export default function App() {
   // menu, the Hub card and the offseason card.
   const [showMainMenu, setShowMainMenu] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [hubTourForceOpen, setHubTourForceOpen] = useState(false);
   const [tradeTarget, setTradeTarget] = useState<{
     teamId: string;
     playerIds: string[];
@@ -164,6 +176,11 @@ export default function App() {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [teamQuality, setTeamQuality] = useState<TeamQuality>('random');
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [simSplash, setSimSplash] = useState<GameSplashData | null>(null);
+  const [simMilestone, setSimMilestone] = useState<MilestoneData | null>(null);
+  const [undoOffer, setUndoOffer] = useState<{ snapshot: LeagueSnapshot; label: string } | null>(
+    null
+  );
   const [themeMode, setThemeModeState] = useState<ThemeMode>('dark');
   // App-level preferences (haptics, high contrast, large text); outside the snapshot.
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
@@ -249,6 +266,19 @@ export default function App() {
       controller.persist(next, nextBoxes),
     [controller]
   );
+
+  // One-step undo for roster moves: keep the snapshot from before the action.
+  const offerUndo = useCallback((prev: LeagueSnapshot, label: string) => {
+    setUndoOffer({ snapshot: prev, label });
+  }, []);
+  const clearUndo = useCallback(() => setUndoOffer(null), []);
+  const handleUndo = useCallback(() => {
+    if (!undoOffer) return;
+    const previous = undoOffer.snapshot;
+    setUndoOffer(null);
+    setSnapshot(previous);
+    void persist(previous);
+  }, [undoOffer, persist]);
 
   // Cancel a pending prefs-only cloud push when the app unmounts.
   useEffect(() => () => controller.cancelScheduledPush(), [controller]);
@@ -361,6 +391,63 @@ export default function App() {
     };
   }, [catchUpServerDays, persist, runWithBusy, controller]);
 
+  const handleSimComplete = useCallback(
+    (before: LeagueSnapshot, after: LeagueSnapshot) => {
+      // Any sim invalidates a pending undo from an earlier roster move.
+      setUndoOffer(null);
+      const userTeamId = after.userTeamId;
+      const milestone = detectMilestone(before, after);
+      if (milestone) {
+        setSimSplash(null);
+        setSimMilestone(milestone);
+        return;
+      }
+      setSimMilestone(null);
+      const beforeById = new Map(before.schedule.map((g) => [g.id, g]));
+      const newlyPlayed = after.schedule
+        .filter(
+          (g) =>
+            g.played &&
+            !beforeById.get(g.id)?.played &&
+            (g.homeTeamId === userTeamId || g.awayTeamId === userTeamId)
+        )
+        .sort((a, b) => a.gameDay - b.gameDay || a.id.localeCompare(b.id));
+      if (newlyPlayed.length === 0) return;
+      const game = newlyPlayed.reduce((a, b) => (b.gameDay >= a.gameDay ? b : a));
+      const home = after.teams.find((t) => t.id === game.homeTeamId);
+      const away = after.teams.find((t) => t.id === game.awayTeamId);
+      if (!home || !away) return;
+      const recap: GameSplashResult[] = [];
+      for (const g of newlyPlayed) {
+        const gHome = after.teams.find((t) => t.id === g.homeTeamId);
+        const gAway = after.teams.find((t) => t.id === g.awayTeamId);
+        if (!gHome || !gAway) continue;
+        const userIsHome = g.homeTeamId === userTeamId;
+        const userScore = userIsHome ? g.homeScore ?? 0 : g.awayScore ?? 0;
+        const oppScore = userIsHome ? g.awayScore ?? 0 : g.homeScore ?? 0;
+        const opponent = userIsHome ? gAway : gHome;
+        recap.push({
+          gameDay: g.gameDay,
+          opponentAbbr: opponent.abbreviation,
+          userScore,
+          oppScore,
+          outcome: userScore === oppScore ? 'tie' : userScore > oppScore ? 'win' : 'loss',
+        });
+      }
+      setSimSplash({
+        home,
+        away,
+        homeScore: game.homeScore ?? 0,
+        awayScore: game.awayScore ?? 0,
+        userTeamId,
+        recap,
+      });
+    },
+    []
+  );
+  const dismissSplash = useCallback(() => setSimSplash(null), []);
+  const dismissMilestone = useCallback(() => setSimMilestone(null), []);
+
   const { handleSimDays, handleSimPlayoffs } = useSimHandlers({
     snapshot,
     boxScores,
@@ -370,6 +457,7 @@ export default function App() {
     persist,
     rememberBoxIds,
     stopOnEvents: appSettings.stopSimOnEvents,
+    onSimComplete: handleSimComplete,
     onSimStopped: (reason, simulatedDays) => {
       appAlert(
         'Sim stopped',
@@ -517,6 +605,41 @@ export default function App() {
       });
     },
     [snapshot, runWithBusy, persist, playerId, controller]
+  );
+
+  const handleReplayHubTour = useCallback(() => {
+    if (!snapshot || snapshot.players.length === 0) return;
+    setSettingsOpen(false);
+    setShowMainMenu(false);
+    setShowOnboarding(false);
+    setActiveTab('hub');
+    updateAppSetting('hubTourSeen', false);
+    setHubTourForceOpen(true);
+  }, [snapshot, updateAppSetting]);
+
+  const handleRestoreSnapshot = useCallback(
+    (restored: LeagueSnapshot) => {
+      void runWithBusy('Restoring backup...', async () => {
+        await controller.prepareForReplace();
+        await clearLocalBoxScores();
+        controller.setLatest(restored);
+        if (restored.cloudRev !== undefined) controller.setCloudRev(restored.cloudRev);
+        else controller.resetCloudState();
+        setSnapshot(restored);
+        setBoxScores({});
+        setBoxScoreIds(new Set());
+        setUndoOffer(null);
+        setSimSplash(null);
+        setSimMilestone(null);
+        setShowMainMenu(false);
+        setShowOnboarding(false);
+        setSettingsOpen(false);
+        setActiveTab('hub');
+        await saveLocalSnapshot(restored);
+        Alert.alert('Backup restored', 'The league on this device now matches the backup.');
+      });
+    },
+    [runWithBusy, controller, setBoxScoreIds]
   );
 
   const handleResetLeague = useCallback(async () => {
@@ -792,18 +915,18 @@ export default function App() {
             ? estimateFreeAgentSalary(target, capScaleFor(snapshot.league.salaryCap))
             : 0;
           const outbid = offerSalary !== undefined && offerSalary > normalSalary;
-          persist(
-            withNews(
-              {
-                ...snapshot,
-                players: res.data.players,
-                teams: res.data.teams,
-              },
-              [
-                `You sign ${name}${usedMle ? ' (mid-level exception)' : ''}${outbid ? ` — outbid a rival at $${((offerSalary ?? 0) / 1e6).toFixed(1)}M/yr` : ''}`,
-              ]
-            )
+          const next = withNews(
+            {
+              ...snapshot,
+              players: res.data.players,
+              teams: res.data.teams,
+            },
+            [
+              `You sign ${name}${usedMle ? ' (mid-level exception)' : ''}${outbid ? ` — outbid a rival at $${((offerSalary ?? 0) / 1e6).toFixed(1)}M/yr` : ''}`,
+            ]
           );
+          offerUndo(snapshot, `Signed ${name}`);
+          persist(next);
         }
         return { ok: res.ok, error: res.error };
       };
@@ -841,7 +964,7 @@ export default function App() {
       }
       return attempt();
     },
-    [snapshot, persist, withNews, playerName]
+    [snapshot, persist, withNews, playerName, offerUndo]
   );
 
   const handleOfferFreeAgent = useCallback(
@@ -868,26 +991,29 @@ export default function App() {
       if (!snapshot) return { ok: false, error: 'League not loaded.' };
       const res = waivePlayerToWire(snapshot, playerId);
       if (res.ok && res.data) {
-        persist(
-          withNews(res.data, [
-            `You waive ${playerName(snapshot.players, playerId)} (waivers)`,
-          ])
-        );
+        const next = withNews(res.data, [
+          `You waive ${playerName(snapshot.players, playerId)} (waivers)`,
+        ]);
+        offerUndo(snapshot, `Waived ${playerName(snapshot.players, playerId)}`);
+        persist(next);
       }
       return { ok: res.ok, error: res.error };
     },
-    [snapshot, persist, withNews, playerName]
+    [snapshot, persist, withNews, playerName, offerUndo]
   );
 
   const handleClaimWaiver = useCallback(
     (playerId: string) => {
       if (!snapshot) return { ok: false, error: 'League not loaded.' };
       const res = claimWaiverPlayer(snapshot, playerId);
-      if (res.ok && res.data) persist(res.data);
+      if (res.ok && res.data) {
+        offerUndo(snapshot, `Claimed ${playerName(snapshot.players, playerId)}`);
+        persist(res.data);
+      }
       // RosterScreen shows the single error Alert for failed claims.
       return { ok: res.ok, error: res.error };
     },
-    [snapshot, persist]
+    [snapshot, persist, playerName, offerUndo]
   );
 
   const handleBuyoutPlayer = useCallback(
@@ -904,16 +1030,16 @@ export default function App() {
         snapshot.league.seasonYear
       );
       if (res.ok && res.data) {
-        persist(
-          withNews(
-            { ...snapshot, teams: res.data.teams, players: res.data.players },
-            [`You buy out ${playerName(snapshot.players, playerId)}`]
-          )
+        const next = withNews(
+          { ...snapshot, teams: res.data.teams, players: res.data.players },
+          [`You buy out ${playerName(snapshot.players, playerId)}`]
         );
+        offerUndo(snapshot, `Bought out ${playerName(snapshot.players, playerId)}`);
+        persist(next);
       }
       return { ok: res.ok, error: res.error };
     },
-    [snapshot, persist, withNews, playerName]
+    [snapshot, persist, withNews, playerName, offerUndo]
   );
 
   const handleSignTwoWay = useCallback(
@@ -1109,18 +1235,18 @@ export default function App() {
         { years, salary }
       );
       if (res.ok && res.data) {
+        const name = playerName(snapshot.players, playerId);
+        offerUndo(snapshot, `Extended ${name}`);
         persist(
           withNews(
             { ...snapshot, players: res.data },
-            [
-              `You extend ${playerName(snapshot.players, playerId)} (+${years}y, $${(salary / 1_000_000).toFixed(1)}M/yr)`,
-            ]
+            [`You extend ${name} (+${years}y, $${(salary / 1_000_000).toFixed(1)}M/yr)`]
           )
         );
       }
       return { ok: res.ok, error: res.error };
     },
-    [snapshot, persist, withNews, playerName]
+    [snapshot, persist, withNews, playerName, offerUndo]
   );
 
   const handleExecuteTrade = useCallback(
@@ -1168,23 +1294,34 @@ export default function App() {
           userOutgoingPickIds.length + partnerOutgoingPickIds.length > 0
             ? ' (+ draft picks)'
             : '';
+        const summary = `Trade: ${userTeam?.abbreviation ?? 'You'} send ${outgoingNames.join(', ') || 'picks'}${pickNote} to ${partner?.abbreviation ?? partnerTeamId} for ${incomingNames.join(', ') || 'picks'}`;
+        const entry: TradeHistoryEntry = {
+          id: `trade-${snapshot.league.seasonYear}-${snapshot.league.currentGameDay}-${Date.now()}`,
+          seasonYear: snapshot.league.seasonYear,
+          gameDay: snapshot.league.currentGameDay,
+          summary,
+          kind: 'two-team',
+        };
+        const synced = syncDraftOrderWithPicks({
+          ...snapshot,
+          players: res.data.players,
+          teams: res.data.teams,
+          futurePicks: res.data.futurePicks,
+        });
+        offerUndo(snapshot, 'Trade completed');
         persist(
           withNews(
-            syncDraftOrderWithPicks({
-              ...snapshot,
-              players: res.data.players,
-              teams: res.data.teams,
-              futurePicks: res.data.futurePicks,
-            }),
-            [
-              `Trade: ${userTeam?.abbreviation ?? 'You'} send ${outgoingNames.join(', ') || 'picks'}${pickNote} to ${partner?.abbreviation ?? partnerTeamId} for ${incomingNames.join(', ') || 'picks'}`,
-            ]
+            {
+              ...synced,
+              tradeHistory: [entry, ...(snapshot.tradeHistory ?? [])].slice(0, 30),
+            },
+            [summary]
           )
         );
       }
       return { ok: res.ok, error: res.error };
     },
-    [snapshot, persist, withNews, playerName]
+    [snapshot, persist, withNews, playerName, offerUndo]
   );
 
   const handleExecuteThreeTeamTrade = useCallback(
@@ -1239,21 +1376,33 @@ export default function App() {
               )}`
           )
           .join('; ');
+        const entry: TradeHistoryEntry = {
+          id: `trade-${snapshot.league.seasonYear}-${snapshot.league.currentGameDay}-${Date.now()}`,
+          seasonYear: snapshot.league.seasonYear,
+          gameDay: snapshot.league.currentGameDay,
+          summary,
+          kind: 'three-team',
+        };
+        const synced = syncDraftOrderWithPicks({
+          ...snapshot,
+          players: res.data.players,
+          teams: res.data.teams,
+          futurePicks: res.data.futurePicks,
+        });
+        offerUndo(snapshot, 'Three-team trade completed');
         persist(
           withNews(
-            syncDraftOrderWithPicks({
-              ...snapshot,
-              players: res.data.players,
-              teams: res.data.teams,
-              futurePicks: res.data.futurePicks,
-            }),
+            {
+              ...synced,
+              tradeHistory: [entry, ...(snapshot.tradeHistory ?? [])].slice(0, 30),
+            },
             [`Three-team trade: ${summary}`]
           )
         );
       }
       return { ok: res.ok, error: res.error };
     },
-    [snapshot, persist, withNews, playerName]
+    [snapshot, persist, withNews, playerName, offerUndo]
   );
 
   const handleRespondToTradeOffer = useCallback(
@@ -1312,24 +1461,35 @@ export default function App() {
           offer.userPickIds.length + offer.cpuPickIds.length > 0
             ? ' (+ draft picks)'
             : '';
+        const summary = `You accept ${cpuName}'s offer: send ${outgoingNames.join(', ') || 'picks'}${pickNote} for ${incomingNames.join(', ') || 'picks'}`;
+        const entry: TradeHistoryEntry = {
+          id: `trade-${snapshot.league.seasonYear}-${snapshot.league.currentGameDay}-${Date.now()}`,
+          seasonYear: snapshot.league.seasonYear,
+          gameDay: snapshot.league.currentGameDay,
+          summary,
+          kind: 'two-team',
+        };
+        const synced = syncDraftOrderWithPicks({
+          ...snapshot,
+          players: res.data.players,
+          teams: res.data.teams,
+          futurePicks: res.data.futurePicks,
+          pendingTradeOffer: null,
+        });
+        offerUndo(snapshot, 'Trade accepted');
         persist(
           withNews(
-            syncDraftOrderWithPicks({
-              ...snapshot,
-              players: res.data.players,
-              teams: res.data.teams,
-              futurePicks: res.data.futurePicks,
-              pendingTradeOffer: null,
-            }),
-            [
-              `You accept ${cpuName}'s offer: send ${outgoingNames.join(', ') || 'picks'}${pickNote} for ${incomingNames.join(', ') || 'picks'}`,
-            ]
+            {
+              ...synced,
+              tradeHistory: [entry, ...(snapshot.tradeHistory ?? [])].slice(0, 30),
+            },
+            [summary]
           )
         );
       }
       return { ok: res.ok, error: res.error };
     },
-    [snapshot, persist, withNews, playerName]
+    [snapshot, persist, withNews, playerName, offerUndo]
   );
 
   const themeCtx = useMemo(
@@ -1340,20 +1500,28 @@ export default function App() {
       highContrast: appSettings.highContrast,
       largeText: appSettings.largeText,
       haptics: appSettings.haptics,
+      colorBlind: appSettings.colorBlind,
       setHighContrast: (v: boolean) => updateAppSetting('highContrast', v),
       setLargeText: (v: boolean) => updateAppSetting('largeText', v),
       setHaptics: (v: boolean) => updateAppSetting('haptics', v),
+      setColorBlind: (v: boolean) => updateAppSetting('colorBlind', v),
     }),
     [themeMode, setThemeMode, theme, appSettings, updateAppSetting]
   );
 
-  if (loading || !snapshot) {
+  if (loading || !snapshot || (!fontsLoaded && !fontError)) {
     return (
       <ThemeContext.Provider value={themeCtx}>
         <SafeAreaProvider>
           <View style={styles.loadingScreen}>
-            <ActivityIndicator size="large" color={theme.brand} />
-            <Text style={styles.loadingText}>Loading Dynasty Hoops GM...</Text>
+            <View style={styles.loadingCard}>
+              <View style={styles.loadingBadge}>
+                <Icon name="trophy" size={30} color={theme.goldLight} />
+              </View>
+              <DisplayText style={styles.loadingTitle}>DYNASTY HOOPS GM</DisplayText>
+              <Skeleton rows={3} style={styles.loadingSkeleton} />
+              <Text style={styles.loadingText}>Loading Dynasty Hoops GM...</Text>
+            </View>
           </View>
         </SafeAreaProvider>
       </ThemeContext.Provider>
@@ -1363,6 +1531,14 @@ export default function App() {
   const phase = getSeasonPhase(snapshot);
   const tradeablePicks = getTradeableDraftPicks(snapshot);
   const unreadNews = unreadNewsCount(snapshot.news, snapshot.newsSeenKey);
+  const showHubTour =
+    hubTourForceOpen ||
+    (snapshot.players.length > 0 &&
+      !showMainMenu &&
+      !showOnboarding &&
+      activeTab === 'hub' &&
+      phase !== 'offseason' &&
+      !appSettings.hubTourSeen);
 
   const settingsModal = (
     <SettingsModal
@@ -1380,6 +1556,8 @@ export default function App() {
       playerId={playerId}
       stopOnEvents={appSettings.stopSimOnEvents}
       onToggleStopOnEvents={(v) => updateAppSetting('stopSimOnEvents', v)}
+      onReplayHubTour={handleReplayHubTour}
+      onRestoreSnapshot={handleRestoreSnapshot}
     />
   );
 
@@ -1410,6 +1588,7 @@ export default function App() {
       <SafeAreaView style={styles.safeArea}>
         <StatusBar style={themeMode === 'dark' ? 'light' : 'dark'} />
         <View style={styles.body}>
+          <Reveal key={activeTab} style={styles.tabReveal}>
           {activeTab === 'hub' && phase === 'offseason' && snapshot.offseason ? (
             <OffseasonTab
               snapshot={snapshot}
@@ -1421,6 +1600,7 @@ export default function App() {
               onWithdrawOffer={handleWithdrawOffer}
               onSignTwoWay={handleSignTwoWay}
               onOpenSettings={() => setSettingsOpen(true)}
+              offerUndo={offerUndo}
             />
           ) : activeTab === 'hub' ? (
             <DashboardScreen
@@ -1524,8 +1704,13 @@ export default function App() {
                 phase !== 'offseason' &&
                 isPastTradeDeadline(snapshot.league, snapshot.schedule)
               }
+              tradeDeadlineDay={
+                phase !== 'offseason' ? tradeDeadlineDay(snapshot.schedule) : undefined
+              }
+              currentGameDay={snapshot.league.currentGameDay}
               pendingOffer={snapshot.pendingTradeOffer ?? null}
               onRespondToOffer={handleRespondToTradeOffer}
+              tradeHistory={snapshot.tradeHistory ?? []}
               initialPartnerId={tradeTarget?.teamId}
               initialPartnerPlayerIds={tradeTarget?.playerIds}
               initialUserPlayerIds={tradeTarget?.userPlayerIds}
@@ -1551,6 +1736,7 @@ export default function App() {
               onExecuteThreeTeamTrade={handleExecuteThreeTeamTrade}
             />
           )}
+          </Reveal>
         </View>
 
         <TabBar
@@ -1568,6 +1754,29 @@ export default function App() {
         {/* Global busy overlay — covers the whole app (incl. tab bar) while
             CPU-heavy work runs, so users know the app isn't frozen */}
         <BusyOverlay visible={busyLabel !== null} label={busyLabel} theme={theme} />
+
+        <GameDaySplash data={simSplash} onDismiss={dismissSplash} theme={theme} />
+        <MilestoneBanner
+          milestone={simMilestone}
+          onDismiss={dismissMilestone}
+          theme={theme}
+        />
+        <UndoToast
+          label={undoOffer?.label ?? null}
+          onUndo={handleUndo}
+          onDismiss={clearUndo}
+          theme={theme}
+        />
+
+        {showHubTour && (
+          <HubTourModal
+            theme={theme}
+            onFinish={() => {
+              setHubTourForceOpen(false);
+              updateAppSetting('hubTourSeen', true);
+            }}
+          />
+        )}
 
         <OnboardingModal
           visible={showOnboarding}
@@ -1597,7 +1806,39 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     backgroundColor: t.bgDeep,
     justifyContent: 'center',
     alignItems: 'center',
+    padding: 24,
+  },
+  loadingCard: {
+    width: '100%',
+    maxWidth: 320,
+    alignItems: 'center',
     gap: 12,
+    backgroundColor: t.card,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: t.border,
+    padding: 20,
+  },
+  loadingBadge: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: t.inset,
+    borderWidth: 1,
+    borderColor: t.goldLight,
+  },
+  loadingTitle: {
+    color: t.brand,
+    fontSize: 28,
+    lineHeight: 32,
+    letterSpacing: 1.5,
+    textAlign: 'center',
+  },
+  loadingSkeleton: {
+    width: '100%',
+    marginTop: 4,
   },
   loadingText: {
     color: t.textMuted,
@@ -1605,6 +1846,9 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontWeight: '700',
   },
   body: {
+    flex: 1,
+  },
+  tabReveal: {
     flex: 1,
   },
 });

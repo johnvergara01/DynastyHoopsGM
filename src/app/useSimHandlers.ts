@@ -26,6 +26,8 @@ export interface SimHandlerDeps {
   stopOnEvents?: boolean;
   /** Called after a multi-day sim stopped early for an urgent event. */
   onSimStopped?: (reason: SimStopReason, simulatedDays: number) => void;
+  /** Called after a sim that advanced at least one day/playoff step. */
+  onSimComplete?: (before: LeagueSnapshot, after: LeagueSnapshot) => void;
 }
 
 export function useSimHandlers({
@@ -38,10 +40,12 @@ export function useSimHandlers({
   rememberBoxIds,
   stopOnEvents = true,
   onSimStopped,
+  onSimComplete,
 }: SimHandlerDeps) {
   const handleSimDays = useCallback(
     async (days: number) => {
       if (!snapshot || snapshot.players.length === 0 || simulating) return;
+      const startingSnapshot = snapshot;
       setSimulating(true);
       setBusyLabel(`Simulating ${days === 1 ? 'game day' : `${days} game days`}...`);
       await new Promise((r) => setTimeout(r, 80));
@@ -76,6 +80,7 @@ export function useSimHandlers({
         rememberBoxIds(mergedBoxes);
         await persist(current, mergedBoxes);
         hapticSuccess();
+        if (simulatedDays > 0) onSimComplete?.(startingSnapshot, current);
         if (stopReason) onSimStopped?.(stopReason, simulatedDays);
       } finally {
         setSimulating(false);
@@ -92,18 +97,21 @@ export function useSimHandlers({
       rememberBoxIds,
       stopOnEvents,
       onSimStopped,
+      onSimComplete,
     ]
   );
 
   const handleSimPlayoffs = useCallback(
     async (mode: PlayoffSimMode) => {
       if (!snapshot || snapshot.players.length === 0 || simulating) return;
+      const startingSnapshot = snapshot;
       setSimulating(true);
       setBusyLabel('Simulating playoffs...');
       await new Promise((r) => setTimeout(r, 80));
       try {
         let current = snapshot;
         let mergedBoxes = { ...boxScores };
+        let simulatedAny = false;
         const startRound = current.playoffs?.round ?? 0;
         for (let i = 0; i < 400; i++) {
           const phase = getSeasonPhase(current);
@@ -115,6 +123,7 @@ export function useSimHandlers({
             break;
           }
           current = step.snapshot;
+          simulatedAny = true;
           Object.assign(mergedBoxes, step.results);
           if (mode === 'day' || getSeasonPhase(current) === 'finished') break;
           // Yield to the UI thread between playoff days so long sims stay responsive.
@@ -124,12 +133,22 @@ export function useSimHandlers({
         rememberBoxIds(mergedBoxes);
         await persist(current, mergedBoxes);
         hapticSuccess();
+        if (simulatedAny) onSimComplete?.(startingSnapshot, current);
       } finally {
         setSimulating(false);
         setBusyLabel(null);
       }
     },
-    [snapshot, boxScores, simulating, setSimulating, setBusyLabel, persist, rememberBoxIds]
+    [
+      snapshot,
+      boxScores,
+      simulating,
+      setSimulating,
+      setBusyLabel,
+      persist,
+      rememberBoxIds,
+      onSimComplete,
+    ]
   );
 
   return { handleSimDays, handleSimPlayoffs };

@@ -1,9 +1,10 @@
 import React, { useMemo } from 'react';
-import { Alert, ImageBackground, StyleSheet, TouchableOpacity, View } from 'react-native';
-import { Text } from '../components/AppText';
+import { Alert, Image, StyleSheet, View } from 'react-native';
+import { DisplayText, Text } from '../components/AppText';
 import { TeamLogo } from '../components/TeamLogo';
+import { Button, Icon, IconButton } from '../components/ui';
 import type { LeagueSnapshot } from '../engine/types';
-import { Theme, useTheme } from '../theme';
+import { withAlpha, TYPE, type Theme, useTheme } from '../theme';
 
 const MAIN_MENU_BG = require('../../assets/main-menu-bg.jpg');
 
@@ -29,6 +30,7 @@ export function MainMenuScreen({
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const userTeam =
     snapshot.teams.find((t) => t.id === snapshot.userTeamId) ?? snapshot.teams[0];
+  const heroColor = userTeam && hasLeague ? userTeam.logo.primaryColor : theme.accent;
 
   const requestNewLeague = () => {
     if (!hasLeague) {
@@ -47,25 +49,27 @@ export function MainMenuScreen({
 
   const content = (
     <>
-      <TouchableOpacity
-        style={styles.settingsBtn}
+      <IconButton
+        icon="settings"
         onPress={onOpenSettings}
-        accessibilityRole="button"
         accessibilityLabel="Open settings"
-      >
-        <Text style={styles.settingsBtnText} importantForAccessibility="no">
-          {'\u2699\uFE0E'}
-        </Text>
-      </TouchableOpacity>
+        color={theme.brand}
+        style={styles.settingsBtn}
+      />
 
       <View style={styles.hero}>
-        <Text style={styles.title}>DYNASTY HOOPS GM</Text>
+        <View style={styles.heroBadge}>
+          <Icon name="trophy" size={36} color={theme.goldLight} />
+        </View>
+        <DisplayText style={styles.title}>DYNASTY HOOPS GM</DisplayText>
+        <View style={styles.heroRule} />
         <Text style={styles.subtitle}>
           Build your dynasty one game day at a time.
         </Text>
       </View>
 
       <View style={styles.card}>
+        <View style={[styles.cardStripe, { backgroundColor: heroColor }]} />
         {hasLeague && userTeam ? (
           <>
             <View style={styles.teamRow}>
@@ -80,36 +84,34 @@ export function MainMenuScreen({
                 </Text>
               </View>
             </View>
-            <TouchableOpacity
-              style={styles.primaryBtn}
+            <Button
+              label="CONTINUE SEASON"
               onPress={onContinue}
-              accessibilityRole="button"
               accessibilityLabel="Continue season"
-            >
-              <Text style={styles.primaryBtnText}>CONTINUE SEASON</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.secondaryBtn}
+              style={styles.primaryBtn}
+              textStyle={styles.primaryBtnText}
+            />
+            <Button
+              label="NEW LEAGUE"
+              variant="secondary"
               onPress={requestNewLeague}
-              accessibilityRole="button"
               accessibilityLabel="Start new league"
-            >
-              <Text style={styles.secondaryBtnText}>NEW LEAGUE</Text>
-            </TouchableOpacity>
+              style={styles.secondaryBtn}
+              textStyle={styles.secondaryBtnText}
+            />
           </>
         ) : (
           <>
             <Text style={styles.emptyText}>
               No league yet. Pick a franchise and start your first season.
             </Text>
-            <TouchableOpacity
-              style={styles.primaryBtn}
+            <Button
+              label="START NEW LEAGUE"
               onPress={requestNewLeague}
-              accessibilityRole="button"
               accessibilityLabel="Start new league"
-            >
-              <Text style={styles.primaryBtnText}>START NEW LEAGUE</Text>
-            </TouchableOpacity>
+              style={styles.primaryBtn}
+              textStyle={styles.primaryBtnText}
+            />
           </>
         )}
       </View>
@@ -118,17 +120,40 @@ export function MainMenuScreen({
 
   if (theme.mode === 'dark') {
     return (
-      <ImageBackground
-        source={MAIN_MENU_BG}
-        resizeMode="cover"
-        style={styles.screen}
-      >
+      <View style={styles.screen}>
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+          <Image source={MAIN_MENU_BG} resizeMode="cover" style={styles.menuBgImage} />
+        </View>
         {content}
-      </ImageBackground>
+      </View>
     );
   }
 
-  return <View style={styles.screen}>{content}</View>;
+  return (
+    <View style={styles.screen}>
+      <View style={StyleSheet.absoluteFill} pointerEvents="none">
+        <Image
+          source={MAIN_MENU_BG}
+          resizeMode="cover"
+          style={[styles.menuBgImage, styles.lightBgImage]}
+        />
+      </View>
+      <View style={styles.lightOverlay} pointerEvents="none" />
+      <View
+        style={[styles.lightOrb, styles.lightOrbTop, { backgroundColor: withAlpha(heroColor, 0.14) }]}
+        pointerEvents="none"
+      />
+      <View
+        style={[
+          styles.lightOrb,
+          styles.lightOrbBottom,
+          { backgroundColor: withAlpha(theme.goldLight, 0.16) },
+        ]}
+        pointerEvents="none"
+      />
+      {content}
+    </View>
+  );
 }
 
 const makeStyles = (t: Theme) => StyleSheet.create({
@@ -143,31 +168,67 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     position: 'absolute',
     top: 12,
     right: 16,
-    backgroundColor: t.inset,
-    borderWidth: 1,
-    borderColor: t.border,
-    borderRadius: 8,
-    minWidth: 44,
-    minHeight: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  settingsBtnText: {
-    color: t.textBody,
-    fontSize: 22,
-    lineHeight: 26,
-    textAlign: 'center',
+    zIndex: 2,
   },
   hero: {
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
+  },
+  heroBadge: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: withAlpha(t.goldLight, 0.16),
+    borderWidth: 1.5,
+    borderColor: withAlpha(t.goldLight, 0.5),
+    marginBottom: 6,
+    shadowColor: t.goldLight,
+    shadowOpacity: 0.35,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 6,
   },
   title: {
     color: t.brand,
-    fontSize: 28,
-    fontWeight: '900',
-    letterSpacing: 1.5,
+    fontSize: 42,
+    lineHeight: 46,
+    letterSpacing: 2.2,
     textAlign: 'center',
+  },
+  menuBgImage: { width: '100%', height: '100%' },
+  lightBgImage: { opacity: 0.16 },
+  lightOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: withAlpha(t.bg, 0.55),
+  },
+  lightOrb: {
+    position: 'absolute',
+    borderRadius: 999,
+  },
+  lightOrbTop: {
+    width: 260,
+    height: 260,
+    top: -90,
+    right: -80,
+  },
+  lightOrbBottom: {
+    width: 320,
+    height: 320,
+    bottom: -120,
+    left: -110,
+  },
+  heroRule: {
+    width: 48,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: t.accent,
+    marginVertical: 2,
   },
   subtitle: {
     color: t.textMuted,
@@ -175,12 +236,28 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     textAlign: 'center',
   },
   card: {
+    position: 'relative',
+    overflow: 'hidden',
     backgroundColor: t.card,
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: t.border,
-    padding: 16,
+    paddingTop: 22,
+    paddingBottom: 16,
+    paddingHorizontal: 16,
     gap: 10,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
+  },
+  cardStripe: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 5,
   },
   teamRow: {
     flexDirection: 'row',
@@ -189,36 +266,28 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     marginBottom: 4,
   },
   teamInfo: { flex: 1 },
-  teamName: { color: t.text, fontSize: 18, fontWeight: '800' },
-  teamMeta: { color: t.textMuted, fontSize: 13, marginTop: 2 },
+  teamName: { color: t.text, ...TYPE.title, fontSize: 20 },
+  teamMeta: { color: t.textMuted, fontSize: 13, marginTop: 3 },
   emptyText: {
     color: t.textBody,
     fontSize: 14,
     lineHeight: 19,
     textAlign: 'center',
+    marginBottom: 2,
   },
   primaryBtn: {
-    backgroundColor: t.accent,
-    borderRadius: 10,
-    paddingVertical: 13,
-    alignItems: 'center',
+    borderRadius: 12,
+    paddingVertical: 14,
   },
   primaryBtnText: {
-    color: t.onAccent,
     fontSize: 15,
     fontWeight: '900',
     letterSpacing: 0.6,
   },
   secondaryBtn: {
-    backgroundColor: t.inset,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: t.border,
-    paddingVertical: 12,
-    alignItems: 'center',
+    borderRadius: 12,
   },
   secondaryBtnText: {
-    color: t.textBody,
     fontSize: 14,
     fontWeight: '800',
     letterSpacing: 0.6,

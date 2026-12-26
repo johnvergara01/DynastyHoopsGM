@@ -1,13 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ScrollView,
-  StyleSheet,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import { Text } from '../components/AppText';
+import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { hapticSelection, hapticSuccess } from '../app/haptics';
+import { DisplayText, Text } from '../components/AppText';
 import { BoxScoreModal } from '../components/BoxScoreModal';
+import { Sparkline } from '../components/charts';
+import { SeasonRecapModal } from '../components/SeasonRecapModal';
 import { TeamLogo } from '../components/TeamLogo';
+import { Button, EmptyState, Icon, IconButton, Reveal, SectionLabel } from '../components/ui';
 import { GameSimulationResult } from '../engine/simulateGame';
 import {
   getPlayoffGamesOnDay,
@@ -19,7 +18,7 @@ import {
   sortStandings,
 } from '../engine/playoffs';
 import { LeagueSnapshot, OffseasonPhase, Team } from '../engine/types';
-import { Theme, useTheme } from '../theme';
+import { Theme, TYPE, useTheme, withAlpha } from '../theme';
 
 const OFFSEASON_LABELS: Record<OffseasonPhase, string> = {
   resign: 'Re-sign',
@@ -103,7 +102,9 @@ export function DashboardScreen({
   boxScores = EMPTY_BOX_SCORES,
   onLoadBoxScore,
 }: DashboardScreenProps) {
-  const { theme } = useTheme();
+  const themeContext = useTheme() as ReturnType<typeof useTheme> & { colorBlind?: boolean };
+  const { theme } = themeContext;
+  const colorBlind = themeContext.colorBlind === true;
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const { league, teams, schedule, userTeamId } = snapshot;
   const [nowMs, setNowMs] = useState(() => Date.now() + serverOffsetMs);
@@ -113,6 +114,7 @@ export function DashboardScreen({
   const [showMoreSimKey, setShowMoreSimKey] = useState<string | null>(null);
   const [showAllTodayKey, setShowAllTodayKey] = useState<string | null>(null);
   const [showAllRecentKey, setShowAllRecentKey] = useState<string | null>(null);
+  const [recapOpen, setRecapOpen] = useState(false);
   const inspectSeq = useRef(0);
 
   useEffect(() => {
@@ -149,6 +151,22 @@ export function DashboardScreen({
     const prevDay = Math.max(1, league.currentGameDay - 1);
     return schedule.filter((g) => g.gameDay === prevDay && g.played);
   }, [schedule, league.currentGameDay]);
+
+  // Last 10 results for the team header: W/L pills and a scoring-margin trend.
+  const lastTen = useMemo(() => {
+    const played = schedule
+      .filter(
+        (g) => g.played && (g.homeTeamId === userTeamId || g.awayTeamId === userTeamId)
+      )
+      .sort((a, b) => a.gameDay - b.gameDay)
+      .slice(-10);
+    return played.map((g) => {
+      const isHome = g.homeTeamId === userTeamId;
+      const userScore = isHome ? (g.homeScore ?? 0) : (g.awayScore ?? 0);
+      const oppScore = isHome ? (g.awayScore ?? 0) : (g.homeScore ?? 0);
+      return { id: g.id, won: userScore > oppScore, margin: userScore - oppScore };
+    });
+  }, [schedule, userTeamId]);
 
   const nextSimMs = Date.parse(league.nextSimTimestamp);
   const msToNextSim = Number.isNaN(nextSimMs) ? NaN : nextSimMs - nowMs;
@@ -219,6 +237,11 @@ export function DashboardScreen({
     (phase === 'finished' || phase === 'offseason') && playoffs?.championId
       ? teamMap.get(playoffs.championId)
       : undefined;
+  const finalsSeries = playoffs?.series.find((s) => s.round === 4);
+  const finalsScoreLine =
+    finalsSeries && finalsSeries.highWins + finalsSeries.lowWins > 0
+      ? `Finals: ${finalsSeries.highWins}-${finalsSeries.lowWins}`
+      : null;
 
   const todayRows = useMemo<TodayRow[]>(() => {
     if (phase === 'playoffs') {
@@ -354,7 +377,11 @@ export function DashboardScreen({
     <TouchableOpacity
       key={r.key}
       style={[styles.gameRow, r.isUser && styles.userGameRow]}
-      onPress={() => inspectGame(r)}
+      onPress={() => {
+        hapticSelection();
+        inspectGame(r);
+      }}
+      activeOpacity={0.7}
       accessibilityRole="button"
       accessibilityLabel={`View box score: ${r.away} at ${r.home}`}
     >
@@ -364,7 +391,9 @@ export function DashboardScreen({
       <Text style={styles.scoreVal}>{r.homeScore}</Text>
       <Text style={styles.gameCellTeam}>{r.home}</Text>
       {r.tag !== '' && <Text style={styles.gameStatus}>{r.tag}</Text>}
-      <Text style={styles.boxChevron}>›</Text>
+      <View style={styles.boxChevron}>
+        <Icon name="chevron-right" size={17} color={theme.textDim} />
+      </View>
     </TouchableOpacity>
   );
 
@@ -373,50 +402,131 @@ export function DashboardScreen({
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       {/* User Franchise Header */}
       <View style={styles.franchiseCard}>
-        <View style={styles.franchiseRow}>
-          <TeamLogo logo={userTeam.logo} size={48} />
-          <View style={styles.franchiseInfo}>
-            <Text style={styles.teamTitle}>
-              {userTeam.city} {userTeam.name}
-            </Text>
-            <Text style={styles.teamMeta}>
-              {userTeam.wins}-{userTeam.losses} · {userTeam.conference} #{confRank}
-            </Text>
-          </View>
-          <TouchableOpacity
-            style={styles.settingsBtn}
-            onPress={onOpenSettings}
-            accessibilityRole="button"
-            accessibilityLabel="Open settings"
-          >
-            <Text style={styles.settingsBtnText} importantForAccessibility="no">
-              {'\u2699\uFE0E'}
-            </Text>
-          </TouchableOpacity>
+        <View
+          pointerEvents="none"
+          style={[styles.franchiseStripe, { backgroundColor: theme.accent }]}
+        />
+        <View pointerEvents="none" style={styles.franchiseWatermark}>
+          <TeamLogo logo={userTeam.logo} size={132} />
         </View>
+        <View style={styles.franchiseRow}>
+          <TeamLogo logo={userTeam.logo} size={50} />
+          <View style={styles.franchiseInfo}>
+            <DisplayText style={styles.teamTitle}>
+              {userTeam.city} {userTeam.name}
+            </DisplayText>
+            <Reveal key={`meta:${dayKey}`}>
+              <Text style={styles.teamMeta}>
+                {userTeam.wins}-{userTeam.losses} · {userTeam.conference} #{confRank}
+              </Text>
+            </Reveal>
+          </View>
+          <IconButton
+            icon="settings"
+            size={22}
+            onPress={onOpenSettings}
+            accessibilityLabel="Open settings"
+          />
+        </View>
+        {lastTen.length > 0 && (
+          <View
+            style={styles.formRow}
+            accessible
+            accessibilityLabel={
+              colorBlind
+                ? `Last ${lastTen.length} games, oldest to newest: ${lastTen
+                    .map((g) => (g.won ? 'win' : 'loss'))
+                    .join(', ')}. Scoring margin trend shown.`
+                : `Last ${lastTen.length} games: ${lastTen.filter((g) => g.won).length} wins, ${lastTen.filter((g) => !g.won).length} losses. Scoring margin trend shown.`
+            }
+          >
+            <Text style={styles.formLabel}>LAST {lastTen.length}</Text>
+            <View style={styles.formDots}>
+              {lastTen.map((g) => (
+                <View
+                  key={g.id}
+                  style={[
+                    styles.formDot,
+                    colorBlind && styles.formDotColorBlind,
+                    colorBlind
+                      ? {
+                          backgroundColor: g.won ? theme.success : 'transparent',
+                          borderColor: g.won ? theme.success : theme.danger,
+                        }
+                      : {
+                          backgroundColor: withAlpha(g.won ? theme.success : theme.danger, 0.16),
+                          borderColor: withAlpha(g.won ? theme.success : theme.danger, 0.55),
+                        },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.formDotText,
+                      {
+                        color: colorBlind
+                          ? g.won
+                            ? theme.mode === 'dark'
+                              ? theme.bg
+                              : '#FFFFFF'
+                            : theme.danger
+                          : g.won
+                            ? theme.success
+                            : theme.danger,
+                      },
+                    ]}
+                  >
+                    {g.won ? 'W' : 'L'}
+                  </Text>
+                </View>
+              ))}
+            </View>
+            <Sparkline
+              values={lastTen.map((g) => g.margin)}
+              baseline={0}
+              width={56}
+              height={22}
+              color={theme.accent}
+              accessibilityLabel="Scoring margin trend"
+            />
+          </View>
+        )}
       </View>
 
       {/* Champion banner (season finished) */}
       {phase === 'finished' && playoffs && (
         <View style={styles.championCard}>
-          <Text style={styles.championEmoji}>🏆</Text>
-          {champion && <TeamLogo logo={champion.logo} size={48} />}
+          <View style={styles.championBadge}>
+            <Icon name="trophy" size={34} color={theme.goldLight} />
+          </View>
+          {champion && <TeamLogo logo={champion.logo} size={52} />}
           <Text style={styles.championName}>
             {champion ? `${champion.city} ${champion.name}` : 'League Champions'}
           </Text>
           <Text style={styles.championSub}>{playoffs.seasonYear} Champions</Text>
+          {finalsScoreLine && <Text style={styles.championScore}>{finalsScoreLine}</Text>}
           {playoffs.finalsMvp && (
             <Text style={styles.championMvp}>
               Finals MVP: {playoffs.finalsMvp.name} ({playoffs.finalsMvp.statsLine})
             </Text>
           )}
+          <Button
+            variant="secondary"
+            label="View Season Recap"
+            icon="trophy"
+            onPress={() => {
+              hapticSelection();
+              setRecapOpen(true);
+            }}
+            style={styles.championRecapBtn}
+            accessibilityLabel="View Season Recap"
+          />
         </View>
       )}
 
       {/* Today card: phase, tonight's game, next sim and the sim controls */}
-      <View style={styles.card}>
+      <View style={[styles.card, styles.todayCard]}>
         <View style={styles.cardHeader}>
-          <Text style={styles.cardTitle}>{phaseTitle}</Text>
+          <SectionLabel>{phaseTitle}</SectionLabel>
           <View style={styles.syncPill}>
             <View style={[styles.syncDot, { backgroundColor: syncColor }]} />
             <Text style={styles.syncText}>{syncLabel}</Text>
@@ -424,10 +534,12 @@ export function DashboardScreen({
         </View>
 
         {gameDayBanner && (
-          <Text style={styles.todayLine}>
-            {gameDayBanner.isPlayoff ? 'PLAYOFF GAME' : 'TONIGHT'}{' '}
-            {gameDayBanner.isHome ? 'vs' : '@'} {gameDayBanner.oppLabel}
-          </Text>
+          <Reveal key={`today:${dayKey}`}>
+            <Text style={styles.todayLine}>
+              {gameDayBanner.isPlayoff ? 'PLAYOFF GAME' : 'TONIGHT'}{' '}
+              {gameDayBanner.isHome ? 'vs' : '@'} {gameDayBanner.oppLabel}
+            </Text>
+          </Reveal>
         )}
 
         <View style={styles.statusRow}>
@@ -441,10 +553,15 @@ export function DashboardScreen({
           )}
           {isCloudConfigured && (
             <TouchableOpacity
-              onPress={onSyncServerTime}
+              onPress={() => {
+                hapticSelection();
+                onSyncServerTime();
+              }}
               disabled={isSyncing}
+              activeOpacity={0.7}
               accessibilityRole="button"
               accessibilityLabel="Sync server time"
+              hitSlop={8}
               style={isSyncing && styles.disabledBtn}
             >
               <Text style={styles.linkBtn}>{isSyncing ? 'Syncing…' : 'Sync'}</Text>
@@ -471,35 +588,42 @@ export function DashboardScreen({
         )}
 
         {phase === 'offseason' ? (
-          <TouchableOpacity
-            style={[styles.seasonEndBtn, isSyncing && styles.disabledBtn]}
-            onPress={onOpenOffseason}
+          <Button
+            variant="success"
+            label={`Open Offseason (${OFFSEASON_LABELS[snapshot.offseason?.phase ?? 'resign']})`}
+            onPress={() => {
+              hapticSuccess();
+              onOpenOffseason();
+            }}
             disabled={isSyncing}
-          >
-            <Text style={styles.primaryBtnText}>
-              Open Offseason ({OFFSEASON_LABELS[snapshot.offseason?.phase ?? 'resign']})
-            </Text>
-          </TouchableOpacity>
+          />
         ) : phase === 'finished' ? (
-          <TouchableOpacity
-            style={[styles.seasonEndBtn, isSyncing && styles.disabledBtn]}
-            onPress={onBeginOffseason}
+          <Button
+            variant="success"
+            label="Begin Offseason"
+            onPress={() => {
+              hapticSuccess();
+              onBeginOffseason();
+            }}
             disabled={isSyncing}
-          >
-            <Text style={styles.primaryBtnText}>Begin Offseason</Text>
-          </TouchableOpacity>
+          />
         ) : phase === 'playoffs' ? (
           <>
-            <TouchableOpacity
-              style={[styles.primaryBtn, isSyncing && styles.disabledBtn]}
-              onPress={() => onSimulatePlayoffs('day')}
+            <Button
+              label="Sim Playoff Day"
+              onPress={() => {
+                hapticSelection();
+                onSimulatePlayoffs('day');
+              }}
               disabled={isSyncing}
-            >
-              <Text style={styles.primaryBtnText}>Sim Playoff Day</Text>
-            </TouchableOpacity>
+            />
             <TouchableOpacity
               style={styles.moreToggle}
-              onPress={() => setShowMoreSimKey(showMoreSim ? null : dayKey)}
+              onPress={() => {
+                hapticSelection();
+                setShowMoreSimKey(showMoreSim ? null : dayKey);
+              }}
+              activeOpacity={0.7}
               accessibilityRole="button"
               accessibilityLabel="More sim options"
             >
@@ -508,38 +632,49 @@ export function DashboardScreen({
               </Text>
             </TouchableOpacity>
             {showMoreSim && (
-              <View style={styles.qolRow}>
-                <TouchableOpacity
-                  style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
-                  onPress={() => onSimulatePlayoffs('round')}
+              <Reveal style={styles.qolRow}>
+                <Button
+                  variant="secondary"
+                  label="Sim Round"
+                  onPress={() => {
+                    hapticSelection();
+                    onSimulatePlayoffs('round');
+                  }}
                   disabled={isSyncing}
-                >
-                  <Text style={styles.qolBtnText}>Sim Round</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
-                  onPress={() => onSimulatePlayoffs('end')}
+                  style={styles.qolBtn}
+                  textStyle={styles.qolBtnText}
+                />
+                <Button
+                  variant="secondary"
+                  label="Sim to Champion"
+                  onPress={() => {
+                    hapticSelection();
+                    onSimulatePlayoffs('end');
+                  }}
                   disabled={isSyncing}
-                >
-                  <Text style={styles.qolBtnText}>Sim to Champion</Text>
-                </TouchableOpacity>
-              </View>
+                  style={styles.qolBtn}
+                  textStyle={styles.qolBtnText}
+                />
+              </Reveal>
             )}
           </>
         ) : (
           <>
-            <TouchableOpacity
-              style={[styles.primaryBtn, isSyncing && styles.disabledBtn]}
-              onPress={() => onSimulateDays(1)}
+            <Button
+              label={isSyncing ? 'Simulating...' : `Sim Day ${league.currentGameDay}`}
+              onPress={() => {
+                hapticSelection();
+                onSimulateDays(1);
+              }}
               disabled={isSyncing}
-            >
-              <Text style={styles.primaryBtnText}>
-                {isSyncing ? 'Simulating...' : `Sim Day ${league.currentGameDay}`}
-              </Text>
-            </TouchableOpacity>
+            />
             <TouchableOpacity
               style={styles.moreToggle}
-              onPress={() => setShowMoreSimKey(showMoreSim ? null : dayKey)}
+              onPress={() => {
+                hapticSelection();
+                setShowMoreSimKey(showMoreSim ? null : dayKey);
+              }}
+              activeOpacity={0.7}
               accessibilityRole="button"
               accessibilityLabel="More sim options"
             >
@@ -548,31 +683,41 @@ export function DashboardScreen({
               </Text>
             </TouchableOpacity>
             {showMoreSim && (
-              <View style={styles.qolRow}>
-                <TouchableOpacity
-                  style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
-                  onPress={() => onSimulateDays(7)}
+              <Reveal style={styles.qolRow}>
+                <Button
+                  variant="secondary"
+                  label="7 days"
+                  onPress={() => {
+                    hapticSelection();
+                    onSimulateDays(7);
+                  }}
                   disabled={isSyncing}
-                >
-                  <Text style={styles.qolBtnText}>7 days</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
-                  onPress={() => onSimulateDays(30)}
+                  style={styles.qolBtn}
+                  textStyle={styles.qolBtnText}
+                />
+                <Button
+                  variant="secondary"
+                  label="30 days"
+                  onPress={() => {
+                    hapticSelection();
+                    onSimulateDays(30);
+                  }}
                   disabled={isSyncing}
-                >
-                  <Text style={styles.qolBtnText}>30 days</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.qolBtn, isSyncing && styles.disabledBtn]}
-                  onPress={() => onSimulateDays(Math.max(1, remainingDays))}
+                  style={styles.qolBtn}
+                  textStyle={styles.qolBtnText}
+                />
+                <Button
+                  variant="secondary"
+                  label={`Rest of season (${Math.max(1, remainingDays)}d)`}
+                  onPress={() => {
+                    hapticSelection();
+                    onSimulateDays(Math.max(1, remainingDays));
+                  }}
                   disabled={isSyncing}
-                >
-                  <Text style={styles.qolBtnText}>
-                    Rest of season ({remainingDays}d)
-                  </Text>
-                </TouchableOpacity>
-              </View>
+                  style={styles.qolBtn}
+                  textStyle={styles.qolBtnText}
+                />
+              </Reveal>
             )}
           </>
         )}
@@ -581,7 +726,7 @@ export function DashboardScreen({
       {/* Season Goals (graded at beginOffseason) */}
       {snapshot.seasonGoals && snapshot.seasonGoals.length > 0 && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>SEASON GOALS</Text>
+          <SectionLabel>SEASON GOALS</SectionLabel>
           {snapshot.seasonGoals.map((g) => {
             const graded = g.met !== undefined;
             const winTarget =
@@ -639,9 +784,9 @@ export function DashboardScreen({
       {(phase === 'regular' || phase === 'playoffs') && (
         <View style={styles.card}>
           <View style={styles.cardHeader}>
-            <Text style={styles.cardTitle}>
-              {phase === 'playoffs' ? `PLAYOFFS · DAY ${league.currentGameDay}` : 'TONIGHT'}
-            </Text>
+            <SectionLabel>
+              {phase === 'playoffs' ? `PLAYOFFS · DAY ${league.currentGameDay}` : 'AROUND THE LEAGUE'}
+            </SectionLabel>
             {todayRows.length > 0 && (
               <Text style={styles.countText}>
                 {todayRows.length} {todayRows.length === 1 ? 'game' : 'games'}
@@ -649,9 +794,11 @@ export function DashboardScreen({
             )}
           </View>
           {todayRows.length === 0 ? (
-            <Text style={styles.emptyText}>
-              {phase === 'playoffs' ? 'No games today.' : 'Regular season complete!'}
-            </Text>
+            <EmptyState
+              icon={phase === 'playoffs' ? 'info' : 'check'}
+              title={phase === 'playoffs' ? 'No games today.' : 'Regular season complete!'}
+              style={styles.emptyBlock}
+            />
           ) : (
             <>
               {visibleTodayRows.map((r) => (
@@ -676,12 +823,20 @@ export function DashboardScreen({
                 </View>
               ))}
               {userTodayCount === 0 && !showAllToday && (
-                <Text style={styles.emptyText}>No game for you today.</Text>
+                <EmptyState
+                  icon="info"
+                  title="No game for you today."
+                  style={styles.emptyBlock}
+                />
               )}
               {todayRows.length > userTodayCount && (
                 <TouchableOpacity
                   style={styles.moreToggle}
-                  onPress={() => setShowAllTodayKey(showAllToday ? null : dayKey)}
+                  onPress={() => {
+                    hapticSelection();
+                    setShowAllTodayKey(showAllToday ? null : dayKey);
+                  }}
+                  activeOpacity={0.7}
                   accessibilityRole="button"
                   accessibilityLabel={showAllToday ? 'Show fewer games' : 'Show all games'}
                 >
@@ -698,13 +853,19 @@ export function DashboardScreen({
       {/* Last night's results (your game in full; the rest expand) */}
       {recentRows.length > 0 && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>LAST NIGHT</Text>
-          {userRecentRows.map(renderRecentRow)}
-          {showAllRecent && otherRecentRows.map(renderRecentRow)}
+          <SectionLabel>LAST NIGHT</SectionLabel>
+          <Reveal key={`recent:${dayKey}`}>{userRecentRows.map(renderRecentRow)}</Reveal>
+          {showAllRecent && (
+            <Reveal>{otherRecentRows.map(renderRecentRow)}</Reveal>
+          )}
           {otherRecentRows.length > 0 && (
             <TouchableOpacity
               style={styles.moreToggle}
-              onPress={() => setShowAllRecentKey(showAllRecent ? null : dayKey)}
+              onPress={() => {
+                hapticSelection();
+                setShowAllRecentKey(showAllRecent ? null : dayKey);
+              }}
+              activeOpacity={0.7}
               accessibilityRole="button"
               accessibilityLabel={showAllRecent ? 'Show fewer results' : 'Show other results'}
             >
@@ -730,8 +891,14 @@ export function DashboardScreen({
       homeScore={inspectedRow?.homeScore}
       overtimes={inspectedBox?.overtimes}
       box={inspectedBox}
+      players={snapshot.players}
       loading={boxLoading}
       onClose={closeInspect}
+    />
+    <SeasonRecapModal
+      visible={recapOpen}
+      onClose={() => setRecapOpen(false)}
+      snapshot={snapshot}
     />
     </>
   );
@@ -739,18 +906,83 @@ export function DashboardScreen({
 
 const makeStyles = (t: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg },
-  content: { padding: 12, gap: 12, paddingBottom: 28 },
+  content: {
+    padding: 12,
+    gap: 12,
+    paddingBottom: 28,
+    width: '100%',
+    maxWidth: 760,
+    alignSelf: 'center',
+  },
   franchiseCard: {
     backgroundColor: t.card,
-    borderRadius: 10,
-    padding: 14,
+    borderRadius: 12,
+    paddingVertical: 14,
+    paddingLeft: 18,
+    paddingRight: 14,
     borderWidth: 1,
     borderColor: t.border,
+    overflow: 'hidden',
+    position: 'relative',
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
+  },
+  franchiseStripe: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 4,
+  },
+  franchiseWatermark: {
+    position: 'absolute',
+    right: -18,
+    top: -30,
+    opacity: 0.08,
   },
   franchiseRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   franchiseInfo: { flex: 1 },
-  teamTitle: { color: t.text, fontSize: 18, fontWeight: '800' },
-  teamMeta: { color: t.textBody, fontSize: 13, marginTop: 2 },
+  teamTitle: {
+    color: t.text,
+    fontSize: 26,
+    lineHeight: 28,
+    letterSpacing: 0.6,
+  },
+  teamMeta: { color: t.textBody, ...TYPE.meta, marginTop: 2 },
+  formRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: t.borderSoft,
+  },
+  formLabel: {
+    color: t.textDim,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+  },
+  formDots: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  formDot: {
+    width: 17,
+    height: 17,
+    borderRadius: 5,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  formDotColorBlind: {
+    width: 19,
+    height: 19,
+    borderWidth: 2,
+  },
+  formDotText: { fontSize: 11, fontWeight: '900' },
   settingsBtn: {
     backgroundColor: t.inset,
     borderWidth: 1,
@@ -769,10 +1001,19 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   card: {
     backgroundColor: t.card,
-    borderRadius: 10,
+    borderRadius: 12,
     padding: 12,
     borderWidth: 1,
     borderColor: t.border,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
+  },
+  todayCard: {
+    borderTopWidth: 3,
+    borderTopColor: t.accent,
   },
   cardHeader: {
     flexDirection: 'row',
@@ -783,11 +1024,9 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   cardTitle: {
     color: t.textMuted,
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 0.8,
+    ...TYPE.cardTitle,
   },
-  countText: { color: t.textDim, fontSize: 11, fontWeight: '700' },
+  countText: { color: t.textDim, ...TYPE.small },
   syncPill: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   syncDot: { width: 7, height: 7, borderRadius: 4 },
   syncText: { color: t.textMuted, fontSize: 11, fontWeight: '700' },
@@ -800,17 +1039,17 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     marginTop: 4,
     marginBottom: 12,
   },
-  clockLine: { color: t.textMuted, fontSize: 12, flex: 1 },
-  linkBtn: { color: t.accentText, fontSize: 12, fontWeight: '700' },
+  clockLine: { color: t.textMuted, ...TYPE.meta, flex: 1 },
+  linkBtn: { color: t.accentText, ...TYPE.meta, fontWeight: '700' },
   primaryBtn: {
     width: '100%',
     backgroundColor: t.accent,
-    paddingVertical: 12,
-    borderRadius: 8,
+    paddingVertical: 14,
+    borderRadius: 10,
     alignItems: 'center',
   },
   primaryBtnText: { color: t.onAccent, fontWeight: '700', fontSize: 15 },
-  moreToggle: { paddingVertical: 8, alignItems: 'center' },
+  moreToggle: { paddingVertical: 10, alignItems: 'center' },
   moreToggleText: { color: t.accentText, fontSize: 12, fontWeight: '700' },
   qolRow: { flexDirection: 'row', gap: 6, marginTop: 2 },
   qolBtn: {
@@ -818,16 +1057,18 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     backgroundColor: t.inset,
     borderWidth: 1,
     borderColor: t.border,
-    paddingVertical: 9,
-    borderRadius: 6,
+    paddingVertical: 11,
+    borderRadius: 8,
     alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 44,
   },
   qolBtnText: { color: t.textBody, fontSize: 12, fontWeight: '700' },
   disabledBtn: { opacity: 0.5 },
   seasonEndBtn: {
     backgroundColor: t.success,
-    paddingVertical: 12,
-    borderRadius: 8,
+    paddingVertical: 14,
+    borderRadius: 10,
     alignItems: 'center',
   },
   goalItem: { marginTop: 8 },
@@ -840,7 +1081,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
-  goalResult: { fontSize: 10, fontWeight: '800', letterSpacing: 0.4 },
+  goalResult: { fontSize: 11, fontWeight: '800', letterSpacing: 0.4 },
   goalSub: { color: t.textMuted, fontSize: 12, marginTop: 2, marginLeft: 20 },
   goalTrack: {
     height: 4,
@@ -869,8 +1110,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   gameCellAt: { color: t.textDim, fontSize: 12, marginHorizontal: 6 },
   gameStatus: { color: t.textMuted, fontSize: 12, fontWeight: '600' },
   scoreVal: { color: t.text, fontSize: 14, fontWeight: '800', width: 32, textAlign: 'center' },
-  boxChevron: { color: t.textDim, fontSize: 18, fontWeight: '700', marginLeft: 6 },
-  emptyText: { color: t.textMuted, fontSize: 13, paddingVertical: 6 },
+  boxChevron: { marginLeft: 6 },
+  emptyBlock: { paddingVertical: 14, paddingHorizontal: 8 },
   statusPill: {
     borderRadius: 8,
     paddingVertical: 7,
@@ -883,15 +1124,37 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   statusText: { color: t.text, fontSize: 13, fontWeight: '700' },
   championCard: {
     alignItems: 'center',
-    gap: 4,
-    backgroundColor: t.card,
-    borderRadius: 12,
-    borderWidth: 1,
+    gap: 5,
+    backgroundColor: withAlpha(t.goldLight, 0.12),
+    borderRadius: 14,
+    borderWidth: 1.5,
     borderColor: t.goldLight,
-    padding: 16,
+    padding: 18,
+    shadowColor: t.goldLight,
+    shadowOpacity: 0.3,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 5 },
+    elevation: 6,
   },
-  championEmoji: { fontSize: 26 },
-  championName: { color: t.text, fontSize: 18, fontWeight: '800', marginTop: 4 },
-  championSub: { color: t.goldLight, fontSize: 13, fontWeight: '700' },
-  championMvp: { color: t.textBody, fontSize: 13, marginTop: 6, textAlign: 'center' },
+  championBadge: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: withAlpha(t.goldLight, 0.2),
+    borderWidth: 1,
+    borderColor: withAlpha(t.goldLight, 0.55),
+    marginBottom: 2,
+  },
+  championName: { color: t.text, ...TYPE.title, marginTop: 4 },
+  championSub: { color: t.goldLight, fontSize: 13, fontWeight: '800' },
+  championScore: {
+    color: t.textBody,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+  },
+  championMvp: { color: t.textBody, fontSize: 13, marginTop: 4, textAlign: 'center' },
+  championRecapBtn: { alignSelf: 'stretch', marginTop: 8 },
 });

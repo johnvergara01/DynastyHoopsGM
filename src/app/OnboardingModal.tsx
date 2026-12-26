@@ -1,19 +1,22 @@
 import React, { useMemo } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { Text } from '../components/AppText';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { DisplayText, Text } from '../components/AppText';
 import { TeamLogo } from '../components/TeamLogo';
+import { Button, Chip, Icon, ModalShell } from '../components/ui';
 import type { Team } from '../engine/types';
+import { TYPE } from '../theme';
 import type { Theme } from '../theme';
+import { hapticSelection, hapticSuccess } from './haptics';
 
 export type TeamQuality = 'random' | 'contender' | 'average' | 'rebuilding';
 
 export const ONBOARDING_LINES = [
-  'Hub — sim game days (1, 7, 30, or the rest of the season) and watch the countdown to the next sim.',
+  'Hub — sim game days with Sim Day, or open More sims for 7 days, 30 days or the rest of the season.',
   'Roster — set rotation minutes and starters (Edit Lineup), set a style that fits your roster, star trade targets on your Watchlist.',
   'Trade — deals close at the deadline (~75% through the season). Salaries must match within 125% + $100K.',
-  'League — standings, schedule, playoff bracket, news (watch for CPU trade offers), and the Hall of Fame.',
+  'League — standings, schedule, playoff bracket, news (watch for CPU trade offers), history and the Hall of Fame.',
   'Offseason — re-sign expiring contracts, survive the draft lottery, and work the free-agent market.',
-  'Tap ? up top anytime for the full How to Play guide.',
+  'Open Settings → How to Play anytime for the full guide.',
 ];
 
 const CONFERENCES = [
@@ -46,163 +49,170 @@ export function OnboardingModal({
   const styles = useMemo(() => makeStyles(theme), [theme]);
 
   return (
-    <Modal
+    <ModalShell
       visible={visible}
-      animationType="fade"
-      transparent
-      onRequestClose={onDismiss}
-    >
-      <View style={styles.onboardingOverlay}>
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={onDismiss}
-          accessibilityLabel="Close team selection"
-        />
-        <View style={styles.onboardingCard}>
-          <Text style={styles.onboardingTitle}>Welcome to Dynasty Hoops GM</Text>
-          <Text style={styles.onboardingSub}>
-            Pick a team quality, then choose your franchise.
-          </Text>
-          <View style={styles.qualityHeader}>
-            <Text style={styles.pickerLabel}>TEAM QUALITY</Text>
+      title={
+        <View style={styles.heroRow}>
+          <View style={styles.heroBadge}>
+            <Icon name="league" size={24} color={theme.goldLight} />
           </View>
-          <View style={styles.qualityRow}>
-            {(
-              [
-                ['random', 'Random'],
-                ['contender', 'Contender'],
-                ['average', 'Average'],
-                ['rebuilding', 'Rebuilding'],
-              ] as const
-            ).map(([value, label]) => (
-              <Pressable
-                key={value}
-                style={[
-                  styles.qualityChip,
-                  teamQuality === value && styles.qualityChipActive,
-                ]}
-                onPress={() => onSelectQuality(value)}
-                accessibilityRole="button"
-                accessibilityLabel={`${label} team quality`}
-                accessibilityState={{ selected: teamQuality === value }}
-              >
-                <Text
-                  style={[
-                    styles.qualityChipText,
-                    teamQuality === value && styles.qualityChipTextActive,
-                  ]}
-                >
-                  {label}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-          <Text style={styles.pickerLabel}>CHOOSE YOUR FRANCHISE</Text>
-          <ScrollView
-            style={styles.teamPicker}
-            contentContainerStyle={styles.teamPickerContent}
-            nestedScrollEnabled
-          >
-            {CONFERENCES.map(([conf, label]) => {
-              // Same order as the other team lists: city, then name.
-              const confTeams = teams
-                .filter((t) => t.conference === conf)
-                .sort(
-                  (a, b) =>
-                    a.city.toLowerCase().localeCompare(b.city.toLowerCase()) ||
-                    a.name.toLowerCase().localeCompare(b.name.toLowerCase())
-                );
-              if (confTeams.length === 0) return null;
-              return (
-                <View key={conf} style={styles.conferenceGroup}>
-                  <Text style={styles.conferenceLabel}>{label}</Text>
-                  <View style={styles.teamGrid}>
-                    {confTeams.map((t) => {
-                      const selected = t.id === userTeamId;
-                      return (
-                        <Pressable
-                          key={t.id}
-                          style={[styles.teamCard, selected && styles.teamCardActive]}
-                          onPress={() => onPickTeam(t.id)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`${t.city} ${t.name}`}
-                          accessibilityState={{ selected }}
-                        >
-                          <TeamLogo logo={t.logo} size={28} />
-                          <Text
-                            style={[
-                              styles.teamCardText,
-                              selected && styles.teamCardTextActive,
-                            ]}
-                            numberOfLines={2}
-                          >
-                            {t.city} {t.name}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
-              );
-            })}
-          </ScrollView>
-          <Pressable style={styles.onboardingBtn} onPress={onDismiss}>
-            <Text style={styles.onboardingBtnText}>Start Managing</Text>
-          </Pressable>
+          <DisplayText style={styles.onboardingTitle}>Welcome to Dynasty Hoops GM</DisplayText>
         </View>
+      }
+      onClose={onDismiss}
+      closeLabel="Close team selection"
+      animationType="fade"
+      maxHeight="94%"
+      showClose={false}
+    >
+      <Text style={styles.onboardingSub}>
+        Pick a team quality, then choose your franchise.
+      </Text>
+      <View style={styles.brandRule} />
+      <Text style={[styles.pickerLabel, styles.qualityHeader]}>TEAM QUALITY</Text>
+      <View style={styles.qualityRow}>
+        {(
+          [
+            ['random', 'Random'],
+            ['contender', 'Contender'],
+            ['average', 'Average'],
+            ['rebuilding', 'Rebuilding'],
+          ] as const
+        ).map(([value, label]) => (
+          <Chip
+            key={value}
+            label={label}
+            active={teamQuality === value}
+            onPress={() => {
+              hapticSuccess();
+              onSelectQuality(value);
+            }}
+            accessibilityLabel={`${label} team quality`}
+            style={styles.qualityChip}
+            textStyle={styles.qualityChipText}
+          />
+        ))}
       </View>
-    </Modal>
+      <Text style={styles.pickerLabel}>CHOOSE YOUR FRANCHISE</Text>
+      <ScrollView
+        style={styles.teamPicker}
+        contentContainerStyle={styles.teamPickerContent}
+        nestedScrollEnabled
+      >
+        {CONFERENCES.map(([conf, label]) => {
+          // Same order as the other team lists: city, then name.
+          const confTeams = teams
+            .filter((t) => t.conference === conf)
+            .sort(
+              (a, b) =>
+                a.city.toLowerCase().localeCompare(b.city.toLowerCase()) ||
+                a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+            );
+          if (confTeams.length === 0) return null;
+          return (
+            <View key={conf} style={styles.conferenceGroup}>
+              <Text style={styles.conferenceLabel}>{label}</Text>
+              <View style={styles.teamGrid}>
+                {confTeams.map((t) => {
+                  const selected = t.id === userTeamId;
+                  return (
+                    <Pressable
+                      key={t.id}
+                      style={({ pressed }) => [
+                        styles.teamCard,
+                        selected && styles.teamCardActive,
+                        pressed && styles.pressed,
+                      ]}
+                      onPress={() => {
+                        hapticSelection();
+                        onPickTeam(t.id);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${t.city} ${t.name}`}
+                      accessibilityState={{ selected }}
+                    >
+                      <TeamLogo logo={t.logo} size={28} />
+                      <Text
+                        style={[
+                          styles.teamCardText,
+                          selected && styles.teamCardTextActive,
+                        ]}
+                        numberOfLines={2}
+                      >
+                        {t.city} {t.name}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          );
+        })}
+      </ScrollView>
+      <Button
+        label="Start Managing"
+        onPress={onDismiss}
+        style={styles.onboardingBtn}
+        textStyle={styles.onboardingBtnText}
+      />
+    </ModalShell>
   );
 }
 
 const makeStyles = (t: Theme) => StyleSheet.create({
-  onboardingOverlay: {
-    flex: 1,
-    backgroundColor: t.overlayHeavy,
-    justifyContent: 'center',
-    padding: 14,
+  heroRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
-  onboardingCard: {
-    backgroundColor: t.card,
-    borderRadius: 14,
-    padding: 16,
+  heroBadge: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: t.warningSoft,
     borderWidth: 1,
-    borderColor: t.border,
-    maxHeight: '94%',
+    borderColor: t.goldLight,
   },
   onboardingTitle: {
+    flex: 1,
     color: t.text,
-    fontSize: 19,
-    fontWeight: '900',
+    fontSize: 25,
+    lineHeight: 28,
+    letterSpacing: 0.8,
+  },
+  brandRule: {
+    alignSelf: 'flex-start',
+    width: 44,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: t.brand,
+    marginTop: -2,
+    marginBottom: 8,
   },
   onboardingSub: {
     color: t.textMuted,
-    fontSize: 13,
-    marginTop: 2,
+    ...TYPE.meta,
+    marginTop: -6,
     marginBottom: 4,
   },
-  qualityHeader: {
+  onboardingBtn: {
     marginTop: 6,
   },
-  onboardingBtn: {
-    backgroundColor: t.accent,
-    borderRadius: 10,
-    paddingVertical: 12,
-    alignItems: 'center',
-    marginTop: 4,
-  },
   onboardingBtnText: {
-    color: t.onAccent,
-    fontSize: 14,
     fontWeight: '900',
   },
   pickerLabel: {
     color: t.brand,
-    fontSize: 11,
+    ...TYPE.small,
     fontWeight: '800',
     letterSpacing: 0.6,
     marginTop: 8,
     marginBottom: 6,
+  },
+  qualityHeader: {
+    marginTop: 6,
   },
   qualityRow: {
     flexDirection: 'row',
@@ -210,25 +220,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   qualityChip: {
     flex: 1,
-    alignItems: 'center',
-    backgroundColor: t.inset,
+    paddingHorizontal: 4,
     borderRadius: 8,
-    borderWidth: 1,
-    borderColor: t.border,
-    paddingVertical: 7,
-  },
-  qualityChipActive: {
-    borderColor: t.accentBorder,
-    backgroundColor: t.accentSoft,
   },
   qualityChipText: {
-    color: t.textBody,
     fontSize: 11,
-    fontWeight: '700',
     letterSpacing: 0.4,
-  },
-  qualityChipTextActive: {
-    color: t.accentText,
   },
   teamPicker: {
     flexShrink: 1,
@@ -241,7 +238,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   conferenceLabel: {
     color: t.goldLight,
-    fontSize: 10,
+    ...TYPE.small,
+    fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.8,
     marginTop: 4,
@@ -275,11 +273,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   teamCardText: {
     flex: 1,
     color: t.textBody,
-    fontSize: 12,
+    ...TYPE.meta,
     fontWeight: '700',
     lineHeight: 15,
   },
   teamCardTextActive: {
     color: t.accentText,
   },
+  pressed: { opacity: 0.7 },
 });

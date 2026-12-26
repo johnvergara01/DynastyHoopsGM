@@ -5,12 +5,14 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Text } from '../components/AppText';
+import { DisplayText, Text } from '../components/AppText';
 import { BoxScoreModal } from '../components/BoxScoreModal';
 import { TeamLogo } from '../components/TeamLogo';
+import { Chip, EmptyState, IconButton } from '../components/ui';
+import { hapticSelection } from '../app/haptics';
 import { GameSimulationResult } from '../engine/simulateGame';
-import { ScheduledGame, Team } from '../engine/types';
-import { Theme, useTheme } from '../theme';
+import { Player, ScheduledGame, Team } from '../engine/types';
+import { Theme, TYPE, useTheme } from '../theme';
 
 interface ScheduleScreenProps {
   currentGameDay: number;
@@ -23,6 +25,8 @@ interface ScheduleScreenProps {
   boxScoreIds?: ReadonlySet<string>;
   /** Fetches a single game's box score from storage */
   onLoadBoxScore?: (gameId: string) => Promise<GameSimulationResult | null>;
+  /** Player records, forwarded to the box score for player Quick View */
+  players?: Player[];
 }
 
 export function ScheduleScreen({
@@ -33,6 +37,7 @@ export function ScheduleScreen({
   boxScores,
   boxScoreIds,
   onLoadBoxScore,
+  players,
 }: ScheduleScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -45,6 +50,7 @@ export function ScheduleScreen({
 
   // Fetch the tapped game's box score on demand (history isn't in memory)
   const inspectGame = (g: ScheduledGame) => {
+    hapticSelection();
     setInspectedGame(g);
     const cached = boxScores[g.id];
     if (cached) {
@@ -117,50 +123,69 @@ export function ScheduleScreen({
 
   return (
     <View style={styles.screen}>
+      <View style={styles.content}>
       {/* Controls */}
       <View style={styles.controls}>
-        <TouchableOpacity
-          style={[styles.filterBtn, myTeamOnly && styles.filterBtnActive]}
-          onPress={() => setMyTeamOnly((v) => !v)}
-        >
-          <Text style={[styles.filterText, myTeamOnly && styles.filterTextActive]}>
-            {myTeamOnly ? 'My Team Schedule' : 'League Calendar'}
-          </Text>
-        </TouchableOpacity>
+        <Chip
+          label={myTeamOnly ? 'My Team Schedule' : 'League Calendar'}
+          active={myTeamOnly}
+          onPress={() => {
+            hapticSelection();
+            setMyTeamOnly((v) => !v);
+          }}
+        />
 
         {!myTeamOnly && (
           <View style={styles.dayNav}>
-            <TouchableOpacity
-              style={styles.navArrow}
-              onPress={() => setSelectedDay((d) => Math.max(1, d - 1))}
-              accessibilityRole="button"
+            <IconButton
+              icon="chevron-left"
+              size={16}
+              onPress={() => {
+                hapticSelection();
+                setSelectedDay((d) => Math.max(1, d - 1));
+              }}
               accessibilityLabel="Previous day"
+            />
+            <TouchableOpacity
+              activeOpacity={0.7}
+              onPress={() => {
+                hapticSelection();
+                setSelectedDay(currentGameDay);
+              }}
+              hitSlop={8}
+              style={styles.dayLabelBtn}
+              accessibilityRole="button"
+              accessibilityLabel={`Day ${selectedDay}${selectedDay === currentGameDay ? ', today' : ''}. Jump to today`}
             >
-              <Text style={styles.navArrowText}>◀</Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => setSelectedDay(currentGameDay)}>
               <Text style={styles.dayLabel}>
                 Day {selectedDay} {selectedDay === currentGameDay ? '(Today)' : ''}
               </Text>
             </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.navArrow}
-              onPress={() => setSelectedDay((d) => Math.min(maxDay, d + 1))}
-              accessibilityRole="button"
+            <IconButton
+              icon="chevron-right"
+              size={16}
+              onPress={() => {
+                hapticSelection();
+                setSelectedDay((d) => Math.min(maxDay, d + 1));
+              }}
               accessibilityLabel="Next day"
-            >
-              <Text style={styles.navArrowText}>▶</Text>
-            </TouchableOpacity>
+            />
           </View>
         )}
       </View>
 
       {!myTeamOnly && (nextUserGameDay !== null || (lastPlayedDay !== null && lastPlayedDay !== selectedDay)) && (
         <View style={styles.jumpRow}>
+          <Text style={styles.jumpLabel}>Jump to:</Text>
           {nextUserGameDay !== null && (
             <TouchableOpacity
               style={styles.jumpBtn}
-              onPress={() => setSelectedDay(nextUserGameDay)}
+              activeOpacity={0.7}
+              onPress={() => {
+                hapticSelection();
+                setSelectedDay(nextUserGameDay);
+              }}
+              accessibilityRole="button"
             >
               <Text style={styles.jumpBtnText}>My Next Game</Text>
             </TouchableOpacity>
@@ -168,7 +193,12 @@ export function ScheduleScreen({
           {lastPlayedDay !== null && lastPlayedDay !== selectedDay && (
             <TouchableOpacity
               style={styles.jumpBtn}
-              onPress={() => setSelectedDay(lastPlayedDay)}
+              activeOpacity={0.7}
+              onPress={() => {
+                hapticSelection();
+                setSelectedDay(lastPlayedDay);
+              }}
+              accessibilityRole="button"
             >
               <Text style={styles.jumpBtnText}>Latest Results</Text>
             </TouchableOpacity>
@@ -180,6 +210,9 @@ export function ScheduleScreen({
         data={games}
         keyExtractor={(g) => g.id}
         contentContainerStyle={styles.listContent}
+        ListEmptyComponent={
+          <EmptyState icon="info" title="No games on this day." />
+        }
         renderItem={({ item }) => {
           const away = teamMap.get(item.awayTeamId);
           const home = teamMap.get(item.homeTeamId);
@@ -190,9 +223,26 @@ export function ScheduleScreen({
           return (
             <TouchableOpacity
               style={[styles.gameCard, isUser && styles.userGameCard]}
+              activeOpacity={0.7}
               disabled={!item.played}
               onPress={() => inspectGame(item)}
+              accessibilityRole="button"
+              accessibilityLabel={`Day ${item.gameDay}: ${away?.abbreviation ?? 'TBD'} at ${home?.abbreviation ?? 'TBD'}. ${item.played ? 'Final, tap for box score' : 'Scheduled'}`}
             >
+              <View style={styles.teamBarRow}>
+                <View
+                  style={[
+                    styles.teamBarHalf,
+                    { backgroundColor: away?.logo.primaryColor ?? theme.border },
+                  ]}
+                />
+                <View
+                  style={[
+                    styles.teamBarHalf,
+                    { backgroundColor: home?.logo.primaryColor ?? theme.border },
+                  ]}
+                />
+              </View>
               <Text style={styles.gameDayTag}>DAY {item.gameDay}</Text>
               <View style={styles.matchupRow}>
                 <View style={styles.teamSide}>
@@ -205,9 +255,9 @@ export function ScheduleScreen({
 
                 <View style={styles.scoreCenter}>
                   {item.played ? (
-                    <Text style={styles.finalScore}>
+                    <DisplayText style={styles.finalScore}>
                       {item.awayScore} - {item.homeScore}
-                    </Text>
+                    </DisplayText>
                   ) : (
                     <Text style={styles.vsText}>@</Text>
                   )}
@@ -235,6 +285,8 @@ export function ScheduleScreen({
         }}
       />
 
+      </View>
+
       <BoxScoreModal
         visible={Boolean(inspectedGame)}
         title={`Day ${inspectedGame?.gameDay ?? ''} Box Score`}
@@ -245,6 +297,7 @@ export function ScheduleScreen({
         overtimes={inspectedBox?.overtimes}
         box={inspectedBox}
         loading={boxLoading}
+        players={players}
         onClose={closeInspect}
       />
     </View>
@@ -253,6 +306,7 @@ export function ScheduleScreen({
 
 const makeStyles = (t: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg, padding: 10 },
+  content: { flex: 1, width: '100%', maxWidth: 820, alignSelf: 'center' },
   controls: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -260,37 +314,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     marginBottom: 10,
     gap: 8,
   },
-  filterBtn: {
-    backgroundColor: t.card,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: t.border,
-  },
-  filterBtnActive: { backgroundColor: t.accentSoft, borderColor: t.accentBorder },
-  filterText: { color: t.text, fontSize: 13, fontWeight: '700' },
-  filterTextActive: { color: t.accentText },
   dayNav: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  navArrow: {
-    backgroundColor: t.card,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: t.border,
-  },
-  navArrowText: { color: t.text, fontSize: 13, fontWeight: '700' },
-  dayLabel: { color: t.text, fontSize: 14, fontWeight: '800' },
-  jumpRow: { flexDirection: 'row', gap: 6, marginTop: 8 },
-  jumpBtn: {
-    backgroundColor: t.card,
-    borderWidth: 1,
-    borderColor: t.border,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 6,
-  },
+  dayLabelBtn: { paddingVertical: 8, paddingHorizontal: 4, justifyContent: 'center' },
+  dayLabel: { ...TYPE.body, fontWeight: '800', color: t.text },
+  jumpRow: { flexDirection: 'row', alignItems: 'center', gap: 14, marginBottom: 4, paddingHorizontal: 2 },
+  jumpLabel: { ...TYPE.small, color: t.textDim },
+  jumpBtn: { paddingVertical: 8, paddingHorizontal: 4 },
   jumpBtnText: { color: t.accentText, fontSize: 12, fontWeight: '700' },
   listContent: { gap: 8, paddingBottom: 20 },
   gameCard: {
@@ -299,9 +328,23 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     padding: 10,
     borderWidth: 1,
     borderColor: t.border,
+    overflow: 'hidden',
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
   },
   userGameCard: { borderColor: t.accentBorder, backgroundColor: t.accentSoft },
-  gameDayTag: { color: t.textMuted, fontSize: 11, fontWeight: '700', marginBottom: 4 },
+  teamBarRow: {
+    flexDirection: 'row',
+    height: 4,
+    marginHorizontal: -10,
+    marginTop: -10,
+    marginBottom: 8,
+  },
+  teamBarHalf: { flex: 1 },
+  gameDayTag: { ...TYPE.small, color: t.textMuted, marginBottom: 4 },
   matchupRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -312,7 +355,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   teamCode: { color: t.text, fontSize: 14, fontWeight: '800' },
   teamRec: { color: t.textMuted, fontSize: 12 },
   scoreCenter: { alignItems: 'center', paddingHorizontal: 8 },
-  finalScore: { color: t.success, fontSize: 15, fontWeight: '800' },
+  finalScore: { color: t.success, fontSize: 19 },
   vsText: { color: t.textDim, fontSize: 14, fontWeight: '700' },
   subTag: { color: t.textMuted, fontSize: 11, marginTop: 2 },
 });

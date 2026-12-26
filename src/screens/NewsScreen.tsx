@@ -1,33 +1,216 @@
 import React, { useMemo, useState } from 'react';
-import { FlatList, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import {
+  FlatList,
+  ScrollView,
+  StyleSheet,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { Text } from '../components/AppText';
-import { LeagueSnapshot } from '../engine/types';
-import { Theme, useTheme } from '../theme';
+import { Card, Chip, EmptyState, SectionLabel } from '../components/ui';
+import { hapticSelection } from '../app/haptics';
+import { LeagueNewsItem, LeagueSnapshot, Team } from '../engine/types';
+import { Theme, TYPE, useTheme } from '../theme';
 import { newsItemKey } from '../utils/news';
 
 interface NewsScreenProps {
   snapshot: LeagueSnapshot;
+  /** Clears the unread news badge (same callback used when News is opened) */
+  onMarkAllRead?: () => void;
 }
+
+type Topic = 'ALL' | 'Trades' | 'Injuries' | 'Moves' | 'Milestones' | 'Draft';
+
+const TOPICS: { id: Topic; label: string }[] = [
+  { id: 'ALL', label: 'All Topics' },
+  { id: 'Trades', label: 'Trades' },
+  { id: 'Injuries', label: 'Injuries' },
+  { id: 'Moves', label: 'Moves' },
+  { id: 'Milestones', label: 'Milestones' },
+  // "Draft Class" avoids duplicating the League segment chip label "Draft".
+  { id: 'Draft', label: 'Draft Class' },
+];
 
 const MAX_SHOWN = 300;
 
-export function NewsScreen({ snapshot }: NewsScreenProps) {
+/** Matches a news item against the selected topic by keywords in its text. */
+function matchesTopic(text: string, topic: Topic): boolean {
+  if (topic === 'ALL') return true;
+  const s = text.toLowerCase();
+  switch (topic) {
+    case 'Trades':
+      return /\btrade[sd]?\b|\btraded\b|\btrading\b|\bsign-and-trade\b/.test(s);
+    case 'Injuries':
+      return /injur|sidelined|torn|sprain|fracture/.test(s);
+    case 'Moves':
+      return /\bsign(s|ed|ing)?\b|\bwaiv(e|es|ed|ing)?\b|\bbuyout\b|\bbuy out\b|\bextend(s|ed|ing)?\b|\bextension\b|\bre-sign/.test(
+        s
+      );
+    case 'Milestones':
+      return /\bmvp\b|\bdpoy\b|\broy\b|all-star|all-nba|champion|clinch|\brecord|\bmilestone|award|triple-double|career-high/.test(
+        s
+      );
+    case 'Draft':
+      return /\bdraft|\blottery\b|\bprospect/.test(s);
+  }
+}
+
+interface WeeklyRecap {
+  startDay: number;
+  endDay: number;
+  userAbbr: string | null;
+  userRecord: string | null;
+  hottest: { abbr: string; wins: number; losses: number } | null;
+  blowout: {
+    awayAbbr: string;
+    homeAbbr: string;
+    awayScore: number;
+    homeScore: number;
+    margin: number;
+  } | null;
+}
+
+/** Builds the last-7-game-day recap from played games in the schedule. */
+function buildWeeklyRecap(
+  snapshot: LeagueSnapshot,
+  teamMap: Map<string, Team>
+): WeeklyRecap | null {
+  const played = (snapshot.schedule ?? []).filter(
+    (g) =>
+      g.played &&
+      typeof g.homeScore === 'number' &&
+      typeof g.awayScore === 'number'
+  );
+  if (played.length === 0) return null;
+
+  const endDay = played.reduce((max, g) => Math.max(max, g.gameDay), played[0].gameDay);
+  const startDay = Math.max(1, endDay - 6);
+  const games = played.filter((g) => g.gameDay >= startDay && g.gameDay <= endDay);
+  if (games.length === 0) return null;
+
+  const abbrOf = (id: string) => teamMap.get(id)?.abbreviation ?? id;
+  const stats = new Map<string, { w: number; l: number; pf: number; pa: number }>();
+  const statFor = (id: string) => {
+    let row = stats.get(id);
+    if (!row) {
+      row = { w: 0, l: 0, pf: 0, pa: 0 };
+      stats.set(id, row);
+    }
+    return row;
+  };
+
+  let userWins = 0;
+  let userLosses = 0;
+  let blowout: WeeklyRecap['blowout'] = null;
+
+  for (const g of games) {
+    const homeScore = g.homeScore as number;
+    const awayScore = g.awayScore as number;
+    const home = statFor(g.homeTeamId);
+    const away = statFor(g.awayTeamId);
+    home.pf += homeScore;
+    home.pa += awayScore;
+    away.pf += awayScore;
+    away.pa += homeScore;
+
+    if (homeScore > awayScore) {
+      home.w += 1;
+      away.l += 1;
+    } else if (awayScore > homeScore) {
+      away.w += 1;
+      home.l += 1;
+    }
+
+    if (g.homeTeamId === snapshot.userTeamId) {
+      if (homeScore > awayScore) userWins += 1;
+      else if (awayScore > homeScore) userLosses += 1;
+    } else if (g.awayTeamId === snapshot.userTeamId) {
+      if (awayScore > homeScore) userWins += 1;
+      else if (homeScore > awayScore) userLosses += 1;
+    }
+
+    const margin = Math.abs(homeScore - awayScore);
+    if (!blowout || margin > blowout.margin) {
+      blowout = {
+        awayAbbr: abbrOf(g.awayTeamId),
+        homeAbbr: abbrOf(g.homeTeamId),
+        awayScore,
+        homeScore,
+        margin,
+      };
+    }
+  }
+
+  let bestTeam: {
+    abbr: string;
+    wins: number;
+    losses: number;
+    diff: number;
+  } | null = null;
+  for (const [teamId, row] of stats) {
+    if (row.w + row.l === 0) continue;
+    const candidate = {
+      abbr: abbrOf(teamId),
+      wins: row.w,
+      losses: row.l,
+      diff: row.pf - row.pa,
+    };
+    if (
+      !bestTeam ||
+      candidate.wins > bestTeam.wins ||
+      (candidate.wins === bestTeam.wins && candidate.losses < bestTeam.losses) ||
+      (candidate.wins === bestTeam.wins &&
+        candidate.losses === bestTeam.losses &&
+        candidate.diff > bestTeam.diff) ||
+      (candidate.wins === bestTeam.wins &&
+        candidate.losses === bestTeam.losses &&
+        candidate.diff === bestTeam.diff &&
+        candidate.abbr < bestTeam.abbr)
+    ) {
+      bestTeam = candidate;
+    }
+  }
+
+  return {
+    startDay,
+    endDay,
+    userAbbr: teamMap.get(snapshot.userTeamId)?.abbreviation ?? null,
+    userRecord: userWins + userLosses > 0 ? `${userWins}-${userLosses}` : null,
+    hottest: bestTeam
+      ? { abbr: bestTeam.abbr, wins: bestTeam.wins, losses: bestTeam.losses }
+      : null,
+    blowout,
+  };
+}
+
+export function NewsScreen({ snapshot, onMarkAllRead }: NewsScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [seasonFilter, setSeasonFilter] = useState<number | 'ALL'>(snapshot.league.seasonYear);
+  const [topicFilter, setTopicFilter] = useState<Topic>('ALL');
+
+  const allNews = useMemo<LeagueNewsItem[]>(() => snapshot.news ?? [], [snapshot.news]);
+  const teamMap = useMemo(
+    () => new Map<string, Team>(snapshot.teams.map((t) => [t.id, t])),
+    [snapshot.teams]
+  );
+  const recap = useMemo(() => buildWeeklyRecap(snapshot, teamMap), [snapshot, teamMap]);
 
   const seasons = useMemo(() => {
     const years = new Set<number>();
-    for (const n of snapshot.news ?? []) years.add(n.seasonYear);
+    for (const n of allNews) years.add(n.seasonYear);
     return [...years].sort((a, b) => b - a);
-  }, [snapshot.news]);
+  }, [allNews]);
 
   const items = useMemo(() => {
-    const all = (snapshot.news ?? []).filter(
-      (n) => seasonFilter === 'ALL' || n.seasonYear === seasonFilter
+    const all = allNews.filter(
+      (n) =>
+        (seasonFilter === 'ALL' || n.seasonYear === seasonFilter) &&
+        matchesTopic(n.text, topicFilter)
     );
     return all.slice(0, MAX_SHOWN);
-  }, [snapshot.news, seasonFilter]);
+  }, [allNews, seasonFilter, topicFilter]);
+
   // Content-based keys stay stable when new items are prepended to the wire
   // (an index key shifted every row and remounted the visible list).
   const itemKeys = useMemo(() => {
@@ -40,6 +223,65 @@ export function NewsScreen({ snapshot }: NewsScreenProps) {
     });
   }, [items]);
 
+  const newest = allNews[0];
+  const hasUnread = Boolean(
+    newest && newsItemKey(newest) !== snapshot.newsSeenKey && onMarkAllRead
+  );
+
+  const recapRange =
+    recap && recap.startDay !== recap.endDay
+      ? `Game days ${recap.startDay}–${recap.endDay}`
+      : recap
+        ? `Game day ${recap.endDay}`
+        : '';
+  const recapLabel = recap
+    ? `This week recap. ${recapRange.replace('–', ' to ')}.${
+        recap.userRecord ? ` Your team ${recap.userRecord}.` : ''
+      }${
+        recap.hottest
+          ? ` Hottest team ${recap.hottest.abbr} ${recap.hottest.wins}-${recap.hottest.losses}.`
+          : ''
+      }${
+        recap.blowout
+          ? ` Biggest blowout ${recap.blowout.awayAbbr} ${recap.blowout.awayScore}, ${recap.blowout.homeAbbr} ${recap.blowout.homeScore}.`
+          : ''
+      }`
+    : '';
+  const recapCard = recap ? (
+    <View accessible accessibilityLabel={recapLabel} style={styles.listHeader}>
+      <Card style={styles.recapCard}>
+        <SectionLabel>THIS WEEK</SectionLabel>
+        <Text style={styles.recapRange}>{recapRange}</Text>
+        {recap.userRecord && (
+          <View style={styles.recapRow}>
+            <Text style={styles.recapLabel}>YOUR TEAM</Text>
+            <Text style={styles.recapValue}>
+              {recap.userAbbr ? `${recap.userAbbr} ` : ''}
+              {recap.userRecord}
+            </Text>
+          </View>
+        )}
+        {recap.hottest && (
+          <View style={styles.recapRow}>
+            <Text style={styles.recapLabel}>HOTTEST TEAM</Text>
+            <Text style={styles.recapValue}>
+              {recap.hottest.abbr} {recap.hottest.wins}-{recap.hottest.losses}
+            </Text>
+          </View>
+        )}
+        {recap.blowout && (
+          <View style={styles.recapRow}>
+            <Text style={styles.recapLabel}>BIGGEST BLOWOUT</Text>
+            <Text style={styles.recapValue}>
+              {recap.blowout.awayAbbr} {recap.blowout.awayScore} –{' '}
+              {recap.blowout.homeScore} {recap.blowout.homeAbbr}
+            </Text>
+          </View>
+        )}
+      </Card>
+    </View>
+  ) : null;
+
   return (
     <View style={styles.screen}>
       <ScrollView
@@ -48,28 +290,72 @@ export function NewsScreen({ snapshot }: NewsScreenProps) {
         style={styles.filterBar}
         contentContainerStyle={styles.filterContent}
       >
-        <TouchableOpacity
-          style={[styles.chip, seasonFilter === 'ALL' && styles.chipActive]}
-          onPress={() => setSeasonFilter('ALL')}
-        >
-          <Text style={[styles.chipText, seasonFilter === 'ALL' && styles.chipTextActive]}>All</Text>
-        </TouchableOpacity>
+        <Chip
+          label="All"
+          active={seasonFilter === 'ALL'}
+          onPress={() => {
+            hapticSelection();
+            setSeasonFilter('ALL');
+          }}
+          style={styles.seasonChip}
+        />
         {seasons.map((y) => (
-          <TouchableOpacity
+          <Chip
             key={y}
-            style={[styles.chip, seasonFilter === y && styles.chipActive]}
-            onPress={() => setSeasonFilter(y)}
-          >
-            <Text style={[styles.chipText, seasonFilter === y && styles.chipTextActive]}>{y}</Text>
-          </TouchableOpacity>
+            label={String(y)}
+            active={seasonFilter === y}
+            onPress={() => {
+              hapticSelection();
+              setSeasonFilter(y);
+            }}
+            style={styles.seasonChip}
+          />
         ))}
       </ScrollView>
+
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.topicBar}
+        contentContainerStyle={styles.filterContent}
+      >
+        {TOPICS.map((t) => (
+          <Chip
+            key={t.id}
+            label={t.label}
+            active={topicFilter === t.id}
+            onPress={() => {
+              hapticSelection();
+              setTopicFilter(t.id);
+            }}
+            style={styles.topicChip}
+          />
+        ))}
+      </ScrollView>
+
+      {hasUnread && onMarkAllRead && (
+        <View style={styles.markRow}>
+          <TouchableOpacity
+            activeOpacity={0.7}
+            style={styles.markBtn}
+            onPress={() => {
+              hapticSelection();
+              onMarkAllRead();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Mark all news as read"
+          >
+            <Text style={styles.markAllText}>Mark all read</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       <FlatList
         style={styles.list}
         contentContainerStyle={styles.listContent}
         data={items}
         keyExtractor={(_, i) => itemKeys[i] ?? String(i)}
+        ListHeaderComponent={recapCard ?? undefined}
         renderItem={({ item: n }) => (
           <View style={styles.newsRow}>
             <Text style={styles.newsMeta}>
@@ -80,7 +366,14 @@ export function NewsScreen({ snapshot }: NewsScreenProps) {
           </View>
         )}
         ListEmptyComponent={
-          <Text style={styles.empty}>No news yet — simulate some days to generate the wire.</Text>
+          allNews.length > 0 ? (
+            <EmptyState icon="info" title="No news matches these filters." />
+          ) : (
+            <EmptyState
+              icon="info"
+              title="No news yet — simulate some days to generate the wire."
+            />
+          )
         }
         initialNumToRender={20}
         maxToRenderPerBatch={20}
@@ -93,20 +386,61 @@ export function NewsScreen({ snapshot }: NewsScreenProps) {
 const makeStyles = (t: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg },
   filterBar: { maxHeight: 44, marginTop: 8 },
+  topicBar: { maxHeight: 42, marginTop: 6 },
   filterContent: { paddingHorizontal: 12, gap: 6 },
-  chip: {
-    backgroundColor: t.card,
-    borderRadius: 14,
-    paddingHorizontal: 12,
+  seasonChip: {
+    minHeight: 34,
     paddingVertical: 6,
+  },
+  topicChip: {
+    minHeight: 32,
+    paddingVertical: 5,
+  },
+  markRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    paddingHorizontal: 12,
+    marginTop: 6,
+  },
+  markBtn: {
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    borderRadius: 999,
     borderWidth: 1,
     borderColor: t.border,
+    backgroundColor: t.card,
   },
-  chipActive: { backgroundColor: t.accentSoft, borderColor: t.accentBorder },
-  chipText: { color: t.textBody, fontSize: 13, fontWeight: '700' },
-  chipTextActive: { color: t.accentText },
+  markAllText: {
+    ...TYPE.small,
+    color: t.accentText,
+  },
   list: { flex: 1 },
-  listContent: { padding: 12, gap: 2 },
+  listContent: {
+    padding: 12,
+    gap: 2,
+    width: '100%',
+    maxWidth: 760,
+    alignSelf: 'center',
+  },
+  listHeader: { marginBottom: 2 },
+  recapCard: { marginBottom: 10 },
+  recapRange: { ...TYPE.small, color: t.textDim, marginBottom: 2 },
+  recapRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingVertical: 3,
+  },
+  recapLabel: { ...TYPE.small, color: t.textDim, flexShrink: 0, maxWidth: '45%' },
+  recapValue: {
+    flex: 1,
+    color: t.text,
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'right',
+  },
   newsRow: {
     backgroundColor: t.card,
     borderRadius: 8,
@@ -115,7 +449,6 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderWidth: 1,
     borderColor: t.borderSoft,
   },
-  newsMeta: { color: t.textDim, fontSize: 11, fontWeight: '700', marginBottom: 2 },
+  newsMeta: { ...TYPE.small, color: t.textDim, marginBottom: 2 },
   newsText: { color: t.textBody, fontSize: 13, lineHeight: 17 },
-  empty: { color: t.textMuted, textAlign: 'center', padding: 20, fontSize: 13 },
 });

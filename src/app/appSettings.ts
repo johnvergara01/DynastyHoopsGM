@@ -10,6 +10,10 @@ export interface AppSettings {
   largeText: boolean;
   /** Stops multi-day sims early on trade offers, deadline, playoffs or injuries. */
   stopSimOnEvents: boolean;
+  /** True once the first-run Hub tour has been finished or skipped. */
+  hubTourSeen: boolean;
+  /** Adds text labels and borders so win/loss and goal results do not rely on color. */
+  colorBlind: boolean;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -17,6 +21,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   highContrast: false,
   largeText: false,
   stopSimOnEvents: true,
+  hubTourSeen: false,
+  colorBlind: false,
 };
 
 export const SETTINGS_STORAGE_KEY = 'dynastyhoopsgm-settings';
@@ -39,6 +45,14 @@ export function parseAppSettings(raw: string | null): AppSettings {
         typeof parsed.stopSimOnEvents === 'boolean'
           ? parsed.stopSimOnEvents
           : DEFAULT_APP_SETTINGS.stopSimOnEvents,
+      hubTourSeen:
+        typeof parsed.hubTourSeen === 'boolean'
+          ? parsed.hubTourSeen
+          : DEFAULT_APP_SETTINGS.hubTourSeen,
+      colorBlind:
+        typeof parsed.colorBlind === 'boolean'
+          ? parsed.colorBlind
+          : DEFAULT_APP_SETTINGS.colorBlind,
     };
   } catch {
     return DEFAULT_APP_SETTINGS;

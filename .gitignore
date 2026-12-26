@@ -44,3 +44,7 @@ yarn-error.*
 
 # temp test output
 .tmp-test/
+
+# local web preview artifacts
+/dist-web/
+/shots/

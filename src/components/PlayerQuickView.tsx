@@ -1,12 +1,20 @@
 import React, { useMemo } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { Text } from './AppText';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { DisplayText, Text } from './AppText';
+import { RatingBar } from './charts';
+import { ModalShell } from './ui';
 import { PlayerPortrait } from './PlayerPortrait';
 import { playerTradeValue } from '../engine/gmActions';
 import { prospectCeilingRange, scoutedRatings } from '../engine/prospectScouting';
 import { Player, PlayerRatings, Team } from '../engine/types';
-import { ratingGrade, ratingGradeColor, ratingValueColor } from '../utils/grades';
-import { Theme, useTheme } from '../theme';
+import {
+  ratingGrade,
+  ratingGradeColor,
+  ratingValueColor,
+  type RatingGrade,
+} from '../utils/grades';
+import { Theme, TYPE, useTheme, withAlpha } from '../theme';
+import { hapticSelection } from '../app/haptics';
 
 const RATING_GROUPS: { title: string; rows: [keyof PlayerRatings, string][] }[] = [
   {
@@ -47,6 +55,15 @@ const RATING_GROUPS: { title: string; rows: [keyof PlayerRatings, string][] }[] 
   },
 ];
 
+const GRADE_LEGEND: { grade: RatingGrade; range: string }[] = [
+  { grade: 'S', range: '97+' },
+  { grade: 'A', range: '87–96' },
+  { grade: 'B', range: '78–86' },
+  { grade: 'C', range: '69–77' },
+  { grade: 'D', range: '55–68' },
+  { grade: 'F', range: 'Below 55' },
+];
+
 const fmtHeight = (inches: number) => `${Math.floor(inches / 12)}'${inches % 12}"`;
 const fmtMoney = (amount: number) => `$${(amount / 1_000_000).toFixed(1)}M`;
 
@@ -73,44 +90,53 @@ export function PlayerQuickView({
 }: PlayerQuickViewProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
+  const headerTeam = player ? teams.find((t) => t.id === player.teamId) ?? null : null;
+  const headerColor = headerTeam?.logo.primaryColor ?? theme.accent;
   return (
-    <Modal
+    <ModalShell
       visible={player !== null}
       animationType="fade"
-      transparent
-      onRequestClose={onClose}
+      onClose={onClose}
+      closeLabel="Close Player"
+      maxHeight="85%"
+      title={
+        player ? (
+          <View style={styles.qvHeaderIdentity}>
+            <PlayerPortrait player={player} team={headerTeam} size={58} />
+            <View style={styles.qvNameRow}>
+              <Text style={styles.modalTitle} numberOfLines={2}>
+                {player.firstName} {player.lastName}
+              </Text>
+              <View
+                style={[
+                  styles.jerseyBadge,
+                  {
+                    backgroundColor: withAlpha(headerColor, 0.16),
+                    borderColor: headerColor,
+                  },
+                ]}
+              >
+                <DisplayText style={styles.jerseyBadgeText}>#{player.jerseyNumber}</DisplayText>
+              </View>
+            </View>
+          </View>
+        ) : (
+          ''
+        )
+      }
     >
-      <View style={styles.modalOverlay}>
-        {/* Backdrop is a sibling behind the card, so it never wraps the
-            ScrollView. A Pressable parent can block touch-drag scrolling
-            on Android (the wheel still works, dragging does not). */}
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={onClose}
-          accessibilityLabel="Close Player"
-        />
-        <View style={styles.modalCard}>
-          {player && (() => {
+      {player && (() => {
             const p = player;
             const isProspect = uncontractedLabel === 'Draft Prospect' && !p.teamId;
             const confidence = scoutingConfidence;
             const ratings = isProspect ? scoutedRatings(p, confidence) : p.ratings;
             const pTeam = teams.find((t) => t.id === p.teamId);
+            const teamColor = pTeam?.logo.primaryColor ?? theme.accent;
             const gp = p.seasonStats?.gamesPlayed ?? 0;
             const perGame = (n: number) => (gp > 0 ? (n / gp).toFixed(1) : '—');
             return (
               <>
-                <View style={styles.modalHeader}>
-                  <View style={styles.qvHeaderIdentity}>
-                    <PlayerPortrait player={p} team={pTeam ?? null} size={58} />
-                    <Text style={styles.modalTitle} numberOfLines={2}>
-                      {p.firstName} {p.lastName}
-                    </Text>
-                  </View>
-                  <Pressable onPress={onClose}>
-                    <Text style={styles.closeText}>Close</Text>
-                  </Pressable>
-                </View>
+                <View style={[styles.teamBand, { backgroundColor: teamColor }]} />
                 <ScrollView style={styles.qvScroll}>
                   <Text style={styles.qvSub}>
                     {pTeam ? `${pTeam.city} ${pTeam.name}` : uncontractedLabel} · {p.position}
@@ -118,35 +144,48 @@ export function PlayerQuickView({
                     {fmtHeight(p.heightInches)} · #{p.jerseyNumber}
                   </Text>
                   <View style={styles.qvTopRow}>
-                    <View style={styles.qvStatBox}>
-                      <Text
+                    <View style={[styles.qvStatBox, { borderTopColor: teamColor }]}>
+                      <DisplayText
                         style={[
                           styles.qvStatNum,
                           { color: ratingValueColor(ratings.overall) },
                         ]}
                       >
                         {ratings.overall}
-                      </Text>
+                      </DisplayText>
                       <Text style={styles.qvStatLabel}>OVR</Text>
                     </View>
-                    <View style={styles.qvStatBox}>
-                      <Text
+                    <View style={[styles.qvStatBox, { borderTopColor: teamColor }]}>
+                      <DisplayText
                         style={[
                           styles.qvStatNum,
                           { color: ratingValueColor(ratings.potential) },
                         ]}
                       >
                         {isProspect ? prospectCeilingRange(p, confidence) : p.ratings.potential}
-                      </Text>
+                      </DisplayText>
                       <Text style={styles.qvStatLabel}>POT</Text>
                     </View>
-                    <View style={styles.qvStatBox}>
-                      <Text style={styles.qvStatNum}>~{Math.round(playerTradeValue(isProspect ? { ...p, ratings } : p))}</Text>
+                    <View style={[styles.qvStatBox, { borderTopColor: teamColor }]}>
+                      <DisplayText style={styles.qvStatNum}>~{Math.round(playerTradeValue(isProspect ? { ...p, ratings } : p))}</DisplayText>
                       <Text style={styles.qvStatLabel}>VALUE</Text>
                     </View>
                   </View>
                   {isProspect && (
-                    <Pressable disabled={!canScout || !onScout} onPress={() => onScout?.(p.id)}>
+                    <Pressable
+                      disabled={!canScout || !onScout}
+                      onPress={() => {
+                        hapticSelection();
+                        onScout?.(p.id);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        canScout && onScout
+                          ? `Scout ${p.firstName} ${p.lastName}`
+                          : `Scouting status for ${p.firstName} ${p.lastName}`
+                      }
+                      style={({ pressed }) => [pressed && { opacity: 0.7 }]}
+                    >
                       <Text style={styles.qvStatLabel}>
                         {confidence >= 0.9 ? 'Scouting complete' : `${canScout && onScout ? 'Scout prospect' : 'Next scouting window'} · ${Math.round(confidence * 100)}% confidence`}
                       </Text>
@@ -172,9 +211,24 @@ export function PlayerQuickView({
                       {perGame(p.seasonStats.rebounds)} REB · {perGame(p.seasonStats.assists)} AST
                     </Text>
                   )}
-                  {RATING_GROUPS.map((g) => (
+                  {RATING_GROUPS.map((g) => {
+                    const avg = Math.round(
+                      g.rows.reduce((sum, [key]) => sum + ratings[key], 0) / g.rows.length
+                    );
+                    return (
                     <View key={g.title} style={styles.qvGroup}>
-                      <Text style={styles.qvGroupTitle}>{g.title}</Text>
+                      <View style={styles.qvGroupHeader}>
+                        <Text style={styles.qvGroupTitle}>{g.title}</Text>
+                        <View style={styles.qvGroupAvgWrap}>
+                          <Text style={styles.qvGroupAvg}>{avg}</Text>
+                          <RatingBar
+                            value={avg}
+                            color={ratingValueColor(avg)}
+                            height={5}
+                            style={styles.qvGroupBar}
+                          />
+                        </View>
+                      </View>
                       <View style={styles.qvRatingsGrid}>
                         {g.rows.map(([key, label]) => {
                           const grade = ratingGrade(ratings[key]);
@@ -194,53 +248,77 @@ export function PlayerQuickView({
                         })}
                       </View>
                     </View>
-                  ))}
+                    );
+                  })}
+                  <View
+                    style={styles.qvLegend}
+                    accessible
+                    accessibilityRole="text"
+                    accessibilityLabel="Grade scale: S is 97 and above, A is 87 to 96, B is 78 to 86, C is 69 to 77, D is 55 to 68, F is below 55"
+                  >
+                    <Text style={styles.qvLegendTitle}>GRADE SCALE</Text>
+                    <View style={styles.qvLegendRow}>
+                      {GRADE_LEGEND.map(({ grade, range }) => (
+                        <View key={grade} style={styles.qvLegendItem}>
+                          <View
+                            style={[
+                              styles.qvLegendDot,
+                              { backgroundColor: ratingGradeColor(grade) },
+                            ]}
+                          />
+                          <Text style={styles.qvLegendText}>
+                            <Text style={[styles.qvLegendGrade, { color: ratingGradeColor(grade) }]}>
+                              {grade}
+                            </Text>{' '}
+                            {range}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  </View>
                 </ScrollView>
               </>
             );
           })()}
-        </View>
-      </View>
-    </Modal>
+    </ModalShell>
   );
 }
 
 const makeStyles = (t: Theme) => StyleSheet.create({
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: t.overlayHeavy,
-    justifyContent: 'center',
-    padding: 16,
-  },
-  modalCard: {
-    backgroundColor: t.card,
-    borderRadius: 12,
-    padding: 16,
-    maxHeight: '85%',
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
   qvHeaderIdentity: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+  },
+  qvNameRow: {
     flex: 1,
-    marginRight: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
   },
   modalTitle: {
     color: t.text,
     fontSize: 17,
     fontWeight: '800',
-    flex: 1,
+    flexShrink: 1,
   },
-  closeText: {
-    color: t.accentText,
-    fontSize: 14,
-    fontWeight: '700',
+  jerseyBadge: {
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  jerseyBadgeText: {
+    color: t.text,
+    fontSize: 16,
+    fontWeight: '400',
+    lineHeight: 20,
+  },
+  teamBand: {
+    height: 4,
+    borderRadius: 2,
+    marginBottom: 10,
   },
   qvScroll: {
     flexShrink: 1,
@@ -248,62 +326,91 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   qvSub: {
     color: t.textMuted,
-    fontSize: 12,
+    ...TYPE.meta,
     marginBottom: 10,
   },
   qvTopRow: {
     flexDirection: 'row',
     gap: 10,
-    marginBottom: 8,
+    marginBottom: 10,
   },
   qvStatBox: {
     flex: 1,
     backgroundColor: t.inset,
     borderWidth: 1,
-    borderColor: t.borderSoft,
-    borderRadius: 8,
-    paddingVertical: 8,
+    borderColor: t.border,
+    borderTopWidth: 3,
+    borderRadius: 10,
+    paddingVertical: 10,
     alignItems: 'center',
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity > 0 ? 0.12 : 0,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
   },
   qvStatNum: {
     color: t.text,
-    fontSize: 18,
-    fontWeight: '900',
+    fontSize: 26,
+    fontWeight: '400',
+    lineHeight: 30,
     fontVariant: ['tabular-nums'],
   },
   qvStatLabel: {
     color: t.textDim,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '900',
     letterSpacing: 1,
     marginTop: 2,
   },
   qvContract: {
     color: t.textBody,
-    fontSize: 12,
+    ...TYPE.meta,
     marginBottom: 4,
   },
   qvMorale: {
     color: t.textMuted,
-    fontSize: 12,
+    ...TYPE.meta,
     marginBottom: 6,
   },
   qvStatsLine: {
     color: t.accentText,
-    fontSize: 12,
+    ...TYPE.meta,
     fontWeight: '700',
     marginBottom: 10,
     fontVariant: ['tabular-nums'],
   },
   qvGroup: {
-    marginTop: 4,
+    marginTop: 6,
+  },
+  qvGroupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 6,
   },
   qvGroupTitle: {
     color: t.textMuted,
-    fontSize: 11,
+    ...TYPE.small,
     fontWeight: '800',
     letterSpacing: 0.7,
-    marginBottom: 6,
+  },
+  qvGroupAvgWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  qvGroupAvg: {
+    color: t.textBody,
+    ...TYPE.small,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+    minWidth: 20,
+    textAlign: 'right',
+  },
+  qvGroupBar: {
+    flex: 1,
   },
   qvRatingsGrid: {
     flexDirection: 'row',
@@ -328,5 +435,42 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
+  },
+  qvLegend: {
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: t.borderSoft,
+  },
+  qvLegendTitle: {
+    color: t.textMuted,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+    marginBottom: 6,
+  },
+  qvLegendRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: 10,
+    rowGap: 4,
+  },
+  qvLegendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  qvLegendDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  qvLegendText: {
+    color: t.textMuted,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  qvLegendGrade: {
+    fontWeight: '800',
   },
 });

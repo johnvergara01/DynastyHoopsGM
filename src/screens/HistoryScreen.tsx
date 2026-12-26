@@ -1,12 +1,57 @@
 import React, { useMemo } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
-import { Text } from '../components/AppText';
+import { DisplayText, Text } from '../components/AppText';
+import { Card, EmptyState, Icon, type IconName } from '../components/ui';
 import { computeHistoryRecords } from '../engine/records';
 import { LeagueSnapshot } from '../engine/types';
-import { Theme, useTheme } from '../theme';
+import { Theme, TYPE, useTheme } from '../theme';
 
 interface HistoryScreenProps {
   snapshot: LeagueSnapshot;
+}
+
+interface NameCount {
+  name: string;
+  count: number;
+}
+
+interface CareerLeader {
+  name: string;
+  value: number;
+}
+
+function cleanName(value: string | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed === 'N/A' || trimmed === '-') return null;
+  return trimmed;
+}
+
+/** Code-unit compare so ties sort the same on every device. */
+function compareNames(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function countAwards(names: (string | undefined)[]): NameCount[] {
+  const counts = new Map<string, number>();
+  for (const raw of names) {
+    const name = cleanName(raw);
+    if (!name) continue;
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || compareNames(a.name, b.name));
+}
+
+function topLeaders(players: LeagueSnapshot['hallOfFame'], pick: (p: NonNullable<LeagueSnapshot['hallOfFame']>[number]) => number): CareerLeader[] {
+  return [...(players ?? [])]
+    .map((p) => ({ name: p.name, value: pick(p) }))
+    .filter((row) => row.value > 0)
+    .sort((a, b) => b.value - a.value || compareNames(a.name, b.name))
+    .slice(0, 5);
 }
 
 export function HistoryScreen({ snapshot }: HistoryScreenProps) {
@@ -24,35 +69,65 @@ export function HistoryScreen({ snapshot }: HistoryScreenProps) {
     () => computeHistoryRecords(snapshot.history ?? []),
     [snapshot.history]
   );
+  const awardCounts = useMemo(() => {
+    const entries = snapshot.history ?? [];
+    return {
+      finalsMvps: countAwards(entries.map((h) => h.finalsMvpName)),
+      dpoy: countAwards(entries.map((h) => h.dpoyName)),
+      roy: countAwards(entries.map((h) => h.royName)),
+      allStars: countAwards(
+        entries.flatMap((h) =>
+          h.allStarEast || h.allStarWest
+            ? [...(h.allStarEast ?? []), ...(h.allStarWest ?? [])]
+            : (h.allStarNames ?? [])
+        )
+      ),
+    };
+  }, [snapshot.history]);
+  const careerLeaders = useMemo(
+    () => ({
+      points: topLeaders(snapshot.hallOfFame, (p) => p.careerPoints),
+      rebounds: topLeaders(snapshot.hallOfFame, (p) => p.careerRebounds),
+      assists: topLeaders(snapshot.hallOfFame, (p) => p.careerAssists),
+      games: topLeaders(snapshot.hallOfFame, (p) => p.careerGames),
+    }),
+    [snapshot.hallOfFame]
+  );
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <Text style={styles.sectionTitle}>SEASON HISTORY</Text>
       {history.length === 0 ? (
-        <Text style={styles.muted}>No completed seasons yet.</Text>
+        <EmptyState icon="info" title="No completed seasons yet." />
       ) : (
         history.map((h) => (
-          <View key={h.seasonYear} style={styles.card}>
+          <Card key={h.seasonYear} style={styles.historyCard}>
             <View style={styles.cardHeader}>
-              <Text style={styles.year}>{h.seasonYear}</Text>
-              <Text style={styles.line}>
-                🏆 {h.championName} def. {h.runnerUpName} ({h.finalsScore})
-              </Text>
+              <DisplayText style={styles.year}>{h.seasonYear}</DisplayText>
+              <View style={styles.championRow}>
+                <Icon name="trophy" size={15} color={theme.goldLight} />
+                <Text style={styles.line}>
+                  {h.championName} def. {h.runnerUpName} ({h.finalsScore})
+                </Text>
+              </View>
             </View>
 
             <View style={styles.awardGrid}>
-              {[
-                { emoji: '⭐', label: 'MVP', name: h.mvpName, stats: h.mvpStatsLine },
-                { emoji: '🎖️', label: 'FMVP', name: h.finalsMvpName },
-                { emoji: '🥇', label: 'ROY', name: h.royName },
-                { emoji: '🛡️', label: 'DPOY', name: h.dpoyName },
-              ]
+              {(
+                [
+                  { icon: 'star-filled' as IconName, label: 'MVP', name: h.mvpName, stats: h.mvpStatsLine },
+                  { icon: 'trophy' as IconName, label: 'FMVP', name: h.finalsMvpName },
+                  { icon: 'star' as IconName, label: 'ROY', name: h.royName },
+                  { icon: 'check' as IconName, label: 'DPOY', name: h.dpoyName },
+                ]
+              )
                 .filter((a) => a.name)
                 .map((a) => (
                   <View key={a.label} style={styles.awardTile}>
-                    <Text style={styles.awardLabel}>
-                      {a.emoji} {a.label}
-                    </Text>
+                    <View style={styles.awardLabelRow}>
+                      <Icon name={a.icon} size={11} color={theme.goldLight} />
+                      <Text style={styles.awardLabel}>{a.label}</Text>
+                    </View>
                     <Text style={styles.awardName} numberOfLines={1}>
                       {a.name}
                     </Text>
@@ -151,7 +226,7 @@ export function HistoryScreen({ snapshot }: HistoryScreenProps) {
               Your team: {h.userRecord}
               {h.userPlayoffResult ? ` • ${h.userPlayoffResult}` : ''}
             </Text>
-          </View>
+          </Card>
         ))
       )}
 
@@ -164,8 +239,13 @@ export function HistoryScreen({ snapshot }: HistoryScreenProps) {
               {records.teamTitles.length === 0 ? (
                 <Text style={styles.recordEmpty}>No champions yet.</Text>
               ) : (
-                records.teamTitles.slice(0, 5).map((row, i) => (
-                  <View key={`${row.name}-${i}`} style={styles.recordLine}>
+                records.teamTitles.map((row, i) => (
+                  <View
+                    key={`${row.name}-${i}`}
+                    style={styles.recordLine}
+                    accessible
+                    accessibilityLabel={`${i + 1}. ${row.name}, ${row.count} titles`}
+                  >
                     <Text style={styles.recordRank}>{i + 1}</Text>
                     <Text style={styles.recordName} numberOfLines={1}>
                       {row.name}
@@ -223,16 +303,145 @@ export function HistoryScreen({ snapshot }: HistoryScreenProps) {
                 ))
               )}
             </View>
+            <View style={styles.recordCard}>
+              <Text style={styles.recordTitle}>MOST FINALS MVPS</Text>
+              {awardCounts.finalsMvps.length === 0 ? (
+                <Text style={styles.recordEmpty}>No Finals MVP awards yet.</Text>
+              ) : (
+                awardCounts.finalsMvps.slice(0, 5).map((row, i) => (
+                  <View
+                    key={`${row.name}-${i}`}
+                    style={styles.recordLine}
+                    accessible
+                    accessibilityLabel={`${i + 1}. ${row.name}, ${row.count} Finals MVP awards`}
+                  >
+                    <Text style={styles.recordRank}>{i + 1}</Text>
+                    <Text style={styles.recordName} numberOfLines={1}>
+                      {row.name}
+                    </Text>
+                    <Text style={styles.recordValue}>{row.count}</Text>
+                  </View>
+                ))
+              )}
+            </View>
+            <View style={styles.recordCard}>
+              <Text style={styles.recordTitle}>MOST DPOY AWARDS</Text>
+              {awardCounts.dpoy.length === 0 ? (
+                <Text style={styles.recordEmpty}>No DPOY awards yet.</Text>
+              ) : (
+                awardCounts.dpoy.slice(0, 5).map((row, i) => (
+                  <View
+                    key={`${row.name}-${i}`}
+                    style={styles.recordLine}
+                    accessible
+                    accessibilityLabel={`${i + 1}. ${row.name}, ${row.count} Defensive Player of the Year awards`}
+                  >
+                    <Text style={styles.recordRank}>{i + 1}</Text>
+                    <Text style={styles.recordName} numberOfLines={1}>
+                      {row.name}
+                    </Text>
+                    <Text style={styles.recordValue}>{row.count}</Text>
+                  </View>
+                ))
+              )}
+            </View>
+            <View style={styles.recordCard}>
+              <Text style={styles.recordTitle}>MOST ROY AWARDS</Text>
+              {awardCounts.roy.length === 0 ? (
+                <Text style={styles.recordEmpty}>No ROY awards yet.</Text>
+              ) : (
+                awardCounts.roy.slice(0, 5).map((row, i) => (
+                  <View
+                    key={`${row.name}-${i}`}
+                    style={styles.recordLine}
+                    accessible
+                    accessibilityLabel={`${i + 1}. ${row.name}, ${row.count} Rookie of the Year awards`}
+                  >
+                    <Text style={styles.recordRank}>{i + 1}</Text>
+                    <Text style={styles.recordName} numberOfLines={1}>
+                      {row.name}
+                    </Text>
+                    <Text style={styles.recordValue}>{row.count}</Text>
+                  </View>
+                ))
+              )}
+            </View>
+            <View style={styles.recordCard}>
+              <Text style={styles.recordTitle}>MOST ALL-STAR SELECTIONS</Text>
+              {awardCounts.allStars.length === 0 ? (
+                <Text style={styles.recordEmpty}>No All-Star selections yet.</Text>
+              ) : (
+                awardCounts.allStars.slice(0, 5).map((row, i) => (
+                  <View
+                    key={`${row.name}-${i}`}
+                    style={styles.recordLine}
+                    accessible
+                    accessibilityLabel={`${i + 1}. ${row.name}, ${row.count} All-Star selections`}
+                  >
+                    <Text style={styles.recordRank}>{i + 1}</Text>
+                    <Text style={styles.recordName} numberOfLines={1}>
+                      {row.name}
+                    </Text>
+                    <Text style={styles.recordValue}>{row.count}</Text>
+                  </View>
+                ))
+              )}
+            </View>
           </View>
         </>
       )}
 
+      <Text style={styles.sectionTitle}>CAREER LEADERS</Text>
+      {hof.length < 2 ? (
+        <View style={styles.recordCard}>
+          <Text style={styles.recordEmpty}>
+            {hof.length === 0
+              ? 'No Hall of Fame careers yet.'
+              : 'Career leaderboards appear once two or more players are in the Hall of Fame.'}
+          </Text>
+        </View>
+      ) : (
+        <View style={styles.recordsWrap}>
+          {([
+            ['CAREER POINTS', careerLeaders.points, 'points'],
+            ['CAREER REBOUNDS', careerLeaders.rebounds, 'rebounds'],
+            ['CAREER ASSISTS', careerLeaders.assists, 'assists'],
+            ['CAREER GAMES', careerLeaders.games, 'games played'],
+          ] as const).map(([title, rows, unit]) => (
+            <View key={title} style={styles.recordCard}>
+              <Text style={styles.recordTitle}>{title}</Text>
+              {rows.length === 0 ? (
+                <Text style={styles.recordEmpty}>No careers recorded yet.</Text>
+              ) : (
+                rows.map((row, i) => (
+                  <View
+                    key={`${row.name}-${i}`}
+                    style={styles.recordLine}
+                    accessible
+                    accessibilityLabel={`${i + 1}. ${row.name}, ${row.value.toLocaleString()} ${unit}`}
+                  >
+                    <Text style={styles.recordRank}>{i + 1}</Text>
+                    <Text style={styles.recordName} numberOfLines={1}>
+                      {row.name}
+                    </Text>
+                    <Text style={styles.recordValue}>{row.value.toLocaleString()}</Text>
+                  </View>
+                ))
+              )}
+            </View>
+          ))}
+        </View>
+      )}
+
       <Text style={styles.sectionTitle}>HALL OF FAME</Text>
       {hof.length === 0 ? (
-        <Text style={styles.muted}>No inductees yet — legends take a while to earn it.</Text>
+        <EmptyState
+          icon="trophy"
+          title="No inductees yet — legends take a while to earn it."
+        />
       ) : (
         hof.map((h) => (
-          <View key={h.playerId} style={styles.card}>
+          <Card key={h.playerId} style={styles.historyCard}>
             <Text style={styles.hofName}>
               {h.jerseyNumber ? `#${h.jerseyNumber} ` : ''}
               {h.name}
@@ -246,7 +455,7 @@ export function HistoryScreen({ snapshot }: HistoryScreenProps) {
               {h.championships}xChamp • {h.mvps}xMVP • {h.finalsMvps}xFMVP
               {h.retiredYear ? ` • Retired ${h.retiredYear}` : ''}
             </Text>
-          </View>
+          </Card>
         ))
       )}
     </ScrollView>
@@ -255,7 +464,14 @@ export function HistoryScreen({ snapshot }: HistoryScreenProps) {
 
 const makeStyles = (t: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg },
-  content: { padding: 12, gap: 8, paddingBottom: 30 },
+  content: {
+    padding: 12,
+    gap: 8,
+    paddingBottom: 30,
+    width: '100%',
+    maxWidth: 760,
+    alignSelf: 'center',
+  },
   sectionTitle: {
     color: t.text,
     fontSize: 14,
@@ -263,26 +479,24 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     letterSpacing: 0.5,
     marginTop: 6,
   },
-  card: {
-    backgroundColor: t.card,
-    borderRadius: 10,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: t.borderSoft,
-    gap: 3,
-  },
-  year: { color: t.accentText, fontSize: 15, fontWeight: '800' },
+  historyCard: { gap: 4 },
+  year: { color: t.accentText, fontSize: 20, lineHeight: 24 },
   cardHeader: {
     flexDirection: 'row',
     alignItems: 'baseline',
     justifyContent: 'space-between',
     gap: 8,
   },
-  line: { color: t.textBody, fontSize: 13, flexShrink: 1 },
-  lineLabel: { color: t.textDim, fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
+  championRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexShrink: 1,
+  },
+  line: { ...TYPE.meta, fontWeight: '400', color: t.textBody, flexShrink: 1 },
+  lineLabel: { ...TYPE.small, color: t.textDim, letterSpacing: 0.6 },
   userLine: { color: t.textMuted, fontSize: 12, fontStyle: 'italic', marginTop: 2 },
   hofName: { color: t.goldLight, fontSize: 14, fontWeight: '800' },
-  muted: { color: t.textMuted, fontSize: 13, paddingVertical: 8 },
   awardGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
   awardTile: {
     flexBasis: '47%',
@@ -294,12 +508,13 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     padding: 6,
     gap: 1,
   },
-  awardLabel: { color: t.textMuted, fontSize: 10, fontWeight: '800', letterSpacing: 0.5 },
+  awardLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  awardLabel: { color: t.textMuted, fontSize: 11, fontWeight: '800', letterSpacing: 0.5 },
   awardName: { color: t.text, fontSize: 12, fontWeight: '700' },
-  awardStats: { color: t.textDim, fontSize: 10 },
+  awardStats: { color: t.textDim, fontSize: 11 },
   nameGroup: { gap: 4, marginTop: 4 },
   nameSubGroup: { gap: 3 },
-  nameSubLabel: { color: t.textMuted, fontSize: 10, fontWeight: '700', letterSpacing: 0.5 },
+  nameSubLabel: { ...TYPE.small, color: t.textMuted, letterSpacing: 0.5 },
   confRow: { flexDirection: 'row', gap: 10 },
   confCol: { flex: 1, gap: 4 },
   nameChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
@@ -315,16 +530,20 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   recordsWrap: { gap: 8 },
   recordCard: {
     backgroundColor: t.card,
-    borderRadius: 10,
+    borderRadius: 12,
     padding: 12,
     borderWidth: 1,
-    borderColor: t.borderSoft,
+    borderColor: t.border,
     gap: 4,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
   },
   recordTitle: {
+    ...TYPE.small,
     color: t.textMuted,
-    fontSize: 11,
-    fontWeight: '800',
     letterSpacing: 0.6,
   },
   recordLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },

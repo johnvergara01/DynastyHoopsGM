@@ -1,15 +1,10 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import {
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import { Text } from '../components/AppText';
+import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { DisplayText, Text } from '../components/AppText';
 import { BoxScoreModal } from '../components/BoxScoreModal';
+import { Card, Chip, EmptyState, Icon, ModalShell } from '../components/ui';
 import { TeamLogo } from '../components/TeamLogo';
+import { hapticSelection } from '../app/haptics';
 import {
   getPlayoffLeaders,
   getTeamPlayoffStatus,
@@ -21,7 +16,7 @@ import {
 } from '../engine/playoffs';
 import { GameSimulationResult } from '../engine/simulateGame';
 import { LeagueSnapshot, PlayoffGame, PlayoffSeries, Team } from '../engine/types';
-import { Theme, useTheme } from '../theme';
+import { Theme, TYPE, useTheme, withAlpha } from '../theme';
 
 interface PlayoffsScreenProps {
   snapshot: LeagueSnapshot;
@@ -64,6 +59,12 @@ function TeamLine({
   const styles = useMemo(() => makeStyles(theme), [theme]);
   return (
     <View style={[styles.teamLine, lost && styles.dim]}>
+      <View
+        style={[
+          styles.teamColorBar,
+          { backgroundColor: team?.logo.primaryColor ?? theme.border },
+        ]}
+      />
       <Text style={styles.seedText}>{seed ?? ''}</Text>
       {team ? <TeamLogo logo={team.logo} size={18} /> : <View style={styles.logoPlaceholder} />}
       <Text style={[styles.teamAbbr, won && styles.winnerText]} numberOfLines={1}>
@@ -90,13 +91,43 @@ function SeriesCard({
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const involvesUser = series.highSeedId === userTeamId || series.lowSeedId === userTeamId;
+  const isFinals = series.round === 4;
   const highWon = series.winnerId === series.highSeedId;
   const lowWon = series.winnerId === series.lowSeedId;
   return (
     <TouchableOpacity
-      style={[styles.seriesCard, involvesUser && styles.seriesCardUser]}
+      activeOpacity={0.7}
+      style={[
+        styles.seriesCard,
+        involvesUser && styles.seriesCardUser,
+        isFinals && styles.seriesCardFinals,
+      ]}
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${teamMap.get(series.highSeedId)?.abbreviation ?? 'TBD'} vs ${
+        teamMap.get(series.lowSeedId)?.abbreviation ?? 'TBD'
+      }, ${series.highWins}-${series.lowWins}. ${statusText}. Open series details`}
     >
+      <View style={styles.seriesAccentRow}>
+        <View
+          style={[
+            styles.seriesAccentHalf,
+            {
+              backgroundColor:
+                teamMap.get(series.highSeedId)?.logo.primaryColor ?? theme.border,
+            },
+          ]}
+        />
+        <View
+          style={[
+            styles.seriesAccentHalf,
+            {
+              backgroundColor:
+                teamMap.get(series.lowSeedId)?.logo.primaryColor ?? theme.border,
+            },
+          ]}
+        />
+      </View>
       <TeamLine
         team={teamMap.get(series.highSeedId)}
         seed={series.highSeedNum}
@@ -116,6 +147,16 @@ function SeriesCard({
         {statusText}
       </Text>
     </TouchableOpacity>
+  );
+}
+
+function BracketConnector() {
+  const { theme } = useTheme();
+  const styles = useMemo(() => makeStyles(theme), [theme]);
+  return (
+    <View style={styles.connectorCol} pointerEvents="none">
+      <View style={styles.connectorLine} />
+    </View>
   );
 }
 
@@ -170,6 +211,7 @@ export function PlayoffsScreen({
   // Fetch the tapped game's box score on demand
   const inspectGame = useCallback(
     (g: PlayoffGame) => {
+      hapticSelection();
       setInspectedGame(g);
       const cached = boxScores[g.gameId];
       if (cached) {
@@ -220,73 +262,65 @@ export function PlayoffsScreen({
   );
 
   // Standings scan the whole schedule for tiebreakers, so keep it out of render.
-  const rankedPicture = useMemo(() => {
-    if (playoffs) return [];
-    const conf: Conf = tab === 'West' ? 'West' : 'East';
-    return sortStandings(teams.filter((t) => t.conference === conf), schedule);
-  }, [playoffs, tab, teams, schedule]);
+  const userConf: Conf = userTeam.conference === 'West' ? 'West' : 'East';
+  const confStandings = useMemo(() => {
+    const pool = playoffs ? [] : teams;
+    return {
+      East: sortStandings(pool.filter((t) => t.conference === 'East'), schedule),
+      West: sortStandings(pool.filter((t) => t.conference === 'West'), schedule),
+    };
+  }, [playoffs, teams, schedule]);
 
   // -------------------------------------------------------------------------
-  // Before the playoffs: show the playoff picture
+  // Before the playoffs: show the playoff picture and top seeds
   // -------------------------------------------------------------------------
   if (!playoffs) {
-    const conf: Conf = tab === 'West' ? 'West' : 'East';
-    const ranked = rankedPicture;
+    const ranked = confStandings[userConf];
+    const seed = ranked.findIndex((t) => t.id === userTeamId) + 1;
+    const hasPlayIn = ranked.length >= 10;
+    const record = `${userTeam.wins}-${userTeam.losses}`;
     return (
-      <View style={styles.screen}>
-        <View style={styles.tabRow}>
-          {(['East', 'West'] as Conf[]).map((c) => (
-            <TouchableOpacity
-              key={c}
-              style={[styles.tabBtn, conf === c && styles.tabBtnActive]}
-              onPress={() => setTab(c)}
-            >
-              <Text style={styles.tabText}>{c}ern Conf</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-        <ScrollView contentContainerStyle={styles.scrollContent}>
+      <ScrollView style={styles.screen} contentContainerStyle={styles.scrollContent}>
+        <Card style={styles.pictureCard}>
           <Text style={styles.pictureTitle}>PLAYOFF PICTURE</Text>
           <Text style={styles.pictureSub}>
-            {ranked.length >= 10
+            {hasPlayIn
               ? 'Top 6 in each conference clinch; seeds 7-10 play the Play-In for the last two spots.'
               : 'Top 8 in each conference make the playoffs.'}{' '}
             {remainingDays > 0
               ? `${remainingDays} game day${remainingDays === 1 ? '' : 's'} left in the regular season.`
               : 'The regular season is complete.'}
           </Text>
-          <View style={styles.tableWrap}>
-            {ranked.map((t, i) => {
-              const isUser = t.id === userTeamId;
-              const gp = t.wins + t.losses;
-              const pct = gp > 0 ? (t.wins / gp).toFixed(3).replace(/^0/, '') : '.000';
-              // With a Play-In, the cutline is after seed 10 (seeds 7-10 stay alive).
-              const cutline = ranked.length >= 10 ? 9 : 7;
-              return (
-                <View
-                  key={t.id}
-                  style={[
-                    styles.pictureRow,
-                    isUser && styles.userRow,
-                    i === cutline && styles.cutlineRow,
-                    i > cutline && styles.dim,
-                  ]}
-                >
-                  <Text style={styles.pictureRank}>{i + 1}</Text>
-                  <TeamLogo logo={t.logo} size={22} />
-                  <Text style={styles.pictureName} numberOfLines={1}>
-                    {t.city} {t.name}
-                  </Text>
-                  <Text style={styles.pictureRec}>
-                    {t.wins}-{t.losses}
-                  </Text>
-                  <Text style={styles.picturePct}>{pct}</Text>
-                </View>
-              );
-            })}
+          <Text style={styles.pictureSeed}>
+            {seed > 0
+              ? `Your seed: #${seed} in the ${userConf} · ${record}`
+              : `Your record: ${record}`}
+          </Text>
+          <View style={styles.pictureCols}>
+            {(['East', 'West'] as Conf[]).map((conf) => (
+              <View key={conf} style={styles.pictureCol}>
+                <Text style={styles.pictureConf}>{conf}</Text>
+                {confStandings[conf].slice(0, 4).map((t, i) => (
+                  <View
+                    key={t.id}
+                    style={[
+                      styles.pictureTeamRow,
+                      t.id === userTeamId && styles.pictureTeamRowUser,
+                    ]}
+                  >
+                    <Text style={styles.pictureRank}>{i + 1}</Text>
+                    <Text style={styles.pictureAbbr}>{t.abbreviation}</Text>
+                    <Text style={styles.pictureRec}>
+                      {t.wins}-{t.losses}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            ))}
           </View>
-        </ScrollView>
-      </View>
+          <Text style={styles.pictureHint}>Top 4 seeds shown. Full standings are in the Standings tab.</Text>
+        </Card>
+      </ScrollView>
     );
   }
 
@@ -299,24 +333,46 @@ export function PlayoffsScreen({
   const findSeries = (round: number, conf: PlayoffSeries['conference'], slot: number) =>
     playoffs.series.find((s) => s.round === round && s.conference === conf && s.slot === slot);
 
-  const renderConferenceBracket = (conf: Conf) => (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-      <View style={styles.bracketRow}>
-        {(() => {
-          // Play-In games (seeds 7-10) sit before the bracket when the league uses one.
-          const playIn = playoffs.series
-            .filter((s) => s.round === 0 && s.conference === conf)
-            .sort((a, b) => a.slot - b.slot);
-          if (playIn.length === 0) return null;
-          return (
-            <View style={styles.roundCol}>
-              <Text
-                style={[styles.roundTitle, playoffs.round === 0 && styles.roundTitleActive]}
-              >
-                Play-In
-              </Text>
-              <View style={styles.roundSeries}>
-                {playIn.map((s) => (
+  const renderConferenceBracket = (conf: Conf) => {
+    const columns: React.ReactNode[] = [];
+    // Play-In games (seeds 7-10) sit before the bracket when the league uses one.
+    const playIn = playoffs.series
+      .filter((s) => s.round === 0 && s.conference === conf)
+      .sort((a, b) => a.slot - b.slot);
+    if (playIn.length > 0) {
+      columns.push(
+        <View key="playin" style={styles.roundCol}>
+          <Text style={[styles.roundTitle, playoffs.round === 0 && styles.roundTitleActive]}>
+            Play-In
+          </Text>
+          <View style={styles.roundSeries}>
+            {playIn.map((s) => (
+              <SeriesCard
+                key={s.id}
+                series={s}
+                teamMap={teamMap}
+                statusText={statusFor(s)}
+                userTeamId={userTeamId}
+                onPress={() => openSeries(s)}
+              />
+            ))}
+          </View>
+        </View>
+      );
+    }
+    [1, 2, 3].forEach((round) => {
+      if (columns.length > 0) columns.push(<BracketConnector key={`conn-${round}`} />);
+      const slots = 4 / Math.pow(2, round - 1);
+      columns.push(
+        <View key={round} style={styles.roundCol}>
+          <Text style={[styles.roundTitle, playoffs.round === round && styles.roundTitleActive]}>
+            {SHORT_ROUND[round]}
+          </Text>
+          <View style={styles.roundSeries}>
+            {Array.from({ length: slots }, (_, i) => {
+              const s = findSeries(round, conf, i);
+              if (s) {
+                return (
                   <SeriesCard
                     key={s.id}
                     series={s}
@@ -325,54 +381,30 @@ export function PlayoffsScreen({
                     userTeamId={userTeamId}
                     onPress={() => openSeries(s)}
                   />
-                ))}
-              </View>
-            </View>
-          );
-        })()}
-        {[1, 2, 3].map((round) => {
-          const slots = 4 / Math.pow(2, round - 1);
-          return (
-            <View key={round} style={styles.roundCol}>
-              <Text
-                style={[styles.roundTitle, playoffs.round === round && styles.roundTitleActive]}
-              >
-                {SHORT_ROUND[round]}
-              </Text>
-              <View style={styles.roundSeries}>
-                {Array.from({ length: slots }, (_, i) => {
-                  const s = findSeries(round, conf, i);
-                  if (s) {
-                    return (
-                      <SeriesCard
-                        key={s.id}
-                        series={s}
-                        teamMap={teamMap}
-                        statusText={statusFor(s)}
-                        userTeamId={userTeamId}
-                        onPress={() => openSeries(s)}
-                      />
-                    );
-                  }
-                  // Not created yet: show teams that have already won the feeder series.
-                  // (Round 1 placeholders skip this: with a Play-In its feeders are not bracket series.)
-                  const feederA = round > 1 ? findSeries(round - 1, conf, i * 2)?.winnerId : undefined;
-                  const feederB = round > 1 ? findSeries(round - 1, conf, i * 2 + 1)?.winnerId : undefined;
-                  return (
-                    <PlaceholderCard
-                      key={`${conf}-${round}-${i}`}
-                      top={feederA ? teamMap.get(feederA) : undefined}
-                      bottom={feederB ? teamMap.get(feederB) : undefined}
-                    />
-                  );
-                })}
-              </View>
-            </View>
-          );
-        })}
-      </View>
-    </ScrollView>
-  );
+                );
+              }
+              // Not created yet: show teams that have already won the feeder series.
+              // (Round 1 placeholders skip this: with a Play-In its feeders are not bracket series.)
+              const feederA = round > 1 ? findSeries(round - 1, conf, i * 2)?.winnerId : undefined;
+              const feederB = round > 1 ? findSeries(round - 1, conf, i * 2 + 1)?.winnerId : undefined;
+              return (
+                <PlaceholderCard
+                  key={`${conf}-${round}-${i}`}
+                  top={feederA ? teamMap.get(feederA) : undefined}
+                  bottom={feederB ? teamMap.get(feederB) : undefined}
+                />
+              );
+            })}
+          </View>
+        </View>
+      );
+    });
+    return (
+      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <View style={styles.bracketRow}>{columns}</View>
+      </ScrollView>
+    );
+  };
 
   const renderFinals = () => {
     const finals = playoffs.series.find((s) => s.round === 4);
@@ -385,12 +417,14 @@ export function PlayoffsScreen({
       <View style={styles.finalsWrap}>
         {champ && (
           <View style={styles.championCard}>
-            <Text style={styles.championTrophy}>🏆</Text>
+            <View style={styles.championTrophyWrap}>
+              <Icon name="trophy" size={26} color={theme.goldLight} />
+            </View>
             <TeamLogo logo={champ.logo} size={56} />
-            <Text style={styles.championName}>
+            <DisplayText style={styles.championName}>
               {champ.city} {champ.name}
-            </Text>
-            <Text style={styles.championSub}>{playoffs.seasonYear} Champions</Text>
+            </DisplayText>
+            <DisplayText style={styles.championSub}>{playoffs.seasonYear} Champions</DisplayText>
             {playoffs.finalsMvp && (
               <Text style={styles.championMvp}>
                 Finals MVP: {playoffs.finalsMvp.name} ({playoffs.finalsMvp.statsLine})
@@ -417,14 +451,18 @@ export function PlayoffsScreen({
             {finals.games.map((g) => (
               <TouchableOpacity
                 key={g.gameId}
+                activeOpacity={0.7}
                 style={styles.gameRow}
                 onPress={() => {
                   setSeriesId(finals.id);
                   inspectGame(g);
                 }}
+                accessibilityRole="button"
+                accessibilityLabel={`Game ${g.gameNumber}: ${formatGameScore(g, teamMap)}. Open box score`}
               >
                 <Text style={styles.gameNum}>G{g.gameNumber}</Text>
                 <Text style={styles.gameText}>{formatGameScore(g, teamMap)}</Text>
+                <Icon name="chevron-right" size={15} color={theme.accentText} />
               </TouchableOpacity>
             ))}
           </View>
@@ -437,18 +475,24 @@ export function PlayoffsScreen({
     <View>
       <View style={styles.chipRow}>
         {(['PPG', 'RPG', 'APG'] as PlayoffLeaderStat[]).map((c) => (
-          <TouchableOpacity
+          <Chip
             key={c}
-            style={[styles.chip, statCat === c && styles.chipActive]}
-            onPress={() => setStatCat(c)}
-          >
-            <Text style={styles.chipText}>{c}</Text>
-          </TouchableOpacity>
+            label={c}
+            active={statCat === c}
+            onPress={() => {
+              hapticSelection();
+              setStatCat(c);
+            }}
+            style={styles.statChip}
+          />
         ))}
       </View>
       <View style={styles.tableWrap}>
         {leaders.length === 0 ? (
-          <Text style={styles.emptyText}>Play at least one playoff day to see leaders.</Text>
+          <EmptyState
+            icon="info"
+            title="Play at least one playoff day to see leaders."
+          />
         ) : (
           leaders.map((l, i) => (
             <View key={l.playerId} style={styles.leaderRow}>
@@ -487,29 +531,13 @@ export function PlayoffsScreen({
       s.conference === 'Finals' ? 'Finals' : `${s.conference} • ${roundName(s.round)}`;
     const nextHome = !s.winnerId ? teamMap.get(homeTeamForGame(s, s.games.length + 1)) : undefined;
     return (
-      <Modal
+      <ModalShell
         visible={Boolean(activeSeries) && !inspectedGame}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setSeriesId(null)}
+        title={title}
+        onClose={() => setSeriesId(null)}
+        closeLabel="Close Series"
+        maxHeight="85%"
       >
-        <View style={styles.modalOverlay}>
-          {/* Backdrop is a sibling behind the card, so it never wraps the
-              ScrollView. A Pressable parent can block touch-drag scrolling
-              on Android (the wheel still works, dragging does not). */}
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setSeriesId(null)}
-            accessibilityLabel="Close Series"
-          />
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>{title}</Text>
-              <TouchableOpacity onPress={() => setSeriesId(null)}>
-                <Text style={styles.closeText}>Close</Text>
-              </TouchableOpacity>
-            </View>
-
             <View style={styles.modalMatchup}>
               {[s.highSeedId, s.lowSeedId].map((id, idx) => {
                 const t = teamMap.get(id);
@@ -522,9 +550,9 @@ export function PlayoffsScreen({
                       {seed ? `(${seed}) ` : ''}
                       {t?.abbreviation}
                     </Text>
-                    <Text style={[styles.modalWins, s.winnerId === id && styles.winnerText]}>
+                    <DisplayText style={[styles.modalWins, s.winnerId === id && styles.winnerText]}>
                       {w}
-                    </Text>
+                    </DisplayText>
                   </View>
                 );
               })}
@@ -535,12 +563,18 @@ export function PlayoffsScreen({
               {s.games.map((g) => (
                 <TouchableOpacity
                   key={g.gameId}
+                  activeOpacity={0.7}
                   style={styles.gameRow}
                   onPress={() => inspectGame(g)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Game ${g.gameNumber}: ${formatGameScore(g, teamMap)}. Open box score`}
                 >
                   <Text style={styles.gameNum}>G{g.gameNumber}</Text>
                   <Text style={styles.gameText}>{formatGameScore(g, teamMap)}</Text>
-                  <Text style={styles.gameBox}>Box ›</Text>
+                  <View style={styles.gameBoxRow}>
+                    <Text style={styles.gameBox}>Box</Text>
+                    <Icon name="chevron-right" size={13} color={theme.accentText} />
+                  </View>
                 </TouchableOpacity>
               ))}
               {nextHome && (
@@ -566,9 +600,7 @@ export function PlayoffsScreen({
                 </View>
               )}
             </ScrollView>
-          </View>
-        </View>
-      </Modal>
+      </ModalShell>
     );
   };
 
@@ -590,13 +622,16 @@ export function PlayoffsScreen({
     <View style={styles.screen}>
       <View style={styles.tabRow}>
         {tabs.map((t) => (
-          <TouchableOpacity
+          <Chip
             key={t.id}
-            style={[styles.tabBtn, tab === t.id && styles.tabBtnActive]}
-            onPress={() => setTab(t.id)}
-          >
-            <Text style={styles.tabText}>{t.label}</Text>
-          </TouchableOpacity>
+            label={t.label}
+            active={tab === t.id}
+            onPress={() => {
+              hapticSelection();
+              setTab(t.id);
+            }}
+            style={styles.tabChip}
+          />
         ))}
       </View>
 
@@ -610,9 +645,10 @@ export function PlayoffsScreen({
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
         {playoffs.series.length === 0 && (
-          <Text style={styles.emptyText}>
-            This league is too small for a full bracket - the best record takes the title.
-          </Text>
+          <EmptyState
+            icon="info"
+            title="This league is too small for a full bracket - the best record takes the title."
+          />
         )}
         {tab === 'East' && renderConferenceBracket('East')}
         {tab === 'West' && renderConferenceBracket('West')}
@@ -632,6 +668,7 @@ export function PlayoffsScreen({
         overtimes={inspectedGame?.overtimes}
         box={inspectedBox}
         loading={boxLoading}
+        players={snapshot.players}
         onClose={closeInspect}
       />
     </View>
@@ -640,19 +677,32 @@ export function PlayoffsScreen({
 
 const makeStyles = (t: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg, padding: 10 },
-  scrollContent: { paddingBottom: 24 },
-  tabRow: { flexDirection: 'row', gap: 6, marginBottom: 10 },
-  tabBtn: {
-    flex: 1,
-    backgroundColor: t.card,
-    paddingVertical: 9,
-    borderRadius: 8,
-    alignItems: 'center',
+  scrollContent: {
+    paddingBottom: 24,
+    width: '100%',
+    maxWidth: 820,
+    alignSelf: 'center',
   },
-  tabBtnActive: { backgroundColor: t.accentSoft },
-  tabText: { color: t.text, fontSize: 13, fontWeight: '700' },
+  tabRow: {
+    flexDirection: 'row',
+    gap: 6,
+    marginBottom: 10,
+    width: '100%',
+    maxWidth: 820,
+    alignSelf: 'center',
+  },
+  tabChip: { flex: 1, borderRadius: 10 },
+  statChip: { flex: 1, borderRadius: 10 },
 
-  banner: { borderRadius: 8, paddingVertical: 8, paddingHorizontal: 10, marginBottom: 10 },
+  banner: {
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    marginBottom: 10,
+    width: '100%',
+    maxWidth: 820,
+    alignSelf: 'center',
+  },
   bannerAlive: { backgroundColor: t.accentSoft, borderWidth: 1, borderColor:t.accentBorder },
   bannerOut: { backgroundColor: t.card, borderWidth: 1, borderColor:t.textFaint },
   bannerChamp: { backgroundColor: t.warningSoft, borderWidth: 1, borderColor:t.goldLight },
@@ -661,23 +711,26 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   // Bracket
   bracketRow: { flexDirection: 'row', gap: 10, alignItems: 'stretch' },
   roundCol: { width: 168 },
+  connectorCol: { width: 14, alignItems: 'center', paddingTop: 30, paddingBottom: 4 },
+  connectorLine: { flex: 1, width: 1, backgroundColor: t.border, opacity: 0.8 },
   roundTitle: {
     color: t.textMuted,
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 0.6,
+    ...TYPE.cardTitle,
     textAlign: 'center',
-    marginBottom: 8,
     textTransform: 'uppercase',
+    alignSelf: 'center',
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'transparent',
+    marginBottom: 8,
   },
   roundTitleActive: {
-    color: t.goldLight,
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 0.6,
-    textAlign: 'center',
-    marginBottom: 8,
-    textTransform: 'uppercase',
+    color: t.accentText,
+    backgroundColor: t.accentSoft,
+    borderColor: t.accentBorder,
   },
   roundSeries: { flexGrow: 1, justifyContent: 'space-around', gap: 10 },
   seriesCard: {
@@ -688,8 +741,35 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     paddingHorizontal: 8,
     paddingTop: 6,
     paddingBottom: 5,
+    overflow: 'hidden',
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
   },
-  seriesCardUser: { borderColor:t.accentBorder, backgroundColor: t.accentSoft },
+  seriesAccentRow: {
+    flexDirection: 'row',
+    height: 3,
+    marginHorizontal: -8,
+    marginTop: -6,
+    marginBottom: 4,
+  },
+  seriesAccentHalf: { flex: 1 },
+  teamColorBar: { width: 3, height: 16, borderRadius: 2 },
+  seriesCardUser: {
+    borderColor: t.accentBorder,
+    borderWidth: 1.5,
+    backgroundColor: t.accentSoft,
+    paddingHorizontal: 10,
+    paddingTop: 8,
+    paddingBottom: 7,
+  },
+  seriesCardFinals: {
+    borderColor: t.goldLight,
+    borderWidth: 1.5,
+    backgroundColor: withAlpha(t.goldLight, 0.1),
+  },
   placeholderCard: { opacity: 0.55, borderStyle: 'dashed' },
   seriesDivider: { height: 1, backgroundColor: t.border, marginVertical: 2 },
   seriesStatus: { color: t.textMuted, fontSize: 11, marginTop: 3, textAlign: 'center' },
@@ -712,10 +792,25 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderWidth: 1,
     borderColor: t.goldLight,
     padding: 16,
+    shadowColor: '#000000',
+    shadowOpacity: 0.16,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 4,
   },
-  championTrophy: { fontSize: 28 },
-  championName: { color: t.text, fontSize: 18, fontWeight: '800', marginTop: 4 },
-  championSub: { color: t.goldLight, fontSize: 13, fontWeight: '700' },
+  championTrophyWrap: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: withAlpha(t.goldLight, 0.14),
+    borderWidth: 1,
+    borderColor: withAlpha(t.goldLight, 0.5),
+    marginBottom: 2,
+  },
+  championName: { color: t.text, fontSize: 26, marginTop: 4, textAlign: 'center' },
+  championSub: { color: t.goldLight, fontSize: 16, textAlign: 'center' },
   championMvp: { color: t.textBody, fontSize: 13, marginTop: 6, textAlign: 'center' },
 
   // Tables / lists
@@ -727,7 +822,6 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderColor: t.border,
     marginTop: 6,
   },
-  emptyText: { color: t.textMuted, padding: 16, textAlign: 'center', fontSize: 13 },
   gameRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -739,19 +833,11 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   gameNum: { color: t.goldLight, fontSize: 13, fontWeight: '800', width: 26 },
   gameText: { color: t.text, fontSize: 13, fontWeight: '600', flex: 1 },
+  gameBoxRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   gameBox: { color: t.accentText, fontSize: 12, fontWeight: '700' },
   nextGame: { color: t.textMuted, fontSize: 13, paddingVertical: 10, paddingHorizontal: 10 },
 
   chipRow: { flexDirection: 'row', gap: 6, marginBottom: 6 },
-  chip: {
-    flex: 1,
-    paddingVertical: 7,
-    borderRadius: 6,
-    backgroundColor: t.card,
-    alignItems: 'center',
-  },
-  chipActive: { backgroundColor: t.accentSoft },
-  chipText: { color: t.textBody, fontSize: 12, fontWeight: '700' },
   leaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -767,46 +853,34 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   leaderValue: { color: t.success, fontSize: 14, fontWeight: '800' },
 
   // Playoff picture
-  pictureTitle: { color: t.textMuted, fontSize: 12, fontWeight: '800', letterSpacing: 0.8 },
-  pictureSub: { color: t.textBody, fontSize: 13, marginTop: 4, marginBottom: 4 },
-  pictureRow: {
+  pictureCard: { gap: 6 },
+  pictureTitle: { color: t.textMuted, ...TYPE.cardTitle },
+  pictureSub: { color: t.textBody, fontSize: 13, lineHeight: 18 },
+  pictureSeed: { color: t.text, fontSize: 14, fontWeight: '800' },
+  pictureCols: { flexDirection: 'row', gap: 12, marginTop: 4 },
+  pictureCol: { flex: 1, gap: 4 },
+  pictureConf: { color: t.goldLight, fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
+  pictureTeamRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: t.borderSoft,
+    gap: 6,
+    paddingVertical: 3,
+    paddingHorizontal: 4,
+    borderRadius: 6,
   },
-  pictureRank: { color: t.textMuted, fontSize: 13, width: 18, textAlign: 'center' },
-  pictureName: { color: t.text, fontSize: 13, fontWeight: '700', flex: 1 },
-  pictureRec: { color: t.textBody, fontSize: 13, width: 54, textAlign: 'right' },
-  picturePct: { color: t.textMuted, fontSize: 13, width: 40, textAlign: 'right' },
-  userRow: { backgroundColor: t.accentSoft },
-  cutlineRow: { borderBottomWidth: 2, borderBottomColor: t.brand },
+  pictureTeamRowUser: { backgroundColor: t.accentSoft },
+  pictureRank: { color: t.textDim, fontSize: 12, fontWeight: '700', width: 14 },
+  pictureAbbr: { color: t.text, fontSize: 12, fontWeight: '700', flex: 1 },
+  pictureRec: {
+    color: t.textMuted,
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  pictureHint: { color: t.textDim, fontSize: 12 },
 
   // Series modal
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: t.overlayHeavy,
-    justifyContent: 'center',
-    padding: 14,
-  },
-  modalCard: {
-    backgroundColor: t.card,
-    borderRadius: 12,
-    padding: 14,
-    maxHeight: '85%',
-  },
   modalScroll: { flexShrink: 1 },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 10,
-  },
-  modalTitle: { color: t.text, fontSize: 15, fontWeight: '800', flex: 1, paddingRight: 8 },
-  closeText: { color: t.accentText, fontSize: 14, fontWeight: '700' },
   modalMatchup: {
     flexDirection: 'row',
     justifyContent: 'space-around',
@@ -815,7 +889,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   modalTeam: { alignItems: 'center', gap: 4 },
   modalTeamName: { color: t.text, fontSize: 14, fontWeight: '800' },
-  modalWins: { color: t.textBody, fontSize: 26, fontWeight: '800' },
+  modalWins: { color: t.textBody, fontSize: 30 },
   modalStatus: {
     color: t.success,
     fontSize: 14,

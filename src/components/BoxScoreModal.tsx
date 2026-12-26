@@ -1,10 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { FlatList, Modal, Pressable, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
-import { Text } from './AppText';
+import { FlatList, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { DisplayText, Text } from './AppText';
+import { Chip, EmptyState, Icon, ModalShell, Skeleton } from './ui';
+import { hapticSelection } from '../app/haptics';
 import { TeamLogo } from './TeamLogo';
+import { PlayerQuickView } from './PlayerQuickView';
+import { Sparkline } from './charts';
 import { GameSimulationResult, PlayerBoxScore } from '../engine/simulateGame';
-import { Team } from '../engine/types';
-import { Theme, useTheme } from '../theme';
+import { Player, Team } from '../engine/types';
+import { Theme, TYPE, useTheme } from '../theme';
 
 interface BoxScoreModalProps {
   visible: boolean;
@@ -17,6 +21,8 @@ interface BoxScoreModalProps {
   box?: GameSimulationResult;
   /** True while a stored box score is being fetched */
   loading?: boolean;
+  /** Player records, used to open Player Quick View from a box score row */
+  players?: Player[];
   onClose: () => void;
 }
 
@@ -128,42 +134,207 @@ function StatRow({
   line,
   totals = false,
   styles,
+  onPress,
+  accessibilityLabel,
 }: {
   line: StatLine;
   totals?: boolean;
   styles: ReturnType<typeof makeStyles>;
+  onPress?: () => void;
+  accessibilityLabel?: string;
 }) {
-  return (
-    <View style={[styles.statRow, totals && styles.totalsRow]}>
-      {STAT_COLUMNS.map((col) => (
-        <Text
-          key={col.key}
-          style={[
-            styles.statCell,
-            col.key === 'points' && styles.statPoints,
-            totals && styles.totalsText,
-          ]}
-        >
-          {line[col.key]}
-        </Text>
-      ))}
-    </View>
-  );
+  const rowStyle = [styles.statRow, totals && styles.totalsRow];
+  const cells = STAT_COLUMNS.map((col) => (
+    <Text
+      key={col.key}
+      style={[
+        styles.statCell,
+        col.key === 'points' && styles.statPoints,
+        totals && styles.totalsText,
+      ]}
+    >
+      {line[col.key]}
+    </Text>
+  ));
+  if (onPress) {
+    return (
+      <TouchableOpacity
+        activeOpacity={0.7}
+        style={rowStyle}
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+      >
+        {cells}
+      </TouchableOpacity>
+    );
+  }
+  return <View style={rowStyle}>{cells}</View>;
 }
 
 function NameRow({
   row,
   styles,
+  onPress,
 }: {
   row: PlayerBoxScore;
   styles: ReturnType<typeof makeStyles>;
+  onPress?: () => void;
 }) {
-  return (
-    <View style={styles.nameCell}>
+  const content = (
+    <>
       <Text style={styles.playerName} numberOfLines={1}>
         {row.name}
       </Text>
       <Text style={styles.posTag}>{row.position}</Text>
+    </>
+  );
+  if (onPress) {
+    return (
+      <TouchableOpacity
+        activeOpacity={0.7}
+        style={styles.nameCell}
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={`Open player details for ${row.name}`}
+      >
+        {content}
+      </TouchableOpacity>
+    );
+  }
+  return <View style={styles.nameCell}>{content}</View>;
+}
+
+/** Simple game-score formula to pick the best player in a box score. */
+function gameScore(row: PlayerBoxScore): number {
+  const missedFg = row.fgAttempted - row.fgMade;
+  const missedFt = row.ftAttempted - row.ftMade;
+  return (
+    row.points +
+    1.2 * row.rebounds +
+    1.5 * row.assists +
+    3 * row.steals +
+    3 * row.blocks -
+    row.turnovers -
+    0.5 * missedFg -
+    0.5 * missedFt
+  );
+}
+
+function playerOfGame(box: GameSimulationResult): PlayerBoxScore | null {
+  const rows = Object.values(box.boxScores).filter((r) => r.minutes > 0);
+  if (rows.length === 0) return null;
+  return rows.reduce((best, row) => (gameScore(row) > gameScore(best) ? row : best));
+}
+
+function PlayerOfGameCard({
+  box,
+  awayTeam,
+  homeTeam,
+  styles,
+}: {
+  box: GameSimulationResult;
+  awayTeam?: Team;
+  homeTeam?: Team;
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const { theme } = useTheme();
+  const best = playerOfGame(box);
+  if (!best) return null;
+  const team =
+    best.teamId === box.homeTeamId
+      ? homeTeam
+      : best.teamId === box.awayTeamId
+        ? awayTeam
+        : undefined;
+  const abbr =
+    team?.abbreviation ?? (best.teamId === box.homeTeamId ? 'HOME' : 'AWAY');
+  return (
+    <View
+      style={styles.pogCard}
+      accessible
+      accessibilityLabel={`Player of the game: ${best.name}, ${abbr}. ${best.points} points, ${best.rebounds} rebounds, ${best.assists} assists.`}
+    >
+      <Icon name="trophy" size={20} color={theme.goldLight} />
+      <View style={styles.pogBody}>
+        <Text style={styles.pogTitle}>PLAYER OF THE GAME</Text>
+        <Text style={styles.pogName} numberOfLines={1}>
+          {`${best.name} · ${abbr}`}
+        </Text>
+        <Text style={styles.pogStat}>
+          {`${best.points} PTS · ${best.rebounds} REB · ${best.assists} AST`}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+/** Running home-minus-away lead after each period. */
+function LeadTracker({
+  box,
+  awayTeam,
+  homeTeam,
+  styles,
+}: {
+  box: GameSimulationResult;
+  awayTeam?: Team;
+  homeTeam?: Team;
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const { theme } = useTheme();
+  const quarters = box.quarterScores;
+  if (!quarters || quarters.home.length === 0 || quarters.away.length === 0) return null;
+  const count = Math.max(quarters.home.length, quarters.away.length);
+  const labels = periodLabels(count);
+  const margins: number[] = [];
+  let homeTotal = 0;
+  let awayTotal = 0;
+  for (let i = 0; i < count; i++) {
+    homeTotal += quarters.home[i] ?? 0;
+    awayTotal += quarters.away[i] ?? 0;
+    margins.push(homeTotal - awayTotal);
+  }
+  const final = margins[margins.length - 1] ?? 0;
+  const homeAbbr = homeTeam?.abbreviation ?? 'HOME';
+  const awayAbbr = awayTeam?.abbreviation ?? 'AWAY';
+  const summary =
+    final === 0
+      ? 'Tied'
+      : `Final margin: ${final > 0 ? homeAbbr : awayAbbr} +${Math.abs(final)}`;
+  const sequence = margins
+    .map((m, i) =>
+      m === 0
+        ? `${labels[i]} tied`
+        : `${labels[i]} ${m > 0 ? homeAbbr : awayAbbr} +${Math.abs(m)}`
+    )
+    .join(', ');
+  return (
+    <View
+      style={styles.leadCard}
+      accessible
+      accessibilityLabel={`Lead tracker for ${awayAbbr} at ${homeAbbr}. ${sequence}. ${summary}.`}
+    >
+      <View style={styles.leadHeader}>
+        <Text style={styles.leadTitle}>LEAD TRACKER</Text>
+        <Text style={styles.leadSummary}>{summary}</Text>
+      </View>
+      <View style={styles.leadChartRow}>
+        <Text style={styles.leadSide} numberOfLines={1}>
+          {awayAbbr}
+        </Text>
+        <Sparkline
+          values={margins}
+          width={130}
+          height={30}
+          baseline={0}
+          color={theme.accent}
+          accessibilityLabel={`Lead by period: ${sequence}`}
+        />
+        <Text style={[styles.leadSide, styles.leadSideRight]} numberOfLines={1}>
+          {homeAbbr}
+        </Text>
+      </View>
+      <Text style={styles.leadHint}>{`${awayAbbr} at ${homeAbbr} · lead by period (home +)`}</Text>
     </View>
   );
 }
@@ -216,6 +387,9 @@ function Scoreboard({
       ) : null}
       {rows.map((r) => (
         <View key={r.side} style={styles.scoreRow}>
+          {r.team ? (
+            <View style={[styles.teamBar, { backgroundColor: r.team.logo.primaryColor }]} />
+          ) : null}
           <View style={styles.scoreTeamCell}>
             {r.team ? <TeamLogo logo={r.team.logo} size={22} /> : null}
             <Text style={styles.scoreTeamName} numberOfLines={1}>
@@ -223,11 +397,11 @@ function Scoreboard({
             </Text>
           </View>
           {labels.map((_, i) => (
-            <Text key={i} style={styles.scorePeriodCell}>
+            <DisplayText key={i} style={styles.scorePeriodCell}>
               {r.periods ? String(r.periods[i] ?? 0) : ''}
-            </Text>
+            </DisplayText>
           ))}
-          <Text style={styles.scoreTotal}>{r.score ?? '—'}</Text>
+          <DisplayText style={styles.scoreTotal}>{r.score ?? '—'}</DisplayText>
         </View>
       ))}
     </View>
@@ -238,10 +412,12 @@ function TeamBoxSection({
   team,
   rows,
   styles,
+  onOpenPlayer,
 }: {
   team: Team;
   rows: PlayerBoxScore[];
   styles: ReturnType<typeof makeStyles>;
+  onOpenPlayer?: (playerId: string) => void;
 }) {
   const totals = totalsLine(rows);
   const { starters, bench } = splitRows(rows, team);
@@ -266,7 +442,12 @@ function TeamBoxSection({
             </View>
           ) : null}
           {starters.map((row) => (
-            <NameRow key={row.playerId} row={row} styles={styles} />
+            <NameRow
+              key={row.playerId}
+              row={row}
+              styles={styles}
+              onPress={onOpenPlayer ? () => onOpenPlayer(row.playerId) : undefined}
+            />
           ))}
           {bench.length > 0 ? (
             <View style={styles.groupNameCell}>
@@ -274,7 +455,12 @@ function TeamBoxSection({
             </View>
           ) : null}
           {bench.map((row) => (
-            <NameRow key={row.playerId} row={row} styles={styles} />
+            <NameRow
+              key={row.playerId}
+              row={row}
+              styles={styles}
+              onPress={onOpenPlayer ? () => onOpenPlayer(row.playerId) : undefined}
+            />
           ))}
           <View style={[styles.nameCell, styles.totalsRow]}>
             <Text style={styles.totalsName}>Team Totals</Text>
@@ -300,11 +486,23 @@ function TeamBoxSection({
             </View>
             {starters.length > 0 ? <View style={styles.groupStatRow} /> : null}
             {starters.map((row) => (
-              <StatRow key={row.playerId} line={statLine(row)} styles={styles} />
+              <StatRow
+                key={row.playerId}
+                line={statLine(row)}
+                styles={styles}
+                onPress={onOpenPlayer ? () => onOpenPlayer(row.playerId) : undefined}
+                accessibilityLabel={`Open player details for ${row.name}`}
+              />
             ))}
             {bench.length > 0 ? <View style={styles.groupStatRow} /> : null}
             {bench.map((row) => (
-              <StatRow key={row.playerId} line={statLine(row)} styles={styles} />
+              <StatRow
+                key={row.playerId}
+                line={statLine(row)}
+                styles={styles}
+                onPress={onOpenPlayer ? () => onOpenPlayer(row.playerId) : undefined}
+                accessibilityLabel={`Open player details for ${row.name}`}
+              />
             ))}
             <StatRow line={totals} totals styles={styles} />
           </View>
@@ -323,45 +521,49 @@ export function BoxScoreModal({
   homeScore,
   box,
   loading = false,
+  players,
   onClose,
 }: BoxScoreModalProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [tab, setTab] = useState<'box' | 'pbp'>('box');
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
+  const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
   // Every newly opened game starts on the Box Score tab with the home team
   // selected: closing resets both (the modal instance stays mounted between games).
   const handleClose = () => {
     setTab('box');
     setSelectedTeamId(null);
+    setInspectedPlayerId(null);
     onClose();
   };
   const teams = [awayTeam, homeTeam].filter((t): t is Team => Boolean(t));
   const selectedTeam =
     teams.find((t) => t.id === selectedTeamId) ?? homeTeam ?? awayTeam ?? teams[0];
+  const inspectedPlayer =
+    inspectedPlayerId && players
+      ? players.find((p) => p.id === inspectedPlayerId) ?? null
+      : null;
+  const openPlayer = (playerId: string) => {
+    if (!players || !players.some((p) => p.id === playerId)) return;
+    hapticSelection();
+    setInspectedPlayerId(playerId);
+  };
   const pbpLines = box?.playByPlay ?? [];
   const ot = otLabel(box?.overtimes ?? undefined) || '';
   const hasScore = awayScore !== undefined || homeScore !== undefined;
+  const quickViewOpen = inspectedPlayer !== null;
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={handleClose}>
-      <View style={styles.modalOverlay}>
-        {/* Backdrop is a sibling behind the card, so it never wraps the
-            ScrollView. A Pressable parent can block touch-drag scrolling
-            on Android (the wheel still works, dragging does not). */}
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={handleClose}
-          accessibilityLabel="Close Box Score"
-        />
-        <View style={styles.modalCard}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>{title}</Text>
-            <TouchableOpacity style={styles.closeBtn} onPress={handleClose}>
-              <Text style={styles.closeText}>Close</Text>
-            </TouchableOpacity>
-          </View>
-
+    <>
+    <ModalShell
+      visible={visible && !quickViewOpen}
+      title={title}
+      onClose={handleClose}
+      closeLabel="Close"
+      maxHeight="92%"
+      variant="sheet"
+    >
           {hasScore ? (
             <>
               <Scoreboard
@@ -376,25 +578,46 @@ export function BoxScoreModal({
             </>
           ) : null}
 
+          {box ? (
+            <>
+              <PlayerOfGameCard
+                box={box}
+                awayTeam={awayTeam}
+                homeTeam={homeTeam}
+                styles={styles}
+              />
+              <LeadTracker
+                box={box}
+                awayTeam={awayTeam}
+                homeTeam={homeTeam}
+                styles={styles}
+              />
+            </>
+          ) : null}
+
           {box && (
             <View style={styles.tabRow}>
               {(['box', 'pbp'] as const).map((t) => (
-                <TouchableOpacity
+                <Chip
                   key={t}
-                  style={[styles.tabBtn, tab === t && styles.tabBtnActive]}
-                  onPress={() => setTab(t)}
-                >
-                  <Text style={[styles.tabText, tab === t && styles.tabTextActive]}>
-                    {t === 'box' ? 'Box Score' : 'Play-by-Play'}
-                  </Text>
-                </TouchableOpacity>
+                  label={t === 'box' ? 'Box Score' : 'Play-by-Play'}
+                  active={tab === t}
+                  onPress={() => {
+                    hapticSelection();
+                    setTab(t);
+                  }}
+                  style={styles.tabChip}
+                />
               ))}
             </View>
           )}
 
           {tab === 'pbp' && box ? (
             pbpLines.length === 0 ? (
-              <Text style={styles.emptyBox}>No play-by-play recorded for this game.</Text>
+              <View style={styles.emptyState}>
+                <Icon name="info" size={22} color={theme.textDim} />
+                <Text style={styles.emptyBox}>No play-by-play recorded for this game.</Text>
+              </View>
             ) : (
               <FlatList
                 style={styles.pbpScroll}
@@ -414,10 +637,13 @@ export function BoxScoreModal({
                   {teams.map((t) => {
                     const active = selectedTeam?.id === t.id;
                     return (
-                      <TouchableOpacity
+                      <TouchableOpacity activeOpacity={0.7}
                         key={t.id}
                         style={[styles.teamToggleBtn, active && styles.teamToggleBtnActive]}
-                        onPress={() => setSelectedTeamId(t.id)}
+                        onPress={() => {
+                          hapticSelection();
+                          setSelectedTeamId(t.id);
+                        }}
                         accessibilityRole="button"
                         accessibilityLabel={`Show ${t.city} ${t.name} stats`}
                         accessibilityState={{ selected: active }}
@@ -445,59 +671,47 @@ export function BoxScoreModal({
                     .filter((r) => r.teamId === selectedTeam.id && r.minutes > 0)
                     .sort((a, b) => b.minutes - a.minutes)}
                   styles={styles}
+                  onOpenPlayer={players ? openPlayer : undefined}
                 />
               ) : null}
             </ScrollView>
           ) : loading ? (
-            <Text style={styles.emptyBox}>Loading box score…</Text>
+            <View style={styles.loadingWrap} accessibilityLabel="Loading box score">
+              <Skeleton rows={5} />
+              <Text style={styles.emptyBox}>Loading box score…</Text>
+            </View>
           ) : (
-            <Text style={styles.emptyBox}>
-              Detailed player box score was archived for this game.
-            </Text>
+            <EmptyState
+              icon="info"
+              title="Detailed player box score was archived for this game."
+              style={styles.emptyState}
+            />
           )}
-        </View>
-      </View>
-    </Modal>
+    </ModalShell>
+    <PlayerQuickView
+      player={inspectedPlayer}
+      teams={teams}
+      onClose={() => setInspectedPlayerId(null)}
+    />
+    </>
   );
 }
 
 const makeStyles = (t: Theme) => StyleSheet.create({
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: t.overlayHeavy,
-    justifyContent: 'center',
-    padding: 12,
-  },
-  modalCard: {
-    backgroundColor: t.card,
-    borderRadius: 16,
-    padding: 16,
-    maxHeight: '88%',
-    borderWidth: 1,
-    borderColor: t.border,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  modalTitle: { color: t.text, fontSize: 15, fontWeight: '800', flex: 1, paddingRight: 8 },
-  closeBtn: {
-    backgroundColor: t.inset,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderWidth: 1,
-    borderColor: t.border,
-  },
-  closeText: { color: t.textBody, fontSize: 13, fontWeight: '700' },
   scoreboard: {
     backgroundColor: t.inset,
     borderRadius: 12,
+    borderWidth: 1,
+    borderColor: t.border,
     paddingVertical: 8,
     paddingHorizontal: 12,
     marginBottom: 8,
+  },
+  teamBar: {
+    width: 4,
+    height: 22,
+    borderRadius: 2,
+    marginRight: 8,
   },
   scoreRow: {
     flexDirection: 'row',
@@ -520,48 +734,98 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   scorePeriodHeader: {
     width: 26,
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
     textAlign: 'center',
   },
   scorePeriodCell: {
     width: 26,
     color: t.textBody,
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '400',
     textAlign: 'center',
+    fontVariant: ['tabular-nums'],
   },
   scoreTotalHeader: {
     width: 36,
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
     textAlign: 'center',
   },
   scoreTotal: {
     width: 36,
     color: t.text,
-    fontSize: 14,
-    fontWeight: '900',
+    fontSize: 19,
+    fontWeight: '400',
     textAlign: 'center',
+    fontVariant: ['tabular-nums'],
   },
   scoreOt: { color: t.textMuted, fontSize: 11, fontWeight: '700', textAlign: 'center', marginBottom: 8 },
+  pogCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: t.card,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: t.border,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    marginBottom: 8,
+  },
+  pogBody: { flex: 1, minWidth: 0 },
+  pogTitle: {
+    color: t.goldLight,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+  },
+  pogName: { color: t.text, fontSize: 14, fontWeight: '800', marginTop: 1 },
+  pogStat: { color: t.textBody, fontSize: 12, fontWeight: '600', marginTop: 2 },
+  leadCard: {
+    backgroundColor: t.inset,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: t.border,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    marginBottom: 8,
+  },
+  leadHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  leadTitle: {
+    color: t.textMuted,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+  },
+  leadSummary: { color: t.text, fontSize: 12, fontWeight: '800' },
+  leadChartRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: 6,
+  },
+  leadSide: {
+    color: t.textMuted,
+    fontSize: 11,
+    fontWeight: '800',
+    minWidth: 30,
+  },
+  leadSideRight: { textAlign: 'right' },
+  leadHint: { color: t.textMuted, fontSize: 11, marginTop: 4 },
   tabRow: {
     flexDirection: 'row',
-    backgroundColor: t.inset,
-    borderRadius: 10,
-    padding: 3,
+    gap: 6,
     marginBottom: 12,
   },
-  tabBtn: {
-    flex: 1,
-    paddingVertical: 7,
-    borderRadius: 8,
-    alignItems: 'center',
-  },
-  tabBtnActive: { backgroundColor: t.accentSoft },
-  tabText: { color: t.textMuted, fontSize: 13, fontWeight: '700' },
-  tabTextActive: { color: t.accentText },
+  tabChip: { flex: 1, borderRadius: 10 },
   sectionLabel: {
     color: t.text,
     fontSize: 13,
@@ -600,7 +864,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   teamName: { flex: 1, color: t.text, fontSize: 14, fontWeight: '900', letterSpacing: 0.4 },
   swipeHint: {
     color: t.textMuted,
-    fontSize: 9,
+    fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.5,
     marginLeft: 8,
@@ -615,8 +879,15 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   nameCol: {
     width: NAME_W,
     flexShrink: 0,
-    borderRightWidth: 1,
+    backgroundColor: t.card,
+    borderRightWidth: 2,
     borderRightColor: t.border,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity > 0 ? 0.16 : 0,
+    shadowRadius: 4,
+    shadowOffset: { width: 2, height: 0 },
+    elevation: 3,
+    zIndex: 2,
   },
   headerNameCell: {
     height: HEADER_H,
@@ -627,8 +898,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderBottomColor: t.border,
   },
   headerName: {
-    color: t.textMuted,
-    fontSize: 10,
+    color: t.textBody,
+    fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.6,
   },
@@ -662,7 +933,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   posTag: {
     color: t.textMuted,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
   },
   playerName: {
@@ -688,8 +959,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   headerStat: {
     width: STAT_W,
-    color: t.textMuted,
-    fontSize: 10,
+    color: t.textBody,
+    fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.2,
     textAlign: 'center',
@@ -711,6 +982,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     color: t.textBody,
     fontSize: 11,
     textAlign: 'center',
+    fontVariant: ['tabular-nums'],
   },
   statPoints: { color: t.text, fontWeight: '800' },
   totalsText: { fontWeight: '900', color: t.text },
@@ -724,5 +996,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: t.borderSoft,
   },
-  emptyBox: { color: t.textMuted, textAlign: 'center', paddingVertical: 20, fontSize: 13 },
+  loadingWrap: { paddingVertical: 12, paddingHorizontal: 4 },
+  emptyState: { alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 22 },
+  emptyBox: { color: t.textMuted, textAlign: 'center', ...TYPE.meta },
 });

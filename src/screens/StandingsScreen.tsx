@@ -6,6 +6,8 @@ import {
   View,
 } from 'react-native';
 import { Text } from '../components/AppText';
+import { Chip, EmptyState, Icon, ModalShell, Skeleton } from '../components/ui';
+import { hapticSelection } from '../app/haptics';
 import { TeamLogo } from '../components/TeamLogo';
 import { sortStandings } from '../engine/playoffs';
 import { HallOfFameEntry, Player, ScheduledGame, Team } from '../engine/types';
@@ -18,6 +20,8 @@ interface StandingsScreenProps {
   hallOfFame?: HallOfFameEntry[];
   /** Regular-season schedule — enables head-to-head/conference/point-diff tiebreakers */
   schedule?: ScheduledGame[];
+  /** Shows pulsing placeholder rows while standings data is still loading. */
+  loading?: boolean;
 }
 
 type TabMode = 'East' | 'West' | 'Leaders';
@@ -28,11 +32,41 @@ export function StandingsScreen({
   players,
   userTeamId,
   schedule,
+  loading = false,
 }: StandingsScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [tab, setTab] = useState<TabMode>('East');
   const [statCat, setStatCat] = useState<StatCategory>('PPG');
+  const [tiebreakOpen, setTiebreakOpen] = useState(false);
+
+  // Last 10 completed results for each team, newest first.
+  const lastTenByTeam = useMemo(() => {
+    const map = new Map<string, { wins: number; losses: number }>();
+    if (!schedule) return map;
+    const played = schedule
+      .filter(
+        (g) =>
+          g.played &&
+          g.homeScore !== undefined &&
+          g.awayScore !== undefined &&
+          g.homeScore !== g.awayScore
+      )
+      .sort((a, b) => b.gameDay - a.gameDay);
+    const addResult = (teamId: string, won: boolean) => {
+      const row = map.get(teamId) ?? { wins: 0, losses: 0 };
+      if (row.wins + row.losses >= 10) return;
+      if (won) row.wins += 1;
+      else row.losses += 1;
+      map.set(teamId, row);
+    };
+    for (const g of played) {
+      const homeWon = (g.homeScore ?? 0) > (g.awayScore ?? 0);
+      addResult(g.homeTeamId, homeWon);
+      addResult(g.awayTeamId, !homeWon);
+    }
+    return map;
+  }, [schedule]);
 
   const teamMap = useMemo(
     () => new Map<string, Team>(teams.map((t) => [t.id, t])),
@@ -52,14 +86,22 @@ export function StandingsScreen({
         : 0;
       const gp = t.wins + t.losses;
       const pct = gp > 0 ? (t.wins / gp).toFixed(3).replace(/^0/, '') : '.000';
+      const form = lastTenByTeam.get(t.id);
+      const formGp = form ? form.wins + form.losses : 0;
       return {
         rank: index + 1,
         team: t,
         pct,
         gb: gb === 0 ? '—' : gb.toFixed(1),
+        l10: form && formGp > 0 ? `${form.wins}-${form.losses}` : '—',
+        l10Wins: form?.wins ?? 0,
+        l10Losses: form?.losses ?? 0,
       };
     });
-  }, [teams, tab, schedule]);
+  }, [teams, tab, schedule, lastTenByTeam]);
+
+  // 10+ teams per conference use the Play-In: top 6 clinch, 7-10 play in.
+  const hasPlayIn = conferenceStandings.length >= 10;
 
   const leaders = useMemo(() => {
     const getStat = (p: Player): number => {
@@ -91,21 +133,30 @@ export function StandingsScreen({
 
   return (
     <View style={styles.screen}>
+      <View style={styles.content}>
       <View style={styles.tabRow}>
         {(['East', 'West', 'Leaders'] as TabMode[]).map((t) => (
-          <TouchableOpacity
+          <Chip
             key={t}
-            style={[styles.tabBtn, tab === t && styles.tabBtnActive]}
-            onPress={() => setTab(t)}
-          >
-            <Text style={[styles.tabText, tab === t && styles.tabTextActive]}>
-              {t === 'Leaders' ? 'Leaders' : `${t}ern`}
-            </Text>
-          </TouchableOpacity>
+            label={t === 'Leaders' ? 'Leaders' : `${t}ern`}
+            active={tab === t}
+            onPress={() => {
+              hapticSelection();
+              setTab(t);
+            }}
+            style={styles.tabChip}
+          />
         ))}
       </View>
 
-      {tab !== 'Leaders' ? (
+      {loading ? (
+        <View style={[styles.tableWrap, styles.skeletonWrap]}>
+          <View style={styles.skeletonPad}>
+            <Skeleton rows={8} />
+          </View>
+        </View>
+      ) : tab !== 'Leaders' ? (
+        <>
         <View style={[styles.tableWrap, styles.standingsWrap]}>
           <View style={[styles.row, styles.headerRow]}>
             <Text style={[styles.cell, styles.rkCol, styles.bold]}>RK</Text>
@@ -114,6 +165,12 @@ export function StandingsScreen({
             <Text style={[styles.cell, styles.numCol, styles.bold]}>L</Text>
             <Text style={[styles.cell, styles.pctCol, styles.bold]}>PCT</Text>
             <Text style={[styles.cell, styles.gbCol, styles.bold]}>GB</Text>
+            <Text
+              style={[styles.cell, styles.l10Col, styles.bold]}
+              accessibilityLabel="Last 10 games record"
+            >
+              L10
+            </Text>
           </View>
           <FlatList
             data={conferenceStandings}
@@ -121,7 +178,13 @@ export function StandingsScreen({
             scrollEnabled={conferenceStandings.length > 15}
             renderItem={({ item }) => {
               const isUser = item.team.id === userTeamId;
-              const isPlayoffCut = item.rank === 8;
+              const playoffCutRank = hasPlayIn ? 6 : 8;
+              const cutLabel =
+                item.rank === playoffCutRank
+                  ? 'PLAYOFF LINE'
+                  : hasPlayIn && item.rank === 10
+                    ? 'PLAY-IN LINE'
+                    : null;
               return (
                 <>
                   <View
@@ -132,6 +195,12 @@ export function StandingsScreen({
                   >
                     <Text style={[styles.cell, styles.rkCol]}>{item.rank}</Text>
                     <View style={[styles.teamCol, styles.teamCell]}>
+                      <View
+                        style={[
+                          styles.teamColorBar,
+                          { backgroundColor: item.team.logo.primaryColor },
+                        ]}
+                      />
                       <TeamLogo logo={item.team.logo} size={22} />
                       <Text style={styles.teamName} numberOfLines={1}>
                         {item.team.city} {item.team.name}
@@ -141,12 +210,43 @@ export function StandingsScreen({
                     <Text style={[styles.cell, styles.numCol]}>{item.team.losses}</Text>
                     <Text style={[styles.cell, styles.pctCol]}>{item.pct}</Text>
                     <Text style={[styles.cell, styles.gbCol]}>{item.gb}</Text>
+                    <Text
+                      style={[
+                        styles.cell,
+                        styles.l10Col,
+                        item.l10 !== '—' && styles.l10Value,
+                      ]}
+                      accessibilityLabel={
+                        item.l10 === '—'
+                          ? 'No games played yet'
+                          : `Last ${item.l10Wins + item.l10Losses} games: ${item.l10Wins} wins, ${item.l10Losses} losses`
+                      }
+                    >
+                      {item.l10}
+                    </Text>
                   </View>
-                  {isPlayoffCut && (
+                  {cutLabel && (
                     <View style={styles.playoffDividerRow}>
-                      <View style={styles.playoffDividerLine} />
-                      <Text style={styles.playoffDividerLabel}>PLAYOFF LINE</Text>
-                      <View style={styles.playoffDividerLine} />
+                      <View
+                        style={[
+                          styles.playoffDividerLine,
+                          cutLabel === 'PLAY-IN LINE' && styles.playInDividerLine,
+                        ]}
+                      />
+                      <Text
+                        style={[
+                          styles.playoffDividerLabel,
+                          cutLabel === 'PLAY-IN LINE' && styles.playInDividerLabel,
+                        ]}
+                      >
+                        {cutLabel}
+                      </Text>
+                      <View
+                        style={[
+                          styles.playoffDividerLine,
+                          cutLabel === 'PLAY-IN LINE' && styles.playInDividerLine,
+                        ]}
+                      />
                     </View>
                   )}
                 </>
@@ -154,17 +254,34 @@ export function StandingsScreen({
             }}
           />
         </View>
+        <TouchableOpacity
+          activeOpacity={0.7}
+          style={styles.tiebreakBtn}
+          onPress={() => {
+            hapticSelection();
+            setTiebreakOpen(true);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="View tiebreaker rules"
+        >
+          <Icon name="info" size={14} color={theme.accentText} />
+          <Text style={styles.tiebreakBtnText}>How ties are broken</Text>
+        </TouchableOpacity>
+        </>
       ) : (
         <View style={styles.tableWrap}>
           <View style={styles.statFilterRow}>
             {(['PPG', 'RPG', 'APG', 'SPG', 'BPG', 'INJ'] as StatCategory[]).map((c) => (
-              <TouchableOpacity
+              <Chip
                 key={c}
-                style={[styles.chip, statCat === c && styles.chipActive]}
-                onPress={() => setStatCat(c)}
-              >
-                <Text style={[styles.chipText, statCat === c && styles.chipTextActive]}>{c}</Text>
-              </TouchableOpacity>
+                label={c}
+                active={statCat === c}
+                onPress={() => {
+                  hapticSelection();
+                  setStatCat(c);
+                }}
+                style={styles.statChip}
+              />
             ))}
           </View>
 
@@ -179,9 +296,10 @@ export function StandingsScreen({
             data={leaders}
             keyExtractor={(item) => item.player.id}
             ListEmptyComponent={
-              <Text style={styles.emptyText}>
-                Simulate at least 1 game day to populate league leaders.
-              </Text>
+              <EmptyState
+                icon="info"
+                title="Simulate at least 1 game day to populate league leaders."
+              />
             }
             renderItem={({ item, index }) => {
               const team = item.player.teamId
@@ -190,7 +308,16 @@ export function StandingsScreen({
               return (
                 <View style={styles.row}>
                   <Text style={[styles.cell, styles.rkCol]}>{index + 1}</Text>
-                  <View style={styles.teamCol}>
+                  <View style={[styles.teamCol, styles.playerCell]}>
+                    {team && (
+                      <View
+                        style={[
+                          styles.teamColorBar,
+                          { backgroundColor: team.logo.primaryColor },
+                        ]}
+                      />
+                    )}
+                    <View style={styles.playerInfo}>
                     <Text style={styles.playerName} numberOfLines={1}>
                       {item.player.firstName} {item.player.lastName}
                     </Text>
@@ -201,6 +328,7 @@ export function StandingsScreen({
                         ? ` • OUT ${item.player.injury.daysRemaining}d`
                         : ''}
                     </Text>
+                    </View>
                   </View>
                   <Text style={[styles.cell, styles.numCol]}>
                     {item.player.seasonStats.gamesPlayed}
@@ -214,25 +342,42 @@ export function StandingsScreen({
           />
         </View>
       )}
+      </View>
+      <ModalShell
+        visible={tiebreakOpen}
+        onClose={() => setTiebreakOpen(false)}
+        closeLabel="Close tiebreaker rules"
+        title="Tiebreakers"
+      >
+        <Text style={styles.tiebreakIntro}>
+          Teams with the same record are ranked in this order:
+        </Text>
+        {[
+          '1. Win percentage',
+          '2. Total wins',
+          '3. Head-to-head record',
+          '4. Conference record',
+          '5. Point differential',
+          '6. Team id (stable final tiebreak)',
+        ].map((line) => (
+          <Text key={line} style={styles.tiebreakLine}>
+            {line}
+          </Text>
+        ))}
+      </ModalShell>
     </View>
   );
 }
 
 const makeStyles = (t: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg, padding: 10 },
+  content: { flex: 1, width: '100%', maxWidth: 820, alignSelf: 'center' },
   tabRow: { flexDirection: 'row', gap: 6, marginBottom: 10 },
-  tabBtn: {
+  tabChip: {
     flex: 1,
-    backgroundColor: t.card,
-    paddingVertical: 9,
+    minHeight: 40,
     borderRadius: 8,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: t.border,
   },
-  tabBtnActive: { backgroundColor: t.accentSoft, borderColor: t.accentBorder },
-  tabText: { color: t.textMuted, fontSize: 13, fontWeight: '700' },
-  tabTextActive: { color: t.accentText },
   tableWrap: {
     flex: 1,
     backgroundColor: t.inset,
@@ -240,10 +385,13 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: t.border,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
   },
   standingsWrap: {
-    flex: 0,
-    flexGrow: 0,
     flexShrink: 1,
   },
   statFilterRow: {
@@ -254,16 +402,13 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: t.border,
   },
-  chip: {
+  statChip: {
     flex: 1,
-    paddingVertical: 6,
-    borderRadius: 6,
-    backgroundColor: t.inset,
-    alignItems: 'center',
+    minHeight: 36,
+    paddingVertical: 4,
+    paddingHorizontal: 0,
+    borderRadius: 8,
   },
-  chipActive: { backgroundColor: t.accentSoft },
-  chipText: { color: t.textBody, fontSize: 12, fontWeight: '700' },
-  chipTextActive: { color: t.accentText },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -297,10 +442,30 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   playoffDividerLabel: {
     color: t.brand,
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: '800',
     letterSpacing: 0.8,
   },
+  playInDividerLine: { backgroundColor: t.textMuted, opacity: 0.6 },
+  playInDividerLabel: { color: t.textMuted },
+  l10Value: { color: t.text, fontWeight: '700' },
+  tiebreakBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: 40,
+    marginTop: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: t.card,
+    borderWidth: 1,
+    borderColor: t.borderSoft,
+  },
+  tiebreakBtnText: { color: t.accentText, fontSize: 12, fontWeight: '700' },
+  tiebreakIntro: { color: t.textBody, fontSize: 13, marginBottom: 8, lineHeight: 18 },
+  tiebreakLine: { color: t.text, fontSize: 13, lineHeight: 22 },
   cell: {
     color: t.textBody,
     fontSize: 13,
@@ -309,14 +474,19 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   bold: { fontWeight: '800', color: t.text },
   accent: { color: t.success },
-  rkCol: { width: 28 },
-  teamCol: { flex: 1, textAlign: 'left', paddingRight: 6 },
-  teamCell: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  rkCol: { width: 24 },
+  teamCol: { flex: 1, textAlign: 'left', paddingRight: 4 },
+  teamCell: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  teamColorBar: { width: 3, height: 18, borderRadius: 2 },
+  playerCell: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  playerInfo: { flex: 1 },
   teamName: { color: t.text, fontSize: 13, fontWeight: '700', flex: 1 },
-  numCol: { width: 34 },
-  pctCol: { width: 48 },
-  gbCol: { width: 40 },
+  numCol: { width: 28 },
+  pctCol: { width: 42 },
+  gbCol: { width: 32 },
+  l10Col: { width: 40 },
   playerName: { color: t.text, fontSize: 13, fontWeight: '700' },
   playerSub: { color: t.textMuted, fontSize: 11 },
-  emptyText: { color: t.textMuted, padding: 16, textAlign: 'center', fontSize: 13 },
+  skeletonWrap: { flex: 0, flexGrow: 0 },
+  skeletonPad: { padding: 12 },
 });

@@ -37,6 +37,8 @@ interface OffseasonTabProps {
   onWithdrawOffer: OffseasonScreenProps['onWithdrawOffer'];
   onSignTwoWay: OffseasonScreenProps['onSignTwoWay'];
   onOpenSettings: () => void;
+  /** Offers one-step undo for a completed action. */
+  offerUndo?: (prev: LeagueSnapshot, label: string) => void;
 }
 
 export function OffseasonTab({
@@ -49,6 +51,7 @@ export function OffseasonTab({
   onWithdrawOffer,
   onSignTwoWay,
   onOpenSettings,
+  offerUndo,
 }: OffseasonTabProps) {
   return (
     <OffseasonScreen
@@ -115,8 +118,16 @@ export function OffseasonTab({
       }}
       onDraftPlayer={(prospectId) => {
         const res = draftProspect(snapshot, prospectId);
-        if (res.ok && res.data) persist(res.data);
-        else if (res.error) Alert.alert('Draft', res.error);
+        if (res.ok && res.data) {
+          const prospect =
+            snapshot.players.find((p) => p.id === prospectId) ??
+            snapshot.offseason?.prospects.find((p) => p.id === prospectId);
+          const label = prospect
+            ? `Drafted ${prospect.firstName} ${prospect.lastName}`
+            : 'Drafted prospect';
+          offerUndo?.(snapshot, label);
+          persist(res.data);
+        } else if (res.error) Alert.alert('Draft', res.error);
       }}
       onSimDraft={(mode) => {
         void runWithBusy('Running the draft...', async () => {

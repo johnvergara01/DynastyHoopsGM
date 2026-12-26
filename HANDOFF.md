@@ -1809,3 +1809,132 @@ Recommended order is 1 and 2 first, followed by 3, 4 and 5. Use the findings to 
 - Auto-stop long sims moved to Settings → SIMULATION (`SettingsModal` props `stopOnEvents` / `onToggleStopOnEvents`, wired from `App.tsx`).
 - Expanded lists key on `phase:currentGameDay` so they collapse again on the next day.
 - Verification: `npx tsc --noEmit`, `npx expo lint`, `npm run test:ui` (39/39). UI tests updated for the new hub text and the Settings toggle. The hub was not viewed on a device or emulator.
+
+### §231 · 2026-12-25 — Other screens density cleanup
+
+- **Roster:** the team banner now shows only roster count, two-way count and payroll/cap. Dead money, apron, floor, MLE, TPE and waiver rank move into a `Cap details ▸` toggle. Team Style / Training starts collapsed and shows a one-line offense/defense/training summary; `?`, `NEXT MATCH` and `AUTO` stay visible. Category tabs show four main tabs (`All Ratings`, `Season Stats`, `Advanced Stats`, `Contract & Info`) plus `More ▾` for the Offense / Defense / Athleticism subsets.
+- **Trade:** verdict banners use a short headline (`T1 likely accepts` / `T1 likely declines — reason`) with the value numbers on a smaller second line. Shortened the 3-team hint and the trade-deadline banner. Scout report was already collapsed by default.
+- **Offseason:** team options, expiring contracts and free agency cards show one-line hints instead of long rule paragraphs. Each card has a `Rules` link that opens a help modal with the full rule text (morale threshold and cap rules included).
+- **League:** Playoffs before the bracket now shows a compact `PLAYOFF PICTURE` card (cutline rule, days left, your seed and record, pointer to Standings) instead of repeating the standings table. Draft intro copy shortened to 1–2 lines per state. Schedule jump buttons are now light `Jump to:` text links. Standings was left unchanged.
+- Verification: `npx tsc --noEmit`, `npx expo lint`, `npm run test:ui` (39/39). Screens were not viewed on a device or emulator.
+
+### §232 · 2026-12-25 — Visual / aesthetics audit pass
+
+- **Theme contrast:** light theme `textMuted` #526077, `textDim` #475569, `textFaint` #94A3B8, `brand`/`warning` #B45309, `goldLight`/`goldPale` #92400E/#78350F, `success` #047857, `danger` #B91C1C. Dark theme `textMuted` #A3B2C7, `textDim` #8C9DB5, `textFaint` #64748B. Secondary text is readable in both themes.
+- **Roster banner:** foreground, arrows and border now derive from `textOn(team color)` so the subtitle is readable on both light and dark team colors; nav arrows are 44×44. Team Style help/auto targets enlarged, `Cap details` link padded, category overflow renamed `Groups ▾`.
+- **Tab bar:** taller 48pt items, card-colored bar, active tab gets an accent-soft pill behind the label; labels 13pt.
+- **Tap targets:** League segment/sub-chips padded, Schedule jump links padded, Offseason `Rules` link padded, modal Close buttons padded with hit-slop in Settings, PlayerQuickView, HowToPlay, Offseason rules and Trade partner picker.
+- **Modals:** PlayerQuickView card gains a border and 14 radius; Offseason rules modal now uses `t.overlayHeavy` instead of a hard-coded scrim.
+- **Dashboard:** slate card title changed from `TONIGHT` to `AROUND THE LEAGUE` (removes the duplicate label), primary/season-end buttons are taller with 10 radius, long-sim buttons are 44pt tall.
+- **Playoffs pre-bracket:** the `PLAYOFF PICTURE` card now shows the user's seed plus the top 4 seeds (rank, abbreviation, record) for both East and West, with the user's team highlighted, so the screen is no longer empty while still not duplicating full standings.
+- **Help copy:** `HowToPlayModal` and `ONBOARDING_LINES` now point to the Hub, `More sims`, League → News → History, and Settings → How to Play instead of removed controls.
+- Audit found but not changed: screens still each own their card/chip/modal StyleSheets; a shared `Card`/`Chip`/`Button`/`ModalShell`/SVG-`Icon` layer and spacing/radius tokens would reduce visual drift and remove the emoji/glyph mix. Left as a follow-up refactor.
+- Verification: `npx tsc --noEmit`, `npx expo lint`, `npm run test:ui` (39/39). No device/browser visual check; the project has no web dependencies for a browser preview.
+
+### §233 · 2026-12-25 — Shared visual layer (`src/components/ui.tsx`)
+
+- Added `src/components/ui.tsx` with:
+  - `Icon` — a `react-native-svg` line-icon set (`home`, `roster`, `trade`, `league`, `settings`, `help`, `close`, chevrons, `trophy`, `lock`, `bolt`, `star`, `check`).
+  - `Card` (12 radius, card surface, border, 12 padding), `SectionLabel` (11/800 muted heading).
+  - `Chip` (pill toggle with active accent tint, optional badge and icon, 36pt min height), `Button` (primary / secondary / success / ghost, 44pt min height, 10 radius), `IconButton` (44×44 themed icon button).
+  - `ModalShell` (themed overlay, backdrop-tap close, 14 radius bordered card, consistent header, Close button with hit-slop; title can be a string or custom node).
+- Added `SPACE` and `RADIUS` scales to `src/theme.ts`.
+- Migrations:
+  - `TabBar` now shows SVG icons (Hub/Roster/Trade/League), 56pt items, active accent pill and badge on the League icon.
+  - All modal shells moved to `ModalShell`: Settings (3 panels), Intro Tips, Select Your Franchise, How to Play, Onboarding, Player QuickView, Player Filter, Roster Choose Team / Trade Finder / style picker / style guide / comparison / lineup / player detail, Offseason rules, Playoffs series, Trade partner picker, BoxScore. The old duplicated modal overlay/card/header/close styles were removed.
+  - Emoji/glyph icons replaced with `Icon` in the shell, Dashboard (settings gear, champion trophy), Trade (bolt, lock, chevrons), Offseason (settings gear, rules links), Playoffs (champion trophy), Roster (banner arrows, help, collapse/cap chevrons), History (trophy), Schedule (day arrows).
+  - Buttons and chips now use shared `Button` / `Chip` in Settings, Onboarding, Dashboard sim actions, League segments and News/History chips, Standings/Draft/News filters, Offseason filters and main actions, Trade mode toggles and main action, Playoffs tabs/leaders, BoxScore tabs, Schedule calendar toggle.
+- Left custom on purpose: Offseason row action buttons and Trade offer Accept/Decline (compact inline controls); Roster player modal keeps its own header content (portrait/name/badge) inside the shared shell; Roster watchlist star glyphs stay `★/☆` because the icon set has no filled star.
+- Verification: `npx tsc --noEmit`, `npx expo lint`, `npm run test:ui` (39/39). Net diff for this pass reduces duplicated style code. Not viewed on a device or browser.
+
+### §234 · 2026-12-25 — Second visual polish pass
+
+- **Shared layer:** added `TYPE` scale to `src/theme.ts` (title / cardTitle / body / meta / small / button); added `star-filled`, `alert`, `info`, `sun` and `moon` icons; pressed opacity on shared `Chip` / `Button` / `IconButton` / modal Close; new `Reveal` fade-slide wrapper for expanding content (uses `useState` for the Animated values to satisfy the React Compiler lint).
+- **Hub identity + champion card:** franchise header has a team-color stripe and faint team-logo watermark; today's card has a team-color top border; champion card is gold-tinted with a trophy badge, glow, Finals MVP and Finals series score when available; empty states have muted icons.
+- **Busy overlay:** replaced the plain spinner with a themed card (bolt badge, label, animated indeterminate accent bar).
+- **Roster table:** elevated frozen header, zebra rows, position pills, injury badge pills, tabular stat numbers, stronger active tab/row highlights, SVG stars/chevrons and icon-based award badges in the player modal.
+- **Trade:** team-color accent under asset column headers, compact verdict strips with check/alert icons, Reveal on the scout report, pressed states and haptics.
+- **Playoffs:** connector lines between rounds, active round pill highlight, stronger highlight for the user's series, gold trim on the Finals/champion, SVG chevrons, muted empty-state icons.
+- **Empty states:** muted icons added to News, Standings, Draft, Schedule, History, Playoffs and Offseason empty placeholders (existing copy kept).
+- **Settings:** section headers now have icons, groups have dividers, Dark/Light and On/Off choices are segmented controls.
+- **Motion + haptics:** `Reveal` on expanded panels (Dashboard sim options / extra results, Roster style/cap/groups, Trade scout report, Offseason report); `hapticSelection()` / `hapticSuccess()` wired into sim, toggle, selection and confirm handlers across screens; pressed feedback on remaining custom controls.
+- **Type scale:** applied `TYPE` tokens to headings, meta and button text where touched across screens and modals.
+- Verification: `npx tsc --noEmit`, `npx expo lint`, `npm run test:ui` (39/39). Not viewed on a device or browser.
+
+### §235 · 2026-12-25 — Third visual polish pass
+
+- **Shared layer:** `Theme.cardShadow` (soft shadow in light mode, zero in dark) applied to `Card` and `ModalShell`; `ModalShell` gained `variant="sheet"` (bottom-aligned card, 20 top radius, grab handle) and `Skeleton` pulsing placeholder rows.
+- **Team colors:** thin team-color bars on Standings team/leader rows, split away/home team-color bar on Schedule game cards, split team-color top accent + team-color bars on Playoff series cards and team lines.
+- **Light surfaces:** light-mode soft shadows on Dashboard cards, Roster banner and style card, Standings table card, Schedule game cards, Playoff cards, History record cards, Trade and Offseason cards, Main Menu card.
+- **Start menu / onboarding:** Main Menu now has a gold trophy hero badge, title rule, team-color stripe on the continue card, settings IconButton and shared Buttons; Onboarding has a hero badge and brand rule.
+- **Box score:** opens as a bottom sheet; loading uses `Skeleton` rows plus the loading line; archived state has a muted icon; scoreboard rows have team-color bars and clearer header contrast; frozen player column has a shadow/divider.
+- **Player identity:** Player Quick View has a team-color band, jersey-number pill and team-color-accented stat boxes; Roster player modal has a team-color band and jersey-number badge.
+- **Bottom sheets:** Player Filter, Roster Choose Team and style pickers, Trade partner picker, Settings franchise picker and Box Score now use the sheet variant. Other modals stay centered.
+- **Tab transition:** `App.tsx` wraps the active tab content in `Reveal` keyed by the tab.
+- **Label cleanup:** all non-badge 10px labels raised to 11px (Box Score, Player Quick View, Roster, Draft, History, Trade, Offseason, Onboarding); badge count bubbles remain 10px.
+- Skeleton rows were only added to Box Score loading because Roster and Standings render from the in-memory snapshot with no loading state.
+- Verification: `npx tsc --noEmit`, `npx expo lint`, `npm run test:ui` (39/39). Not viewed on a device or browser.
+
+### §236 · 2026-12-25 — Fourth polish pass (font, splash, charts, sheets, a11y)
+
+- **Dependencies:** added `expo-font` and `@expo-google-fonts/bebas-neue` via `npx expo install`; `app.json` gained the `expo-font` plugin. `src/components/AppText.tsx` now exports `DisplayText` (Bebas Neue, single weight, ignores bold weights so Android does not fall back, still scales with Large Text). `App.tsx` waits for the font with `useFonts`.
+- **Display font:** applied to Main Menu title, Onboarding title, Dashboard team title, History season years, Draft class title, Offseason summary title, Trade offer title and salary totals, Schedule final scores, Playoffs champion name/subtitle and series wins, Box Score quarter/total scores, Player Quick View OVR/POT/VALUE and jersey badges, Roster jersey badge, and the game-day splash scores.
+- **Game-day splash:** new `src/app/GameDaySplash.tsx`. `useSimHandlers` accepts an optional `onSimComplete(before, after)` callback; `App.tsx` finds the newest newly played user game and shows a card with both teams, scores, FINAL tag and WIN/LOSS pill. Auto-dismisses after 1.6s or on tap; skips animation under reduced motion.
+- **`src/components/charts.tsx` (new):** `Sparkline` (line chart with optional baseline) and `RatingBar`. The Hub franchise header now shows a compact last-10 W/L form strip and a scoring-margin sparkline; Player Quick View shows per-group rating bars for Offense, Defense and Athleticism.
+- **Responsive layout:** content containers capped and centered on wide screens (Hub 760, Trade 820, other screens 760–820; Roster table stays full width).
+- **Card header accent:** shared `SectionLabel` now renders a short accent bar before its label.
+- **Sim-day motion:** Dashboard record, matchup and Last Night rows are wrapped in `Reveal` keyed by phase + game day.
+- **Empty states:** new shared `EmptyState` (gold-tinted icon mark + title + optional hint) used across Hub, News, History, Draft, Offseason, Standings, Schedule, Playoffs, Box Score archived state and Roster no-players state. Existing copy kept.
+- **Skeletons:** App startup loading screen now shows a small trophy card with skeleton rows; Roster and Standings gained optional `loading` props that render shared `Skeleton` rows (default false; not yet wired to a visible app state because screens render from the in-memory snapshot).
+- **Accessibility:** `Reveal`, `Skeleton` and BusyOverlay skip animation when the system asks for reduced motion; GameDaySplash does too. Screen-reader roles/labels added to icon-only and custom-row controls in Roster, Player Filter, Draft, Trade, Schedule, Standings, Playoffs, Box Score and Player Quick View; several fixed heights changed to min-heights for Large Text.
+- **Main menu light mode:** light theme now shows a faint version of the background photo under soft accent/gold circles instead of a flat surface.
+- Verification: `npx tsc --noEmit`, `npx expo lint`, `npm run test:ui` (39/39). Not viewed on a device or browser.
+
+### §237 · 2026-12-25 — Fifth polish pass (recap, undo, tour, compare, trade log, contrast)
+
+- **Contrast guard:** `src/theme.ts` now has WCAG `contrastRatio`; `textOn` picks the stronger of white/dark, and `accentText` is nudged until it reaches 4.5:1 on both `bg` and `card` (cards, buttons and links stay readable for any team color).
+- **Trade history:** `TradeHistoryEntry` added to `LeagueSnapshot.tradeHistory` (optional). Schema bumped 17 → 18 with `migrateV17ToV18`, added to `cloudState` push/pull, and the cloud field-list test updated. App records completed two-team trades, three-team trades and accepted CPU offers (newest first, cap 30) and passes the list to `TradeScreen`. Trade screen has a `History` button opening a `Trade History` sheet with season/day, kind chip, summary and an empty state.
+- **Undo last action:** new `src/app/UndoToast.tsx`. One-step undo restores the snapshot taken before waiving, claiming a waiver, buying out, directly signing a free agent, completing a two-team/three-team trade, or accepting a CPU trade offer. The toast auto-hides after 6s and clears when a sim starts.
+- **Hub tour:** new `src/app/HubTourModal.tsx` shows a 4-step first-run tour of the Hub (Sim Day, More sim options, Your season, Around the League). Seen flag stored as `AppSettings.hubTourSeen`.
+- **Sim recap and milestones:** `GameDaySplash` now lists every user game from a multi-day sim with a W–L record strip and per-game pills. New `src/app/MilestoneBanner.tsx` shows one-time banners for playoff berth, elimination/missed playoffs, and championship; it replaces the splash when both happen.
+- **Season recap:** new `src/components/SeasonRecapModal.tsx`. The finished-season champion card on the Hub has a `View Season Recap` button. The sheet shows the champion, Finals result and Finals MVP, the user's record, playoff finish and graded goals, awards (MVP, DPOY, ROY, All-NBA) from the season history entry, and top-3 PPG/RPG/APG league leaders.
+- **Player tools:** Roster comparison now supports up to 3 players, with a Clear button, dynamic columns, top-value highlighting and OVR/POT rating bars. A fourth pick replaces the oldest. Player Quick View has a compact `GRADE SCALE` legend (S 97+, A 87–96, B 78–86, C 69–77, D 55–68, F below 55).
+- **Skeletons:** not wired. The startup gate and cloud catch-up already cover the only loading states, and screens never mount in a loading state. Optional `loading` props on Roster and Standings remain available for future use.
+- Verification: `npx tsc --noEmit`, `npx expo lint`, `npm run test:ui` (39/39). Visuals not viewed on a device or browser.
+
+### §238 · 2026-12-25 — Sixth polish pass (record book, news, draft board, box score, backup)
+
+- **Backup and restore:** new `src/components/BackupRestoreModal.tsx`, opened from Settings. Export shows the league snapshot as JSON and uses the native Share sheet. Import validates the pasted JSON, runs `migrateSnapshot`, asks for confirmation, then replaces the local save (and clears cached box scores). No new dependencies.
+- **Replay Hub tour and reset tips:** Settings has `Replay Hub tour & tips`. App closes settings, switches to the Hub, and forces the tour open even in the offseason, bypassing the normal "seen" gate.
+- **Color-blind friendly labels:** new `AppSettings.colorBlind` setting and `ThemeContext.colorBlind`. When on, W/L pills in the sim splash and Hub form strip show explicit labels, symbols, and stronger borders, and goal results in Season Recap show text marks. Settings toggle added.
+- **Modal focus:** `ModalShell` now sets modal focus-trap props for screen readers; the backdrop is hidden from them.
+- **Standings polish:** correct cutoff lines (`PLAYOFF LINE` after seed 6, `PLAY-IN LINE` after seed 10 when the conference uses a play-in; otherwise after seed 8), a Last-10 column from played schedule games, and a `How ties are broken` sheet matching `sortStandings` order.
+- **Box score upgrades:** Player of the Game card (game-score formula), lead-tracker `Sparkline` of the running margin by period, and tappable player rows that open `PlayerQuickView` (optional `players` prop wired from Dashboard, Schedule via LeagueScreen, and Playoffs). Playoff series detail with game rows and Box links already existed and now also leads to player Quick View inside the box score.
+- **Draft board:** shortlist and target marks saved locally per league and draft year in AsyncStorage, All/Shortlist/Targets views, position filters still work, badges on rows, and comparison of up to 3 prospects with scouted ratings, ceiling ranges, rating bars, top-value highlights and a Clear button.
+- **News inbox:** topic filter chips (All Topics, Trades, Injuries, Moves, Milestones, Draft Class) combined with season filters, a `THIS WEEK` recap card (user record, hottest team, biggest blowout over the last 7 game days), and a `Mark all read` button when unread items exist. LeagueScreen passes players to Schedule and the mark-read callback to News.
+- **History record book:** `CAREER LEADERS` (points, rebounds, assists, games from Hall of Fame entries), award cards for most Finals MVPs, DPOY, ROY and All-Star selections, and full franchise title counts. Existing season cards, Hall of Fame list and labels unchanged.
+- Verification: `npx tsc --noEmit`, `npx expo lint`, `npm run test:ui` (39/39). No device or browser visual check.
+
+### §239 · 2026-12-25 — Seventh polish pass (deadline countdown, reveals, report bars, sync status)
+
+- **Trade deadline countdown:** `TradeScreen` takes optional `tradeDeadlineDay` and `currentGameDay` (passed from App during the regular season and playoffs). It shows a countdown banner (`N game days until the trade deadline`), switches to a warning style in the final 3 days and on deadline day, and hides in the offseason or after the deadline. Existing passed-deadline banner unchanged.
+- **Extra undo coverage:** contract extensions (`Extended <name>`) and direct user draft picks (`Drafted <name>`) now offer one-step undo. Simulated drafts and CPU picks do not. `OffseasonTab` receives `offerUndo` from App.
+- **Offseason report bars:** new `ChangeBar` in `src/components/charts.tsx` (zero-centered diverging bar, positive right / negative left, theme colors, screen-reader label). Used on every progression row in the offseason report, each section scaled to its own largest change. Signed numbers stay visible so color is never the only cue.
+- **Draft lottery reveal:** lottery phase has a `Reveal picks` action opening a sheet that reveals picks from the highest pick down to #1 one at a time, with team, movement from pre-lottery seed, progress count, `Reveal Next Pick`, `Show All`, and `Done`.
+- **Draft-night reveal:** when the user drafts a prospect from the list or with Auto-Pick, a `Pick is in` sheet shows pick number, team, portrait, name, meta, scouted OVR and ceiling range until `Continue`. CPU and simulated picks do not trigger it.
+- **Cloud sync visibility:** Settings shows `Last synced` in local time (or `Not synced yet`), a `Last saved (this device)` line in local-only mode, an offline note card when cloud is configured but offline, and a local-only note when cloud sync is off. Existing sync status line and `SYNC SERVER` control kept.
+- **Roster performance:** no change. The Roster table already uses windowed row rendering with top/bottom spacers, a capped mounted row count and a memoized row block. No device measurement was taken, so no speed claim is made.
+- Verification: `npx tsc --noEmit`, `npx expo lint`, `npm run test:ui` (39/39). Visuals not viewed on a device or browser.
+
+### §240 · 2026-12-26 — Web preview support + visual QA pass
+
+- **Web support:** installed `react-dom`, `react-native-web` and `@expo/metro-runtime` with `npx expo install` (Expo SDK 58 compatible). The existing `npm run web` script and `npx expo export --platform web` now work. No native code or config changes.
+- **Visual review:** ran the exported web build in a headless browser and inspected the main menu, onboarding, Hub tour, Hub (fresh/late/finished), Roster, Trade, League (News, History, Standings, Playoffs, Schedule, Draft), box score with Player Quick View, series detail, season recap, lottery reveal, draft pick reveal, Settings, light mode, Large Text and color-blind labels using generated demo saves.
+- **Fixes from visual QA:**
+  - `MainMenuScreen`: dark and light background photos now use an `Image` with `width/height: 100%` inside an absolute-fill wrapper. The photo was rendering at its intrinsic 756px width and leaving a dark strip on wide screens.
+  - `StandingsScreen`: removed the `flex: 0` override on the standings table wrapper. The table rendered at zero height on web; it now fills the available space and scrolls inside.
+  - `NewsScreen`: weekly recap range is clamped to Day 1 (`Game days 1–2` instead of negative values) and uses singular `Game day N` for a one-day range.
+  - `OffseasonScreen`: widened the rank column so `#10` and higher do not wrap; gave the active step a visible accent border.
+- **Verified working:** display font loads (Bebas Neue), Hub tour, sim-day splash with WIN tag, box score Player of the Game + lead tracker + player Quick View, standings cutoff lines/L10, playoffs bracket and series modal, season recap, lottery step reveal, draft pick reveal and Undo toast, cloud last-saved/offline notes, light theme, Large Text scaling and color-blind labels.
+- **Web limits:** native-only items (Share sheet, haptics, Android font fallback, safe areas) cannot be verified here. RN Web `Alert.alert` does not show action buttons, so confirm dialogs (new league, backup restore, draft/trade prompts) still need a device check.
+- Verification: `npx tsc --noEmit`, `npx expo lint`, `npm run test:ui` (39/39), `npx expo export --platform web` exit 0. Screenshots are in `shots/`.

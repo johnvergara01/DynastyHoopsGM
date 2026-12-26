@@ -1,14 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
-import { Text } from '../components/AppText';
+import { DisplayText, Text } from '../components/AppText';
 import { PlayerQuickView } from '../components/PlayerQuickView';
+import { Chip, EmptyState, Icon, ModalShell } from '../components/ui';
+import { RatingBar } from '../components/charts';
+import { hapticSelection } from '../app/haptics';
 import { PlayerPortrait } from '../components/PlayerPortrait';
 import { getPlayerArchetype } from '../engine/archetype';
 import { prospectValue } from '../engine/draft';
 import { prospectCeilingRange } from '../engine/scouting';
 import { scoutedRatings, scoutingConfidence, canScoutProspect } from '../engine/prospectScouting';
-import { LeagueSnapshot, Player, Position } from '../engine/types';
-import { Theme, useTheme } from '../theme';
+import { LeagueSnapshot, Player, PlayerRatings, Position } from '../engine/types';
+import { Theme, TYPE, useTheme } from '../theme';
 import { ratingValueColor } from '../utils/grades';
 
 interface DraftScreenProps {
@@ -16,7 +19,11 @@ interface DraftScreenProps {
   onScout?: (id: string) => void;
 }
 
+type BoardView = 'ALL' | 'SHORTLIST' | 'TARGETS';
+
 const POSITIONS: (Position | 'ALL')[] = ['ALL', 'PG', 'SG', 'SF', 'PF', 'C'];
+const BOARD_KEY_PREFIX = 'dynastyhoopsgm-draft-board';
+const MAX_COMPARE = 3;
 
 const fmtHeight = (inches: number) => `${Math.floor(inches / 12)}'${inches % 12}"`;
 
@@ -33,16 +40,167 @@ function isGenerational(p: Player): boolean {
   return p.age <= 20 && p.ratings.overall >= 87 && p.ratings.potential >= 97;
 }
 
+interface StoredBoard {
+  shortlistIds: string[];
+  targetIds: string[];
+}
+
+function parseBoard(raw: string | null): StoredBoard {
+  if (!raw) return { shortlistIds: [], targetIds: [] };
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredBoard> | null;
+    if (!parsed || typeof parsed !== 'object') return { shortlistIds: [], targetIds: [] };
+    const clean = (value: unknown): string[] =>
+      Array.isArray(value)
+        ? value.filter((id): id is string => typeof id === 'string').slice(0, 200)
+        : [];
+    return { shortlistIds: clean(parsed.shortlistIds), targetIds: clean(parsed.targetIds) };
+  } catch {
+    return { shortlistIds: [], targetIds: [] };
+  }
+}
+
+/**
+ * Loads the saved draft board through a dynamic import so test environments
+ * without the native storage module never fail when this screen loads.
+ */
+async function readStoredBoard(key: string): Promise<StoredBoard> {
+  try {
+    const storage = await import('@react-native-async-storage/async-storage');
+    const raw = await storage.default.getItem(key);
+    return parseBoard(raw);
+  } catch {
+    return { shortlistIds: [], targetIds: [] };
+  }
+}
+
+async function writeStoredBoard(key: string, board: StoredBoard): Promise<void> {
+  try {
+    const storage = await import('@react-native-async-storage/async-storage');
+    await storage.default.setItem(key, JSON.stringify(board));
+  } catch {
+    // Local draft board storage is optional; ignore failures.
+  }
+}
+
+interface CompareEntry {
+  player: Player;
+  ratings: PlayerRatings;
+  ceiling: string;
+}
+
+interface CompareRow {
+  key: string;
+  label: string;
+  text: (entry: CompareEntry) => string;
+  /** Numeric value used for the rating bar and the top-value highlight. */
+  num?: (entry: CompareEntry) => number;
+  /** Highlight the highest numeric value in this row. */
+  bestHigh?: boolean;
+}
+
+const avg = (...values: number[]) =>
+  Math.round(values.reduce((sum, value) => sum + value, 0) / values.length);
+
+const COMPARE_ROWS: CompareRow[] = [
+  {
+    key: 'overall',
+    label: 'Overall',
+    text: (e) => String(e.ratings.overall),
+    num: (e) => e.ratings.overall,
+    bestHigh: true,
+  },
+  {
+    key: 'potential',
+    label: 'Potential',
+    text: (e) => String(e.ratings.potential),
+    num: (e) => e.ratings.potential,
+    bestHigh: true,
+  },
+  { key: 'ceiling', label: 'Ceiling', text: (e) => e.ceiling },
+  {
+    key: 'position',
+    label: 'Position',
+    text: (e) =>
+      `${e.player.position}${e.player.secondaryPosition ? `/${e.player.secondaryPosition}` : ''}`,
+  },
+  { key: 'age', label: 'Age', text: (e) => String(e.player.age) },
+  { key: 'height', label: 'Height', text: (e) => fmtHeight(e.player.heightInches) },
+  { key: 'archetype', label: 'Archetype', text: (e) => getPlayerArchetype(e.player) },
+  {
+    key: 'finishing',
+    label: 'Finishing',
+    text: (e) => String(e.ratings.finishing),
+    num: (e) => e.ratings.finishing,
+    bestHigh: true,
+  },
+  {
+    key: 'threePoint',
+    label: 'Three-Point',
+    text: (e) => String(e.ratings.threePoint),
+    num: (e) => e.ratings.threePoint,
+    bestHigh: true,
+  },
+  {
+    key: 'playmaking',
+    label: 'Playmaking',
+    text: (e) => String(avg(e.ratings.passing, e.ratings.ballHandling)),
+    num: (e) => avg(e.ratings.passing, e.ratings.ballHandling),
+    bestHigh: true,
+  },
+  {
+    key: 'perimeterD',
+    label: 'Perimeter D',
+    text: (e) => String(e.ratings.perimeterDefense),
+    num: (e) => e.ratings.perimeterDefense,
+    bestHigh: true,
+  },
+  {
+    key: 'interiorD',
+    label: 'Interior D',
+    text: (e) => String(e.ratings.interiorDefense),
+    num: (e) => e.ratings.interiorDefense,
+    bestHigh: true,
+  },
+  {
+    key: 'rebounding',
+    label: 'Rebounding',
+    text: (e) => String(avg(e.ratings.offensiveRebounding, e.ratings.defensiveRebounding)),
+    num: (e) => avg(e.ratings.offensiveRebounding, e.ratings.defensiveRebounding),
+    bestHigh: true,
+  },
+  {
+    key: 'athleticism',
+    label: 'Athleticism',
+    text: (e) => String(avg(e.ratings.speed, e.ratings.vertical, e.ratings.strength)),
+    num: (e) => avg(e.ratings.speed, e.ratings.vertical, e.ratings.strength),
+    bestHigh: true,
+  },
+  {
+    key: 'iq',
+    label: 'Basketball IQ',
+    text: (e) => String(avg(e.ratings.offenseIQ, e.ratings.defenseIQ)),
+    num: (e) => avg(e.ratings.offenseIQ, e.ratings.defenseIQ),
+    bestHigh: true,
+  },
+];
+
 /**
  * League > Draft: previews and scouts the upcoming rookie class. During the
  * draft itself it lists the prospects still available; otherwise it shows the
  * class preview saved on the snapshot. Tap a prospect for his scouting report.
+ * Shortlist and target marks save on this device for each league and draft year.
  */
 export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [pos, setPos] = useState<Position | 'ALL'>('ALL');
+  const [boardFilter, setBoardFilter] = useState<BoardView>('ALL');
   const [scouted, setScouted] = useState<Player | null>(null);
+  const [shortlistIds, setShortlistIds] = useState<string[]>([]);
+  const [targetIds, setTargetIds] = useState<string[]>([]);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
 
   const off = snapshot.offseason;
   const draftYear = snapshot.league.seasonYear + 1;
@@ -54,15 +212,40 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
       ? snapshot.draftPreview
       : null;
 
+  const storageKey = `${BOARD_KEY_PREFIX}:${snapshot.league.id}:${draftYear}`;
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const stored = await readStoredBoard(storageKey);
+      if (cancelled) return;
+      if (stored.shortlistIds.length > 0) setShortlistIds(stored.shortlistIds);
+      if (stored.targetIds.length > 0) setTargetIds(stored.targetIds);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [storageKey]);
+
+  const saveBoard = (nextShortlist: string[], nextTargets: string[]) => {
+    void writeStoredBoard(storageKey, {
+      shortlistIds: nextShortlist,
+      targetIds: nextTargets,
+    });
+  };
+
   const available = useMemo(() => {
     if ((liveDraft || lotteryPhase) && off) return off.prospects;
     if (draftDone) return [];
     return preview?.prospects ?? [];
   }, [liveDraft, lotteryPhase, off, draftDone, preview]);
   const ranked = useMemo(
-    () => [...available].sort((a, b) =>
-      prospectValue({ ...b, ratings: scoutedRatings(b, scoutingConfidence(snapshot, b.id)) }) -
-      prospectValue({ ...a, ratings: scoutedRatings(a, scoutingConfidence(snapshot, a.id)) })),
+    () =>
+      [...available].sort(
+        (a, b) =>
+          prospectValue({ ...b, ratings: scoutedRatings(b, scoutingConfidence(snapshot, b.id)) }) -
+          prospectValue({ ...a, ratings: scoutedRatings(a, scoutingConfidence(snapshot, a.id)) })
+      ),
     [available, snapshot]
   );
   const rankById = useMemo(() => {
@@ -70,112 +253,326 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
     ranked.forEach((p, i) => map.set(p.id, i + 1));
     return map;
   }, [ranked]);
-  const shown = useMemo(
-    () => ranked.filter((p) => pos === 'ALL' || p.position === pos),
-    [ranked, pos]
+
+  const prospectIds = useMemo(() => new Set(ranked.map((p) => p.id)), [ranked]);
+  const activeShortlist = useMemo(
+    () => shortlistIds.filter((id) => prospectIds.has(id)),
+    [shortlistIds, prospectIds]
   );
+  const activeTargets = useMemo(
+    () => targetIds.filter((id) => prospectIds.has(id)),
+    [targetIds, prospectIds]
+  );
+
+  const shown = useMemo(
+    () =>
+      ranked.filter((p) => {
+        if (pos !== 'ALL' && p.position !== pos) return false;
+        if (boardFilter === 'SHORTLIST') return activeShortlist.includes(p.id);
+        if (boardFilter === 'TARGETS') return activeTargets.includes(p.id);
+        return true;
+      }),
+    [ranked, pos, boardFilter, activeShortlist, activeTargets]
+  );
+
+  const compareEntries = useMemo<CompareEntry[]>(
+    () =>
+      compareIds
+        .map((id) => ranked.find((p) => p.id === id))
+        .filter((p): p is Player => Boolean(p))
+        .map((p) => {
+          const confidence = scoutingConfidence(snapshot, p.id);
+          return {
+            player: p,
+            ratings: scoutedRatings(p, confidence),
+            ceiling: prospectCeilingRange(p, confidence),
+          };
+        }),
+    [compareIds, ranked, snapshot]
+  );
+
+  const toggleShortlist = (id: string) => {
+    hapticSelection();
+    const next = shortlistIds.includes(id)
+      ? shortlistIds.filter((x) => x !== id)
+      : [...shortlistIds, id];
+    setShortlistIds(next);
+    saveBoard(next, targetIds);
+  };
+
+  const toggleTarget = (id: string) => {
+    hapticSelection();
+    const next = targetIds.includes(id)
+      ? targetIds.filter((x) => x !== id)
+      : [...targetIds, id];
+    setTargetIds(next);
+    saveBoard(shortlistIds, next);
+  };
+
+  const toggleCompare = (id: string) => {
+    hapticSelection();
+    setCompareIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= MAX_COMPARE) return [...prev.slice(1), id];
+      return [...prev, id];
+    });
+  };
+
+  const clearCompare = () => {
+    setCompareOpen(false);
+    setCompareIds([]);
+  };
 
   const picksMade = off?.draftOrder.filter((p) => p.playerId).length ?? 0;
   const totalPicks = off?.draftOrder.length ?? 0;
+  const showBoard = !draftDone && ranked.length > 0;
+  const emptyBoardTitle =
+    boardFilter === 'SHORTLIST'
+      ? 'No shortlisted prospects yet.'
+      : boardFilter === 'TARGETS'
+        ? 'No draft targets yet.'
+        : pos === 'ALL'
+          ? 'No prospects in this draft class.'
+          : 'No prospects at this position in the class.';
 
   return (
     <View style={styles.screen}>
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>
-          {draftDone ? `${draftYear} DRAFT COMPLETE` : `${draftYear} DRAFT CLASS`}
-        </Text>
-        {draftDone ? (
-          <Text style={styles.sub}>
-            The {draftYear} draft is over. The {draftYear + 1} class will be previewed when the
-            new season starts.
-          </Text>
-        ) : liveDraft ? (
-          <Text style={styles.sub}>
-            {totalPicks > 0 && picksMade >= totalPicks
-              ? `The ${draftYear} draft is complete. Continue to free agency on the Hub tab. Tap a prospect for his scouting report.`
-              : `Draft in progress (${picksMade}/${totalPicks} picks made). Make your picks on the Hub tab. These are the ${ranked.length} prospects still on the board.`}
-          </Text>
-        ) : lotteryPhase ? (
-          <Text style={styles.sub}>
-            The {draftYear} lottery is set — see the draft order on the Hub tab. These are the{' '}
-            {ranked.length} prospects in this class. Tap a prospect to open his scouting report.
-          </Text>
-        ) : ranked.length > 0 ? (
-          <Text style={styles.sub}>
-            {ranked.length} prospects. The draft order is set after the playoffs, with a lottery
-            for the teams that miss them. Tap a prospect to open his scouting report.
-          </Text>
-        ) : (
-          <Text style={styles.sub}>No draft class preview is available yet.</Text>
-        )}
-      </View>
+      <View style={styles.contentWrap}>
+        <View style={styles.card}>
+          <DisplayText style={styles.cardTitle}>
+            {draftDone ? `${draftYear} DRAFT COMPLETE` : `${draftYear} DRAFT CLASS`}
+          </DisplayText>
+          {draftDone ? (
+            <Text style={styles.sub}>
+              The {draftYear} draft is over. The {draftYear + 1} class is previewed next season.
+            </Text>
+          ) : liveDraft ? (
+            <Text style={styles.sub}>
+              {totalPicks > 0 && picksMade >= totalPicks
+                ? `Draft complete. Continue to free agency on the Hub tab.`
+                : `Draft in progress (${picksMade}/${totalPicks}). Make your picks on the Hub tab.`}
+            </Text>
+          ) : lotteryPhase ? (
+            <Text style={styles.sub}>
+              {ranked.length} prospects in this class. Tap one for his scouting report.
+            </Text>
+          ) : ranked.length > 0 ? (
+            <Text style={styles.sub}>
+              {ranked.length} prospects. Tap a prospect for his scouting report.
+            </Text>
+          ) : (
+            <EmptyState
+              icon="info"
+              title="No draft class preview is available yet."
+              style={styles.emptyCompact}
+            />
+          )}
+        </View>
 
-      {!draftDone && ranked.length > 0 && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.filterBar}
-          contentContainerStyle={styles.filterContent}
-        >
-          {POSITIONS.map((p) => (
-            <TouchableOpacity
-              key={p}
-              style={[styles.chip, pos === p && styles.chipActive]}
-              onPress={() => setPos(p)}
+        {showBoard && (
+          <>
+            <View style={styles.boardBar}>
+              <Chip
+                label="All"
+                active={boardFilter === 'ALL'}
+                onPress={() => {
+                  hapticSelection();
+                  setBoardFilter('ALL');
+                }}
+                style={styles.positionChip}
+              />
+              <Chip
+                label="Shortlist"
+                active={boardFilter === 'SHORTLIST'}
+                badge={activeShortlist.length > 0 ? activeShortlist.length : undefined}
+                accessibilityLabel={`Show shortlisted prospects${
+                  activeShortlist.length > 0 ? `, ${activeShortlist.length} saved` : ''
+                }`}
+                onPress={() => {
+                  hapticSelection();
+                  setBoardFilter('SHORTLIST');
+                }}
+                style={styles.positionChip}
+              />
+              <Chip
+                label="Targets"
+                active={boardFilter === 'TARGETS'}
+                badge={activeTargets.length > 0 ? activeTargets.length : undefined}
+                accessibilityLabel={`Show draft targets${
+                  activeTargets.length > 0 ? `, ${activeTargets.length} marked` : ''
+                }`}
+                onPress={() => {
+                  hapticSelection();
+                  setBoardFilter('TARGETS');
+                }}
+                style={styles.positionChip}
+              />
+            </View>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.filterBar}
+              contentContainerStyle={styles.filterContent}
             >
-              <Text style={[styles.chipText, pos === p && styles.chipTextActive]}>
-                {p === 'ALL' ? 'All' : p}
-              </Text>
-            </TouchableOpacity>
-          ))}
+              {POSITIONS.map((p) => (
+                <Chip
+                  key={p}
+                  label={p === 'ALL' ? 'All' : p}
+                  active={pos === p}
+                  onPress={() => {
+                    hapticSelection();
+                    setPos(p);
+                  }}
+                  style={styles.positionChip}
+                />
+              ))}
+            </ScrollView>
+
+            {compareIds.length > 0 && (
+              <View style={styles.compareBar}>
+                <Text style={styles.compareCount} numberOfLines={1}>
+                  {compareEntries.length} of {MAX_COMPARE} selected for comparison
+                </Text>
+                <Chip
+                  label={`Compare (${compareEntries.length})`}
+                  icon="bolt"
+                  active={compareEntries.length >= 2}
+                  disabled={compareEntries.length < 2}
+                  accessibilityLabel={`Compare ${compareEntries.length} selected prospects`}
+                  onPress={() => {
+                    hapticSelection();
+                    setCompareOpen(true);
+                  }}
+                  style={styles.compareChip}
+                />
+                <Chip
+                  label="Clear"
+                  onPress={() => {
+                    hapticSelection();
+                    setCompareOpen(false);
+                    setCompareIds([]);
+                  }}
+                  accessibilityLabel="Clear selected prospects"
+                  style={styles.compareChip}
+                />
+              </View>
+            )}
+          </>
+        )}
+
+        <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
+          {shown.map((p) => {
+            const rank = rankById.get(p.id) ?? 0;
+            const confidence = scoutingConfidence(snapshot, p.id);
+            const estimate = { ...p, ratings: scoutedRatings(p, confidence) };
+            const gen = isGenerational(estimate);
+            const isShortlisted = activeShortlist.includes(p.id);
+            const isTarget = activeTargets.includes(p.id);
+            const isComparing = compareIds.includes(p.id);
+            const fullName = `${p.firstName} ${p.lastName}`;
+            return (
+              <View key={p.id} style={[styles.row, gen && styles.rowGen]}>
+                <TouchableOpacity
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Scout ${fullName}`}
+                  style={styles.rowMain}
+                  onPress={() => {
+                    hapticSelection();
+                    setScouted(p);
+                  }}
+                >
+                  <Text style={styles.rank}>{rank}</Text>
+                  <PlayerPortrait player={p} size={38} />
+                  <View style={styles.who}>
+                    <View style={styles.nameLine}>
+                      <Text style={styles.name} numberOfLines={1}>
+                        {fullName}
+                      </Text>
+                      {isTarget && (
+                        <Icon name="star-filled" size={13} color={theme.goldLight} />
+                      )}
+                      {isShortlisted && <Icon name="check" size={13} color={theme.accentText} />}
+                    </View>
+                    <Text style={styles.meta} numberOfLines={1}>
+                      {p.position}
+                      {p.secondaryPosition ? `/${p.secondaryPosition}` : ''} · age {p.age} ·{' '}
+                      {fmtHeight(p.heightInches)} · {getPlayerArchetype(p)}
+                    </Text>
+                  </View>
+                  <View style={styles.rightCol}>
+                    <Text style={styles.ovrPot}>
+                      <Text style={{ color: ratingValueColor(estimate.ratings.overall) }}>
+                        {estimate.ratings.overall}
+                      </Text>
+                      <Text style={styles.potText}> / </Text>
+                      <Text style={{ color: ratingValueColor(estimate.ratings.potential) }}>
+                        {prospectCeilingRange(p, confidence)}
+                      </Text>
+                    </Text>
+                    <Text style={[styles.proj, gen && styles.projGen]}>
+                      {gen ? 'GENERATIONAL' : projectionForRank(rank)}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+
+                {showBoard && (
+                  <View style={styles.actionRow}>
+                    <Chip
+                      label={isShortlisted ? 'Shortlisted' : 'Shortlist'}
+                      icon={isShortlisted ? 'check' : undefined}
+                      active={isShortlisted}
+                      accessibilityLabel={
+                        isShortlisted
+                          ? `Remove ${fullName} from shortlist`
+                          : `Add ${fullName} to shortlist`
+                      }
+                      onPress={() => toggleShortlist(p.id)}
+                      style={styles.actionChip}
+                    />
+                    <Chip
+                      label={isTarget ? 'Targeted' : 'Target'}
+                      icon={isTarget ? 'star-filled' : 'star'}
+                      active={isTarget}
+                      accessibilityLabel={
+                        isTarget
+                          ? `Remove ${fullName} as draft target`
+                          : `Mark ${fullName} as draft target`
+                      }
+                      onPress={() => toggleTarget(p.id)}
+                      style={styles.actionChip}
+                    />
+                    <Chip
+                      label={isComparing ? 'Added' : 'Compare'}
+                      active={isComparing}
+                      accessibilityLabel={
+                        isComparing
+                          ? `Remove ${fullName} from comparison`
+                          : `Add ${fullName} to comparison`
+                      }
+                      onPress={() => toggleCompare(p.id)}
+                      style={styles.actionChip}
+                    />
+                  </View>
+                )}
+              </View>
+            );
+          })}
+          {!draftDone && ranked.length > 0 && shown.length === 0 && (
+            <EmptyState
+              icon="info"
+              title={emptyBoardTitle}
+              hint={
+                boardFilter === 'SHORTLIST' || boardFilter === 'TARGETS'
+                  ? 'Use the buttons on any prospect to build your board.'
+                  : undefined
+              }
+              style={styles.emptyCompact}
+            />
+          )}
         </ScrollView>
-      )}
-
-      <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
-        {shown.map((p) => {
-          const rank = rankById.get(p.id) ?? 0;
-          const confidence = scoutingConfidence(snapshot, p.id);
-          const estimate = { ...p, ratings: scoutedRatings(p, confidence) };
-          const gen = isGenerational(estimate);
-          return (
-            <TouchableOpacity
-              key={p.id}
-              style={[styles.row, gen && styles.rowGen]}
-              onPress={() => setScouted(p)}
-            >
-              <Text style={styles.rank}>{rank}</Text>
-              <PlayerPortrait player={p} size={38} />
-              <View style={styles.who}>
-                <Text style={styles.name} numberOfLines={1}>
-                  {p.firstName} {p.lastName}
-                </Text>
-                <Text style={styles.meta} numberOfLines={1}>
-                  {p.position}
-                  {p.secondaryPosition ? `/${p.secondaryPosition}` : ''} · age {p.age} ·{' '}
-                  {fmtHeight(p.heightInches)} · {getPlayerArchetype(p)}
-                </Text>
-              </View>
-              <View style={styles.rightCol}>
-                <Text style={styles.ovrPot}>
-                  <Text style={{ color: ratingValueColor(estimate.ratings.overall) }}>
-                    {estimate.ratings.overall}
-                  </Text>
-                  <Text style={styles.potText}> / </Text>
-                  <Text style={{ color: ratingValueColor(estimate.ratings.potential) }}>
-                    {prospectCeilingRange(p, confidence)}
-                  </Text>
-                </Text>
-                <Text style={[styles.proj, gen && styles.projGen]}>
-                  {gen ? 'GENERATIONAL' : projectionForRank(rank)}
-                </Text>
-              </View>
-            </TouchableOpacity>
-          );
-        })}
-        {!draftDone && ranked.length > 0 && shown.length === 0 && (
-          <Text style={styles.empty}>No prospects at this position in the class.</Text>
-        )}
-      </ScrollView>
+      </View>
 
       <PlayerQuickView
         scoutingConfidence={scouted ? scoutingConfidence(snapshot, scouted.id) : 0.4}
@@ -186,58 +583,241 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
         uncontractedLabel="Draft Prospect"
         onClose={() => setScouted(null)}
       />
+
+      {compareOpen && compareEntries.length >= 2 && (
+        <ModalShell
+          visible={compareOpen && compareEntries.length >= 2}
+          onClose={() => setCompareOpen(false)}
+          closeLabel="Close prospect comparison"
+          title="Prospect Comparison"
+          maxHeight="88%"
+          variant="sheet"
+        >
+          <View style={styles.cmpTopRow}>
+            <Text style={styles.cmpCount}>
+              {compareEntries.length} of {MAX_COMPARE} prospects
+            </Text>
+            <Chip
+              label="Clear"
+              onPress={clearCompare}
+              accessibilityLabel="Clear prospect comparison"
+              style={styles.actionChip}
+            />
+          </View>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <View>
+              <View style={[styles.cmpRow, styles.cmpHeaderRow]}>
+                <View style={styles.cmpLabelCell} />
+                {compareEntries.map((e) => {
+                  const fullName = `${e.player.firstName} ${e.player.lastName}`;
+                  const overall = e.ratings.overall;
+                  const potential = e.ratings.potential;
+                  return (
+                    <View
+                      key={e.player.id}
+                      style={styles.cmpCell}
+                      accessible
+                      accessibilityLabel={`${fullName}, ${e.player.position}, age ${
+                        e.player.age
+                      }, overall ${overall}, potential ${potential}, ceiling ${e.ceiling}`}
+                    >
+                      <Text style={styles.cmpName} numberOfLines={2}>
+                        {fullName}
+                      </Text>
+                      <Text style={styles.cmpMeta} numberOfLines={1}>
+                        {e.player.position}
+                        {e.player.secondaryPosition ? `/${e.player.secondaryPosition}` : ''} •{' '}
+                        {fmtHeight(e.player.heightInches)}
+                      </Text>
+                      <Text style={styles.cmpHeaderStat}>
+                        OVR {overall} • POT {potential}
+                      </Text>
+                      <RatingBar
+                        value={overall}
+                        color={ratingValueColor(overall)}
+                        height={4}
+                        style={styles.cmpBar}
+                      />
+                      <RatingBar
+                        value={potential}
+                        color={ratingValueColor(potential)}
+                        height={4}
+                        style={styles.cmpBar}
+                      />
+                    </View>
+                  );
+                })}
+              </View>
+
+              {COMPARE_ROWS.map((row) => {
+                const numeric = row.num ? compareEntries.map((e) => row.num!(e)) : [];
+                const best = row.bestHigh && numeric.length > 0 ? Math.max(...numeric) : null;
+                return (
+                  <View key={row.key} style={styles.cmpRow}>
+                    <View style={styles.cmpLabelCell}>
+                      <Text style={styles.cmpRowLabel}>{row.label}</Text>
+                    </View>
+                    {compareEntries.map((e, i) => {
+                      const value = row.num?.(e);
+                      const isBest = best !== null && value !== undefined && value === best;
+                      const fullName = `${e.player.firstName} ${e.player.lastName}`;
+                      return (
+                        <View
+                          key={e.player.id}
+                          style={styles.cmpCell}
+                          accessible
+                          accessibilityLabel={`${fullName}: ${row.label} ${row.text(e)}${
+                            isBest ? ', best' : ''
+                          }`}
+                        >
+                          <Text style={[styles.cmpVal, isBest && styles.cmpValBest]}>
+                            {row.text(e)}
+                          </Text>
+                          {value !== undefined && (
+                            <RatingBar
+                              value={numeric[i] ?? value}
+                              color={ratingValueColor(numeric[i] ?? value)}
+                              height={4}
+                              style={styles.cmpBar}
+                            />
+                          )}
+                        </View>
+                      );
+                    })}
+                  </View>
+                );
+              })}
+            </View>
+          </ScrollView>
+          <Text style={styles.cmpHint}>
+            Ratings use your current scouting confidence. Gold marks show the top value in each row.
+          </Text>
+        </ModalShell>
+      )}
     </View>
   );
 }
 
-const makeStyles = (t: Theme) => StyleSheet.create({
-  screen: { flex: 1, backgroundColor: t.bg },
-  card: {
-    backgroundColor: t.card,
-    borderRadius: 10,
-    padding: 12,
-    marginHorizontal: 12,
-    marginTop: 8,
-    borderWidth: 1,
-    borderColor: t.borderSoft,
-  },
-  cardTitle: { color: t.text, fontSize: 13, fontWeight: '800', letterSpacing: 0.5 },
-  sub: { color: t.textMuted, fontSize: 12, lineHeight: 16, marginTop: 4 },
-  filterBar: { maxHeight: 44, marginTop: 8 },
-  filterContent: { paddingHorizontal: 12, gap: 6 },
-  chip: {
-    backgroundColor: t.card,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderWidth: 1,
-    borderColor: t.border,
-  },
-  chipActive: { backgroundColor: t.accentSoft, borderColor: t.accentBorder },
-  chipText: { color: t.textBody, fontSize: 13, fontWeight: '700' },
-  chipTextActive: { color: t.accentText },
-  list: { flex: 1 },
-  listContent: { padding: 12, paddingTop: 8, gap: 6 },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: t.card,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderWidth: 1,
-    borderColor: t.borderSoft,
-    gap: 10,
-  },
-  rowGen: { borderColor: t.goldLight },
-  rank: { color: t.textDim, fontSize: 12, fontWeight: '800', width: 24, textAlign: 'center' },
-  who: { flex: 1 },
-  name: { color: t.text, fontSize: 13, fontWeight: '700' },
-  meta: { color: t.textMuted, fontSize: 11, marginTop: 2 },
-  rightCol: { alignItems: 'flex-end' },
-  ovrPot: { fontSize: 13, fontWeight: '800' },
-  potText: { color: t.textDim, fontWeight: '700' },
-  proj: { color: t.textDim, fontSize: 10, fontWeight: '700', marginTop: 2 },
-  projGen: { color: t.goldLight },
-  empty: { color: t.textMuted, textAlign: 'center', padding: 20, fontSize: 13 },
-});
+const makeStyles = (t: Theme) =>
+  StyleSheet.create({
+    screen: { flex: 1, backgroundColor: t.bg },
+    contentWrap: {
+      flex: 1,
+      width: '100%',
+      maxWidth: 760,
+      alignSelf: 'center',
+    },
+    card: {
+      backgroundColor: t.card,
+      borderRadius: 10,
+      padding: 12,
+      marginHorizontal: 12,
+      marginTop: 8,
+      borderWidth: 1,
+      borderColor: t.borderSoft,
+    },
+    cardTitle: { color: t.text, fontSize: 18, lineHeight: 22 },
+    sub: { ...TYPE.meta, color: t.textMuted, lineHeight: 16, marginTop: 4 },
+    boardBar: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+      paddingHorizontal: 12,
+      marginTop: 8,
+    },
+    filterBar: { maxHeight: 44, marginTop: 6 },
+    filterContent: { paddingHorizontal: 12, gap: 6 },
+    positionChip: {
+      minHeight: 34,
+      paddingVertical: 6,
+    },
+    compareBar: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 6,
+      marginHorizontal: 12,
+      marginTop: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      backgroundColor: t.inset,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: t.borderSoft,
+    },
+    compareCount: { ...TYPE.small, color: t.textMuted, flexGrow: 1, minWidth: 120 },
+    compareChip: { minHeight: 34, paddingVertical: 5, paddingHorizontal: 10 },
+    list: { flex: 1 },
+    listContent: { padding: 12, paddingTop: 8, gap: 6 },
+    row: {
+      backgroundColor: t.card,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: t.borderSoft,
+      shadowColor: t.cardShadow.color,
+      shadowOpacity: t.cardShadow.opacity,
+      shadowRadius: t.cardShadow.radius,
+      shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+      elevation: t.cardShadow.elevation,
+    },
+    rowGen: { borderColor: t.goldLight },
+    rowMain: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 10,
+      paddingTop: 8,
+      paddingBottom: 6,
+      gap: 10,
+    },
+    actionRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+      paddingHorizontal: 10,
+      paddingBottom: 8,
+      borderTopWidth: 1,
+      borderTopColor: t.borderSoft,
+      paddingTop: 6,
+    },
+    actionChip: {
+      minHeight: 32,
+      paddingVertical: 4,
+      paddingHorizontal: 10,
+    },
+    rank: { color: t.textDim, fontSize: 12, fontWeight: '800', width: 24, textAlign: 'center' },
+    who: { flex: 1 },
+    nameLine: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+    name: { color: t.text, fontSize: 13, fontWeight: '700', flexShrink: 1 },
+    meta: { color: t.textMuted, fontSize: 11, marginTop: 2 },
+    rightCol: { alignItems: 'flex-end' },
+    ovrPot: { fontSize: 13, fontWeight: '800' },
+    potText: { color: t.textDim, fontWeight: '700' },
+    proj: { color: t.textDim, fontSize: 11, fontWeight: '700', marginTop: 2 },
+    projGen: { color: t.goldLight },
+    emptyCompact: { paddingVertical: 12 },
+    cmpTopRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      marginBottom: 8,
+    },
+    cmpCount: { ...TYPE.small, color: t.textMuted, flexShrink: 1 },
+    cmpRow: {
+      flexDirection: 'row',
+      alignItems: 'stretch',
+      borderBottomWidth: 1,
+      borderBottomColor: t.borderSoft,
+    },
+    cmpHeaderRow: { borderBottomColor: t.border },
+    cmpLabelCell: { width: 104, paddingVertical: 7, paddingRight: 6, justifyContent: 'center' },
+    cmpRowLabel: { color: t.textMuted, fontSize: 12, fontWeight: '700' },
+    cmpCell: { width: 128, paddingVertical: 7, paddingHorizontal: 6 },
+    cmpName: { color: t.text, fontSize: 13, fontWeight: '800' },
+    cmpMeta: { color: t.textDim, fontSize: 11, marginTop: 2 },
+    cmpHeaderStat: { ...TYPE.small, color: t.textBody, marginTop: 5 },
+    cmpBar: { marginTop: 4, alignSelf: 'stretch' },
+    cmpVal: { color: t.textBody, fontSize: 13, fontWeight: '700' },
+    cmpValBest: { color: t.goldLight, fontWeight: '800' },
+    cmpHint: { ...TYPE.small, color: t.textDim, marginTop: 10, lineHeight: 15 },
+  });

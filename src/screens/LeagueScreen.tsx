@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
-import { Text } from '../components/AppText';
+import { ScrollView, StyleSheet, View } from 'react-native';
+import { Chip } from '../components/ui';
+import { hapticSelection } from '../app/haptics';
 import { GameSimulationResult } from '../engine/simulateGame';
 import { LeagueSnapshot } from '../engine/types';
 import { Theme, useTheme } from '../theme';
@@ -66,22 +67,23 @@ export function LeagueScreen({
         contentContainerStyle={styles.segRow}
       >
         {SEGMENTS.map((s) => (
-          <TouchableOpacity
+          <Chip
             key={s.id}
-            style={[styles.segBtn, seg === s.id && styles.segBtnActive]}
-            onPress={() => setSeg(s.id)}
-          >
-            <View style={styles.segLabelRow}>
-              <Text style={[styles.segText, seg === s.id && styles.segTextActive]}>
-                {s.label}
-              </Text>
-              {s.id === 'news' && unreadNews > 0 && (
-                <View style={styles.badge}>
-                  <Text style={styles.badgeText}>{unreadNews > 9 ? '9+' : unreadNews}</Text>
-                </View>
-              )}
-            </View>
-          </TouchableOpacity>
+            label={s.label}
+            active={seg === s.id}
+            onPress={() => {
+              hapticSelection();
+              setSeg(s.id);
+            }}
+            badge={
+              s.id === 'news' && unreadNews > 0
+                ? unreadNews > 9
+                  ? '9+'
+                  : unreadNews
+                : undefined
+            }
+            style={styles.segChip}
+          />
         ))}
       </ScrollView>
       <View style={styles.body}>
@@ -89,19 +91,20 @@ export function LeagueScreen({
           <View style={styles.newsWrap}>
             <View style={styles.subRow}>
               {(['news', 'history'] as const).map((t) => (
-                <TouchableOpacity
+                <Chip
                   key={t}
-                  style={[styles.subChip, newsTab === t && styles.subChipActive]}
-                  onPress={() => setNewsTab(t)}
-                >
-                  <Text style={[styles.subChipText, newsTab === t && styles.subChipTextActive]}>
-                    {t === 'news' ? 'News' : 'History'}
-                  </Text>
-                </TouchableOpacity>
+                  label={t === 'news' ? 'News' : 'History'}
+                  active={newsTab === t}
+                  onPress={() => {
+                    hapticSelection();
+                    setNewsTab(t);
+                  }}
+                  style={styles.subChip}
+                />
               ))}
             </View>
             {newsTab === 'news' ? (
-              <NewsScreen snapshot={snapshot} />
+              <NewsScreen snapshot={snapshot} onMarkAllRead={onNewsViewed} />
             ) : (
               <HistoryScreen snapshot={snapshot} />
             )}
@@ -128,6 +131,7 @@ export function LeagueScreen({
         {seg === 'schedule' && (
           <ScheduleScreen
             teams={snapshot.teams}
+            players={snapshot.players}
             schedule={snapshot.schedule}
             currentGameDay={snapshot.league.currentGameDay}
             userTeamId={snapshot.userTeamId}
@@ -146,49 +150,28 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   segScroll: { flexGrow: 0 },
   segRow: {
     flexDirection: 'row',
+    flexGrow: 1,
+    justifyContent: 'center',
     marginHorizontal: 12,
     marginTop: 8,
     gap: 6,
   },
-  segBtn: {
-    backgroundColor: t.card,
-    borderRadius: 8,
+  segChip: {
+    borderRadius: 10,
+    minHeight: 40,
     paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderWidth: 1,
-    borderColor: t.border,
   },
-  segBtnActive: { backgroundColor: t.accentSoft, borderColor: t.accentBorder },
-  segLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  badge: {
-    backgroundColor: t.danger,
-    borderRadius: 8,
-    minWidth: 16,
-    height: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 4,
-  },
-  badgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
-  segText: { color: t.textMuted, fontSize: 13, fontWeight: '700' },
-  segTextActive: { color: t.accentText },
   newsWrap: { flex: 1 },
   subRow: {
     flexDirection: 'row',
+    justifyContent: 'center',
     marginHorizontal: 12,
     marginTop: 8,
     gap: 6,
   },
   subChip: {
-    backgroundColor: t.card,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderWidth: 1,
-    borderColor: t.borderSoft,
+    minHeight: 34,
+    paddingVertical: 6,
   },
-  subChipActive: { backgroundColor: t.accentSoft, borderColor: t.accentBorder },
-  subChipText: { color: t.textMuted, fontSize: 12, fontWeight: '700' },
-  subChipTextActive: { color: t.accentText },
   body: { flex: 1 },
 });
