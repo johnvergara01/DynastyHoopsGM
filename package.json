@@ -14,6 +14,7 @@
     "expo-notifications": "~58.1.12",
     "expo-splash-screen": "~58.0.16",
     "expo-status-bar": "~58.0.6",
+    "expo-updates": "~58.0.25",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-native": "0.88.2",
@@ -50,7 +51,8 @@
     "analyze:long": "tsx scripts/analyzeLongLeague.ts",
     "test": "tsx --test tests/*.test.ts",
     "test:ui": "jest",
-    "clock:league": "tsx scripts/runLeagueClock.ts"
+    "clock:league": "tsx scripts/runLeagueClock.ts",
+    "build:clock-function": "esbuild scripts/clockEdge.ts --bundle --format=esm --platform=neutral --main-fields=module,main --target=es2022 --outfile=supabase/functions/league-clock/index.ts"
   },
   "private": true
 }

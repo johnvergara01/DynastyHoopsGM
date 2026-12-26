@@ -37,8 +37,8 @@ export type SnapshotUpdate =
   | ((current: LeagueSnapshot | null) => LeagueSnapshot | null);
 
 export interface PersistControllerDeps {
-  /** Cloud sync is configured (Supabase env vars present). */
-  isCloudConfigured: boolean;
+  /** Cloud sync is configured AND the current league uses it (not single-player). */
+  isCloudEnabled: () => boolean;
   maxBoxScores: number;
   saveLocalSnapshot: (snapshot: LeagueSnapshot) => Promise<SaveLocalResult>;
   pushSnapshotToCloud: (snapshot: LeagueSnapshot) => Promise<CloudPushResult>;
@@ -182,7 +182,7 @@ export class PersistController {
         // of uploading the full snapshot for every tap.
         const lastSynced = this.lastSynced;
         if (
-          this.deps.isCloudConfigured &&
+          this.deps.isCloudEnabled() &&
           (this.cloudRev ?? effective.cloudRev) !== undefined &&
           lastSynced !== null &&
           lastSynced.league.id === effective.league.id &&
@@ -191,8 +191,9 @@ export class PersistController {
           this.scheduleLocalOnlyCloudPush();
           return;
         }
+        // Single-player leagues never reach the cloud: skip the push entirely.
+        if (!this.deps.isCloudEnabled()) return;
         const push = await this.deps.pushSnapshotToCloud(effective);
-        if (!this.deps.isCloudConfigured) return;
         if (push.conflict) {
           // Cloud state is newer: let the GM choose between keeping this change
           // (overwrite the cloud copy) and loading the latest cloud state.
@@ -246,8 +247,8 @@ export class PersistController {
           this.cloudRev !== undefined && this.cloudRev !== snap.cloudRev
             ? { ...snap, cloudRev: this.cloudRev }
             : snap;
+        if (!this.deps.isCloudEnabled()) return;
         const push = await this.deps.pushSnapshotToCloud(effective);
-        if (!this.deps.isCloudConfigured) return;
         if (push.conflict) {
           this.promptSyncConflict(effective, this.seq);
           return;

@@ -55,6 +55,7 @@ export interface CloudStateJson {
   clockPausedAt: string | null;
   commissionerUserId: string | null;
   clockCommand: LeagueClockCommand | null;
+  multiplayer?: boolean;
   sharedBoxScores: NonNullable<LeagueSnapshot['sharedBoxScores']>;
 }
 
@@ -90,6 +91,7 @@ export function buildCloudStateJson(snapshot: LeagueSnapshot): CloudStateJson {
     clockPausedAt: snapshot.league.clockPausedAt ?? null,
     commissionerUserId: snapshot.league.commissionerUserId ?? null,
     clockCommand: snapshot.league.clockCommand ?? null,
+    multiplayer: snapshot.league.multiplayer,
     sharedBoxScores: snapshot.sharedBoxScores ?? {},
   };
 }
@@ -130,6 +132,7 @@ export function snapshotFromCloudRow(
       clockPausedAt: stateJson.clockPausedAt ?? undefined,
       commissionerUserId: stateJson.commissionerUserId ?? undefined,
       clockCommand: stateJson.clockCommand ?? undefined,
+      multiplayer: stateJson.multiplayer ?? undefined,
     },
     teams: stateJson.teams ?? [],
     players: stateJson.players ?? [],

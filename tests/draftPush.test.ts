@@ -2,6 +2,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  deliverLeaguePushes,
+  leaguePushEvents,
+  type PushState,
+  type PushStateStore,
+} from '../src/engine/draftPush';
+import {
   applyReceiptResults,
   draftPushEvent,
   parsePushState,
@@ -10,6 +16,7 @@ import {
   snapshotPushRoutes,
 } from '../scripts/draftPush';
 import { makeSnapshotShell, makeTeam } from './helpers';
+import type { ScheduledGame } from '../src/engine/types';
 
 test('draft push targets only a claimed, active team', () => {
   const s = makeSnapshotShell([{ ...makeTeam('A'), ownerUserId: 'gm-a' }], [], {
@@ -96,4 +103,125 @@ test('applyReceiptResults records ok and error outcomes by ticket id', () => {
   const again = applyReceiptResults(applied.state, { 't-1': { status: 'ok' } });
   assert.equal(again.state.sent.a.receipt, 'ok');
   assert.deepEqual(again.failures, []);
+});
+
+// ---------------------------------------------------------------------------
+// League alerts: trade offers, GM proposals, three-team approvals, deadline.
+// ---------------------------------------------------------------------------
+
+function memStore(initial: PushState = { sent: {} }): PushStateStore & { state: PushState } {
+  const store = {
+    state: initial,
+    async load() { return store.state; },
+    async save(state: PushState) { store.state = state; },
+  };
+  return store;
+}
+
+test('leaguePushEvents detects trade offers, proposals, three-team approvals and deadline', () => {
+  const claimed = { ...makeTeam('A'), ownerUserId: 'gm-a' };
+  const cpu = makeTeam('B');
+  const s = makeSnapshotShell([claimed, cpu], [], {
+    pendingTradeOffers: [{
+      id: 'offer-1', fromTeamId: 'B', toTeamId: 'A',
+      cpuPlayerIds: [], userPlayerIds: [], cpuPickIds: [], userPickIds: [], createdGameDay: 5,
+    }],
+    pendingUserTrades: [{
+      id: 'ut-1', fromTeamId: 'B', toTeamId: 'A',
+      fromPlayerIds: [], toPlayerIds: [], fromPickIds: [], toPickIds: [],
+      createdGameDay: 5, seasonYear: 2026, submittedAt: new Date(0).toISOString(),
+    }],
+    pendingThreeTeamTrades: [{
+      id: 'tt-1', proposerTeamId: 'A', teamIds: ['A', 'B', 'C'],
+      legs: [], approvedTeamIds: ['A'],
+      submittedAt: new Date(0).toISOString(), seasonYear: 2026,
+    }],
+  });
+  // Team C is unclaimed CPU — its three-team leg should not produce an event.
+  const events = leaguePushEvents(s);
+  const kinds = events.map((e) => e.data.kind);
+  assert.ok(kinds.includes('trade-offer'));
+  assert.ok(kinds.includes('trade-proposal'));
+  assert.ok(!kinds.includes('three-team')); // only unapproved team is CPU B
+
+  const claimed3 = { ...makeTeam('C'), ownerUserId: 'gm-c' };
+  const s2 = { ...s, teams: [...s.teams, claimed3] };
+  const threeTeam = leaguePushEvents(s2).find((e) => e.data.kind === 'three-team');
+  assert.equal(threeTeam?.route, `${s.league.id}:C`);
+  assert.equal(threeTeam?.data.tradeId, 'tt-1');
+});
+
+test('leaguePushEvents deadline reminder fires once per bucket window', () => {
+  const games: ScheduledGame[] = [];
+  for (let day = 1; day <= 82; day++) {
+    games.push({ id: `g${day}`, gameDay: day, homeTeamId: 'A', awayTeamId: 'B', played: false });
+  }
+  const base = makeSnapshotShell(
+    [{ ...makeTeam('A'), ownerUserId: 'gm-a' }, makeTeam('B')],
+    [],
+    { schedule: games }
+  );
+  // Deadline = round(82 * 0.75) = 62. Day 59 -> 3 days left (bucket t3).
+  const s = { ...base, league: { ...base.league, currentGameDay: 59 } };
+  const events = leaguePushEvents(s);
+  const deadline = events.filter((e) => e.data.kind === 'deadline');
+  assert.equal(deadline.length, 1);
+  assert.equal(deadline[0].route, `${s.league.id}:A`);
+  assert.match(deadline[0].event, /:t3$/);
+  assert.match(deadline[0].body, /3 days left/);
+  // Day 70 is past the deadline — no reminder.
+  const after = { ...base, league: { ...base.league, currentGameDay: 70 } };
+  assert.equal(leaguePushEvents(after).filter((e) => e.data.kind === 'deadline').length, 0);
+  // Too early (day 40 -> 22 days left) — no reminder.
+  const early = { ...base, league: { ...base.league, currentGameDay: 40 } };
+  assert.equal(leaguePushEvents(early).filter((e) => e.data.kind === 'deadline').length, 0);
+});
+
+test('deliverLeaguePushes batches sends, dedupes and skips invalid tokens', async () => {
+  const s = makeSnapshotShell(
+    [
+      { ...makeTeam('A'), ownerUserId: 'gm-a', draftPushToken: 'ExpoPushToken[aaa]' },
+      { ...makeTeam('B'), ownerUserId: 'gm-b', draftPushToken: 'bad-token' },
+    ],
+    [],
+    {
+      pendingUserTrades: [{
+        id: 'ut-1', fromTeamId: 'A', toTeamId: 'B',
+        fromPlayerIds: [], toPlayerIds: [], fromPickIds: [], toPickIds: [],
+        createdGameDay: 5, seasonYear: 2026, submittedAt: new Date(0).toISOString(),
+      }],
+    }
+  );
+  // Team B's token is invalid -> no send for its proposal. Team A gets the offer
+  // only if it has an event — proposals route to the receiver (B), so force a
+  // CPU offer to A instead for a positive case.
+  const s2 = {
+    ...s,
+    pendingTradeOffers: [{
+      id: 'offer-1', fromTeamId: 'B', toTeamId: 'A',
+      cpuPlayerIds: [], userPlayerIds: [], cpuPickIds: [], userPickIds: [], createdGameDay: 5,
+    }],
+  };
+  const store = memStore();
+  const calls: { url: string; body: unknown }[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+    calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+    return new Response(JSON.stringify({ data: [{ status: 'ok', id: 'ticket-1' }] }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    await deliverLeaguePushes(s2, store);
+    assert.equal(calls.length, 1);
+    const sent = calls[0].body as { to: string; data: { kind: string } }[];
+    // Only team A's offer is deliverable (B's token is invalid and the
+    // proposal routes to B anyway).
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].to, 'ExpoPushToken[aaa]');
+    assert.equal(sent[0].data.kind, 'trade-offer');
+    // Second run is deduped — no further fetch.
+    await deliverLeaguePushes(s2, store);
+    assert.equal(calls.length, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

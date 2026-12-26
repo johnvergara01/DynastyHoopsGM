@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
-import { getDraftPushToken } from '../app/draftPush';
+import { getDraftPushToken, sendTestDraftPush } from '../app/draftPush';
 import { Text } from './AppText';
 import { Button } from './ui';
 
@@ -15,8 +15,9 @@ interface DraftPushSetupProps {
   onUnregister: () => void;
 }
 
-/** Draft push opt-in: registers this device's Expo token on the shared league
- * so the clock runner can notify the GM when their pick is on the clock. */
+/** League alerts opt-in: registers this device's Expo token on the shared
+ * league so the clock runner can notify the GM about draft picks, trade
+ * offers/proposals, three-team approvals and the trade deadline. */
 export function DraftPushSetup({ registered, token, onRegister, onUnregister }: DraftPushSetupProps) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -41,9 +42,22 @@ export function DraftPushSetup({ registered, token, onRegister, onUnregister }: 
     setMessage('');
     try {
       onRegister(await getDraftPushToken());
-      setMessage('Draft push enabled. You will be alerted when your pick is on the clock.');
+      setMessage('League alerts enabled. You will be notified about draft picks, trade offers and the trade deadline.');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Could not enable notifications.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function sendTest() {
+    if (!token) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      await sendTestDraftPush(token);
+      setMessage('Test push sent — it should arrive within a few seconds.');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not send the test push.');
     } finally {
       setBusy(false);
     }
@@ -52,25 +66,33 @@ export function DraftPushSetup({ registered, token, onRegister, onUnregister }: 
     <View>
       {registered ? (
         <>
-          <Text>Draft push is enabled for your franchise.</Text>
+          <Text>League alerts are enabled for your franchise.</Text>
           <Button
-            label={busy ? 'DISABLING...' : 'DISABLE DRAFT PUSH'}
+            label={busy ? 'DISABLING...' : 'DISABLE LEAGUE ALERTS'}
             variant="secondary"
             disabled={busy}
             onPress={() => {
               setBusy(true);
               try {
                 onUnregister();
-                setMessage('Draft push disabled.');
+                setMessage('League alerts disabled.');
               } finally {
                 setBusy(false);
               }
             }}
           />
+          {!!token && (
+            <Button
+              label={busy ? 'SENDING...' : 'SEND TEST NOTIFICATION'}
+              variant="secondary"
+              disabled={busy}
+              onPress={() => { void sendTest(); }}
+            />
+          )}
         </>
       ) : (
         <Button
-          label={busy ? 'ENABLING...' : 'ENABLE DRAFT PUSH'}
+          label={busy ? 'ENABLING...' : 'ENABLE LEAGUE ALERTS'}
           variant="secondary"
           disabled={busy}
           onPress={() => { void enable(); }}

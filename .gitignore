@@ -48,3 +48,11 @@ yarn-error.*
 # local web preview artifacts
 /dist-web/
 /shots/
+
+# Supabase CLI local state
+supabase/.temp/
+supabase/.branches/
+supabase/.env
+
+# Generated Supabase edge function bundle (rebuild: npm run build:clock-function)
+supabase/functions/league-clock/index.ts

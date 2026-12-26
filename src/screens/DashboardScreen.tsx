@@ -18,6 +18,7 @@ import {
   sortStandings,
 } from '../engine/playoffs';
 import { LeagueSnapshot, OffseasonPhase, Team } from '../engine/types';
+import { tradeDeadlineDay } from '../engine/schedule';
 import { Theme, TYPE, useTheme, withAlpha } from '../theme';
 
 const OFFSEASON_LABELS: Record<OffseasonPhase, string> = {
@@ -185,6 +186,14 @@ export function DashboardScreen({
 
   const phase = getSeasonPhase(snapshot);
   const playoffs = snapshot.playoffs ?? null;
+  // Trade deadline is a fixed ~75% point in the schedule — surface the day up
+  // front so GMs aren't surprised when the Trade tab banner appears.
+  const deadlineDay = useMemo(
+    () => (phase === 'regular' && schedule.length ? tradeDeadlineDay(schedule) : undefined),
+    [phase, schedule]
+  );
+  const deadlineDaysLeft =
+    deadlineDay !== undefined ? deadlineDay - league.currentGameDay : undefined;
 
   // Expanded lists collapse again when the day or phase changes: the stored
   // key only matches the current day.
@@ -583,6 +592,16 @@ export function DashboardScreen({
             </TouchableOpacity>
           )}
         </View>
+
+        {deadlineDay !== undefined &&
+          deadlineDaysLeft !== undefined &&
+          deadlineDaysLeft >= 0 && (
+          <Text style={styles.deadlineLine}>
+            {deadlineDaysLeft > 0
+              ? `Trade deadline: Game Day ${deadlineDay} · in ${deadlineDaysLeft} day${deadlineDaysLeft === 1 ? '' : 's'}`
+              : `Trade deadline is today (Game Day ${deadlineDay})`}
+          </Text>
+        )}
 
         {phase !== 'regular' && userPlayoffStatus.label !== '' && (
           <View
@@ -1089,6 +1108,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     marginBottom: 12,
   },
   clockLine: { color: t.textMuted, ...TYPE.meta, flex: 1 },
+  deadlineLine: { color: t.textDim, ...TYPE.meta, marginTop: 2 },
   linkBtn: { color: t.accentText, ...TYPE.meta, fontWeight: '700' },
   primaryBtn: {
     width: '100%',

@@ -56,6 +56,12 @@ export interface LeagueState {
   commissionerUserId?: string;
   /** Pending in-app clock command for the scheduled runner to consume. */
   clockCommand?: LeagueClockCommand;
+  /**
+   * League mode. `false` = single-player: the league never touches cloud sync
+   * (no pushes, pulls, server clock or draft deadlines). `true` or absent
+   * (older saves) = cloud/multiplayer when Supabase is configured.
+   */
+  multiplayer?: boolean;
 }
 
 /** An in-app commissioner request the league clock runner applies on its next tick. */

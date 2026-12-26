@@ -25,6 +25,8 @@ interface LeagueScreenProps {
   unreadNews?: number;
   /** Called when the user views the News segment (clears the badge) */
   onNewsViewed?: () => void;
+  /** Bump to jump to the Draft segment (draft-push notification tap). */
+  draftSignal?: number;
 }
 
 type Seg = 'news' | 'draft' | 'standings' | 'playoffs' | 'schedule';
@@ -47,11 +49,20 @@ export function LeagueScreen({
   onLoadBoxScore,
   unreadNews = 0,
   onNewsViewed,
+  draftSignal,
 }: LeagueScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [seg, setSeg] = useState<Seg>('news');
   const [newsTab, setNewsTab] = useState<NewsTab>('news');
+
+  // A draft-push tap lands here: switch to the Draft board (render-time
+  // adjustment, same pattern as the settings team-picker signal).
+  const [prevDraftSignal, setPrevDraftSignal] = useState(0);
+  if ((draftSignal ?? 0) !== prevDraftSignal) {
+    setPrevDraftSignal(draftSignal ?? 0);
+    if (draftSignal) setSeg('draft');
+  }
 
   // Viewing the News feed marks the wire as read
   useEffect(() => {

@@ -58,6 +58,8 @@ EXPO_PUBLIC_SUPABASE_ANON_KEY=your-anon-key
 
 See `supabase/README.md` for the full setup steps.
 
+The main menu offers two modes. **Single Player** leagues stay entirely on the device — they never connect to Supabase. **Multiplayer** creates a shared league or joins one with a League ID (the host shares it from Settings → League & Cloud → Share league code; invite text can be pasted straight into Join league). Multiplayer leagues sync every 8 hours and support multiple GMs claiming franchises — see `MULTIPLAYER.md`.
+
 ## Project structure
 
 | Path | Contents |

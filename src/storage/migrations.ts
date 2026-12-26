@@ -25,7 +25,7 @@ import type { LeagueSnapshot, Team, TeamStrategy } from '../engine/types';
  * step to MIGRATION_STEPS whenever the snapshot shape changes. Saves without
  * a `schemaVersion` are version 0.
  */
-export const CURRENT_SCHEMA_VERSION = 23;
+export const CURRENT_SCHEMA_VERSION = 24;
 
 /**
  * v0 -> v1: all backfills that existed before schemaVersion was introduced
@@ -361,6 +361,11 @@ export function migrateV22ToV23(snapshot: LeagueSnapshot): LeagueSnapshot {
   return snapshot;
 }
 
+/** v23 -> v24: optional league.multiplayer flag (single-player leagues skip cloud). */
+export function migrateV23ToV24(snapshot: LeagueSnapshot): LeagueSnapshot {
+  return snapshot;
+}
+
 export type SnapshotMigration = (snapshot: LeagueSnapshot) => LeagueSnapshot;
 
 /** Ordered migrations: MIGRATION_STEPS[i] upgrades version i to i + 1. */
@@ -388,6 +393,7 @@ export const MIGRATION_STEPS: SnapshotMigration[] = [
   migrateV20ToV21,
   migrateV21ToV22,
   migrateV22ToV23,
+  migrateV23ToV24,
 ];
 
 /**

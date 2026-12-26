@@ -4,6 +4,7 @@
  * overlay. Run with `npm run test:ui`.
  */
 import React from 'react';
+import { Share } from 'react-native';
 import { fireEvent, render, screen } from '@testing-library/react-native';
 
 import { buildTheme } from '../../src/theme';
@@ -11,6 +12,7 @@ import { BusyOverlay } from '../../src/app/BusyOverlay';
 import { OnboardingModal } from '../../src/app/OnboardingModal';
 import { TabBar } from '../../src/app/TabBar';
 import { SettingsModal } from '../../src/components/SettingsModal';
+import { MainMenuScreen } from '../../src/screens/MainMenuScreen';
 import { makeTestLeague, makeTestTeams, USER_TEAM_ID } from './fixtures';
 
 const theme = buildTheme('light');
@@ -48,25 +50,22 @@ describe('OnboardingModal', () => {
   });
 });
 
-test('new league draft timer choices call the selection callback', async () => {
-  const onSelectDraftTimer = jest.fn();
+test('multiplayer onboarding hides team quality', async () => {
   await render(
     <OnboardingModal
       visible
       teams={makeTestTeams()}
       userTeamId={USER_TEAM_ID}
       teamQuality="random"
-      draftTimerMinutes={5}
-      onSelectDraftTimer={onSelectDraftTimer}
+      multiplayer
       onSelectQuality={jest.fn()}
       onPickTeam={jest.fn()}
       onDismiss={jest.fn()}
       theme={theme}
     />
   );
-  expect(screen.getByText('DRAFT PICK TIMER')).toBeTruthy();
-  await fireEvent.press(screen.getByLabelText('10 minute draft timer'));
-  expect(onSelectDraftTimer).toHaveBeenCalledWith(10);
+  expect(screen.queryByText('TEAM QUALITY')).toBeNull();
+  expect(screen.getByText('CHOOSE YOUR FRANCHISE')).toBeTruthy();
 });
 
 describe('SettingsModal', () => {
@@ -145,6 +144,110 @@ describe('SettingsModal', () => {
     expect(onToggleAutoSimAway).toHaveBeenCalledWith(true);
   });
 
+  test('shows the league code and shares it when cloud is configured', async () => {
+    const shareSpy = jest
+      .spyOn(Share, 'share')
+      .mockResolvedValue({ action: 'sharedAction' } as never);
+    const league = makeTestLeague();
+    await render(
+      <SettingsModal
+        visible
+        onClose={jest.fn()}
+        snapshot={league}
+        hasLeague
+        isCloudConfigured
+        cloudOffline={false}
+        isSyncing={false}
+        onSyncServer={jest.fn()}
+        onJoinCloudLeague={jest.fn()}
+        onNewLeague={jest.fn()}
+        playerId="mp-test"
+      />
+    );
+
+    expect(screen.getByText(`League ID: ${league.league.id}`)).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('Share league code'));
+    expect(shareSpy).toHaveBeenCalled();
+    expect(shareSpy.mock.calls[0][0].message).toContain(league.league.id);
+    shareSpy.mockRestore();
+  });
+
+  test('league draft timer and auto-pilot settings call back for cloud leagues', async () => {
+    const onDraftTimerMinutes = jest.fn();
+    const onInactivitySeasons = jest.fn();
+    await render(
+      <SettingsModal
+        visible
+        onClose={jest.fn()}
+        snapshot={makeTestLeague()}
+        hasLeague
+        isCloudConfigured
+        cloudOffline={false}
+        isSyncing={false}
+        onSyncServer={jest.fn()}
+        onJoinCloudLeague={jest.fn()}
+        onNewLeague={jest.fn()}
+        onDraftTimerMinutes={onDraftTimerMinutes}
+        onInactivitySeasons={onInactivitySeasons}
+      />
+    );
+
+    expect(screen.getByText('Draft pick timer')).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('10 minute draft timer'));
+    expect(onDraftTimerMinutes).toHaveBeenCalledWith(10);
+
+    await fireEvent.press(screen.getByLabelText('CPU auto-pilot after 2 seasons'));
+    expect(onInactivitySeasons).toHaveBeenCalledWith(2);
+  });
+
+  test('join accepts a pasted invite message', async () => {
+    const onJoinCloudLeague = jest.fn();
+    await render(
+      <SettingsModal
+        visible
+        onClose={jest.fn()}
+        snapshot={makeTestLeague()}
+        hasLeague
+        isCloudConfigured
+        cloudOffline={false}
+        isSyncing={false}
+        onSyncServer={jest.fn()}
+        onJoinCloudLeague={onJoinCloudLeague}
+        onNewLeague={jest.fn()}
+        playerId="mp-test"
+      />
+    );
+
+    await fireEvent.changeText(
+      screen.getByPlaceholderText('Paste league code or ID'),
+      'Join my league! League ID: league-abc123 — see you there'
+    );
+    await fireEvent.press(screen.getByLabelText('Pull league'));
+    expect(onJoinCloudLeague).toHaveBeenCalledWith('league-abc123');
+  });
+
+  test('teamPickerSignal opens the franchise picker', async () => {
+    await render(
+      <SettingsModal
+        visible
+        onClose={jest.fn()}
+        snapshot={makeTestLeague()}
+        hasLeague
+        isCloudConfigured={false}
+        cloudOffline={false}
+        isSyncing={false}
+        onSyncServer={jest.fn()}
+        onJoinCloudLeague={jest.fn()}
+        onNewLeague={jest.fn()}
+        onSelectUserTeam={jest.fn()}
+        playerId="mp-test"
+        teamPickerSignal={1}
+      />
+    );
+
+    expect(screen.getByText('Select Your Franchise')).toBeTruthy();
+  });
+
   test('sim while away toggle is forced on for cloud leagues', async () => {
     const onToggleAutoSimAway = jest.fn();
     await render(
@@ -167,6 +270,63 @@ describe('SettingsModal', () => {
     expect(onChip.props.accessibilityState?.disabled ?? onChip.props.disabled).toBeTruthy();
     await fireEvent.press(onChip);
     expect(onToggleAutoSimAway).not.toHaveBeenCalled();
+  });
+});
+
+describe('MainMenuScreen', () => {
+  const menuProps = {
+    snapshot: makeTestLeague(),
+    hasLeague: false,
+    cloudConfigured: true,
+    onContinue: jest.fn(),
+    onNewLeague: jest.fn(),
+    onJoinLeague: jest.fn(),
+    onOpenSettings: jest.fn(),
+  };
+
+  test('offers single player and multiplayer modes', async () => {
+    const onNewLeague = jest.fn();
+    await render(<MainMenuScreen {...menuProps} onNewLeague={onNewLeague} />);
+
+    await fireEvent.press(screen.getByLabelText('Start single player league'));
+    expect(onNewLeague).toHaveBeenCalledWith('single');
+
+    await fireEvent.press(screen.getByLabelText('Multiplayer options'));
+    await fireEvent.press(screen.getByLabelText('Create multiplayer league'));
+    expect(onNewLeague).toHaveBeenCalledWith('multi');
+  });
+
+  test('join league accepts a pasted invite message', async () => {
+    const onJoinLeague = jest.fn();
+    await render(<MainMenuScreen {...menuProps} onJoinLeague={onJoinLeague} />);
+
+    await fireEvent.press(screen.getByLabelText('Multiplayer options'));
+    await fireEvent.press(screen.getByLabelText('Join multiplayer league'));
+    await fireEvent.changeText(
+      screen.getByPlaceholderText('Paste league code or ID'),
+      'Join my league! League ID: league-xyz789 — see you there'
+    );
+    await fireEvent.press(screen.getByLabelText('Join league'));
+    expect(onJoinLeague).toHaveBeenCalledWith('league-xyz789');
+  });
+
+  test('hides multiplayer when cloud is not configured', async () => {
+    await render(<MainMenuScreen {...menuProps} cloudConfigured={false} />);
+    expect(screen.getByLabelText('Start single player league')).toBeTruthy();
+    expect(screen.queryByLabelText('Multiplayer options')).toBeNull();
+  });
+
+  test('shows continue season and a multiplayer badge for shared leagues', async () => {
+    const snap = makeTestLeague();
+    await render(
+      <MainMenuScreen
+        {...menuProps}
+        snapshot={{ ...snap, league: { ...snap.league, multiplayer: true } }}
+        hasLeague
+      />
+    );
+    expect(screen.getByText('MULTIPLAYER LEAGUE')).toBeTruthy();
+    expect(screen.getByLabelText('Continue season')).toBeTruthy();
   });
 });
 

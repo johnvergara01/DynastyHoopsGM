@@ -73,7 +73,7 @@ function createHarness(overrides: Partial<PersistControllerDeps> = {}) {
   let offline = false;
 
   const deps: PersistControllerDeps = {
-    isCloudConfigured: true,
+    isCloudEnabled: () => true,
     maxBoxScores: 3,
     saveLocalSnapshot: async (snap) => {
       calls.save.push(snap);
@@ -198,6 +198,16 @@ test('persist: a failed local save after a cloud push shows Save Failed once', a
   assert.equal(h.controller.storageAlerted, true);
   // The cloud rev is still recorded locally in memory.
   assert.equal(h.controller.cloudRev, 4);
+});
+
+test('persist: a single-player league saves locally but never pushes to cloud', async () => {
+  const h = createHarness({ isCloudEnabled: () => false });
+
+  await h.controller.persist(makeLeague(3));
+
+  assert.equal(h.calls.save.length, 1);
+  assert.equal(h.calls.push.length, 0);
+  assert.equal(h.isOffline(), false);
 });
 
 test('alerts: alertSaveFailed and alertPersistSaveIssue use the shared copy', () => {

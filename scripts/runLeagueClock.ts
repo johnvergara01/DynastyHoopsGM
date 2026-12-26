@@ -4,7 +4,7 @@
  * per league. A later invocation resumes any remaining catch-up.
  */
 import { applyClockCommand, setClockPaused } from '../src/engine/clockControl';
-import { checkDraftPushReceipts, deliverDraftPush } from './draftPush';
+import { checkDraftPushReceipts, deliverLeaguePushes } from './draftPush';
 import { createClient } from '@supabase/supabase-js';
 import { buildCloudStateJson, snapshotFromCloudRow, type CloudLeagueRow } from '../src/storage/cloudState';
 import { stepSharedDraft, stepSharedLeague } from '../src/engine/sharedLeagueStep';
@@ -71,7 +71,7 @@ async function main() {
     }
     if (advanceOnce && snapshot.league.clockPausedAt) throw new Error('Resume the clock before advancing.');
     if (!changed) {
-      if (!snapshot.league.clockPausedAt) try { await deliverDraftPush(snapshot); } catch { console.error('Draft push delivery failed; retrying next tick.'); }
+      if (!snapshot.league.clockPausedAt) try { await deliverLeaguePushes(snapshot); } catch { console.error('League push delivery failed; retrying next tick.'); }
       return;
     }
     const { data, error } = await client.from('leagues').update({
@@ -87,7 +87,7 @@ async function main() {
     if (!data) console.log(`${row.id}: changed during processing; retry on next tick`);
     else {
       console.log(`${row.id}: clock updated`);
-      if (!snapshot.league.clockPausedAt) try { await deliverDraftPush(snapshot); } catch { console.error('Draft push delivery failed; retrying next tick.'); }
+      if (!snapshot.league.clockPausedAt) try { await deliverLeaguePushes(snapshot); } catch { console.error('League push delivery failed; retrying next tick.'); }
     }
   }
 

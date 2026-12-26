@@ -55,8 +55,10 @@ export function useCatchUpServerDays(controller: PersistController) {
       let daysSimulated = 0;
       let saveFailed = false;
       let saveError: string | undefined;
-      let serverTime = await fetchServerTime();
-      if (isSupabaseConfigured && snap.league.serverManagedClock) {
+      // Single-player leagues (`multiplayer === false`) stay fully local.
+      const leagueCloud = isSupabaseConfigured && snap.league.multiplayer !== false;
+      let serverTime = await fetchServerTime(leagueCloud);
+      if (leagueCloud && snap.league.serverManagedClock) {
         const seq = controller.seq;
         await controller.chain;
         const pulled = await pullLeagueFromCloud(snap.league.id, snap.userTeamId, false);
@@ -101,7 +103,7 @@ export function useCatchUpServerDays(controller: PersistController) {
           saveFailed = true;
           saveError = res.saveError ?? saveError;
         }
-        if (isSupabaseConfigured) {
+        if (leagueCloud) {
           if (res.conflict) controller.setOffline(false);
           else if (res.cloudSynced !== undefined) controller.setOffline(!res.cloudSynced);
         }

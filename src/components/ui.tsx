@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AccessibilityInfo,
   Animated,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   View,
@@ -503,6 +505,12 @@ export function ModalShell({
   const isSheet = variant === 'sheet';
   return (
     <Modal visible={visible} animationType={animationType} transparent onRequestClose={onClose}>
+      {/* iOS modals don't resize for the keyboard — pad the overlay so inputs
+          near the bottom stay reachable. Android relies on adjustResize. */}
+      <KeyboardAvoidingView
+        style={styles.kavWrap}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
       <View
         style={[styles.modalOverlay, isSheet && styles.modalOverlaySheet]}
         importantForAccessibility="yes"
@@ -548,6 +556,7 @@ export function ModalShell({
           {children}
         </View>
       </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -779,6 +788,7 @@ const makeStyles = (t: Theme) =>
       borderWidth: 1,
       borderColor: t.border,
     },
+    kavWrap: { flex: 1 },
     modalOverlay: {
       flex: 1,
       backgroundColor: t.overlayHeavy,

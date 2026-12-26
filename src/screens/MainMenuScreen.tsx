@@ -1,40 +1,56 @@
-import React, { useMemo } from 'react';
-import { Alert, Image, StyleSheet, View } from 'react-native';
+import React, { useMemo, useState } from 'react';
+import { Alert, Image, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { DisplayText, Text } from '../components/AppText';
 import { TeamLogo } from '../components/TeamLogo';
 import { Button, Icon, IconButton } from '../components/ui';
+import { hapticSelection } from '../app/haptics';
 import type { LeagueSnapshot } from '../engine/types';
 import { withAlpha, TYPE, type Theme, useTheme } from '../theme';
+import { extractLeagueId } from '../utils/leagueId';
 
 const MAIN_MENU_BG = require('../../assets/main-menu-bg.jpg');
+
+/** 'single' = local-only league (never touches cloud); 'multi' = shared league. */
+export type NewLeagueMode = 'single' | 'multi';
 
 interface MainMenuScreenProps {
   snapshot: LeagueSnapshot;
   /** True once a league exists (rosters dealt). False on a fresh shell. */
   hasLeague: boolean;
+  /** Supabase env vars present — multiplayer needs cloud sync. */
+  cloudConfigured: boolean;
   onContinue: () => void;
-  onNewLeague: () => void;
+  onNewLeague: (mode: NewLeagueMode) => void;
+  /** Joins a shared league by id (or pasted invite text). */
+  onJoinLeague: (leagueId: string) => void;
   /** Opens the shared settings hub. */
   onOpenSettings: () => void;
 }
 
-/** Title screen shown on app load: continue the season, start over, or open settings. */
+/** Title screen shown on app load: continue the season, pick a mode, or open settings. */
 export function MainMenuScreen({
   snapshot,
   hasLeague,
+  cloudConfigured,
   onContinue,
   onNewLeague,
+  onJoinLeague,
   onOpenSettings,
 }: MainMenuScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
+  const [mpOpen, setMpOpen] = useState(false);
+  const [joinOpen, setJoinOpen] = useState(false);
+  const [joinInput, setJoinInput] = useState('');
   const userTeam =
     snapshot.teams.find((t) => t.id === snapshot.userTeamId) ?? snapshot.teams[0];
   const heroColor = userTeam && hasLeague ? userTeam.logo.primaryColor : theme.accent;
+  const isMultiplayer = snapshot.league.multiplayer !== false;
+  const trimmedJoinId = extractLeagueId(joinInput);
 
-  const requestNewLeague = () => {
+  const requestNewLeague = (mode: NewLeagueMode) => {
     if (!hasLeague) {
-      onNewLeague();
+      onNewLeague(mode);
       return;
     }
     Alert.alert(
@@ -42,21 +58,33 @@ export function MainMenuScreen({
       'This erases your current league, season history, and saved box scores on this device. This cannot be undone.',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Start New League', style: 'destructive', onPress: onNewLeague },
+        {
+          text: 'Start New League',
+          style: 'destructive',
+          onPress: () => onNewLeague(mode),
+        },
       ]
     );
   };
 
+  const submitJoin = () => {
+    if (!trimmedJoinId) return;
+    hapticSelection();
+    onJoinLeague(trimmedJoinId);
+  };
+
+  const settingsButton = (
+    <IconButton
+      icon="settings"
+      onPress={onOpenSettings}
+      accessibilityLabel="Open settings"
+      color={theme.brand}
+      style={styles.settingsBtn}
+    />
+  );
+
   const content = (
     <>
-      <IconButton
-        icon="settings"
-        onPress={onOpenSettings}
-        accessibilityLabel="Open settings"
-        color={theme.brand}
-        style={styles.settingsBtn}
-      />
-
       <View style={styles.hero}>
         <View style={styles.heroBadge}>
           <Icon name="trophy" size={36} color={theme.goldLight} />
@@ -82,6 +110,9 @@ export function MainMenuScreen({
                   Season {snapshot.league.seasonYear} • {userTeam.wins}-{userTeam.losses}
                   {' • '}Game Day {snapshot.league.currentGameDay}
                 </Text>
+                {isMultiplayer && (
+                  <Text style={styles.mpBadge}>MULTIPLAYER LEAGUE</Text>
+                )}
               </View>
             </View>
             <Button
@@ -91,31 +122,113 @@ export function MainMenuScreen({
               style={styles.primaryBtn}
               textStyle={styles.primaryBtnText}
             />
-            <Button
-              label="NEW LEAGUE"
-              variant="secondary"
-              onPress={requestNewLeague}
-              accessibilityLabel="Start new league"
-              style={styles.secondaryBtn}
-              textStyle={styles.secondaryBtnText}
-            />
           </>
         ) : (
-          <>
-            <Text style={styles.emptyText}>
-              No league yet. Pick a franchise and start your first season.
+          <Text style={styles.emptyText}>
+            No league yet. Pick a mode, then choose your franchise.
+          </Text>
+        )}
+
+        <View style={styles.modeRow}>
+          <Button
+            label="SINGLE PLAYER"
+            variant="secondary"
+            onPress={() => {
+              hapticSelection();
+              requestNewLeague('single');
+            }}
+            accessibilityLabel="Start single player league"
+            style={[styles.modeBtn, !hasLeague && styles.modeBtnPrimary, !cloudConfigured && styles.modeBtnFull]}
+            textStyle={styles.modeBtnText}
+          />
+          {cloudConfigured && (
+            <Button
+              label="MULTIPLAYER"
+              variant="secondary"
+              onPress={() => {
+                hapticSelection();
+                setMpOpen((prev) => !prev);
+                setJoinOpen(false);
+              }}
+              accessibilityLabel="Multiplayer options"
+              style={[styles.modeBtn, !hasLeague && styles.modeBtnPrimary]}
+              textStyle={styles.modeBtnText}
+            />
+          )}
+        </View>
+
+        {mpOpen && (
+          <View style={styles.mpPanel}>
+            <Button
+              label="CREATE LEAGUE"
+              variant="secondary"
+              onPress={() => {
+                hapticSelection();
+                requestNewLeague('multi');
+              }}
+              accessibilityLabel="Create multiplayer league"
+              style={styles.blockBtn}
+              textStyle={styles.actionBtnText}
+            />
+            <Text style={styles.hint}>
+              Host a shared league — friends join with your League ID.
             </Text>
             <Button
-              label="START NEW LEAGUE"
-              onPress={requestNewLeague}
-              accessibilityLabel="Start new league"
-              style={styles.primaryBtn}
-              textStyle={styles.primaryBtnText}
+              label={joinOpen ? 'HIDE JOIN' : 'JOIN LEAGUE'}
+              variant="secondary"
+              onPress={() => {
+                hapticSelection();
+                setJoinOpen((prev) => !prev);
+              }}
+              accessibilityLabel="Join multiplayer league"
+              style={styles.blockBtn}
+              textStyle={styles.actionBtnText}
             />
-          </>
+            {joinOpen && (
+              <View style={styles.joinBox}>
+                <TextInput
+                  style={styles.joinInput}
+                  value={joinInput}
+                  onChangeText={setJoinInput}
+                  placeholder="Paste league code or ID"
+                  placeholderTextColor={theme.textDim}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  onSubmitEditing={submitJoin}
+                />
+                <Button
+                  label="JOIN"
+                  variant="primary"
+                  onPress={submitJoin}
+                  disabled={!trimmedJoinId}
+                  accessibilityLabel="Join league"
+                  style={styles.joinBtn}
+                  textStyle={styles.joinBtnText}
+                />
+              </View>
+            )}
+          </View>
         )}
       </View>
     </>
+  );
+
+  // Scrollable + keyboard-aware body: small phones and the open keyboard
+  // must not clip the menu (join field sits near the bottom).
+  const body = (
+    <KeyboardAvoidingView
+      style={styles.body}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <ScrollView
+        style={styles.bodyScroll}
+        contentContainerStyle={styles.bodyContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        {content}
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 
   if (theme.mode === 'dark') {
@@ -124,7 +237,8 @@ export function MainMenuScreen({
         <View style={StyleSheet.absoluteFill} pointerEvents="none">
           <Image source={MAIN_MENU_BG} resizeMode="cover" style={styles.menuBgImage} />
         </View>
-        {content}
+        {body}
+        {settingsButton}
       </View>
     );
   }
@@ -151,12 +265,21 @@ export function MainMenuScreen({
         ]}
         pointerEvents="none"
       />
-      {content}
+      {body}
+      {settingsButton}
     </View>
   );
 }
 
 const makeStyles = (t: Theme) => StyleSheet.create({
+  body: { flex: 1 },
+  bodyScroll: { flex: 1 },
+  bodyContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    gap: 20,
+    paddingVertical: 12,
+  },
   screen: {
     flex: 1,
     backgroundColor: t.bgDeep,
@@ -268,6 +391,45 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   teamInfo: { flex: 1 },
   teamName: { color: t.text, ...TYPE.title, fontSize: 20 },
   teamMeta: { color: t.textMuted, fontSize: 13, marginTop: 3 },
+  mpBadge: {
+    color: t.goldLight,
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 1.2,
+    marginTop: 4,
+  },
+  modeRow: { flexDirection: 'row', gap: 8 },
+  modeBtn: { flex: 1, borderRadius: 12 },
+  modeBtnFull: { flex: 1 },
+  modeBtnPrimary: { borderWidth: 1.5, borderColor: t.accent },
+  modeBtnText: {
+    fontSize: 13,
+    fontWeight: '900',
+    letterSpacing: 0.6,
+  },
+  mpPanel: { gap: 8 },
+  blockBtn: { borderRadius: 12, minHeight: 44, justifyContent: 'center' },
+  actionBtnText: { fontSize: 13, fontWeight: '800', color: t.textBody },
+  hint: {
+    color: t.textMuted,
+    fontSize: 12,
+    lineHeight: 16,
+    textAlign: 'center',
+  },
+  joinBox: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  joinInput: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: t.border,
+    backgroundColor: t.inset,
+    color: t.text,
+    paddingHorizontal: 12,
+    fontSize: 14,
+  },
+  joinBtn: { borderRadius: 10, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 },
+  joinBtnText: { fontSize: 13, fontWeight: '900', color: t.textBody },
   emptyText: {
     color: t.textBody,
     fontSize: 14,
@@ -282,14 +444,6 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   primaryBtnText: {
     fontSize: 15,
     fontWeight: '900',
-    letterSpacing: 0.6,
-  },
-  secondaryBtn: {
-    borderRadius: 12,
-  },
-  secondaryBtnText: {
-    fontSize: 14,
-    fontWeight: '800',
     letterSpacing: 0.6,
   },
 });

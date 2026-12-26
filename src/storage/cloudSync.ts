@@ -23,8 +23,8 @@ export interface ServerTimeResult {
   source: 'supabase-server' | 'local-clock';
 }
 
-export async function fetchServerTime(): Promise<ServerTimeResult> {
-  const supabase = getSupabaseClient();
+export async function fetchServerTime(allowRemote = true): Promise<ServerTimeResult> {
+  const supabase = allowRemote ? getSupabaseClient() : null;
   if (supabase) {
     try {
       const { data, error } = await supabase.rpc('get_server_time');
@@ -74,6 +74,8 @@ export async function pushSnapshotToCloud(
   /** New cloud rev after a successful push */
   rev?: number;
 }> {
+  // Single-player leagues never touch the network — return before the client exists.
+  if (snapshot.league.multiplayer === false) return { synced: false };
   const supabase = getSupabaseClient();
   if (!supabase || !isSupabaseConfigured) {
     return { synced: false };
@@ -136,6 +138,7 @@ export async function pushSnapshotToCloud(
 export async function forcePushSnapshotToCloud(
   snapshot: LeagueSnapshot
 ): Promise<{ synced: boolean; error?: string; rev?: number }> {
+  if (snapshot.league.multiplayer === false) return { synced: false };
   const supabase = getSupabaseClient();
   if (!supabase || !isSupabaseConfigured) {
     return { synced: false };
@@ -265,13 +268,17 @@ export async function checkAndAdvanceServerDays(
       daysSimulated: 0, serverTime };
   }
 
+  // Single-player leagues (`multiplayer === false`) sim locally only: no cloud
+  // push/pull, no shared draft deadlines, no offline badge.
+  const leagueCloud = isSupabaseConfigured && snapshot.league.multiplayer !== false;
+
   const intervalMs = Math.max(1, snapshot.league.simIntervalHours) * 60 * 60 * 1000;
   let current = snapshot;
   let mergedBoxes = { ...existingBoxScores };
   let daysSimulated = 0;
   let draftChanged = false;
   const advanceDraft = () => {
-    if (!isSupabaseConfigured) return;
+    if (!leagueCloud) return;
     for (let i = 0; i < 100; i++) {
       const step = stepSharedDraft(current, serverTime.ms);
       if (!step.changed) break;
@@ -320,35 +327,37 @@ export async function checkAndAdvanceServerDays(
   let saveFailed = false;
   let saveError: string | undefined;
   if (daysSimulated > 0 || draftChanged) {
-    const push = await pushSnapshotToCloud(current);
-    cloudSynced = push.synced;
-    if (push.synced && push.rev !== undefined) {
-      current = { ...current, cloudRev: push.rev };
-    }
     let pulledFresh = false;
-    if (push.conflict) {
-      const pulled = await pullLeagueFromCloud(
-        current.league.id,
-        current.userTeamId
-      );
-      if (pulled.snapshot) {
-        // Cloud moved on — discard our simulated days and adopt the latest
-        // state. Drop the discarded simulation's box scores too; they do not
-        // belong to the pulled snapshot.
-        conflict = true;
-        mergedBoxes = { ...existingBoxScores };
-        current = pulled.snapshot;
-        cloudSynced = false;
-        // pullLeagueFromCloud already saved this snapshot locally.
-        pulledFresh = true;
-        if (pulled.saveFailed) {
-          saveFailed = true;
-          saveError = pulled.saveError ?? 'Could not save the league on this device.';
-        }
+    if (leagueCloud) {
+      const push = await pushSnapshotToCloud(current);
+      cloudSynced = push.synced;
+      if (push.synced && push.rev !== undefined) {
+        current = { ...current, cloudRev: push.rev };
       }
-      // If the pull failed, keep the simulated days and their box scores: the
-      // local save below stores them, cloudSynced stays false and conflict stays
-      // false so the caller counts the days and does not mark the cloud synced.
+      if (push.conflict) {
+        const pulled = await pullLeagueFromCloud(
+          current.league.id,
+          current.userTeamId
+        );
+        if (pulled.snapshot) {
+          // Cloud moved on — discard our simulated days and adopt the latest
+          // state. Drop the discarded simulation's box scores too; they do not
+          // belong to the pulled snapshot.
+          conflict = true;
+          mergedBoxes = { ...existingBoxScores };
+          current = pulled.snapshot;
+          cloudSynced = false;
+          // pullLeagueFromCloud already saved this snapshot locally.
+          pulledFresh = true;
+          if (pulled.saveFailed) {
+            saveFailed = true;
+            saveError = pulled.saveError ?? 'Could not save the league on this device.';
+          }
+        }
+        // If the pull failed, keep the simulated days and their box scores: the
+        // local save below stores them, cloudSynced stays false and conflict stays
+        // false so the caller counts the days and does not mark the cloud synced.
+      }
     }
     if (!pulledFresh) {
       const saved = await saveLocalSnapshot(current);

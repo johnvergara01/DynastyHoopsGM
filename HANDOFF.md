@@ -123,8 +123,8 @@ regular season ─(last game played)─► playoffs ─(Finals decided)─► fi
 | `pickStateKey.ts` | Shared cache key for pick value (id + protection + swap terms). |
 | `pendingTrades.ts` | `resolvePendingCpuTrades`: day-start resolver for user offers to CPU teams (best offer per conflict, non-conflicting all execute). See `MULTIPLAYER.md`. |
 | `userTrades.ts` | `submitUserTrade` / `respondUserTrade` / `withdrawUserTrade`: user-to-user trade proposals (accept executes the deal). |
-| `sharedLeagueStep.ts`, `teamControl.ts`, `pendingThreeTeamTrades.ts`, `clockControl.ts` | Shared simulation, inactivity, three-team proposals and commissioner clock commands (`requestClockCommand` / `applyClockCommand`). Scheduled runner: `scripts/runLeagueClock.ts`. |
-| `scripts/clockLoop.ts`, `scripts/draftPush.ts` | Container clock loop and optional draft push delivery. See `MULTIPLAYER.md` for manual routing and deployment. |
+| `sharedLeagueStep.ts`, `teamControl.ts`, `pendingThreeTeamTrades.ts`, `clockControl.ts`, `draftPush.ts` | Shared simulation, inactivity, three-team proposals, commissioner clock commands and league push delivery (`PushStateStore`-backed). Scheduled runners: `scripts/runLeagueClock.ts` (Node) and the `league-clock` edge function (`scripts/clockEdge.ts`). |
+| `scripts/clockLoop.ts`, `scripts/draftPush.ts` | Container clock loop and file-backed league push state for the Node runner. See `MULTIPLAYER.md` for routing and deployment. |
 | `liveDraft.ts` | Shared draft deadlines, team watchlists and automatic picks. Cloud catch-up processes the draft; see `MULTIPLAYER.md` for limitations. |
 | `offseasonClock.ts` | `advanceOffseasonClock`: one server-clock offseason step (finished→resign→lottery→draft; draft pauses the clock; free-agency day per tick; roster auto-fix; next season). Used by cloud catch-up. |
 
@@ -246,12 +246,13 @@ Values as currently in code — confirm before changing.
 - **Web limits:** RN Web `Alert.alert` has no action buttons; native-only items cannot be verified there.
 
 **Multiplayer status** (see `MULTIPLAYER.md` for operation and remaining work)
+- The main menu splits Single Player (`league.multiplayer === false`, never touches Supabase) from Multiplayer (Create League / Join League with paste-able invite codes). `leagueSyncsToCloud()` gates every cloud path; schema v24. Older saves without the flag keep cloud behavior.
 - Shared clock, live draft deadlines/watchlists, multi-team trade approvals, team-scoped free agency, inactivity autopilot and Hub action inbox are implemented.
-- `scripts/runLeagueClock.ts` advances shared leagues. `compose.clock.yml` and `Dockerfile.clock` package a persistent one-minute loop. No host deployment has been verified.
+- The shared clock runs as a Supabase Edge Function (`scripts/clockEdge.ts` → bundled `supabase/functions/league-clock/index.ts`, deployed via `npm run build:clock-function` + `supabase functions deploy`) invoked every minute by pg_cron; push state lives in the `clock_kv` table. `scripts/runLeagueClock.ts` + `compose.clock.yml`/`Dockerfile.clock` remain the Node/Docker alternative. Deployment steps are in `MULTIPLAYER.md`; end-to-end verification is still open.
 - Operator controls support `--pause`, `--resume` and `--advance` for one league. Pausing shifts deadlines on resume. In-app commissioner controls (Settings → League & Cloud) queue pause/resume/advance commands in `state_json`; the runner applies them each tick. The first GM to issue a command becomes `league.commissionerUserId`.
-- Draft push uses Expo native opt-in; the device token is stored on `Team.draftPushToken`, refreshes silently on rotation, and the clock delivers automatically (`DRAFT_PUSH_ROUTES` remains an operator override). Tickets are deduplicated and Expo receipts are polled after 15 minutes on a persistent volume; failures are logged.
-- Cloud claims use per-install GM IDs in `state_json`. The live cloud deployment, simultaneous GM actions and native push delivery still need verification. The latest 120 shared box scores are cached locally on refresh.
-- Latest local checks passed: TypeScript, Expo lint, 385 unit tests, 44 UI tests and five-season engine verification. Native device UI was not viewed.
+- League alerts (draft pick, CPU trade offers, GM proposals, three-team approvals, trade-deadline reminders) use Expo native opt-in behind a single toggle; the device token is stored on `Team.draftPushToken`, refreshes silently on rotation, and the clock delivers via `deliverLeaguePushes` (`leaguePushEvents` detects pending events; `DRAFT_PUSH_ROUTES` remains an operator override). Tickets are deduplicated and Expo receipts are polled after 15 minutes on a persistent volume; failures are logged.
+- Cloud claims use per-install GM IDs in `state_json`. Live Supabase join + trade verified on two devices (emulator + phone); heavier simultaneous-action testing is still open. Joining a league auto-opens the franchise picker, and Settings → League & Cloud has a Share league code button (RN Share) whose message can be pasted straight into Join league — the `league-...` id is extracted from pasted text. The latest 120 shared box scores are cached locally on refresh.
+- Latest local checks passed: TypeScript, Expo lint, 397 unit tests, 51 UI tests and five-season engine verification. Native device UI was not viewed.
 
 **Economy / other watch items**
 - **Salary floor:** payroll deflation is structural (cap + OVR-priced salaries + cheap rookie deals). `FarBelowFloor` is usually low but high variance; watch `scripts/debugPayroll.ts` after contract/cap changes. Two earlier fixes were tried and reverted — don't retry without new evidence.

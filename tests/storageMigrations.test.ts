@@ -146,7 +146,7 @@ test('migrateSnapshot: a legacy v0 save gets every backfill and the current sche
   const migrated = migrateSnapshot(before);
 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(CURRENT_SCHEMA_VERSION, 23);
+  assert.equal(CURRENT_SCHEMA_VERSION, 24);
   // v6 -> v7: in-season saves get a preview of the next draft class.
   assert.equal(migrated.draftPreview?.draftYear, 2027);
   assert.equal(migrated.draftPreview?.prospects.length, draftClassSizeFor(16));
@@ -599,6 +599,7 @@ test('buildCloudStateJson: includes every snapshot field in the cloud payload', 
     'history',
     'inactivitySeasons',
     'lotteryHistory',
+    'multiplayer',
     'news',
     'newsSeenKey',
     'offseason',
@@ -692,6 +693,7 @@ test('cloud push then pull round-trips every field', () => {
     clockPausedAt: undefined,
     commissionerUserId: undefined,
     clockCommand: undefined,
+    multiplayer: undefined,
   });
   assert.equal(pulled.schemaVersion, CURRENT_SCHEMA_VERSION);
   assert.deepEqual(pulled.teams, snap.teams);
@@ -760,4 +762,42 @@ test('snapshotFromCloudRow: missing optional fields get safe defaults', () => {
     assert.equal(typeof p.secondaryPosition, 'object');
     assert.equal(p.peakOverall, p.ratings.overall);
   }
+});
+
+test('league multiplayer flag round-trips through cloud state', () => {
+  const base = syncedSnapshot();
+  const snap: LeagueSnapshot = {
+    ...base,
+    league: { ...base.league, multiplayer: false },
+  };
+
+  const stateJson = buildCloudStateJson(snap);
+  assert.equal(stateJson.multiplayer, false);
+
+  const row: CloudLeagueRow = {
+    id: 'league-sp',
+    name: 'SP League',
+    season_year: 2026,
+    current_game_day: 1,
+    next_sim_timestamp: '2026-12-26T00:00:00.000Z',
+    sim_interval_hours: 8,
+    salary_cap: 140_000_000,
+    rev: 3,
+    state_json: stateJson,
+  };
+  const pulled = snapshotFromCloudRow(row, 'W1', '2026-12-26T00:00:00.000Z');
+  assert.equal(pulled.league.multiplayer, false);
+});
+
+test('createLeagueShellSnapshot stamps the mode and dealing preserves it', async () => {
+  const { createLeagueShellSnapshot, dealLeagueSnapshot } = await import(
+    '../src/storage/leagueFactory'
+  );
+  const sp = createLeagueShellSnapshot('Local', 8, 5, false);
+  assert.equal(sp.league.multiplayer, false);
+  assert.equal(dealLeagueSnapshot(sp).league.multiplayer, false);
+
+  const mp = createLeagueShellSnapshot('Shared', 8, 5, true);
+  assert.equal(mp.league.multiplayer, true);
+  assert.equal(dealLeagueSnapshot(mp).league.multiplayer, true);
 });

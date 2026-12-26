@@ -67,3 +67,64 @@ create policy "Members can view league_members"
 create policy "Users can claim a team"
   on public.league_members for insert
   with check (auth.uid() = user_id);
+
+-- ---------------------------------------------------------------------------
+-- League clock (Supabase Edge Function) support
+-- ---------------------------------------------------------------------------
+-- clock_kv: internal key/value store for the league-clock function (draft-push
+-- send/receipt state). Service-role only — RLS enabled with no policies and no
+-- grants, so the anon/authenticated API roles cannot read or write it.
+create table if not exists public.clock_kv (
+  key text primary key,
+  value jsonb not null,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.clock_kv enable row level security;
+
+-- clock_config: endpoint + credentials the pg_cron job uses to call the
+-- league-clock edge function each minute. Service-role only. Insert one row:
+--   insert into public.clock_config (key, value) values ('league-clock', '{
+--     "url": "https://<project-ref>.supabase.co/functions/v1/league-clock",
+--     "anon_key": "<project anon key>",
+--     "secret": "<CLOCK_CRON_SECRET value>"
+--   }'::jsonb);
+create table if not exists public.clock_config (
+  key text primary key,
+  value jsonb not null
+);
+
+alter table public.clock_config enable row level security;
+
+-- Schedule the edge function every minute via pg_cron + pg_net. The job reads
+-- its endpoint and headers from clock_config at run time, so re-pointing the
+-- function never requires editing the schedule.
+create extension if not exists pg_cron;
+create extension if not exists pg_net;
+
+do $$
+begin
+  perform cron.unschedule('league-clock-tick');
+exception when others then
+  null;
+end $$;
+
+select cron.schedule(
+  'league-clock-tick',
+  '* * * * *',
+  $cron$
+  select net.http_post(
+    url := c.value->>'url',
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'apikey', c.value->>'anon_key',
+      'Authorization', 'Bearer ' || (c.value->>'anon_key'),
+      'x-clock-secret', c.value->>'secret'
+    ),
+    body := '{}'::jsonb,
+    timeout_milliseconds := 55000
+  )
+  from public.clock_config c
+  where c.key = 'league-clock';
+  $cron$
+);

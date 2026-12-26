@@ -25,7 +25,8 @@ import { CURRENT_SCHEMA_VERSION } from './migrations';
 export function createLeagueShellSnapshot(
   leagueName = 'Dynasty Hoops GM',
   simIntervalHours = 8,
-  draftTimerMinutes = 5
+  draftTimerMinutes = 5,
+  multiplayer?: boolean
 ): LeagueSnapshot {
   const teams = generateLeagueTeams(30);
   const seasonYear = 2026;
@@ -38,6 +39,7 @@ export function createLeagueShellSnapshot(
     simIntervalHours,
     salaryCap: 140_000_000,
     draftTimerMinutes,
+    ...(multiplayer !== undefined ? { multiplayer } : {}),
   };
 
   return {
@@ -97,10 +99,11 @@ export function createFreshLeagueSnapshot(
   leagueName = 'Dynasty Hoops GM',
   simIntervalHours = 8,
   preferredTeam?: { teamIndex: number; quality: TeamQualityPreference },
-  draftTimerMinutes = 5
+  draftTimerMinutes = 5,
+  multiplayer?: boolean
 ): LeagueSnapshot {
   return dealLeagueSnapshot(
-    createLeagueShellSnapshot(leagueName, simIntervalHours, draftTimerMinutes),
+    createLeagueShellSnapshot(leagueName, simIntervalHours, draftTimerMinutes, multiplayer),
     preferredTeam
   );
 }

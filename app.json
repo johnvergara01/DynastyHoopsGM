@@ -37,6 +37,18 @@
       ],
       "expo-font",
       "expo-notifications"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "ca0397ce-3c32-45b6-953d-0fc632d67535"
+      }
+    },
+    "owner": "johnvergara01",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/ca0397ce-3c32-45b6-953d-0fc632d67535"
+    }
   }
 }

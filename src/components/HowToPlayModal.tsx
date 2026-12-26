@@ -36,11 +36,28 @@ interface HowToPlayModalProps {
   visible: boolean;
   onClose: () => void;
   theme: Theme;
+  /** Exact trade deadline game day when the league schedule is known. */
+  tradeDeadlineDay?: number;
 }
 
 /** Full How to Play guide, opened from Settings. */
-export function HowToPlayModal({ visible, onClose, theme }: HowToPlayModalProps) {
+export function HowToPlayModal({ visible, onClose, theme, tradeDeadlineDay }: HowToPlayModalProps) {
   const styles = useMemo(() => makeStyles(theme), [theme]);
+  const sections = useMemo(
+    () =>
+      HELP_SECTIONS.map((s) =>
+        tradeDeadlineDay !== undefined
+          ? {
+              ...s,
+              body: s.body.replace(
+                '(~75% through the season)',
+                `(Game Day ${tradeDeadlineDay})`
+              ),
+            }
+          : s
+      ),
+    [tradeDeadlineDay]
+  );
   return (
     <ModalShell
       visible={visible}
@@ -50,7 +67,7 @@ export function HowToPlayModal({ visible, onClose, theme }: HowToPlayModalProps)
       maxHeight="85%"
     >
       <ScrollView style={styles.helpScroll}>
-        {HELP_SECTIONS.map((section) => (
+        {sections.map((section) => (
           <View key={section.heading}>
             <View style={styles.headingRow}>
               <Icon name={section.icon} size={15} color={theme.goldLight} />

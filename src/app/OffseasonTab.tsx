@@ -7,7 +7,7 @@ import { Alert } from 'react-native';
 import { draftProspect, simulateDraftStep } from '../engine/draft';
 import { startDraftClock, submitLiveDraftPick, toggleDraftWatchlist } from '../engine/liveDraft';
 import { fetchServerTime } from '../storage/cloudSync';
-import { isSupabaseConfigured } from '../storage/supabaseClient';
+import { leagueSyncsToCloud } from '../storage/supabaseClient';
 import { simulateFreeAgencyDay } from '../engine/freeAgency';
 import {
   advanceToDraftSteps,
@@ -56,10 +56,12 @@ export function OffseasonTab({
   onOpenSettings,
   offerUndo,
 }: OffseasonTabProps) {
+  // Single-player leagues (`multiplayer === false`) use the local draft flow.
+  const cloudLeague = leagueSyncsToCloud(snapshot);
   return (
     <OffseasonScreen
       snapshot={snapshot}
-      liveDraft={isSupabaseConfigured}
+      liveDraft={cloudLeague}
       clockManaged={Boolean(snapshot.league.serverManagedClock)}
       onToggleDraftWatchlist={(id) => { void persist(toggleDraftWatchlist(snapshot, id)); }}
       onScout={(id) => { const next = observeProspect(snapshot, id); if (next !== snapshot) void persist(next); }}
@@ -122,7 +124,7 @@ export function OffseasonTab({
             await new Promise((r) => setTimeout(r, 0));
           }
           if (current) {
-            if (isSupabaseConfigured) {
+            if (cloudLeague) {
               const time = await fetchServerTime();
               current = startDraftClock(current, time.ms);
             }
@@ -131,7 +133,7 @@ export function OffseasonTab({
         });
       }}
       onDraftPlayer={(prospectId) => {
-        if (isSupabaseConfigured) {
+        if (cloudLeague) {
           void (async () => {
             const time = await fetchServerTime();
             const ready = startDraftClock(snapshot, time.ms);
@@ -155,7 +157,7 @@ export function OffseasonTab({
       }}
       onSimDraft={(mode) => {
         if (snapshot.league.serverManagedClock) return;
-        if (isSupabaseConfigured) return;
+        if (cloudLeague) return;
         void runWithBusy('Running the draft...', async () => {
           let current = snapshot;
           let picks = 0;
@@ -174,7 +176,7 @@ export function OffseasonTab({
       }}
       onAdvanceToFreeAgency={() => {
         if (snapshot.league.serverManagedClock) return;
-        if (isSupabaseConfigured && snapshot.offseason?.draftOrder.some((p) => !p.playerId)) return;
+        if (cloudLeague && snapshot.offseason?.draftOrder.some((p) => !p.playerId)) return;
         const res = advanceToFreeAgency(snapshot);
         if (res.ok && res.data) persist(res.data);
         else if (res.error) Alert.alert('Draft', res.error);

@@ -42,6 +42,7 @@ import {
   type ThreeTeamLeg,
   type ThreeTeamTradeInput,
 } from '../engine/threeTeamTrades';
+import { isHumanTeam } from '../engine/teamControl';
 
 interface TradeScreenProps {
   teams: Team[];
@@ -346,6 +347,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
 
   const userTeam = teams.find((t) => t.id === userTeamId);
   const partnerTeam = teams.find((t) => t.id === activePartnerId);
+  // GM-vs-GM offers go to the other player for a yes/no — the CPU acceptance
+  // verdict and counter suggestions don't apply, so they're hidden below.
+  const partnerIsHuman = isHumanTeam(partnerTeam, userTeamId);
 
   // Third team for three-team mode: must differ from the user and partner A.
   const thirdCandidates = otherTeams.filter((t) => t.id !== activePartnerId);
@@ -2036,7 +2040,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         </View>
       )}
 
-      {!tradeError && hasOffer && (
+      {!tradeError && hasOffer && !partnerIsHuman && (
         <View
           style={[
             styles.verdictBanner,
@@ -2085,7 +2089,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         </View>
       )}
 
-      {counter && (
+      {counter && !partnerIsHuman && (
         <View style={[styles.verdictBanner, styles.counterBanner]}>
           <View style={styles.verdictHead}>
             <Icon name="bolt" size={15} color={theme.brand} />
