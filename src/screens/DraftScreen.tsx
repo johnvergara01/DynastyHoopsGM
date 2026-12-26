@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { FlatList, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { DisplayText, Text } from '../components/AppText';
 import { PlayerQuickView } from '../components/PlayerQuickView';
+import { PlayerFilterModal } from '../components/PlayerFilterModal';
 import { Chip, EmptyState, Icon, ModalShell } from '../components/ui';
 import { RatingBar } from '../components/charts';
 import { hapticSelection } from '../app/haptics';
@@ -13,6 +14,13 @@ import { scoutedRatings, scoutingConfidence, canScoutProspect } from '../engine/
 import { LeagueSnapshot, Player, PlayerRatings, Position } from '../engine/types';
 import { Theme, TYPE, useTheme } from '../theme';
 import { ratingValueColor } from '../utils/grades';
+import {
+  countActiveFilters,
+  DEFAULT_PLAYER_FILTERS,
+  filterPlayersByFilters,
+  type AttributeFilterKey,
+  type PlayerFilterState,
+} from '../utils/playerFilters';
 
 interface DraftScreenProps {
   snapshot: LeagueSnapshot;
@@ -24,6 +32,46 @@ type BoardView = 'ALL' | 'SHORTLIST' | 'TARGETS';
 const POSITIONS: (Position | 'ALL')[] = ['ALL', 'PG', 'SG', 'SF', 'PF', 'C'];
 const BOARD_KEY_PREFIX = 'dynastyhoopsgm-draft-board';
 const MAX_COMPARE = 3;
+
+type DraftSortKey = 'rank' | 'overall' | 'potential' | 'age' | 'height' | 'name';
+
+const DRAFT_SORT_OPTIONS: {
+  key: DraftSortKey;
+  label: string;
+  /** Starting order when this sort is picked; otherwise low to high. */
+  highFirst?: boolean;
+}[] = [
+  { key: 'rank', label: 'Board Rank' },
+  { key: 'overall', label: 'Overall', highFirst: true },
+  { key: 'potential', label: 'Potential', highFirst: true },
+  { key: 'age', label: 'Age' },
+  { key: 'height', label: 'Height', highFirst: true },
+  { key: 'name', label: 'Name' },
+];
+
+const DRAFT_ATTRIBUTE_OPTIONS: { key: AttributeFilterKey; label: string }[] = [
+  { key: 'finishing', label: 'Finishing' },
+  { key: 'closeRange', label: 'Close Range' },
+  { key: 'midRange', label: 'Mid Range' },
+  { key: 'threePoint', label: '3PT' },
+  { key: 'freeThrow', label: 'FT' },
+  { key: 'passing', label: 'Passing' },
+  { key: 'ballHandling', label: 'Ball Handling' },
+  { key: 'offensiveRebounding', label: 'Off Reb' },
+  { key: 'offenseIQ', label: 'Off IQ' },
+  { key: 'perimeterDefense', label: 'Perimeter D' },
+  { key: 'interiorDefense', label: 'Interior D' },
+  { key: 'steals', label: 'Steals' },
+  { key: 'blocks', label: 'Blocks' },
+  { key: 'defensiveRebounding', label: 'Def Reb' },
+  { key: 'defenseIQ', label: 'Def IQ' },
+  { key: 'speed', label: 'Speed' },
+  { key: 'strength', label: 'Strength' },
+  { key: 'vertical', label: 'Vertical' },
+  { key: 'hustle', label: 'Hustle' },
+  { key: 'stamina', label: 'Stamina' },
+  { key: 'durability', label: 'Durability' },
+];
 
 const fmtHeight = (inches: number) => `${Math.floor(inches / 12)}'${inches % 12}"`;
 
@@ -192,7 +240,11 @@ const COMPARE_ROWS: CompareRow[] = [
  * Shortlist and target marks save on this device for each league and draft year.
  */
 export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
-  const { theme } = useTheme();
+  const { theme, revealHiddenInfo } = useTheme();
+  const scoutConf = useCallback(
+    (id: string) => (revealHiddenInfo ? 1 : scoutingConfidence(snapshot, id)),
+    [revealHiddenInfo, snapshot]
+  );
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [pos, setPos] = useState<Position | 'ALL'>('ALL');
   const [boardFilter, setBoardFilter] = useState<BoardView>('ALL');
@@ -201,6 +253,11 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
   const [targetIds, setTargetIds] = useState<string[]>([]);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [filters, setFilters] = useState<PlayerFilterState>(DEFAULT_PLAYER_FILTERS);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [sortKey, setSortKey] = useState<DraftSortKey>('rank');
+  const [sortAsc, setSortAsc] = useState(true);
+  const [sortOpen, setSortOpen] = useState(false);
 
   const off = snapshot.offseason;
   const draftYear = snapshot.league.seasonYear + 1;
@@ -243,10 +300,10 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
     () =>
       [...available].sort(
         (a, b) =>
-          prospectValue({ ...b, ratings: scoutedRatings(b, scoutingConfidence(snapshot, b.id)) }) -
-          prospectValue({ ...a, ratings: scoutedRatings(a, scoutingConfidence(snapshot, a.id)) })
+          prospectValue({ ...b, ratings: scoutedRatings(b, scoutConf(b.id)) }) -
+          prospectValue({ ...a, ratings: scoutedRatings(a, scoutConf(a.id)) })
       ),
-    [available, snapshot]
+    [available, scoutConf]
   );
   const rankById = useMemo(() => {
     const map = new Map<string, number>();
@@ -264,16 +321,61 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
     [targetIds, prospectIds]
   );
 
-  const shown = useMemo(
+  // Scouts only know the estimated ratings, so filters and sorts use them too.
+  const scoutedPool = useMemo(
     () =>
-      ranked.filter((p) => {
-        if (pos !== 'ALL' && p.position !== pos) return false;
-        if (boardFilter === 'SHORTLIST') return activeShortlist.includes(p.id);
-        if (boardFilter === 'TARGETS') return activeTargets.includes(p.id);
-        return true;
-      }),
-    [ranked, pos, boardFilter, activeShortlist, activeTargets]
+      available.map((p) => ({
+        ...p,
+        ratings: scoutedRatings(p, scoutConf(p.id)),
+      })),
+    [available, scoutConf]
   );
+  const activeFilterCount = countActiveFilters(filters);
+  const filteredPool = useMemo(
+    () => filterPlayersByFilters(scoutedPool, snapshot.teams, filters, false),
+    [scoutedPool, snapshot.teams, filters]
+  );
+  const shown = useMemo(() => {
+    const rawById = new Map(available.map((p) => [p.id, p]));
+    const list = filteredPool.filter((p) => {
+      if (pos !== 'ALL' && p.position !== pos) return false;
+      if (boardFilter === 'SHORTLIST') return activeShortlist.includes(p.id);
+      if (boardFilter === 'TARGETS') return activeTargets.includes(p.id);
+      return true;
+    });
+    const dir = sortAsc ? 1 : -1;
+    const sorted = [...list].sort((a, b) => {
+      let diff = 0;
+      if (sortKey === 'rank') {
+        diff = (rankById.get(a.id) ?? 0) - (rankById.get(b.id) ?? 0);
+      } else if (sortKey === 'overall') {
+        diff = a.ratings.overall - b.ratings.overall;
+      } else if (sortKey === 'potential') {
+        diff = a.ratings.potential - b.ratings.potential;
+      } else if (sortKey === 'age') {
+        diff = a.age - b.age;
+      } else if (sortKey === 'height') {
+        diff = a.heightInches - b.heightInches;
+      } else {
+        diff = `${a.firstName} ${a.lastName}`.localeCompare(`${b.firstName} ${b.lastName}`);
+      }
+      if (diff !== 0) return diff * dir;
+      return (rankById.get(a.id) ?? 0) - (rankById.get(b.id) ?? 0);
+    });
+    return sorted.map((p) => rawById.get(p.id) ?? p);
+  }, [
+    filteredPool,
+    available,
+    pos,
+    boardFilter,
+    activeShortlist,
+    activeTargets,
+    sortKey,
+    sortAsc,
+    rankById,
+  ]);
+  const activeSortLabel =
+    DRAFT_SORT_OPTIONS.find((opt) => opt.key === sortKey)?.label ?? 'Board Rank';
 
   const compareEntries = useMemo<CompareEntry[]>(
     () =>
@@ -281,14 +383,14 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
         .map((id) => ranked.find((p) => p.id === id))
         .filter((p): p is Player => Boolean(p))
         .map((p) => {
-          const confidence = scoutingConfidence(snapshot, p.id);
+          const confidence = scoutConf(p.id);
           return {
             player: p,
             ratings: scoutedRatings(p, confidence),
             ceiling: prospectCeilingRange(p, confidence),
           };
         }),
-    [compareIds, ranked, snapshot]
+    [compareIds, ranked, scoutConf]
   );
 
   const toggleShortlist = (id: string) => {
@@ -331,9 +433,11 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
       ? 'No shortlisted prospects yet.'
       : boardFilter === 'TARGETS'
         ? 'No draft targets yet.'
-        : pos === 'ALL'
-          ? 'No prospects in this draft class.'
-          : 'No prospects at this position in the class.';
+        : activeFilterCount > 0
+          ? 'No prospects match your filters.'
+          : pos === 'ALL'
+            ? 'No prospects in this draft class.'
+            : 'No prospects at this position in the class.';
 
   return (
     <View style={styles.screen}>
@@ -429,6 +533,49 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
               ))}
             </ScrollView>
 
+            <View style={styles.controlsBar}>
+              <TouchableOpacity
+                style={[styles.controlBtn, sortKey !== 'rank' && styles.controlBtnActive]}
+                activeOpacity={0.75}
+                onPress={() => {
+                  hapticSelection();
+                  setSortOpen(true);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`Sort prospects by ${activeSortLabel}`}
+              >
+                <Text
+                  style={[
+                    styles.controlBtnText,
+                    sortKey !== 'rank' && styles.controlBtnTextActive,
+                  ]}
+                >
+                  SORT: {activeSortLabel.toUpperCase()} {sortAsc ? '↑' : '↓'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.controlBtn,
+                  activeFilterCount > 0 && styles.controlBtnActive,
+                ]}
+                activeOpacity={0.75}
+                onPress={() => setFilterOpen(true)}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  activeFilterCount > 0 ? `Filters, ${activeFilterCount} active` : 'Filters'
+                }
+              >
+                <Text
+                  style={[
+                    styles.controlBtnText,
+                    activeFilterCount > 0 && styles.controlBtnTextActive,
+                  ]}
+                >
+                  {activeFilterCount > 0 ? `FILTERS (${activeFilterCount})` : 'FILTERS'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
             {compareIds.length > 0 && (
               <View style={styles.compareBar}>
                 <Text style={styles.compareCount} numberOfLines={1}>
@@ -461,10 +608,34 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
           </>
         )}
 
-        <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
-          {shown.map((p) => {
+        <FlatList
+          data={shown}
+          keyExtractor={(p) => p.id}
+          style={styles.list}
+          contentContainerStyle={styles.listContent}
+          initialNumToRender={6}
+          maxToRenderPerBatch={6}
+          windowSize={5}
+          removeClippedSubviews
+          ListEmptyComponent={
+            !draftDone && ranked.length > 0 ? (
+              <EmptyState
+                icon="info"
+                title={emptyBoardTitle}
+                hint={
+                  activeFilterCount > 0
+                    ? 'Try clearing or changing your filters.'
+                    : boardFilter === 'SHORTLIST' || boardFilter === 'TARGETS'
+                      ? 'Use the buttons on any prospect to build your board.'
+                      : undefined
+                }
+                style={styles.emptyCompact}
+              />
+            ) : undefined
+          }
+          renderItem={({ item: p }) => {
             const rank = rankById.get(p.id) ?? 0;
-            const confidence = scoutingConfidence(snapshot, p.id);
+            const confidence = scoutConf(p.id);
             const estimate = { ...p, ratings: scoutedRatings(p, confidence) };
             const gen = isGenerational(estimate);
             const isShortlisted = activeShortlist.includes(p.id);
@@ -472,7 +643,7 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
             const isComparing = compareIds.includes(p.id);
             const fullName = `${p.firstName} ${p.lastName}`;
             return (
-              <View key={p.id} style={[styles.row, gen && styles.rowGen]}>
+              <View style={[styles.row, gen && styles.rowGen]}>
                 <TouchableOpacity
                   activeOpacity={0.7}
                   accessibilityRole="button"
@@ -558,24 +729,12 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
                 )}
               </View>
             );
-          })}
-          {!draftDone && ranked.length > 0 && shown.length === 0 && (
-            <EmptyState
-              icon="info"
-              title={emptyBoardTitle}
-              hint={
-                boardFilter === 'SHORTLIST' || boardFilter === 'TARGETS'
-                  ? 'Use the buttons on any prospect to build your board.'
-                  : undefined
-              }
-              style={styles.emptyCompact}
-            />
-          )}
-        </ScrollView>
+          }}
+        />
       </View>
 
       <PlayerQuickView
-        scoutingConfidence={scouted ? scoutingConfidence(snapshot, scouted.id) : 0.4}
+        scoutingConfidence={scouted ? scoutConf(scouted.id) : 0.4}
         canScout={!!scouted && canScoutProspect(snapshot, scouted.id)}
         onScout={onScout}
         player={scouted}
@@ -583,6 +742,72 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
         uncontractedLabel="Draft Prospect"
         onClose={() => setScouted(null)}
       />
+
+      {filterOpen && (
+        <PlayerFilterModal
+          initial={filters}
+          scopePlayers={scoutedPool}
+          teams={snapshot.teams}
+          allowTeamFilter={false}
+          attributeOptions={DRAFT_ATTRIBUTE_OPTIONS}
+          prospectMode
+          onApply={(next) => {
+            setFilters(next);
+            setFilterOpen(false);
+          }}
+        />
+      )}
+
+      {sortOpen && (
+        <ModalShell
+          visible
+          onClose={() => setSortOpen(false)}
+          closeLabel="Close sort options"
+          title="Sort Prospects"
+          maxHeight="70%"
+          variant="sheet"
+        >
+          <Text style={styles.sortHint}>Tap the active sort again to reverse the order.</Text>
+          <View style={styles.sortList}>
+            {DRAFT_SORT_OPTIONS.map((opt) => {
+              const active = sortKey === opt.key;
+              return (
+                <TouchableOpacity
+                  key={opt.key}
+                  style={[styles.sortOption, active && styles.sortOptionActive]}
+                  activeOpacity={0.75}
+                  onPress={() => {
+                    hapticSelection();
+                    if (active) {
+                      setSortAsc((v) => !v);
+                    } else {
+                      setSortKey(opt.key);
+                      setSortAsc(!opt.highFirst);
+                      setSortOpen(false);
+                    }
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Sort by ${opt.label}${
+                    active ? (sortAsc ? ', ascending' : ', descending') : ''
+                  }`}
+                  accessibilityState={{ selected: active }}
+                >
+                  <Text
+                    style={[styles.sortOptionText, active && styles.sortOptionTextActive]}
+                  >
+                    {opt.label}
+                  </Text>
+                  {active && (
+                    <Text style={styles.sortOptionOrder}>
+                      {sortAsc ? '↑ Low to high' : '↓ High to low'}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </ModalShell>
+      )}
 
       {compareOpen && compareEntries.length >= 2 && (
         <ModalShell
@@ -744,6 +969,73 @@ const makeStyles = (t: Theme) =>
       borderRadius: 10,
       borderWidth: 1,
       borderColor: t.borderSoft,
+    },
+    controlsBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 12,
+      marginTop: 8,
+    },
+    controlBtn: {
+      flex: 1,
+      minHeight: 34,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: t.border,
+      backgroundColor: t.card,
+    },
+    controlBtnActive: {
+      borderColor: t.accentBorder,
+      backgroundColor: t.accentSoft,
+    },
+    controlBtnText: {
+      color: t.textMuted,
+      fontSize: 12,
+      fontWeight: '800',
+      letterSpacing: 0.4,
+    },
+    controlBtnTextActive: {
+      color: t.accentText,
+    },
+    sortHint: {
+      ...TYPE.small,
+      color: t.textMuted,
+      marginBottom: 8,
+    },
+    sortList: { gap: 6 },
+    sortOption: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 12,
+      paddingVertical: 11,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: t.borderSoft,
+      backgroundColor: t.inset,
+    },
+    sortOptionActive: {
+      borderColor: t.accentBorder,
+      backgroundColor: t.accentSoft,
+    },
+    sortOptionText: {
+      color: t.textBody,
+      fontSize: 14,
+      fontWeight: '700',
+    },
+    sortOptionTextActive: {
+      color: t.accentText,
+      fontWeight: '800',
+    },
+    sortOptionOrder: {
+      color: t.textMuted,
+      fontSize: 12,
+      fontWeight: '700',
     },
     compareCount: { ...TYPE.small, color: t.textMuted, flexGrow: 1, minWidth: 120 },
     compareChip: { minHeight: 34, paddingVertical: 5, paddingHorizontal: 10 },

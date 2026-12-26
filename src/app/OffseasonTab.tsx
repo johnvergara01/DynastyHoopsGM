@@ -5,6 +5,9 @@
 import React from 'react';
 import { Alert } from 'react-native';
 import { draftProspect, simulateDraftStep } from '../engine/draft';
+import { startDraftClock, submitLiveDraftPick, toggleDraftWatchlist } from '../engine/liveDraft';
+import { fetchServerTime } from '../storage/cloudSync';
+import { isSupabaseConfigured } from '../storage/supabaseClient';
 import { simulateFreeAgencyDay } from '../engine/freeAgency';
 import {
   advanceToDraftSteps,
@@ -56,6 +59,9 @@ export function OffseasonTab({
   return (
     <OffseasonScreen
       snapshot={snapshot}
+      liveDraft={isSupabaseConfigured}
+      clockManaged={Boolean(snapshot.league.serverManagedClock)}
+      onToggleDraftWatchlist={(id) => { void persist(toggleDraftWatchlist(snapshot, id)); }}
       onScout={(id) => { const next = observeProspect(snapshot, id); if (next !== snapshot) void persist(next); }}
       isBusy={simulating}
       onResign={(playerId, years, salary) => {
@@ -83,6 +89,7 @@ export function OffseasonTab({
         else if (res.error) Alert.alert('Team option', res.error);
       }}
       onAdvanceToLottery={() => {
+        if (snapshot.league.serverManagedClock) return;
         void runWithBusy('Running the draft lottery...', async () => {
           const gen = advanceToLotterySteps(snapshot);
           let current: LeagueSnapshot | undefined;
@@ -100,6 +107,7 @@ export function OffseasonTab({
         });
       }}
       onAdvanceToDraft={() => {
+        if (snapshot.league.serverManagedClock) return;
         void runWithBusy('Opening the draft...', async () => {
           const gen = advanceToDraftSteps(snapshot);
           let current: LeagueSnapshot | undefined;
@@ -113,10 +121,26 @@ export function OffseasonTab({
             setBusyLabel(next.value.label);
             await new Promise((r) => setTimeout(r, 0));
           }
-          if (current) await persist(current);
+          if (current) {
+            if (isSupabaseConfigured) {
+              const time = await fetchServerTime();
+              current = startDraftClock(current, time.ms);
+            }
+            await persist(current);
+          }
         });
       }}
       onDraftPlayer={(prospectId) => {
+        if (isSupabaseConfigured) {
+          void (async () => {
+            const time = await fetchServerTime();
+            const ready = startDraftClock(snapshot, time.ms);
+            const res = submitLiveDraftPick(ready, prospectId, time.ms);
+            if (res.ok && res.data) await persist(res.data);
+            else if (res.error) Alert.alert('Draft', res.error);
+          })();
+          return;
+        }
         const res = draftProspect(snapshot, prospectId);
         if (res.ok && res.data) {
           const prospect =
@@ -130,6 +154,8 @@ export function OffseasonTab({
         } else if (res.error) Alert.alert('Draft', res.error);
       }}
       onSimDraft={(mode) => {
+        if (snapshot.league.serverManagedClock) return;
+        if (isSupabaseConfigured) return;
         void runWithBusy('Running the draft...', async () => {
           let current = snapshot;
           let picks = 0;
@@ -147,11 +173,14 @@ export function OffseasonTab({
         });
       }}
       onAdvanceToFreeAgency={() => {
+        if (snapshot.league.serverManagedClock) return;
+        if (isSupabaseConfigured && snapshot.offseason?.draftOrder.some((p) => !p.playerId)) return;
         const res = advanceToFreeAgency(snapshot);
         if (res.ok && res.data) persist(res.data);
         else if (res.error) Alert.alert('Draft', res.error);
       }}
       onSimFreeAgency={(days) => {
+        if (snapshot.league.serverManagedClock) return;
         void runWithBusy('Simulating free agency...', async () => {
           let current = snapshot;
           for (let i = 0; i < days; i++) {
@@ -171,6 +200,7 @@ export function OffseasonTab({
       onSignTwoWay={onSignTwoWay}
       onOpenSettings={onOpenSettings}
       onStartSeason={() => {
+        if (snapshot.league.serverManagedClock) return;
         void runWithBusy('Starting the new season...', async () => {
           const gen = startNextSeasonSteps(snapshot);
           for (;;) {
@@ -186,6 +216,7 @@ export function OffseasonTab({
         });
       }}
       onAutoOffseason={() => {
+        if (snapshot.league.serverManagedClock) return;
         void runWithBusy('Running the full offseason...', async () => {
           const gen = autoCompleteOffseasonSteps(snapshot);
           let current = snapshot;

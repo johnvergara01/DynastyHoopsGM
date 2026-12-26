@@ -1,3 +1,4 @@
+import { isHumanTeam } from './teamControl';
 import {
   ActionResult,
   acceptsContractOffer,
@@ -165,7 +166,7 @@ export function bestRivalOffer(
   let best: RivalOffer | null = null;
   let bestScore = -Infinity;
   for (const team of snapshot.teams) {
-    if (team.id === snapshot.userTeamId || team.ownerUserId) continue;
+    if (isHumanTeam(team, snapshot.userTeamId)) continue;
     if (isBlockedFromTeam(player, team.id, off.seasonYear)) continue;
     const rosterCount = rosterCountByTeam.get(team.id) ?? 0;
     if (rosterCount >= MAX_ROSTER_SIZE) continue;
@@ -279,8 +280,10 @@ export function submitFreeAgentOffer(
     if (!withMle.ok) return { ok: false, error: withMle.error ?? direct.error };
   }
 
-  const rest = (off.userOffers ?? []).filter((o) => o.playerId !== playerId);
-  const offer: FreeAgentOffer = { playerId, salary: offerSalary, years: offerYears };
+  const teamId = snapshot.userTeamId;
+  const shared = snapshot.teams.some((t) => Boolean(t.ownerUserId));
+  const rest = (off.userOffers ?? []).filter((o) => o.playerId !== playerId || (o.teamId ?? teamId) !== teamId);
+  const offer: FreeAgentOffer = { playerId, salary: offerSalary, years: offerYears, ...(shared ? { teamId } : {}) };
   return {
     ok: true,
     data: { ...snapshot, offseason: { ...off, userOffers: [...rest, offer] } },
@@ -290,11 +293,9 @@ export function submitFreeAgentOffer(
 /** Withdraws the user's pending offer for a free agent. */
 export function withdrawFreeAgentOffer(snapshot: LeagueSnapshot, playerId: string): LeagueSnapshot {
   const off = snapshot.offseason;
-  if (!off || !off.userOffers?.some((o) => o.playerId === playerId)) return snapshot;
-  return {
-    ...snapshot,
-    offseason: { ...off, userOffers: off.userOffers.filter((o) => o.playerId !== playerId) },
-  };
+  const isOwn = (o: FreeAgentOffer) => o.playerId === playerId && (o.teamId ?? snapshot.userTeamId) === snapshot.userTeamId;
+  if (!off || !off.userOffers?.some(isOwn)) return snapshot;
+  return { ...snapshot, offseason: { ...off, userOffers: off.userOffers.filter((o) => !isOwn(o)) } };
 }
 
 /** Moves free agents' morale toward the baseline by at most one daily step. */
@@ -350,7 +351,17 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
   // 1. Resolve the user's pending offers. Each player considers every offer on
   // the table (the user's and the best rival offer for the day), accepts or
   // rejects each one, and signs with the highest offer he would accept.
-  for (const offer of off.userOffers ?? []) {
+  const offerScore = (offer: FreeAgentOffer) => {
+    const player = players.find((p) => p.id === offer.playerId);
+    const team = teams.find((t) => t.id === (offer.teamId ?? userTeamId));
+    if (!player || !team || !acceptsContractOffer(player, offer.salary, offer.years, capScale, off.freeAgencyDay)) return -Infinity;
+    return offer.salary * (1 + freeAgentTeamPreference(player, team, players, offer.years));
+  };
+  const orderedOffers = [...(off.userOffers ?? [])].sort((a, b) =>
+    offerScore(b) - offerScore(a) || (a.teamId ?? userTeamId).localeCompare(b.teamId ?? userTeamId)
+  );
+  for (const offer of orderedOffers) {
+    const offerTeamId = offer.teamId ?? userTeamId;
     const player = players.find((p) => p.id === offer.playerId);
     if (!player || player.teamId !== null || player.onWaivers) continue;
     const name = `${player.firstName} ${player.lastName}`;
@@ -372,7 +383,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     const rivalAccepted =
       rival !== null &&
       acceptsContractOffer(player, rival.salary, rival.years, capScale, off.freeAgencyDay);
-    const userTeam = teams.find((t) => t.id === userTeamId);
+    const userTeam = teams.find((t) => t.id === offerTeamId);
     const rivalClub = rival && teams.find((t) => t.id === rival.teamId);
     const userScore = offer.salary * (1 + (userTeam ? freeAgentTeamPreference(player, userTeam, players, offer.years) : 0));
     const rivalScore = rival ? rival.salary * (1 + (rivalClub ? freeAgentTeamPreference(player, rivalClub, players, rival.years) : 0)) : 0;
@@ -382,7 +393,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     if (userPreferred) {
       let result = signFreeAgent(
         player.id,
-        userTeamId,
+        offerTeamId,
         players,
         teams,
         cap,
@@ -395,7 +406,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       if (!result.ok) {
         const retry = signFreeAgent(
           player.id,
-          userTeamId,
+          offerTeamId,
           players,
           teams,
           cap,
@@ -571,7 +582,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     // Read the current team state each time: step 1 may have spent this team's
     // MLE or TPE, so a copy from snapshot.teams would be stale.
     const baseTeam = teams.find((t) => t.id === shuffledTeam.id) ?? shuffledTeam;
-    if (baseTeam.id === userTeamId || baseTeam.ownerUserId) continue;
+    if (isHumanTeam(baseTeam, userTeamId)) continue;
     if (pool.length === 0) break;
 
     const count = rosterCount.get(baseTeam.id) ?? 0;
@@ -678,7 +689,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     }
   }
   for (const shuffledTeam of shuffle(teams)) {
-    if (shuffledTeam.id === userTeamId || shuffledTeam.ownerUserId) continue;
+    if (isHumanTeam(shuffledTeam, userTeamId)) continue;
     const team = teams.find((t) => t.id === shuffledTeam.id) ?? shuffledTeam;
     // Two-way slots are separate from the 15-man roster limit.
     if ((twoWayCountByTeam.get(team.id) ?? 0) >= MAX_TWO_WAY_PLAYERS) continue;

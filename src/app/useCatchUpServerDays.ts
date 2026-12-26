@@ -10,6 +10,9 @@ import {
   checkAndAdvanceServerDays,
   fetchServerTime,
   listStoredBoxScoreIds,
+  pullLeagueFromCloud,
+  saveLocalSnapshot,
+  saveLocalBoxScores,
   type ServerTimeResult,
 } from '../storage/hybridStore';
 import { isSupabaseConfigured } from '../storage/supabaseClient';
@@ -53,6 +56,26 @@ export function useCatchUpServerDays(controller: PersistController) {
       let saveFailed = false;
       let saveError: string | undefined;
       let serverTime = await fetchServerTime();
+      if (isSupabaseConfigured && snap.league.serverManagedClock) {
+        const seq = controller.seq;
+        await controller.chain;
+        const pulled = await pullLeagueFromCloud(snap.league.id, snap.userTeamId, false);
+        if (pulled.snapshot && seq === controller.seq &&
+            (pulled.snapshot.cloudRev ?? 0) >= (snap.cloudRev ?? 0)) {
+          cur = pulled.snapshot;
+          curBoxes = { ...curBoxes, ...(cur.sharedBoxScores ?? {}) };
+          const saved = await saveLocalSnapshot(cur);
+          const ids = await saveLocalBoxScores(cur.sharedBoxScores ?? {});
+          if (ids) setBoxScoreIds(new Set(ids));
+          if (!saved.ok || ids === null) {
+            saveFailed = true;
+            saveError = saved.error ?? 'Could not cache shared league data.';
+          }
+          controller.recordCloudRev(cur);
+          controller.markCloudSynced(cur);
+        }
+        return { snapshot: cur, boxScores: curBoxes, daysSimulated, serverTime, saveFailed, saveError };
+      }
       // 15 iterations x 5 days = 75 days max per call
       for (let i = 0; i < 15; i++) {
         onProgress?.(

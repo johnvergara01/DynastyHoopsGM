@@ -146,7 +146,7 @@ test('migrateSnapshot: a legacy v0 save gets every backfill and the current sche
   const migrated = migrateSnapshot(before);
 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(CURRENT_SCHEMA_VERSION, 18);
+  assert.equal(CURRENT_SCHEMA_VERSION, 23);
   // v6 -> v7: in-season saves get a preview of the next draft class.
   assert.equal(migrated.draftPreview?.draftYear, 2027);
   assert.equal(migrated.draftPreview?.prospects.length, draftClassSizeFor(16));
@@ -543,6 +543,33 @@ test('migrateSnapshot: v16 -> v17 fixes stale standard team abbreviations', () =
   assert.equal(JSON.stringify(v16), before, 'input snapshot is not mutated');
 });
 
+test('migrateSnapshot: v18 -> v19 adds the draft timer default and empty pending trade queue', () => {
+  const { teams, players } = league16();
+  const v18: LeagueSnapshot = {
+    ...makeSnapshotShell(teams, players),
+    schemaVersion: 18,
+  };
+  const before = JSON.stringify(v18);
+
+  const migrated = migrateSnapshot(v18);
+
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal(migrated.league.draftTimerMinutes, 5);
+  assert.deepEqual(migrated.pendingCpuTrades, []);
+  assert.equal(JSON.stringify(v18), before, 'input snapshot is not mutated');
+});
+
+test('migrateSnapshot: v19 -> v20 adds an empty user trade queue', () => {
+  const { teams, players } = league16();
+  const v19: LeagueSnapshot = {
+    ...makeSnapshotShell(teams, players),
+    schemaVersion: 19,
+  };
+  const migrated = migrateSnapshot(v19);
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.deepEqual(migrated.pendingUserTrades, []);
+});
+
 test('migrateSnapshot: current and future versions are returned unchanged', () => {
   const snap = syncedSnapshot();
   assert.equal(migrateSnapshot(snap), snap);
@@ -562,21 +589,32 @@ test('buildCloudStateJson: includes every snapshot field in the cloud payload', 
   // Adding a LeagueSnapshot field means adding it to this list and to
   // buildCloudStateJson / snapshotFromCloudRow (HANDOFF §2.4).
   assert.deepEqual(Object.keys(stateJson).sort(), [
+    'clockCommand',
+    'clockPausedAt',
+    'commissionerUserId',
     'draftPreview',
+    'draftTimerMinutes',
     'futurePicks',
     'hallOfFame',
     'history',
+    'inactivitySeasons',
     'lotteryHistory',
     'news',
     'newsSeenKey',
     'offseason',
+    'pendingCpuTrades',
+    'pendingThreeTeamTrades',
     'pendingTradeOffer',
+    'pendingTradeOffers',
+    'pendingUserTrades',
     'players',
     'playoffs',
     'prospectScouting',
     'schedule',
     'schemaVersion',
     'seasonGoals',
+    'serverManagedClock',
+    'sharedBoxScores',
     'teams',
     'tradeHistory',
     'waivers',
@@ -648,6 +686,12 @@ test('cloud push then pull round-trips every field', () => {
     nextSimTimestamp: '2026-12-22T00:00:00.000Z',
     simIntervalHours: 24,
     salaryCap: 140_000_000,
+    draftTimerMinutes: 5,
+    inactivitySeasons: 1,
+    serverManagedClock: false,
+    clockPausedAt: undefined,
+    commissionerUserId: undefined,
+    clockCommand: undefined,
   });
   assert.equal(pulled.schemaVersion, CURRENT_SCHEMA_VERSION);
   assert.deepEqual(pulled.teams, snap.teams);

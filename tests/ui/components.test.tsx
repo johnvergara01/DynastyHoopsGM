@@ -8,6 +8,7 @@ import { fireEvent, render, screen } from '@testing-library/react-native';
 
 import { BoxScoreModal } from '../../src/components/BoxScoreModal';
 import { PlayerQuickView } from '../../src/components/PlayerQuickView';
+import { ThemeContext, defaultTheme, type ThemeContextValue } from '../../src/theme';
 import { TeamLogo } from '../../src/components/TeamLogo';
 import { TEAM_EMBLEMS } from '../../src/components/teamLogoArtwork';
 import { LEAGUE_TEAM_COLORS, LEAGUE_TEAM_LOGOS } from '../../src/engine/generateLeague';
@@ -25,7 +26,8 @@ describe('PlayerQuickView', () => {
     expect(screen.getByText('Marcus Reed')).toBeTruthy();
     expect(screen.getByText('OVR')).toBeTruthy();
     expect(screen.getByText('POT')).toBeTruthy();
-    expect(screen.getByText('VALUE')).toBeTruthy();
+    // Debug valuations are hidden by default.
+    expect(screen.queryByText('VALUE')).toBeNull();
     expect(screen.getByText('OFFENSE')).toBeTruthy();
     expect(screen.getByText('DEFENSE')).toBeTruthy();
     expect(screen.getByText('ATHLETICISM')).toBeTruthy();
@@ -34,6 +36,48 @@ describe('PlayerQuickView', () => {
 
     await fireEvent.press(screen.getByText('Close'));
     expect(onClose).toHaveBeenCalled();
+  });
+
+  test('shows the VALUE box when debug valuations are on', async () => {
+    const snapshot = makeTestLeague();
+    const player = snapshot.players.find((p) => p.id === 'T1-p1')!;
+    const themeValue: ThemeContextValue = {
+      mode: 'dark',
+      setMode: jest.fn(),
+      theme: defaultTheme,
+      highContrast: false,
+      largeText: false,
+      haptics: true,
+      colorBlind: false,
+      showValuations: true,
+      showExactRatings: false,
+      revealHiddenInfo: false,
+      showTradeDetails: false,
+      showIds: false,
+      showSimDetails: false,
+      showPlayerNumbers: false,
+      showStorageInfo: false,
+      debugActionLog: false,
+      setHighContrast: jest.fn(),
+      setLargeText: jest.fn(),
+      setHaptics: jest.fn(),
+      setColorBlind: jest.fn(),
+      setShowValuations: jest.fn(),
+      setShowExactRatings: jest.fn(),
+      setRevealHiddenInfo: jest.fn(),
+      setShowTradeDetails: jest.fn(),
+      setShowIds: jest.fn(),
+      setShowSimDetails: jest.fn(),
+      setShowPlayerNumbers: jest.fn(),
+      setShowStorageInfo: jest.fn(),
+      setDebugActionLog: jest.fn(),
+    };
+    await render(
+      <ThemeContext.Provider value={themeValue}>
+        <PlayerQuickView player={player} teams={snapshot.teams} onClose={jest.fn()} />
+      </ThemeContext.Provider>
+    );
+    expect(screen.getByText('VALUE')).toBeTruthy();
   });
 
   test('renders nothing when there is no player', async () => {

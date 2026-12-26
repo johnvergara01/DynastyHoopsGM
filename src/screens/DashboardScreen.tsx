@@ -32,6 +32,8 @@ interface DashboardScreenProps {
   serverTimeSource: 'supabase-server' | 'local-clock';
   serverOffsetMs: number;
   isCloudConfigured: boolean;
+  /** True when missed game days auto-sim on the clock (cloud or local setting on). */
+  autoSimEnabled?: boolean;
   cloudOffline?: boolean;
   isSyncing: boolean;
   onSimulateDays: (days: number) => void;
@@ -39,6 +41,7 @@ interface DashboardScreenProps {
   onBeginOffseason: () => void;
   onOpenOffseason: () => void;
   onSyncServerTime: () => void;
+  onResumeControl?: () => void;
   /** Opens the shared settings hub. */
   onOpenSettings: () => void;
   /** Session cache of box scores (full history loads on demand) */
@@ -91,6 +94,7 @@ export function DashboardScreen({
   serverTimeSource,
   serverOffsetMs,
   isCloudConfigured,
+  autoSimEnabled = false,
   cloudOffline = false,
   isSyncing,
   onSimulateDays,
@@ -98,6 +102,7 @@ export function DashboardScreen({
   onBeginOffseason,
   onOpenOffseason,
   onSyncServerTime,
+  onResumeControl,
   onOpenSettings,
   boxScores = EMPTY_BOX_SCORES,
   onLoadBoxScore,
@@ -105,6 +110,7 @@ export function DashboardScreen({
   const themeContext = useTheme() as ReturnType<typeof useTheme> & { colorBlind?: boolean };
   const { theme } = themeContext;
   const colorBlind = themeContext.colorBlind === true;
+  const showSimDetails = themeContext.showSimDetails === true;
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const { league, teams, schedule, userTeamId } = snapshot;
   const [nowMs, setNowMs] = useState(() => Date.now() + serverOffsetMs);
@@ -415,18 +421,18 @@ export function DashboardScreen({
             <DisplayText style={styles.teamTitle}>
               {userTeam.city} {userTeam.name}
             </DisplayText>
+            {userTeam.cpuAutopilot && (
+              <>
+                <Text style={styles.teamMeta}>CPU auto-pilot is active.</Text>
+                {onResumeControl && <Button label="Resume GM Control" variant="secondary" onPress={onResumeControl} />}
+              </>
+            )}
             <Reveal key={`meta:${dayKey}`}>
               <Text style={styles.teamMeta}>
                 {userTeam.wins}-{userTeam.losses} · {userTeam.conference} #{confRank}
               </Text>
             </Reveal>
           </View>
-          <IconButton
-            icon="settings"
-            size={22}
-            onPress={onOpenSettings}
-            accessibilityLabel="Open settings"
-          />
         </View>
         {lastTen.length > 0 && (
           <View
@@ -527,9 +533,18 @@ export function DashboardScreen({
       <View style={[styles.card, styles.todayCard]}>
         <View style={styles.cardHeader}>
           <SectionLabel>{phaseTitle}</SectionLabel>
-          <View style={styles.syncPill}>
-            <View style={[styles.syncDot, { backgroundColor: syncColor }]} />
-            <Text style={styles.syncText}>{syncLabel}</Text>
+          <View style={styles.cardHeaderRight}>
+            <View style={styles.syncPill}>
+              <View style={[styles.syncDot, { backgroundColor: syncColor }]} />
+              <Text style={styles.syncText}>{syncLabel}</Text>
+            </View>
+            <IconButton
+              icon="settings"
+              size={17}
+              onPress={onOpenSettings}
+              accessibilityLabel="Open settings"
+              style={styles.headerSettingsBtn}
+            />
           </View>
         </View>
 
@@ -543,7 +558,7 @@ export function DashboardScreen({
         )}
 
         <View style={styles.statusRow}>
-          {isCloudConfigured ? (
+          {autoSimEnabled ? (
             <Text style={styles.clockLine}>
               Next sim {formatCountdown(msToNextSim)} · every {league.simIntervalHours}h
               {serverTimeSource === 'local-clock' ? ' (local clock)' : ''}
@@ -597,6 +612,12 @@ export function DashboardScreen({
             }}
             disabled={isSyncing}
           />
+        ) : league.serverManagedClock ? (
+          <Text style={styles.statusText}>
+            {league.clockPausedAt
+              ? 'League clock is paused. The commissioner can resume it in Settings.'
+              : 'League clock is running. Sync to refresh the league.'}
+          </Text>
         ) : phase === 'finished' ? (
           <Button
             variant="success"
@@ -722,6 +743,31 @@ export function DashboardScreen({
           </>
         )}
       </View>
+
+      {showSimDetails && (
+        <View style={styles.card}>
+          <SectionLabel>SIM DEBUG</SectionLabel>
+          <Text style={styles.simDebug}>
+            Phase: {phase} · Season {league.seasonYear} · Day {league.currentGameDay}
+          </Text>
+          <Text style={styles.simDebug}>
+            Remaining game days: {remainingDays} · Played games:{' '}
+            {schedule.filter((g) => g.played).length}/{schedule.length}
+          </Text>
+          <Text style={styles.simDebug}>
+            Playoffs:{' '}
+            {playoffs
+              ? `round ${playoffs.round}${playoffs.championId ? `, champion ${playoffs.championId}` : ''}`
+              : 'none'}
+          </Text>
+          <Text style={styles.simDebug}>
+            Engine RNG: Math.random (unseeded) · League ID: {snapshot.league.id}
+          </Text>
+          <Text style={styles.simDebug}>
+            Box scores loaded: {Object.keys(boxScores).length}
+          </Text>
+        </View>
+      )}
 
       {/* Season Goals (graded at beginOffseason) */}
       {snapshot.seasonGoals && snapshot.seasonGoals.length > 0 && (
@@ -905,6 +951,13 @@ export function DashboardScreen({
 }
 
 const makeStyles = (t: Theme) => StyleSheet.create({
+  simDebug: {
+    color: t.textBody,
+    fontSize: 11,
+    fontWeight: '600',
+    lineHeight: 16,
+    fontVariant: ['tabular-nums'],
+  },
   screen: { flex: 1, backgroundColor: t.bg },
   content: {
     padding: 12,
@@ -983,22 +1036,6 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderWidth: 2,
   },
   formDotText: { fontSize: 11, fontWeight: '900' },
-  settingsBtn: {
-    backgroundColor: t.inset,
-    borderWidth: 1,
-    borderColor: t.border,
-    borderRadius: 8,
-    minWidth: 44,
-    minHeight: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  settingsBtnText: {
-    color: t.textBody,
-    fontSize: 22,
-    lineHeight: 26,
-    textAlign: 'center',
-  },
   card: {
     backgroundColor: t.card,
     borderRadius: 12,
@@ -1021,6 +1058,18 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'center',
     marginBottom: 6,
     gap: 8,
+  },
+  cardHeaderRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  headerSettingsBtn: {
+    width: 32,
+    height: 32,
+    minWidth: 32,
+    minHeight: 32,
+    borderRadius: 8,
   },
   cardTitle: {
     color: t.textMuted,

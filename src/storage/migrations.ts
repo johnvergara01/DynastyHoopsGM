@@ -25,7 +25,7 @@ import type { LeagueSnapshot, Team, TeamStrategy } from '../engine/types';
  * step to MIGRATION_STEPS whenever the snapshot shape changes. Saves without
  * a `schemaVersion` are version 0.
  */
-export const CURRENT_SCHEMA_VERSION = 18;
+export const CURRENT_SCHEMA_VERSION = 23;
 
 /**
  * v0 -> v1: all backfills that existed before schemaVersion was introduced
@@ -326,6 +326,41 @@ export function migrateV17ToV18(snapshot: LeagueSnapshot): LeagueSnapshot {
   return { ...snapshot, tradeHistory: snapshot.tradeHistory ?? [] };
 }
 
+/**
+ * v18 -> v19: multiplayer prep. `league.draftTimerMinutes` defaults to 5 and
+ * the pending CPU trade queue starts empty.
+ */
+export function migrateV18ToV19(snapshot: LeagueSnapshot): LeagueSnapshot {
+  return {
+    ...snapshot,
+    league: {
+      ...snapshot.league,
+      draftTimerMinutes: snapshot.league.draftTimerMinutes ?? 5,
+    },
+    pendingCpuTrades: snapshot.pendingCpuTrades ?? [],
+  };
+}
+
+/** v19 -> v20: user-to-user trade proposals start empty. */
+export function migrateV19ToV20(snapshot: LeagueSnapshot): LeagueSnapshot {
+  return { ...snapshot, pendingUserTrades: snapshot.pendingUserTrades ?? [] };
+}
+
+export function migrateV20ToV21(snapshot: LeagueSnapshot): LeagueSnapshot {
+  return { ...snapshot, league: { ...snapshot.league, inactivitySeasons: snapshot.league.inactivitySeasons ?? 1 },
+    pendingThreeTeamTrades: snapshot.pendingThreeTeamTrades ?? [],
+    pendingTradeOffers: snapshot.pendingTradeOffers ?? [], sharedBoxScores: snapshot.sharedBoxScores ?? {} };
+}
+
+export function migrateV21ToV22(snapshot: LeagueSnapshot): LeagueSnapshot {
+  return snapshot;
+}
+
+/** v22 -> v23: optional commissioner clock controls and team push tokens. */
+export function migrateV22ToV23(snapshot: LeagueSnapshot): LeagueSnapshot {
+  return snapshot;
+}
+
 export type SnapshotMigration = (snapshot: LeagueSnapshot) => LeagueSnapshot;
 
 /** Ordered migrations: MIGRATION_STEPS[i] upgrades version i to i + 1. */
@@ -348,6 +383,11 @@ export const MIGRATION_STEPS: SnapshotMigration[] = [
   migrateV15ToV16,
   migrateV16ToV17,
   migrateV17ToV18,
+  migrateV18ToV19,
+  migrateV19ToV20,
+  migrateV20ToV21,
+  migrateV21ToV22,
+  migrateV22ToV23,
 ];
 
 /**

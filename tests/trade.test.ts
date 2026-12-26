@@ -1541,7 +1541,7 @@ test('three-team trade: validate and execute move each asset along its leg', () 
   const before = JSON.stringify({ teams: claimed, players, picks });
   assert.equal(validateThreeTeamTrade(input, players, claimed, picks, CAP), null);
 
-  const res = executeThreeTeamTrade(input, players, claimed, picks, 2026, CAP, 'AAA');
+  const res = executeThreeTeamTrade(input, players, claimed, picks, 2026, CAP, 'AAA', ['AAA', 'BBB', 'CCC']);
   assert.ok(res.ok, res.error);
   const out = res.data!;
   assert.equal(out.players.find((p) => p.id === 'a9')?.teamId, 'BBB');
@@ -1633,7 +1633,7 @@ test('three-team trade: a CPU team declines a lopsided deal', () => {
       { fromTeamId: 'BBB', toTeamId: 'CCC', playerIds: [], pickIds: ['bbb-2029-2'] },
     ],
   };
-  const res = executeThreeTeamTrade(lopsided, players, mixed, picks, 2026, CAP, 'AAA');
+  const res = executeThreeTeamTrade(lopsided, players, mixed, picks, 2026, CAP, 'AAA', ['AAA', 'BBB']);
   assert.equal(res.ok, false);
   assert.match(res.error ?? '', /declined/i);
 });

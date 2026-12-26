@@ -9,9 +9,10 @@ import {
 } from 'react-native';
 import { ONBOARDING_LINES } from '../app/OnboardingModal';
 import { hapticSelection } from '../app/haptics';
-import type { LeagueSnapshot } from '../engine/types';
+import type { LeagueClockCommand, LeagueSnapshot } from '../engine/types';
 import { Theme, TYPE, useTheme } from '../theme';
 import { Text } from './AppText';
+import { DraftPushSetup } from './DraftPushSetup';
 import { BackupRestoreModal } from './BackupRestoreModal';
 import { HowToPlayModal } from './HowToPlayModal';
 import { TeamLogo } from './TeamLogo';
@@ -32,13 +33,28 @@ interface SettingsModalProps {
   onSelectUserTeam?: (teamId: string) => void;
   /** This device's multiplayer GM id (claims teams in shared leagues) */
   playerId?: string | null;
+  /** Registers (token) or clears (null) this franchise's draft push token. */
+  onDraftPushToken?: (token: string | null) => void;
+  /** Queues a commissioner clock command for the shared league clock. */
+  onClockCommand?: (action: LeagueClockCommand['action']) => void;
   /** Auto-stop long sims on trade offers, deadline, playoffs or injuries */
   stopOnEvents?: boolean;
   onToggleStopOnEvents?: (value: boolean) => void;
+  /** Local mode: sim missed game days while away (always on for cloud leagues) */
+  autoSimAway?: boolean;
+  onToggleAutoSimAway?: (value: boolean) => void;
   /** Closes settings and replays the Hub walkthrough. */
   onReplayHubTour?: () => void;
   /** Applies a validated backup snapshot to the app. */
   onRestoreSnapshot?: (snapshot: LeagueSnapshot) => void;
+  /** Debug: sim 10 game days. */
+  onDebugAdvanceDays?: () => void;
+  /** Debug: sim until the offseason starts. */
+  onDebugSkipToOffseason?: () => void;
+  /** ISO time of the last local save request. */
+  lastLocalSaveAt?: string | null;
+  /** Recent debug log lines (newest first). */
+  debugLog?: string[];
 }
 
 type Panel = 'settings' | 'help' | 'intro' | 'teams';
@@ -84,10 +100,18 @@ export function SettingsModal({
   onNewLeague,
   onSelectUserTeam,
   playerId,
+  onDraftPushToken,
+  onClockCommand,
   stopOnEvents = true,
   onToggleStopOnEvents,
+  autoSimAway = false,
+  onToggleAutoSimAway,
   onReplayHubTour,
   onRestoreSnapshot,
+  onDebugAdvanceDays,
+  onDebugSkipToOffseason,
+  lastLocalSaveAt,
+  debugLog = [],
 }: SettingsModalProps) {
   const {
     theme,
@@ -97,14 +121,33 @@ export function SettingsModal({
     largeText,
     haptics,
     colorBlind,
+    showValuations,
+    showExactRatings,
+    revealHiddenInfo,
+    showTradeDetails,
+    showIds,
+    showSimDetails,
+    showPlayerNumbers,
+    showStorageInfo,
+    debugActionLog,
     setHighContrast,
     setLargeText,
     setHaptics,
     setColorBlind,
+    setShowValuations,
+    setShowExactRatings,
+    setRevealHiddenInfo,
+    setShowTradeDetails,
+    setShowIds,
+    setShowSimDetails,
+    setShowPlayerNumbers,
+    setShowStorageInfo,
+    setDebugActionLog,
   } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [panel, setPanel] = useState<Panel>('settings');
   const [backupOpen, setBackupOpen] = useState(false);
+  const [debugOpen, setDebugOpen] = useState(false);
   const [leagueIdInput, setLeagueIdInput] = useState('');
   const userTeam =
     snapshot.teams.find((t) => t.id === snapshot.userTeamId) ?? snapshot.teams[0];
@@ -173,6 +216,36 @@ export function SettingsModal({
       <Icon name={icon} size={14} color={theme.goldLight} />
       <SectionLabel style={styles.sectionLabel}>{label}</SectionLabel>
     </View>
+  );
+
+  const debugToggle = (
+    label: string,
+    value: boolean,
+    onChange: (v: boolean) => void
+  ) => (
+    <View style={styles.toggleRow}>
+      <Text style={styles.toggleLabel}>{label}</Text>
+      <View style={styles.toggleGroup}>
+        {[false, true].map((v) => (
+          <Chip
+            key={String(v)}
+            label={v ? 'On' : 'Off'}
+            active={value === v}
+            onPress={() => {
+              hapticSelection();
+              onChange(v);
+            }}
+            accessibilityLabel={`${label} ${v ? 'on' : 'off'}`}
+            style={styles.toggleChip}
+          />
+        ))}
+      </View>
+    </View>
+  );
+
+  const saveBytes = useMemo(
+    () => (showStorageInfo ? JSON.stringify(snapshot).length : 0),
+    [snapshot, showStorageInfo]
   );
 
   return (
@@ -269,9 +342,41 @@ export function SettingsModal({
             Adds text labels and borders to win/loss and goal results.
           </Text>
 
+          {(onToggleStopOnEvents || onToggleAutoSimAway) && sectionHead('bolt', 'SIMULATION')}
+          {onToggleAutoSimAway && (
+            <>
+              <View style={styles.toggleRow}>
+                <Text style={styles.toggleLabel}>Sim while away</Text>
+                <View style={styles.toggleGroup}>
+                  {[false, true].map((v) => {
+                    const forcedOn = isCloudConfigured;
+                    const active = forcedOn ? true : autoSimAway === v;
+                    return (
+                      <Chip
+                        key={String(v)}
+                        label={v ? 'On' : 'Off'}
+                        active={active}
+                        disabled={forcedOn}
+                        onPress={() => {
+                          hapticSelection();
+                          onToggleAutoSimAway(v);
+                        }}
+                        accessibilityLabel={`Sim while away ${v ? 'on' : 'off'}`}
+                        style={styles.toggleChip}
+                      />
+                    );
+                  })}
+                </View>
+              </View>
+              <Text style={styles.hint}>
+                {isCloudConfigured
+                  ? 'Always on for cloud and multiplayer leagues so every device sims the same days.'
+                  : 'Simulates game days that pass while you are away, when you open the app again. Off by default: advance at your own pace.'}
+              </Text>
+            </>
+          )}
           {onToggleStopOnEvents && (
             <>
-              {sectionHead('bolt', 'SIMULATION')}
               <View style={styles.toggleRow}>
                 <Text style={styles.toggleLabel}>Auto-stop long sims</Text>
                 <View style={styles.toggleGroup}>
@@ -383,6 +488,59 @@ export function SettingsModal({
           )}
 
           {sectionHead('info', 'LEAGUE & CLOUD')}
+          {hasLeague && isCloudConfigured && userTeam?.ownerUserId && onDraftPushToken && (
+            <DraftPushSetup
+              registered={Boolean(userTeam.draftPushToken)}
+              token={userTeam.draftPushToken}
+              onRegister={(token) => onDraftPushToken(token)}
+              onUnregister={() => onDraftPushToken(null)}
+            />
+          )}
+          {isCloudConfigured &&
+            hasLeague &&
+            snapshot.league.serverManagedClock &&
+            onClockCommand &&
+            playerId &&
+            (snapshot.league.commissionerUserId
+              ? snapshot.league.commissionerUserId === playerId
+              : snapshot.teams.some((t) => t.ownerUserId === playerId)) && (
+              <>
+                <Text style={styles.syncStatus}>
+                  Commissioner clock{snapshot.league.clockPausedAt ? ' (paused)' : ''}
+                </Text>
+                <View style={styles.actionRow}>
+                  <Button
+                    label={snapshot.league.clockPausedAt ? 'RESUME CLOCK' : 'PAUSE CLOCK'}
+                    variant="secondary"
+                    onPress={() => {
+                      hapticSelection();
+                      onClockCommand(snapshot.league.clockPausedAt ? 'resume' : 'pause');
+                    }}
+                    accessibilityLabel={snapshot.league.clockPausedAt ? 'Resume league clock' : 'Pause league clock'}
+                    style={styles.actionBtn}
+                    textStyle={styles.actionBtnText}
+                  />
+                  <Button
+                    label="ADVANCE ONE DAY"
+                    variant="secondary"
+                    disabled={Boolean(snapshot.league.clockPausedAt)}
+                    onPress={() => {
+                      hapticSelection();
+                      onClockCommand('advance');
+                    }}
+                    accessibilityLabel="Advance league clock one day"
+                    style={styles.actionBtn}
+                    textStyle={styles.actionBtnText}
+                  />
+                </View>
+                <Text style={styles.hint}>
+                  Pause or resume the shared simulation clock, or force one
+                  game day. Commands apply on the next clock tick (about a
+                  minute). The first GM to use these controls becomes the
+                  league commissioner.
+                </Text>
+              </>
+            )}
           <Text style={styles.syncStatus}>Sync status: {syncStatus}</Text>
           <Text style={styles.syncTime}>{syncTimeLine}</Text>
           {showOfflineNote && (
@@ -478,6 +636,124 @@ export function SettingsModal({
           <Text style={styles.hint}>
             Starting a new league erases this device&apos;s saved league.
           </Text>
+
+          {/* Debug tools stay collapsed at the bottom so they are out of the way. */}
+          <TouchableOpacity
+            style={styles.debugHeader}
+            activeOpacity={0.7}
+            onPress={() => setDebugOpen((prev) => !prev)}
+            accessibilityRole="button"
+            accessibilityLabel={debugOpen ? 'Hide debug options' : 'Show debug options'}
+            accessibilityState={{ expanded: debugOpen }}
+          >
+            <Text style={styles.debugHeaderText}>DEBUG</Text>
+            <Icon
+              name={debugOpen ? 'chevron-down' : 'chevron-right'}
+              size={14}
+              color={theme.textDim}
+            />
+          </TouchableOpacity>
+          {debugOpen && (
+            <View style={styles.debugPanel}>
+              {debugToggle('Show trade valuations', showValuations, setShowValuations)}
+              <Text style={styles.hint}>
+                Shows player and pick value numbers on trade screens and player cards.
+              </Text>
+              {debugToggle('Show exact ratings', showExactRatings, setShowExactRatings)}
+              <Text style={styles.hint}>Shows numeric ratings instead of letter grades.</Text>
+              {debugToggle('Reveal hidden info', revealHiddenInfo, setRevealHiddenInfo)}
+              <Text style={styles.hint}>
+                Shows true prospect ratings and potential, not the scouted view.
+              </Text>
+              {debugToggle('Show trade details', showTradeDetails, setShowTradeDetails)}
+              <Text style={styles.hint}>
+                Shows acceptance reasons and the value gap on the Trade screen.
+              </Text>
+              {debugToggle('Show player and team IDs', showIds, setShowIds)}
+              <Text style={styles.hint}>Shows internal IDs on player and team details.</Text>
+              {debugToggle('Show sim details', showSimDetails, setShowSimDetails)}
+              <Text style={styles.hint}>Shows engine and schedule details on the Hub.</Text>
+              {debugToggle('Show player numbers', showPlayerNumbers, setShowPlayerNumbers)}
+              <Text style={styles.hint}>
+                Shows raw morale, rotation and injury numbers in player details.
+              </Text>
+              {debugToggle('Show storage info', showStorageInfo, setShowStorageInfo)}
+              <Text style={styles.hint}>Shows save size, save time and cloud revision.</Text>
+              {debugToggle('Log actions', debugActionLog, setDebugActionLog)}
+              <Text style={styles.hint}>
+                Records recent actions below and in the console.
+              </Text>
+
+              {(onDebugAdvanceDays || onDebugSkipToOffseason) && (
+                <View style={styles.actionRow}>
+                  {onDebugAdvanceDays && (
+                    <Button
+                      label="ADVANCE 10 DAYS"
+                      variant="secondary"
+                      disabled={!hasLeague}
+                      onPress={() => {
+                        hapticSelection();
+                        handleSettingsClose();
+                        onDebugAdvanceDays();
+                      }}
+                      accessibilityLabel="Debug advance 10 days"
+                      style={styles.actionBtn}
+                      textStyle={styles.actionBtnText}
+                    />
+                  )}
+                  {onDebugSkipToOffseason && (
+                    <Button
+                      label="SKIP TO OFFSEASON"
+                      variant="secondary"
+                      disabled={!hasLeague}
+                      onPress={() => {
+                        hapticSelection();
+                        handleSettingsClose();
+                        onDebugSkipToOffseason();
+                      }}
+                      accessibilityLabel="Debug skip to offseason"
+                      style={styles.actionBtn}
+                      textStyle={styles.actionBtnText}
+                    />
+                  )}
+                </View>
+              )}
+
+              {showStorageInfo && (
+                <View style={styles.debugBox}>
+                  <Text style={styles.debugLine}>League ID: {snapshot.league.id}</Text>
+                  <Text style={styles.debugLine}>
+                    Schema v{snapshot.schemaVersion ?? 0} · {snapshot.league.seasonYear} season,
+                    day {snapshot.league.currentGameDay} · {snapshot.players.length} players
+                  </Text>
+                  <Text style={styles.debugLine}>
+                    Save size (estimated): {(saveBytes / 1024).toFixed(1)} KB
+                  </Text>
+                  <Text style={styles.debugLine}>
+                    Last local save:{' '}
+                    {lastLocalSaveAt ? formatSyncTime(lastLocalSaveAt) ?? lastLocalSaveAt : 'Not saved yet'}
+                  </Text>
+                  <Text style={styles.debugLine}>
+                    Cloud rev: {snapshot.cloudRev ?? '—'} · GM ID: {playerId ?? '—'}
+                  </Text>
+                </View>
+              )}
+
+              {debugActionLog && (
+                <View style={styles.debugBox}>
+                  {debugLog.length === 0 ? (
+                    <Text style={styles.debugLine}>No actions logged yet.</Text>
+                  ) : (
+                    debugLog.map((line, i) => (
+                      <Text key={i} style={styles.debugLine}>
+                        {line}
+                      </Text>
+                    ))
+                  )}
+                </View>
+              )}
+            </View>
+          )}
         </ScrollView>
       </ModalShell>
 
@@ -699,4 +975,38 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   teamOptionSelected: { backgroundColor: t.accentSoft },
   activeTag: { color: t.success, fontSize: 12, fontWeight: '800' },
   claimedTag: { color: t.danger, fontSize: 11, fontWeight: '800' },
+  debugHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 18,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: t.borderSoft,
+    opacity: 0.65,
+  },
+  debugHeaderText: {
+    color: t.textDim,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+  },
+  debugPanel: { marginTop: 2 },
+  debugBox: {
+    marginTop: 8,
+    backgroundColor: t.inset,
+    borderWidth: 1,
+    borderColor: t.border,
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    gap: 3,
+  },
+  debugLine: {
+    color: t.textBody,
+    fontSize: 11,
+    fontWeight: '600',
+    lineHeight: 15,
+    fontVariant: ['tabular-nums'],
+  },
 });

@@ -62,6 +62,7 @@ import {
   startNextSeason,
   validateUserRosterForSeason,
 } from '../src/engine/offseason';
+import { advanceOffseasonClock } from '../src/engine/offseasonClock';
 import {
   createPlayoffState,
   describeSeasonResult,
@@ -2312,4 +2313,49 @@ test('beginOffseason: calling it again after the offseason started is a no-op', 
   const again = beginOffseason(begun);
   assert.equal(again.snapshot, begun, 'the snapshot is returned unchanged');
   assert.equal(again.snapshot.offseason?.report.retired.length, begun.offseason?.report.retired.length);
+});
+
+// ---------------------------------------------------------------------------
+// Server-clock offseason step (multiplayer prep)
+// ---------------------------------------------------------------------------
+
+test('offseason clock: finishes into the offseason, resign -> lottery, draft pauses', () => {
+  const w = getFixture();
+
+  const fromFinished = advanceOffseasonClock(w.season, false);
+  assert.equal(fromFinished.simulated, true);
+  assert.equal(fromFinished.snapshot.offseason?.phase, 'resign');
+
+  const toLottery = advanceOffseasonClock(w.begun, false);
+  assert.equal(toLottery.simulated, true);
+  assert.equal(toLottery.snapshot.offseason?.phase, 'lottery');
+
+  const toDraft = advanceOffseasonClock(toLottery.snapshot, false);
+  assert.equal(toDraft.simulated, true);
+  assert.equal(toDraft.snapshot.offseason?.phase, 'draft');
+
+  // The draft is live: the clock pauses and returns the snapshot unchanged.
+  const paused = advanceOffseasonClock(toDraft.snapshot, false);
+  assert.equal(paused.simulated, false);
+  assert.equal(paused.snapshot, toDraft.snapshot);
+});
+
+test('offseason clock: free-agency days tick by and the next season starts', () => {
+  const w = getFixture();
+  let snap = w.postFa;
+  assert.equal(snap.offseason?.phase, 'freeAgency');
+
+  const first = withSeededRandom(11, () => advanceOffseasonClock(snap, false));
+  assert.equal(first.simulated, true);
+  assert.equal(first.snapshot.offseason?.freeAgencyDay, 1);
+  snap = first.snapshot;
+
+  let guard = 0;
+  while (snap.offseason?.phase === 'freeAgency' && guard < 25) {
+    snap = withSeededRandom(100 + guard, () => advanceOffseasonClock(snap, false)).snapshot;
+    guard++;
+  }
+  assert.ok(guard <= 25, 'the offseason finishes within the free-agency days');
+  assert.equal(getSeasonPhase(snap), 'regular');
+  assert.equal(snap.league.seasonYear, w.begun.league.seasonYear + 1);
 });

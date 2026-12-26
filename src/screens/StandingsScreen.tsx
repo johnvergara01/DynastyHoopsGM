@@ -203,7 +203,7 @@ export function StandingsScreen({
                       />
                       <TeamLogo logo={item.team.logo} size={22} />
                       <Text style={styles.teamName} numberOfLines={1}>
-                        {item.team.city} {item.team.name}
+                        {item.team.city} {item.team.name}{item.team.cpuAutopilot ? ' · CPU auto-pilot' : ''}
                       </Text>
                     </View>
                     <Text style={[styles.cell, styles.numCol]}>{item.team.wins}</Text>

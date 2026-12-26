@@ -151,6 +151,32 @@ const REGULATION_QUARTERS = 4;
 const MIN_OVERTIME_POSSESSIONS = 2;
 const GARBAGE_TIME_POSSESSION_SHARE = 0.82;
 const GARBAGE_TIME_MARGIN = 14;
+// Real game clock (seconds). Possessions last 4–24 s and are scaled to the
+// pace-based possession target so a 48-minute game still has ~200 possessions.
+const PERIOD_SECONDS = (REGULATION_MINUTES * 60) / REGULATION_QUARTERS; // 720
+const OVERTIME_PERIOD_SECONDS = OVERTIME_MINUTES * 60; // 300
+const POSSESSION_SECONDS_MIN = 4;
+const POSSESSION_SECONDS_MAX = 24;
+const QUICK_POSSESSION_MIN = 4;
+const QUICK_POSSESSION_MAX = 9;
+const NORMAL_POSSESSION_MIN = 9;
+const NORMAL_POSSESSION_MAX = 19;
+const LATE_POSSESSION_MIN = 19;
+const LATE_POSSESSION_MAX = 24;
+// Clock management: hold for the last shot inside the shot clock; push for a
+// two-for-one with 24–40 s left in a close period.
+const LAST_SHOT_WINDOW_SECONDS = 24;
+const TWO_FOR_ONE_MIN_WINDOW = 24;
+const TWO_FOR_ONE_MAX_WINDOW = 40;
+const TWO_FOR_ONE_PROB = 0.6;
+// Late-game clock usage (game seconds remaining).
+const CLUTCH_SECONDS = 40;
+const TRAILING_QUICK_MIN = 4;
+const TRAILING_QUICK_MAX = 8;
+const LEADING_SLOW_MIN = 16;
+const LEADING_SLOW_MAX = 24;
+const BUZZER_HEAVE_SECONDS = 1.5;
+const BUZZER_HEAVE_MAKE_MULT = 0.55;
 // In-game fatigue
 const STAMINA_BASELINE = 115;
 const FATIGUE_GAIN_BASE = 0.45;
@@ -247,6 +273,38 @@ const INJURY_FATIGUE_MAX_BOOST = 0.4;
 const pickWeights: number[] = [];
 
 /** Picks an index from pickWeights[0..count-1] with one Math.random roll. */
+/**
+ * Samples how long one possession lasts, in seconds. The mix of quick, normal
+ * and late-clock possessions shifts with the offense's pace dial, then the
+ * distribution is scaled so its mean matches the game's possession target.
+ */
+function samplePossessionSeconds(targetMean: number, paceDial: number): number {
+  const paceNorm = (paceDial - PACE_DIAL_MIDPOINT) / 50;
+  const quickShare = clamp(0.28 + paceNorm * 0.1, 0.16, 0.4);
+  const lateShare = clamp(0.28 - paceNorm * 0.05, 0.2, 0.36);
+  const normalShare = Math.max(0.1, 1 - quickShare - lateShare);
+  const roll = Math.random();
+  let sec: number;
+  if (roll < quickShare) {
+    sec =
+      QUICK_POSSESSION_MIN +
+      Math.random() * (QUICK_POSSESSION_MAX - QUICK_POSSESSION_MIN);
+  } else if (roll < quickShare + normalShare) {
+    sec =
+      NORMAL_POSSESSION_MIN +
+      Math.random() * (NORMAL_POSSESSION_MAX - NORMAL_POSSESSION_MIN);
+  } else {
+    sec =
+      LATE_POSSESSION_MIN +
+      Math.random() * (LATE_POSSESSION_MAX - LATE_POSSESSION_MIN);
+  }
+  const mean =
+    quickShare * ((QUICK_POSSESSION_MIN + QUICK_POSSESSION_MAX) / 2) +
+    normalShare * ((NORMAL_POSSESSION_MIN + NORMAL_POSSESSION_MAX) / 2) +
+    lateShare * ((LATE_POSSESSION_MIN + LATE_POSSESSION_MAX) / 2);
+  return clamp(sec * (targetMean / mean), POSSESSION_SECONDS_MIN, POSSESSION_SECONDS_MAX);
+}
+
 function weightedIndex(count: number): number {
   let total = 0;
   for (let i = 0; i < count; i++) {
@@ -1026,8 +1084,9 @@ export function simulateGame(
   let rotationAt = -1;
   let wasGarbage = false;
 
-  // Each possession advances 48 game minutes / total possessions across both teams
-  const minsPerPossession = REGULATION_MINUTES / gamePossessions;
+  // Average possession length for the regulation and overtime targets. The
+  // real clock in the loop samples each possession around these means.
+  const regulationPossessionSeconds = (REGULATION_MINUTES * 60) / gamePossessions;
   // Per-player fatigue constants and box-score references are fixed for the
   // whole game: compute them once instead of per possession.
   const rosterIndex = new Map<string, number>();
@@ -1040,16 +1099,10 @@ export function simulateGame(
     rosterBoxes.push(boxScores[p.id]);
     const staminaFactor = (STAMINA_BASELINE - p.ratings.stamina) / 100;
     const hustleFactor = (p.ratings.hustle / 100) * FATIGUE_HUSTLE_WEIGHT;
-    fatigueGain.push(
-      clamp(
-        minsPerPossession * (FATIGUE_GAIN_BASE + staminaFactor + hustleFactor),
-        FATIGUE_GAIN_MIN,
-        FATIGUE_GAIN_MAX
-      )
-    );
+    // Per-minute rates; the loop scales them by each possession's real length.
+    fatigueGain.push(FATIGUE_GAIN_BASE + staminaFactor + hustleFactor);
     fatigueRecovery.push(
-      minsPerPossession *
-        (FATIGUE_RECOVERY_BASE + (p.ratings.stamina / 100) * FATIGUE_RECOVERY_STAMINA_WEIGHT)
+      FATIGUE_RECOVERY_BASE + (p.ratings.stamina / 100) * FATIGUE_RECOVERY_STAMINA_WEIGHT
     );
   }
   const onCourtStamp = new Int32Array(allRoster.length);
@@ -1060,9 +1113,8 @@ export function simulateGame(
     MIN_OVERTIME_POSSESSIONS,
     2 * Math.round((gamePossessions * OVERTIME_MINUTES) / REGULATION_MINUTES / 2)
   );
-  let possessionsToPlay = gamePossessions;
-  // The game length is already fixed; allocate that total by the pace-based
-  // share without adding a second binomial source of team-level variance.
+  const overtimePossessionSeconds = (OVERTIME_MINUTES * 60) / otPossessions;
+  // Possession share follows each team's pace (balanced allocation).
   let allocationsRemaining = gamePossessions;
   const expectedHomePossessions = gamePossessions * homeBallProb;
   let homePossessionsRemaining = balancedPossessionAllocation
@@ -1072,23 +1124,25 @@ export function simulateGame(
   let overtimes = 0;
   let poss = 0;
 
-  const regulationPossessions = gamePossessions;
-  const quarterMarks = [1, 2, 3].map((q) =>
-    Math.floor((regulationPossessions * q) / REGULATION_QUARTERS)
-  );
   const quarterLabels = ['2nd Quarter', '3rd Quarter', '4th Quarter'];
-  let quarterIdx = 0;
+  // Real game clock: seconds left in the current period (12:00 quarters, 5:00 OT).
+  let periodClock = PERIOD_SECONDS;
   // Team penalties reset each period, including overtime.
   const homeTeamFouls: number[] = [];
   const awayTeamFouls: number[] = [];
   const homeLastTwoFouls: number[] = [];
   const awayLastTwoFouls: number[] = [];
 
-
   while (true) {
-    if (poss >= possessionsToPlay) {
-      if (homeScore !== awayScore) break;
-      if (overtimes >= MAX_OVERTIMES) {
+    if (periodClock <= 0) {
+      if (quarterCursor < 3) {
+        // Regulation quarter break
+        quarterCursor += 1;
+        periodClock = PERIOD_SECONDS;
+        playByPlay.push(`--- ${quarterLabels[quarterCursor - 1]} ---`);
+      } else if (homeScore !== awayScore) {
+        break;
+      } else if (overtimes >= MAX_OVERTIMES) {
         // Absurdly long game: settle it with a last-second free throw, credited
         // to a player on the winning side so box scores still add up.
         const homeWins = Math.random() < 0.5;
@@ -1115,28 +1169,19 @@ export function simulateGame(
           awayQuarterScores[awayQuarterScores.length - 1] += 1;
         }
         break;
+      } else {
+        // Tied after regulation or an overtime: start the next 5:00 period.
+        overtimes += 1;
+        homeQuarterScores.push(0);
+        awayQuarterScores.push(0);
+        quarterCursor = 3 + overtimes;
+        periodClock = OVERTIME_PERIOD_SECONDS;
+        if (balancedPossessionAllocation) {
+          allocationsRemaining += otPossessions;
+          homePossessionsRemaining += otPossessions / 2;
+        }
+        playByPlay.push(`--- ${overtimes === 1 ? 'Overtime' : `Overtime ${overtimes}`} ---`);
       }
-      overtimes += 1;
-      homeQuarterScores.push(0);
-      awayQuarterScores.push(0);
-      quarterCursor = 3 + overtimes;
-      possessionsToPlay += otPossessions;
-      if (balancedPossessionAllocation) {
-        allocationsRemaining += otPossessions;
-        homePossessionsRemaining += otPossessions / 2;
-      }
-      playByPlay.push(`--- ${overtimes === 1 ? 'Overtime' : `Overtime ${overtimes}`} ---`);
-    }
-
-    // Quarter markers during regulation only
-    if (
-      quarterIdx < 3 &&
-      poss < regulationPossessions &&
-      poss >= quarterMarks[quarterIdx]
-    ) {
-      playByPlay.push(`--- ${quarterLabels[quarterIdx]} ---`);
-      quarterIdx += 1;
-      quarterCursor = quarterIdx;
     }
 
     // Possession share follows each team's effective pace (fast teams get
@@ -1150,9 +1195,59 @@ export function simulateGame(
     }
     poss += 1;
 
+    const offPlan = homeHasBall ? homePlan : awayPlan;
+    const defPlan = homeHasBall ? awayPlan : homePlan;
+
+    // Real game-clock decisions for this possession. `secondsLeft` is the game
+    // time remaining before the ball is inbounded.
+    const isOvertimePeriod = quarterCursor >= 4;
+    const periodRemaining = periodClock;
+    const periodsAfter = isOvertimePeriod ? 0 : 3 - quarterCursor;
+    const secondsLeft = periodRemaining + periodsAfter * PERIOD_SECONDS;
+    const offenseLead = homeHasBall ? homeScore - awayScore : awayScore - homeScore;
+    const averagePossession = isOvertimePeriod
+      ? overtimePossessionSeconds
+      : regulationPossessionSeconds;
+    let possessionSeconds = samplePossessionSeconds(averagePossession, offPlan.pace);
+    let heldForLastShot = false;
+    const gameLate = secondsLeft <= CLUTCH_SECONDS;
+    // Defense is behind late and will foul: the possession ends quickly.
+    const inFoulGame = secondsLeft <= 35 && offenseLead >= 1 && offenseLead <= 8;
+    // Trailing team pushes for a quick shot in the clutch.
+    const offenseTrailingLate = gameLate && offenseLead < 0 && offenseLead >= -8;
+    // Leading team runs the clock in the clutch.
+    const offenseProtectingLead = gameLate && offenseLead > 0;
+    // Close game with 24–40 s left in the period: chance for a two-for-one.
+    const twoForOneWindow =
+      periodRemaining > TWO_FOR_ONE_MIN_WINDOW &&
+      periodRemaining <= TWO_FOR_ONE_MAX_WINDOW &&
+      Math.abs(homeScore - awayScore) <= 3;
+    if (inFoulGame || (offenseTrailingLate && Math.random() < 0.85)) {
+      // Foul game / chasing team: get the shot up quickly.
+      possessionSeconds =
+        TRAILING_QUICK_MIN + Math.random() * (TRAILING_QUICK_MAX - TRAILING_QUICK_MIN);
+    } else if (periodRemaining <= LAST_SHOT_WINDOW_SECONDS) {
+      // Hold for the final shot of the period.
+      possessionSeconds = periodRemaining;
+      heldForLastShot = true;
+    } else if (offenseProtectingLead) {
+      // Leading team shortens the game by using the shot clock.
+      possessionSeconds =
+        LEADING_SLOW_MIN + Math.random() * (LEADING_SLOW_MAX - LEADING_SLOW_MIN);
+    } else if (twoForOneWindow && Math.random() < TWO_FOR_ONE_PROB) {
+      // Two-for-one: shoot early to get the ball back before the period ends.
+      possessionSeconds = QUICK_POSSESSION_MIN + Math.random() * 4;
+    }
+    // The clock cannot run past the end of the period.
+    possessionSeconds = Math.max(0.1, Math.min(possessionSeconds, periodRemaining));
+    periodClock -= possessionSeconds;
+    const possessionMinutes = possessionSeconds / 60;
+    const buzzerHeave = heldForLastShot && periodRemaining <= BUZZER_HEAVE_SECONDS;
+
     // Garbage time: decided game late in regulation -> deep bench plays
     const garbageTime =
-      poss > regulationPossessions * GARBAGE_TIME_POSSESSION_SHARE &&
+      secondsLeft <=
+        REGULATION_MINUTES * 60 * (1 - GARBAGE_TIME_POSSESSION_SHARE) &&
       Math.abs(homeScore - awayScore) > GARBAGE_TIME_MARGIN;
 
     const rotationPriority = (p: Player) => {
@@ -1206,7 +1301,10 @@ export function simulateGame(
       return unit;
     };
     const foulOut = (unit: Player[]) => unit.some((p) => (boxScores[p.id].fouls ?? 0) >= FOUL_OUT_COUNT);
-    const closing = rotationMode === 'incremental' && possessionsToPlay - poss <= 4 && Math.abs(homeScore - awayScore) <= 6;
+    const closing =
+      rotationMode === 'incremental' &&
+      secondsLeft <= 35 &&
+      Math.abs(homeScore - awayScore) <= 6;
     if (closing && !garbageTime) {
       if (rotationAt !== poss - 1 || rotationAt < 0 || foulOut(homeUnit) || foulOut(awayUnit)) {
         homeUnit = closingUnit(homeRoster, homeUnit);
@@ -1256,15 +1354,17 @@ export function simulateGame(
     for (let i = 0; i < rosterBoxes.length; i++) {
       const bs = rosterBoxes[i];
       if (onCourtStamp[i] === poss) {
-        bs.minutes += minsPerPossession;
-        bs.fatigueEnd = clamp(bs.fatigueEnd + fatigueGain[i], 0, 100);
+        bs.minutes += possessionMinutes;
+        bs.fatigueEnd = clamp(
+          bs.fatigueEnd +
+            clamp(fatigueGain[i] * possessionMinutes, FATIGUE_GAIN_MIN, FATIGUE_GAIN_MAX),
+          0,
+          100
+        );
       } else {
-        bs.fatigueEnd = clamp(bs.fatigueEnd - fatigueRecovery[i], 0, 100);
+        bs.fatigueEnd = clamp(bs.fatigueEnd - fatigueRecovery[i] * possessionMinutes, 0, 100);
       }
     }
-
-    const offPlan = homeHasBall ? homePlan : awayPlan;
-    const defPlan = homeHasBall ? awayPlan : homePlan;
 
     // 1. Choose ball handler / primary creator (Heliocentric concentrates on top creator)
     let featuredIdx = 0;
@@ -1322,18 +1422,8 @@ export function simulateGame(
     }
     const primaryDefender = defLineup[weightedIndex(defLineup.length)];
 
-    // Estimate time from the remaining possession budget. This keeps the
-    // decision proportional to game pace and overtime length.
-    const remaining = possessionsToPlay - poss;
-    const secondsPerPossession = poss > regulationPossessions
-      ? (OVERTIME_MINUTES * 60) / otPossessions
-      : (REGULATION_MINUTES * 60) / regulationPossessions;
-    const secondsLeft = (remaining + 1) * secondsPerPossession;
-    const offenseLead = homeHasBall ? homeScore - awayScore : awayScore - homeScore;
-    const periodEnd = quarterCursor < 4
-      ? Math.floor(regulationPossessions * (quarterCursor + 1) / 4)
-      : possessionsToPlay;
-    const inLastTwo = (periodEnd - poss + 1) * secondsPerPossession <= 120;
+    // Team foul penalty: last two minutes of the period (real clock).
+    const inLastTwo = periodRemaining <= 120;
     const teamFouls = homeHasBall ? awayTeamFouls : homeTeamFouls;
     const lastTwoFouls = homeHasBall ? awayLastTwoFouls : homeLastTwoFouls;
     const recordTeamFoul = () => {
@@ -1474,7 +1564,7 @@ export function simulateGame(
     // 4. Select shot zone & resolve shot attempt. The offense's style dial
     // and the defense's funnel both reshape the shot distribution.
     const trailingLate = secondsLeft <= 25 && offenseLead < 0 && offenseLead >= -3;
-    const zone = trailingLate && offenseLead === -3 && Math.random() < 0.85
+    const zone = buzzerHeave || (trailingLate && offenseLead === -3 && Math.random() < 0.85)
       ? 'three'
       : chooseShotZone(
       shooter,
@@ -1528,6 +1618,7 @@ export function simulateGame(
         : undefined;
 
     const makeProb = clamp(
+      (buzzerHeave ? BUZZER_HEAVE_MAKE_MULT : 1) *
       baseMakeProbability(
         shooter,
         matchupDefender,
@@ -1750,7 +1841,7 @@ export function simulateGame(
     awayTeamId: awayTeam.id,
     homeScore,
     awayScore,
-    possessions: possessionsToPlay,
+    possessions: poss,
     overtimes,
     quarterScores: { home: homeQuarterScores, away: awayQuarterScores },
     boxScores,

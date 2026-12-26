@@ -10,10 +10,30 @@ export interface AppSettings {
   largeText: boolean;
   /** Stops multi-day sims early on trade offers, deadline, playoffs or injuries. */
   stopSimOnEvents: boolean;
+  /** Simulates missed game days after 8 hours when away (local mode only; cloud/multiplayer is always on). */
+  autoSimWhileAway: boolean;
   /** True once the first-run Hub tour has been finished or skipped. */
   hubTourSeen: boolean;
   /** Adds text labels and borders so win/loss and goal results do not rely on color. */
   colorBlind: boolean;
+  /** Debug: shows player and pick valuation numbers in the UI. */
+  showValuations: boolean;
+  /** Debug: shows numeric attribute ratings instead of letter grades. */
+  showExactRatings: boolean;
+  /** Debug: reveals true prospect ratings and potential. */
+  revealHiddenInfo: boolean;
+  /** Debug: shows trade acceptance reasons and value gap. */
+  showTradeDetails: boolean;
+  /** Debug: shows internal player and team ids. */
+  showIds: boolean;
+  /** Debug: shows simulation state details on the Hub. */
+  showSimDetails: boolean;
+  /** Debug: shows raw morale, rotation and injury numbers. */
+  showPlayerNumbers: boolean;
+  /** Debug: shows storage and sync details in Settings. */
+  showStorageInfo: boolean;
+  /** Debug: records recent actions to a log shown in Settings. */
+  debugActionLog: boolean;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -21,8 +41,18 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   highContrast: false,
   largeText: false,
   stopSimOnEvents: true,
+  autoSimWhileAway: false,
   hubTourSeen: false,
   colorBlind: false,
+  showValuations: false,
+  showExactRatings: false,
+  revealHiddenInfo: false,
+  showTradeDetails: false,
+  showIds: false,
+  showSimDetails: false,
+  showPlayerNumbers: false,
+  showStorageInfo: false,
+  debugActionLog: false,
 };
 
 export const SETTINGS_STORAGE_KEY = 'dynastyhoopsgm-settings';
@@ -45,6 +75,10 @@ export function parseAppSettings(raw: string | null): AppSettings {
         typeof parsed.stopSimOnEvents === 'boolean'
           ? parsed.stopSimOnEvents
           : DEFAULT_APP_SETTINGS.stopSimOnEvents,
+      autoSimWhileAway:
+        typeof parsed.autoSimWhileAway === 'boolean'
+          ? parsed.autoSimWhileAway
+          : DEFAULT_APP_SETTINGS.autoSimWhileAway,
       hubTourSeen:
         typeof parsed.hubTourSeen === 'boolean'
           ? parsed.hubTourSeen
@@ -53,6 +87,40 @@ export function parseAppSettings(raw: string | null): AppSettings {
         typeof parsed.colorBlind === 'boolean'
           ? parsed.colorBlind
           : DEFAULT_APP_SETTINGS.colorBlind,
+      showValuations:
+        typeof parsed.showValuations === 'boolean'
+          ? parsed.showValuations
+          : DEFAULT_APP_SETTINGS.showValuations,
+      showExactRatings:
+        typeof parsed.showExactRatings === 'boolean'
+          ? parsed.showExactRatings
+          : DEFAULT_APP_SETTINGS.showExactRatings,
+      revealHiddenInfo:
+        typeof parsed.revealHiddenInfo === 'boolean'
+          ? parsed.revealHiddenInfo
+          : DEFAULT_APP_SETTINGS.revealHiddenInfo,
+      showTradeDetails:
+        typeof parsed.showTradeDetails === 'boolean'
+          ? parsed.showTradeDetails
+          : DEFAULT_APP_SETTINGS.showTradeDetails,
+      showIds:
+        typeof parsed.showIds === 'boolean' ? parsed.showIds : DEFAULT_APP_SETTINGS.showIds,
+      showSimDetails:
+        typeof parsed.showSimDetails === 'boolean'
+          ? parsed.showSimDetails
+          : DEFAULT_APP_SETTINGS.showSimDetails,
+      showPlayerNumbers:
+        typeof parsed.showPlayerNumbers === 'boolean'
+          ? parsed.showPlayerNumbers
+          : DEFAULT_APP_SETTINGS.showPlayerNumbers,
+      showStorageInfo:
+        typeof parsed.showStorageInfo === 'boolean'
+          ? parsed.showStorageInfo
+          : DEFAULT_APP_SETTINGS.showStorageInfo,
+      debugActionLog:
+        typeof parsed.debugActionLog === 'boolean'
+          ? parsed.debugActionLog
+          : DEFAULT_APP_SETTINGS.debugActionLog,
     };
   } catch {
     return DEFAULT_APP_SETTINGS;

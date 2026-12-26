@@ -267,10 +267,29 @@ export interface ThemeContextValue {
   largeText: boolean;
   haptics: boolean;
   colorBlind: boolean;
+  /** Debug: shows player and pick valuation numbers in the UI. */
+  showValuations: boolean;
+  showExactRatings: boolean;
+  revealHiddenInfo: boolean;
+  showTradeDetails: boolean;
+  showIds: boolean;
+  showSimDetails: boolean;
+  showPlayerNumbers: boolean;
+  showStorageInfo: boolean;
+  debugActionLog: boolean;
   setHighContrast: (v: boolean) => void;
   setLargeText: (v: boolean) => void;
   setHaptics: (v: boolean) => void;
   setColorBlind: (v: boolean) => void;
+  setShowValuations: (v: boolean) => void;
+  setShowExactRatings: (v: boolean) => void;
+  setRevealHiddenInfo: (v: boolean) => void;
+  setShowTradeDetails: (v: boolean) => void;
+  setShowIds: (v: boolean) => void;
+  setShowSimDetails: (v: boolean) => void;
+  setShowPlayerNumbers: (v: boolean) => void;
+  setShowStorageInfo: (v: boolean) => void;
+  setDebugActionLog: (v: boolean) => void;
 }
 
 export const ThemeContext = React.createContext<ThemeContextValue>({
@@ -281,10 +300,28 @@ export const ThemeContext = React.createContext<ThemeContextValue>({
   largeText: false,
   haptics: true,
   colorBlind: false,
+  showValuations: false,
+  showExactRatings: false,
+  revealHiddenInfo: false,
+  showTradeDetails: false,
+  showIds: false,
+  showSimDetails: false,
+  showPlayerNumbers: false,
+  showStorageInfo: false,
+  debugActionLog: false,
   setHighContrast: () => {},
   setLargeText: () => {},
   setHaptics: () => {},
   setColorBlind: () => {},
+  setShowValuations: () => {},
+  setShowExactRatings: () => {},
+  setRevealHiddenInfo: () => {},
+  setShowTradeDetails: () => {},
+  setShowIds: () => {},
+  setShowSimDetails: () => {},
+  setShowPlayerNumbers: () => {},
+  setShowStorageInfo: () => {},
+  setDebugActionLog: () => {},
 });
 
 export function useTheme() {

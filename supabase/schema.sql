@@ -40,6 +40,13 @@ as $$
   select now();
 $$;
 
+-- Table privileges for the anon/authenticated API roles (RLS policies
+-- below decide what each role can actually do).
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on public.leagues to anon, authenticated;
+grant select, insert on public.league_members to anon, authenticated;
+grant execute on function public.get_server_time() to anon, authenticated;
+
 -- Enable Row Level Security (adjust policies for your auth model)
 alter table public.leagues enable row level security;
 alter table public.league_members enable row level security;

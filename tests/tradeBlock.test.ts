@@ -125,7 +125,7 @@ let cachedOfferWorld: OfferWorld | null = null;
 
 function offerWorld(): OfferWorld {
   if (cachedOfferWorld) return cachedOfferWorld;
-  cachedOfferWorld = withSeededRandom(20261221, () => {
+  cachedOfferWorld = withSeededRandom(3, () => {
     const gen = generateBellCurveLeague(10, 9, 40);
     const userTeamId = gen.teams[0].id;
     const owned: Team[] = gen.teams.map((t, i) =>

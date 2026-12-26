@@ -247,15 +247,19 @@ test('a five-player roster still completes a game', () => {
   checkGame(sim, m);
 });
 
-test('totalPossessions is honored and the sim does not mutate its inputs', () => {
+test('totalPossessions sets the pace target and the sim does not mutate its inputs', () => {
   const m = makeMatchup();
   const before = JSON.stringify({ m });
   const sim = withSeededRandom(9, () =>
-    simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster, 120, undefined, false)
+    simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster, 180, undefined, false)
   );
   checkGame(sim, m);
-  assert.ok(sim.possessions >= 120, `possessions ${sim.possessions}`);
-  if (!(sim.overtimes ?? 0)) assert.equal(sim.possessions, 120);
+  // The real clock varies possession length (4–24 s), so the total lands near
+  // the target instead of matching it exactly.
+  assert.ok(
+    sim.possessions >= 140 && sim.possessions <= 230,
+    `possessions ${sim.possessions} near 180`
+  );
   assert.equal(JSON.stringify({ m }), before, 'simulateGame leaves teams and players untouched');
 });
 

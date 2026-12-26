@@ -268,6 +268,11 @@ test('getPlayerArchetype: new elite combinations merge into one label', () => {
       skills: { finishing: 88, midRange: 88, threePoint: 88 },
     },
     {
+      // Close range, mid range and three-point at A- without elite finishing.
+      expected: 'Three-Level Scorer',
+      skills: { closeRange: 88, midRange: 88, threePoint: 88 },
+    },
+    {
       // Four elite attributes merged into one label need no cap.
       expected: 'Three-Level Scorer',
       skills: { finishing: 88, closeRange: 88, midRange: 88, threePoint: 88 },
@@ -472,10 +477,10 @@ test('getPlayerArchetype: new elite combinations merge into one label', () => {
 test('getPlayerArchetype: every archetype shows at most the two best labels', () => {
   checkCases('PG', [
     {
-      // Finishing + three-point merge into Inside-Out Scorer (average 89.5).
-      // Passer (90 passing) and Enforcer (95 strength) outrank it, so the cap
-      // keeps those two and drops the Inside-Out Scorer.
-      expected: 'Passing Enforcer',
+      // Labels rank by their highest elite attribute. Enforcer (95 strength)
+      // and Inside-Out Scorer (91 three-point) beat Passer (90 passing), so
+      // the cap keeps those two and drops the Passer label.
+      expected: 'Strong Inside-Out Scorer',
       skills: { finishing: 88, passing: 90, threePoint: 91, strength: 95 },
     },
     {
@@ -490,11 +495,10 @@ test('getPlayerArchetype: every archetype shows at most the two best labels', ()
       skills: { threePoint: 88, perimeterDefense: 88, passing: 88, ballHandling: 88 },
     },
     {
-      // Multi-attribute labels rank by average elite rating: Inside-Out Scorer
-      // is 93.5 (93 finishing, 94 three-point) and beats Floor General (91,
-      // from 95 passing and 87 handling). With Perimeter Defender (94) it
-      // becomes a Two-Way label.
-      expected: 'Two-Way Inside-Out Scorer',
+      // Multi-attribute labels rank by their highest elite attribute: Floor
+      // General is 95 (passing), and Inside-Out Scorer (94 three-point) keeps
+      // its place over Perimeter Defender (94) on category order.
+      expected: 'Floor-General Inside-Out Scorer',
       skills: {
         passing: 95,
         ballHandling: 87,
@@ -574,6 +578,51 @@ test('getPlayerArchetype: every pair merges into one combined label', () => {
       skills: { closeRange: 88, blocks: 88, durability: 88 },
     },
   ]);
+});
+
+test('getPlayerArchetype: an elite all-around player reads All-Around plus his overall tier', () => {
+  const allSkills: Partial<PlayerRatings> = {
+    finishing: 90,
+    closeRange: 90,
+    midRange: 90,
+    threePoint: 95,
+    passing: 92,
+    ballHandling: 95,
+    perimeterDefense: 90,
+    interiorDefense: 90,
+    steals: 90,
+    blocks: 90,
+    offensiveRebounding: 90,
+    defensiveRebounding: 90,
+    speed: 95,
+    strength: 90,
+    vertical: 95,
+    hustle: 95,
+  };
+  assert.equal(getPlayerArchetype(archetypePlayer('SF', allSkills)), 'All-Around Rotation');
+  assert.equal(
+    getPlayerArchetype(archetypePlayer('SF', allSkills, { overall: 99 })),
+    'All-Around MVP'
+  );
+  assert.equal(
+    getPlayerArchetype(archetypePlayer('SF', allSkills, { overall: 92 })),
+    'All-Around Superstar'
+  );
+  assert.equal(
+    getPlayerArchetype(archetypePlayer('SF', allSkills, { overall: 85 })),
+    'All-Around All-Star'
+  );
+  // A player elite in only two families keeps the merged skill label.
+  const twoWay = getPlayerArchetype(
+    archetypePlayer('SF', {
+      finishing: 90,
+      midRange: 90,
+      threePoint: 95,
+      passing: 92,
+      ballHandling: 95,
+    })
+  );
+  assert.equal(twoWay.startsWith('All-Around'), false);
 });
 
 test('getPlayerArchetype: overall tier follows the overall color bands', () => {

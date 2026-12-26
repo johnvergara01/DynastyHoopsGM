@@ -48,6 +48,8 @@ interface PlayerFilterModalProps {
   attributeOptions: { key: AttributeFilterKey; label: string }[];
   /** Called once with the final values when the user applies or closes the window. */
   onApply: (filters: PlayerFilterState) => void;
+  /** Draft prospects: hide salary, contract, injury and team filters. */
+  prospectMode?: boolean;
 }
 
 /**
@@ -62,6 +64,7 @@ export function PlayerFilterModal({
   allowTeamFilter,
   attributeOptions,
   onApply,
+  prospectMode = false,
 }: PlayerFilterModalProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -310,7 +313,8 @@ export function PlayerFilterModal({
               scrollEnabled={!sliding}
             >
               <Text style={styles.filterCount}>
-                {matchCount} matching player{matchCount === 1 ? '' : 's'} with these filters
+                {matchCount} matching {prospectMode ? 'prospect' : 'player'}
+                {matchCount === 1 ? '' : 's'} with these filters
               </Text>
 
               <Text style={styles.filterLabel}>NAME</Text>
@@ -457,6 +461,8 @@ export function PlayerFilterModal({
                 onSlidingChange={setSliding}
               />
 
+              {!prospectMode && (
+                <>
               <Text style={styles.filterLabel}>SALARY RANGE</Text>
               <RangeSlider
                 min={SALARY_SLIDER_MIN}
@@ -500,7 +506,11 @@ export function PlayerFilterModal({
                   </Text>
                 </TouchableOpacity>
               </View>
+                </>
+              )}
 
+              {!prospectMode && (
+                <>
               <Text style={styles.filterLabel}>INJURY</Text>
               <View style={styles.filterChipWrap}>
                 {INJURY_FILTER_OPTIONS.map(([v, label]) => (
@@ -519,6 +529,8 @@ export function PlayerFilterModal({
                   </TouchableOpacity>
                 ))}
               </View>
+                </>
+              )}
 
               <Text style={styles.filterLabel}>ATTRIBUTE</Text>
               <TouchableOpacity activeOpacity={0.7}
@@ -548,7 +560,7 @@ export function PlayerFilterModal({
                 <Icon name="chevron-right" size={16} color={theme.textDim} />
               </TouchableOpacity>
 
-              {allowTeamFilter && (
+              {!prospectMode && allowTeamFilter && (
                 <>
                   <Text style={styles.filterLabel}>TEAM</Text>
                   <TouchableOpacity activeOpacity={0.7}

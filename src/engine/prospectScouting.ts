@@ -15,6 +15,7 @@ export function scoutedRatings(player: Player, confidence = 0.4): PlayerRatings 
 }
 
 export function prospectCeilingRange(player: Player, confidence = 0.4): string {
+  if (confidence >= 1) return String(player.ratings.potential);
   const center = scoutedRatings(player, confidence).potential;
   const radius = Math.max(1, Math.round(5 * (1 - confidence)));
   return `${Math.max(35, center - radius)}–${Math.min(99, center + radius)}`;

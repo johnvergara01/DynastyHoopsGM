@@ -28,7 +28,10 @@ import {
 } from '../engine/scouting';
 import {
   FutureDraftPick,
+  PendingCpuTrade,
+  PendingThreeTeamTrade,
   PendingTradeOffer,
+  PendingUserTrade,
   PickProtection,
   Player,
   Team,
@@ -82,9 +85,18 @@ interface TradeScreenProps {
     partnerOutgoingPickIds?: string[],
     pickProtections?: Record<string, PickProtection>,
     pickSwaps?: Record<string, string>
-  ) => { ok: boolean; error?: string };
+  ) => { ok: boolean; error?: string; queued?: boolean; message?: string };
+  /** Cloud/multiplayer leagues: user offers to CPU teams waiting for the next day sim. */
+  pendingCpuTrades?: PendingCpuTrade[];
+  onWithdrawPendingTrade?: (id: string) => void;
+  /** User-to-user trade proposals on the shared snapshot. */
+  pendingUserTrades?: PendingUserTrade[];
+  onRespondUserTrade?: (id: string, accept: boolean) => { ok: boolean; error?: string };
+  onWithdrawUserTrade?: (id: string) => void;
+  pendingThreeTeamTrades?: PendingThreeTeamTrade[];
+  onThreeTeamResponse?: (id: string, response: boolean | 'withdraw') => { ok: boolean; error?: string };
   /** Executes a three-team trade built on this screen (both CPU teams must accept it). */
-  onExecuteThreeTeamTrade?: (input: ThreeTeamTradeInput) => { ok: boolean; error?: string };
+  onExecuteThreeTeamTrade?: (input: ThreeTeamTradeInput) => { ok: boolean; error?: string; queued?: boolean };
   /** Completed trades involving the user's team, newest first. */
   tradeHistory?: TradeHistoryEntry[];
 }
@@ -143,9 +155,16 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   initialThreeTeamTrade,
   onExecuteTrade,
   onExecuteThreeTeamTrade,
+  pendingCpuTrades = [],
+  onWithdrawPendingTrade,
+  pendingThreeTeamTrades = [],
+  onThreeTeamResponse,
+  pendingUserTrades = [],
+  onRespondUserTrade,
+  onWithdrawUserTrade,
   tradeHistory = [],
 }) => {
-  const { theme } = useTheme();
+  const { theme, showValuations, showTradeDetails } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const otherTeams = useMemo(
     () => teams.filter((t) => t.id !== userTeamId),
@@ -676,7 +695,14 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       setUserPickSwaps([]);
       setPartnerPickSwaps([]);
       setPartnerPickProtections({});
-      setFeedback({ type: 'ok', text: 'Trade completed! Rosters and draft picks updated.' });
+      setFeedback({
+        type: 'ok',
+        text:
+          res.message ??
+          (res.queued
+            ? 'Trade submitted — the CPU answers at the start of the next day.'
+            : 'Trade completed! Rosters and draft picks updated.'),
+      });
     } else {
       setFeedback({ type: 'err', text: res.error ?? 'Trade rejected.' });
     }
@@ -1080,7 +1106,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     }[] = [];
     for (const teamId of [activePartnerId, activeThirdId]) {
       const team = teams.find((t) => t.id === teamId);
-      if (!team || team.ownerUserId) continue;
+      if (!team || (team.ownerUserId && !team.cpuAutopilot)) continue;
       const incomingPlayers = threeLegs
         .filter((l) => l.toTeamId === teamId)
         .flatMap((l) => l.playerIds);
@@ -1254,7 +1280,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       setThreePickSwaps({});
       setFeedback({
         type: 'ok',
-        text: 'Three-team trade completed! Rosters and draft picks updated.',
+        text: res.queued ? 'Three-team proposal queued for the next league tick.' : 'Three-team trade completed! Rosters and draft picks updated.',
       });
     } else {
       setFeedback({ type: 'err', text: res.error ?? 'Trade rejected.' });
@@ -1333,8 +1359,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           </Text>
         </View>
         <Text style={styles.playerMeta}>
-          {p.position} · {p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~
-          {Math.round(playerTradeValue(p))}
+          {p.position} · {p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} (
+          {p.contract.yearsRemaining}y)
+          {showValuations ? ` · ~${Math.round(playerTradeValue(p))}` : ''}
         </Text>
       </Pressable>
       {selected && renderDestChips(p.id, fromTeamId)}
@@ -1367,7 +1394,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         >
           <Text style={styles.pickName}>{formatPickLabel(previewPick)}</Text>
           <Text style={styles.pickMeta}>
-            {fp.round === 1 ? '1st Round' : '2nd Round'} · ~{Math.round(pickValue(previewPick))}
+            {fp.round === 1 ? '1st Round' : '2nd Round'}
+            {showValuations ? ` · ~${Math.round(pickValue(previewPick))}` : ''}
           </Text>
         </Pressable>
         {selected && !swapOn && renderDestChips(fp.id, fromTeamId)}
@@ -1498,6 +1526,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     );
   };
 
+  // This GM's queued offers to CPU teams (cloud/multiplayer leagues).
+  const myPendingTrades = pendingCpuTrades.filter((t) => t.fromTeamId === userTeamId);
+  const incomingUserTrades = pendingUserTrades.filter((t) => t.toTeamId === userTeamId);
+  const outgoingUserTrades = pendingUserTrades.filter((t) => t.fromTeamId === userTeamId);
+
   // Only surface offers addressed to THIS device's team — in shared
   // leagues the offer may target another GM's franchise
   const visibleOffer =
@@ -1542,6 +1575,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       ? tradeDeadlineDay - currentGameDay
       : null;
   const deadlineSoon = deadlineDaysLeft !== null && deadlineDaysLeft <= 3;
+  // Only show the countdown banner inside the final 30 game days.
+  const deadlineCountdownVisible =
+    deadlineDaysLeft !== null && deadlineDaysLeft <= 30 && !tradeDeadlinePassed;
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -1553,7 +1589,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           </Text>
         </View>
       )}
-      {deadlineDaysLeft !== null && !tradeDeadlinePassed && (
+      {deadlineCountdownVisible && (
         <View
           style={[
             styles.deadlineBanner,
@@ -1642,6 +1678,195 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
               <Text style={styles.offerBtnText}>Decline</Text>
             </Pressable>
           </View>
+        </View>
+      )}
+
+      {pendingThreeTeamTrades.filter((p) => p.teamIds.includes(userTeamId)).map((offer) => {
+        const proposer = teams.find((t) => t.id === offer.proposerTeamId);
+        const isProposer = offer.proposerTeamId === userTeamId;
+        const approved = offer.approvedTeamIds.includes(userTeamId);
+        const respond = (response: boolean | 'withdraw') => {
+          const result = onThreeTeamResponse?.(offer.id, response);
+          if (result && !result.ok) setFeedback({ type: 'err', text: result.error ?? 'Could not update proposal.' });
+        };
+        const teamLabel = (id: string) => teams.find((t) => t.id === id)?.abbreviation ?? id;
+        return (
+          <View key={offer.id} style={styles.offerCard}>
+            <DisplayText style={styles.offerTitle}>THREE-TEAM PROPOSAL</DisplayText>
+            <Text style={styles.offerTeam}>From {proposer?.abbreviation ?? offer.proposerTeamId}</Text>
+            {offer.legs.map((leg, index) => (
+              <Text key={index} style={styles.offerLine}>
+                {teamLabel(leg.fromTeamId)} → {teamLabel(leg.toTeamId)} · {leg.playerIds.map(offerPlayerName).join(', ')}
+                {leg.pickIds.length ? ` · ${offerPickDesc(leg.pickIds, offer.pickProtections, offer.pickSwaps)}` : ''}
+              </Text>
+            ))}
+            <Text style={styles.offerLine}>{approved ? 'Approved · awaiting league tick or other GMs' : 'Your response is needed'}</Text>
+            <View style={styles.offerBtnRow}>
+              {isProposer ? (
+                <Button label="Withdraw" variant="secondary" onPress={() => respond('withdraw')} />
+              ) : !approved ? (
+                <>
+                  <Button label="Accept" onPress={() => respond(true)} />
+                  <Button label="Decline" variant="secondary" onPress={() => respond(false)} />
+                </>
+              ) : null}
+            </View>
+          </View>
+        );
+      })}
+
+      {incomingUserTrades.length > 0 && (
+        <View style={styles.offerCard}>
+          <View style={styles.offerTitleRow}>
+            <Icon name="bolt" size={16} color={theme.brand} />
+            <DisplayText style={styles.offerTitle}>GM TRADE OFFERS</DisplayText>
+          </View>
+          {incomingUserTrades.map((offer) => {
+            const from = teams.find((t) => t.id === offer.fromTeamId);
+            return (
+              <View key={offer.id} style={styles.pendingTradeRow}>
+                <Text style={styles.offerTeam}>
+                  {from ? `${from.city} ${from.name}` : offer.fromTeamId} propose:
+                </Text>
+                <Text style={styles.offerLine}>
+                  You receive: {offer.fromPlayerIds.map(offerPlayerName).join(', ') || '—'}
+                  {offer.fromPickIds.length > 0
+                    ? ` + ${offerPickDesc(offer.fromPickIds, offer.pickProtections, offer.pickSwaps)}`
+                    : ''}
+                </Text>
+                <Text style={styles.offerLine}>
+                  You send: {offer.toPlayerIds.map(offerPlayerName).join(', ') || '—'}
+                  {offer.toPickIds.length > 0 ? ` + ${offerPickDesc(offer.toPickIds)}` : ''}
+                </Text>
+                <View style={styles.offerBtnRow}>
+                  <Pressable
+                    style={({ pressed }) => [styles.offerBtn, styles.offerAccept, pressed && styles.pressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Accept trade offer from ${from?.abbreviation ?? offer.fromTeamId}`}
+                    onPress={() => {
+                      hapticSelection();
+                      const res = onRespondUserTrade?.(offer.id, true);
+                      if (res && !res.ok && res.error) {
+                        setFeedback({ type: 'err', text: res.error });
+                      } else {
+                        hapticSuccess();
+                      }
+                    }}
+                  >
+                    <Text style={styles.offerBtnText}>Accept</Text>
+                  </Pressable>
+                  <Pressable
+                    style={({ pressed }) => [styles.offerBtn, styles.offerDecline, pressed && styles.pressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Decline trade offer from ${from?.abbreviation ?? offer.fromTeamId}`}
+                    onPress={() => {
+                      hapticSelection();
+                      onRespondUserTrade?.(offer.id, false);
+                    }}
+                  >
+                    <Text style={styles.offerBtnText}>Decline</Text>
+                  </Pressable>
+                </View>
+              </View>
+            );
+          })}
+        </View>
+      )}
+
+      {myPendingTrades.length > 0 && (
+        <View style={styles.offerCard}>
+          <View style={styles.offerTitleRow}>
+            <Icon name="info" size={16} color={theme.brand} />
+            <DisplayText style={styles.offerTitle}>PENDING CPU TRADES</DisplayText>
+          </View>
+          <Text style={styles.offerLine}>
+            Resolves at the start of the next day. Best offer wins when two offers want the same asset.
+          </Text>
+          {myPendingTrades.map((offer) => {
+            const target = teams.find((t) => t.id === offer.toTeamId);
+            return (
+              <View key={offer.id} style={styles.pendingTradeRow}>
+                <Text style={styles.offerLine}>
+                  To {target ? `${target.city} ${target.name}` : offer.toTeamId}: you send{' '}
+                  {offer.fromPlayerIds.map(offerPlayerName).join(', ') || '—'}
+                  {offer.fromPickIds.length > 0
+                    ? ` + ${offerPickDesc(offer.fromPickIds, offer.pickProtections, offer.pickSwaps)}`
+                    : ''}
+                </Text>
+                <Text style={styles.offerLine}>
+                  You receive: {offer.toPlayerIds.map(offerPlayerName).join(', ') || '—'}
+                  {offer.toPickIds.length > 0
+                    ? ` + ${offerPickDesc(offer.toPickIds, offer.pickProtections, offer.pickSwaps)}`
+                    : ''}
+                </Text>
+                {onWithdrawPendingTrade && (
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.offerBtn,
+                      styles.offerDecline,
+                      styles.pendingWithdraw,
+                      pressed && styles.pressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Withdraw trade offer to ${target?.abbreviation ?? offer.toTeamId}`}
+                    onPress={() => {
+                      hapticSelection();
+                      onWithdrawPendingTrade(offer.id);
+                    }}
+                  >
+                    <Text style={styles.offerBtnText}>Withdraw</Text>
+                  </Pressable>
+                )}
+              </View>
+            );
+          })}
+        </View>
+      )}
+
+      {outgoingUserTrades.length > 0 && (
+        <View style={styles.offerCard}>
+          <View style={styles.offerTitleRow}>
+            <Icon name="info" size={16} color={theme.brand} />
+            <DisplayText style={styles.offerTitle}>PENDING GM TRADES</DisplayText>
+          </View>
+          {outgoingUserTrades.map((offer) => {
+            const target = teams.find((t) => t.id === offer.toTeamId);
+            return (
+              <View key={offer.id} style={styles.pendingTradeRow}>
+                <Text style={styles.offerLine}>
+                  To {target ? `${target.city} ${target.name}` : offer.toTeamId}: you send{' '}
+                  {offer.fromPlayerIds.map(offerPlayerName).join(', ') || '—'}
+                  {offer.fromPickIds.length > 0
+                    ? ` + ${offerPickDesc(offer.fromPickIds, offer.pickProtections, offer.pickSwaps)}`
+                    : ''}
+                </Text>
+                <Text style={styles.offerLine}>
+                  You receive: {offer.toPlayerIds.map(offerPlayerName).join(', ') || '—'}
+                  {offer.toPickIds.length > 0
+                    ? ` + ${offerPickDesc(offer.toPickIds, offer.pickProtections, offer.pickSwaps)}`
+                    : ''}
+                </Text>
+                {onWithdrawUserTrade && (
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.offerBtn,
+                      styles.offerDecline,
+                      styles.pendingWithdraw,
+                      pressed && styles.pressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Withdraw GM trade offer to ${target?.abbreviation ?? offer.toTeamId}`}
+                    onPress={() => {
+                      hapticSelection();
+                      onWithdrawUserTrade(offer.id);
+                    }}
+                  >
+                    <Text style={styles.offerBtnText}>Withdraw</Text>
+                  </Pressable>
+                )}
+              </View>
+            );
+          })}
         </View>
       )}
 
@@ -1832,8 +2057,30 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                   }`}
             </Text>
           </View>
+          {showValuations && (
+            <Text style={styles.verdictDetail}>
+              They&apos;d get ~{Math.round(partnerReceives)}, give ~{Math.round(partnerGives)}
+            </Text>
+          )}
+        </View>
+      )}
+
+      {showTradeDetails && anySelection && (
+        <View style={[styles.verdictBanner, styles.verdictWarn]}>
+          <View style={styles.verdictHead}>
+            <Icon name="info" size={15} color={theme.brand} />
+            <Text style={styles.verdictText}>TRADE DEBUG</Text>
+          </View>
           <Text style={styles.verdictDetail}>
-            They&apos;d get ~{Math.round(partnerReceives)}, give ~{Math.round(partnerGives)}
+            Incoming ~{Math.round(partnerReceives)} · Outgoing ~{Math.round(partnerGives)} · Net ~
+            {Math.round(partnerReceives - partnerGives)}
+          </Text>
+          <Text style={styles.verdictDetail}>
+            {acceptance.reasons.length > 0
+              ? acceptance.reasons.join(' · ')
+              : acceptance.accepted
+                ? 'No reasons (accepted)'
+                : 'No reasons listed'}
           </Text>
         </View>
       )}
@@ -1969,9 +2216,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                         }`}
                   </Text>
                 </View>
-                <Text style={styles.verdictDetail}>
-                  They&apos;d get ~{Math.round(v.received)}, give ~{Math.round(v.sent)}
-                </Text>
+                {showValuations && (
+                  <Text style={styles.verdictDetail}>
+                    They&apos;d get ~{Math.round(v.received)}, give ~{Math.round(v.sent)}
+                  </Text>
+                )}
               </View>
             ))}
           {!onExecuteThreeTeamTrade && (
@@ -2057,7 +2306,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                     </Text>
                   </View>
                   <Text style={styles.playerMeta}>
-                    {p.position} · {p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~{Math.round(playerTradeValue(p))}
+                    {p.position} · {p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} (
+                    {p.contract.yearsRemaining}y)
+                    {showValuations ? ` · ~${Math.round(playerTradeValue(p))}` : ''}
                   </Text>
                 </Pressable>
               );
@@ -2086,7 +2337,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                 >
                   <Text style={styles.pickName}>{formatPickLabel(displayPick)}</Text>
                   <Text style={styles.pickMeta}>
-                    {fp.round === 1 ? '1st Round' : '2nd Round'} · ~{Math.round(pickValue(fp))}
+                    {fp.round === 1 ? '1st Round' : '2nd Round'}
+                    {showValuations ? ` · ~${Math.round(pickValue(fp))}` : ''}
                   </Text>
                 </Pressable>
                 {selected && (protectable || swapable) && (
@@ -2236,7 +2488,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                     </Text>
                   </View>
                   <Text style={styles.playerMeta}>
-                    {p.position} · {p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} ({p.contract.yearsRemaining}y) · ~{Math.round(playerTradeValue(p))}
+                    {p.position} · {p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} (
+                    {p.contract.yearsRemaining}y)
+                    {showValuations ? ` · ~${Math.round(playerTradeValue(p))}` : ''}
                   </Text>
                 </Pressable>
               );
@@ -2276,7 +2530,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                 >
                   <Text style={styles.pickName}>{formatPickLabel(displayPick)}</Text>
                   <Text style={styles.pickMeta}>
-                    {fp.round === 1 ? '1st Round' : '2nd Round'} · ~{Math.round(pickValue(displayPick))}
+                    {fp.round === 1 ? '1st Round' : '2nd Round'}
+                    {showValuations ? ` · ~${Math.round(pickValue(displayPick))}` : ''}
                   </Text>
                 </Pressable>
                 {selected && (partnerProtectable || partnerSwapable) && (
@@ -2772,6 +3027,14 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   offerAccept: { backgroundColor: t.success },
   offerDecline: { backgroundColor: t.border },
   offerBtnText: { color: t.text, fontSize: 14, fontWeight: '800' },
+  pendingTradeRow: {
+    gap: 4,
+    paddingTop: 8,
+    marginTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: t.border,
+  },
+  pendingWithdraw: { alignSelf: 'flex-start', marginTop: 4 },
   verdictBanner: {
     borderRadius: 8,
     padding: 10,

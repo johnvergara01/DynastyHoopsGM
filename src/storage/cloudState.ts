@@ -7,11 +7,14 @@ import type {
   DraftPreview,
   FutureDraftPick,
   HallOfFameEntry,
+  LeagueClockCommand,
   LeagueNewsItem,
   LeagueSnapshot,
   LotteryHistoryEntry,
   OffseasonState,
+  PendingCpuTrade,
   PendingTradeOffer,
+  PendingUserTrade,
   PlayoffState,
   ScheduledGame,
   SeasonGoal,
@@ -37,11 +40,22 @@ export interface CloudStateJson {
   playoffs: PlayoffState | null;
   offseason: OffseasonState | null;
   pendingTradeOffer: PendingTradeOffer | null;
+  pendingTradeOffers: PendingTradeOffer[];
   waivers: WaiverEntry[];
   seasonGoals: SeasonGoal[];
   draftPreview: DraftPreview | null;
   prospectScouting: NonNullable<LeagueSnapshot['prospectScouting']>;
   tradeHistory: TradeHistoryEntry[];
+  pendingCpuTrades: PendingCpuTrade[];
+  pendingUserTrades: PendingUserTrade[];
+  pendingThreeTeamTrades: NonNullable<LeagueSnapshot['pendingThreeTeamTrades']>;
+  draftTimerMinutes: number;
+  inactivitySeasons: number;
+  serverManagedClock: boolean;
+  clockPausedAt: string | null;
+  commissionerUserId: string | null;
+  clockCommand: LeagueClockCommand | null;
+  sharedBoxScores: NonNullable<LeagueSnapshot['sharedBoxScores']>;
 }
 
 /** Field list of the snapshot that travels in `leagues.state_json`. */
@@ -61,11 +75,22 @@ export function buildCloudStateJson(snapshot: LeagueSnapshot): CloudStateJson {
     playoffs: snapshot.playoffs ?? null,
     offseason: snapshot.offseason ?? null,
     pendingTradeOffer: snapshot.pendingTradeOffer ?? null,
+    pendingTradeOffers: snapshot.pendingTradeOffers ?? [],
     waivers: snapshot.waivers ?? [],
     seasonGoals: snapshot.seasonGoals ?? [],
     draftPreview: snapshot.draftPreview ?? null,
     prospectScouting: snapshot.prospectScouting ?? {},
     tradeHistory: snapshot.tradeHistory ?? [],
+    pendingCpuTrades: snapshot.pendingCpuTrades ?? [],
+    pendingUserTrades: snapshot.pendingUserTrades ?? [],
+    pendingThreeTeamTrades: snapshot.pendingThreeTeamTrades ?? [],
+    draftTimerMinutes: snapshot.league.draftTimerMinutes ?? 5,
+    inactivitySeasons: snapshot.league.inactivitySeasons ?? 1,
+    serverManagedClock: snapshot.league.serverManagedClock ?? false,
+    clockPausedAt: snapshot.league.clockPausedAt ?? null,
+    commissionerUserId: snapshot.league.commissionerUserId ?? null,
+    clockCommand: snapshot.league.clockCommand ?? null,
+    sharedBoxScores: snapshot.sharedBoxScores ?? {},
   };
 }
 
@@ -99,6 +124,12 @@ export function snapshotFromCloudRow(
       nextSimTimestamp: row.next_sim_timestamp,
       simIntervalHours: row.sim_interval_hours,
       salaryCap: row.salary_cap,
+      draftTimerMinutes: stateJson.draftTimerMinutes ?? 5,
+      inactivitySeasons: stateJson.inactivitySeasons ?? 1,
+      serverManagedClock: stateJson.serverManagedClock ?? false,
+      clockPausedAt: stateJson.clockPausedAt ?? undefined,
+      commissionerUserId: stateJson.commissionerUserId ?? undefined,
+      clockCommand: stateJson.clockCommand ?? undefined,
     },
     teams: stateJson.teams ?? [],
     players: stateJson.players ?? [],
@@ -113,11 +144,16 @@ export function snapshotFromCloudRow(
     playoffs: stateJson.playoffs ?? null,
     offseason: stateJson.offseason ?? null,
     pendingTradeOffer: stateJson.pendingTradeOffer ?? null,
+    pendingTradeOffers: stateJson.pendingTradeOffers ?? [],
+    sharedBoxScores: stateJson.sharedBoxScores ?? {},
     waivers: stateJson.waivers ?? [],
     seasonGoals: stateJson.seasonGoals,
     draftPreview: stateJson.draftPreview ?? null,
     prospectScouting: stateJson.prospectScouting ?? {},
     tradeHistory: stateJson.tradeHistory ?? [],
+    pendingCpuTrades: stateJson.pendingCpuTrades ?? [],
+    pendingUserTrades: stateJson.pendingUserTrades ?? [],
+    pendingThreeTeamTrades: stateJson.pendingThreeTeamTrades ?? [],
     userTeamId,
     lastSyncedAt,
     cloudRev: row.rev ?? 0,

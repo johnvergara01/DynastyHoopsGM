@@ -44,6 +44,27 @@ export interface LeagueState {
   /** Hours between automatic server-time day progressions (e.g. 24 for daily, 1 for fast leagues) */
   simIntervalHours: number;
   salaryCap: number;
+  /** Minutes a user team has on the clock in the live draft (default 5; optional for old saves) */
+  draftTimerMinutes?: number;
+  /** Full seasons without a GM action before CPU management begins. */
+  inactivitySeasons?: number;
+  /** Set by the scheduled league clock when it takes over progression. */
+  serverManagedClock?: boolean;
+  /** ISO time when the scheduled league clock was paused. */
+  clockPausedAt?: string;
+  /** GM id allowed to pause/resume/advance the shared clock (first GM to issue a command). */
+  commissionerUserId?: string;
+  /** Pending in-app clock command for the scheduled runner to consume. */
+  clockCommand?: LeagueClockCommand;
+}
+
+/** An in-app commissioner request the league clock runner applies on its next tick. */
+export interface LeagueClockCommand {
+  action: 'pause' | 'resume' | 'advance';
+  /** ISO time the command was requested. */
+  requestedAt: string;
+  /** GM id that issued the command (must match commissionerUserId). */
+  requestedBy: string;
 }
 
 export interface ScheduledGame {
@@ -204,6 +225,7 @@ export interface LeagueSnapshot {
   offseason?: OffseasonState | null;
   /** An unanswered CPU trade offer to the user's team (cleared on accept/decline/new season) */
   pendingTradeOffer?: PendingTradeOffer | null;
+  pendingTradeOffers?: PendingTradeOffer[];
   /** Players on the waiver wire, processed daily during the regular season */
   waivers?: WaiverEntry[];
   /** The user's goals for the current season (optional for old saves) */
@@ -214,6 +236,72 @@ export interface LeagueSnapshot {
   draftPreview?: DraftPreview | null;
   /** Completed user trades, newest first (optional for old saves) */
   tradeHistory?: TradeHistoryEntry[];
+  /**
+   * User offers to CPU teams waiting for the next simulated day. The CPU
+   * resolves them at day start (best offer first, conflicting assets blocked).
+   * Optional for old saves.
+   */
+  pendingCpuTrades?: PendingCpuTrade[];
+  /** User-to-user trade proposals waiting for the receiving GM's answer. */
+  pendingUserTrades?: PendingUserTrade[];
+  pendingThreeTeamTrades?: PendingThreeTeamTrade[];
+  /** Recent shared game results for leagues advanced by the scheduled clock. */
+  sharedBoxScores?: Record<string, import('./simulateGame').GameSimulationResult>;
+}
+
+/** A three-team proposal awaiting GM responses and the next league tick. */
+export interface PendingThreeTeamTrade {
+  id: string;
+  proposerTeamId: string;
+  teamIds: [string, string, string];
+  legs: { fromTeamId: string; toTeamId: string; playerIds: string[]; pickIds: string[] }[];
+  pickProtections?: Record<string, PickProtection>;
+  pickSwaps?: Record<string, string>;
+  approvedTeamIds: string[];
+  submittedAt: string;
+  seasonYear: number;
+}
+
+/** A trade offer from one user-controlled team to another, pending accept/reject. */
+export interface PendingUserTrade {
+  id: string;
+  /** Proposing user team */
+  fromTeamId: string;
+  /** Receiving user team */
+  toTeamId: string;
+  fromPlayerIds: string[];
+  toPlayerIds: string[];
+  fromPickIds: string[];
+  toPickIds: string[];
+  pickProtections?: Record<string, PickProtection>;
+  pickSwaps?: Record<string, string>;
+  createdGameDay: number;
+  seasonYear: number;
+  submittedAt: string;
+}
+
+/** A user-team trade offer to a CPU-controlled team, resolved at the next day sim. */
+export interface PendingCpuTrade {
+  id: string;
+  /** User-controlled team that submitted the offer */
+  fromTeamId: string;
+  /** CPU-controlled team receiving the offer */
+  toTeamId: string;
+  /** Player ids sent by the offering team */
+  fromPlayerIds: string[];
+  /** Player ids sent by the CPU team */
+  toPlayerIds: string[];
+  /** Draft pick ids sent by the offering team */
+  fromPickIds: string[];
+  /** Draft pick ids sent by the CPU team */
+  toPickIds: string[];
+  pickProtections?: Record<string, PickProtection>;
+  pickSwaps?: Record<string, string>;
+  /** ISO time the offer was submitted (tie-break: earlier first) */
+  submittedAt: string;
+  /** Game day the offer was created on */
+  createdGameDay: number;
+  seasonYear: number;
 }
 
 /** One completed trade involving the user's team, for the Trade history log. */
@@ -282,6 +370,8 @@ export interface LotteryHistoryEntry {
 
 export interface FreeAgentOffer {
   playerId: string;
+  /** Claimed team making the offer in a shared league. */
+  teamId?: string;
   /** Annual salary offered */
   salary: number;
   years: number;
@@ -304,6 +394,8 @@ export interface OffseasonState {
   /** Undrafted prospects (kept out of the free-agent pool until the draft ends) */
   prospects: Player[];
   draftOrder: DraftPick[];
+  /** Shared deadline for the current live draft pick. */
+  draftClock?: { pick: number; deadline: string };
   lottery: LotteryResult[];
   freeAgencyDay: number;
   freeAgencyDays: number;
@@ -438,6 +530,12 @@ export interface Team {
   };
   id: string;
   ownerUserId: string | null;
+  /** Expo push token for this franchise's draft alerts (multiplayer only). */
+  draftPushToken?: string;
+  lastActionAt?: string;
+  lastActionSeasonYear?: number;
+  lastActionGameDay?: number;
+  cpuAutopilot?: boolean;
   city: string;
   name: string;
   abbreviation: string;
@@ -461,6 +559,8 @@ export interface Team {
   trainingIntensity?: TrainingIntensity;
   /** Player ids this team has placed on its trade block (CPU teams pay attention) */
   tradeBlockIds?: string[];
+  /** Ordered prospects used for automatic live draft picks. */
+  draftWatchlistIds?: string[];
 }
 
 export interface PlayerRatings {

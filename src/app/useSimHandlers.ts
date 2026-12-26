@@ -44,7 +44,7 @@ export function useSimHandlers({
 }: SimHandlerDeps) {
   const handleSimDays = useCallback(
     async (days: number) => {
-      if (!snapshot || snapshot.players.length === 0 || simulating) return;
+      if (!snapshot || snapshot.league.serverManagedClock || snapshot.players.length === 0 || simulating) return;
       const startingSnapshot = snapshot;
       setSimulating(true);
       setBusyLabel(`Simulating ${days === 1 ? 'game day' : `${days} game days`}...`);
@@ -103,7 +103,7 @@ export function useSimHandlers({
 
   const handleSimPlayoffs = useCallback(
     async (mode: PlayoffSimMode) => {
-      if (!snapshot || snapshot.players.length === 0 || simulating) return;
+      if (!snapshot || snapshot.league.serverManagedClock || snapshot.players.length === 0 || simulating) return;
       const startingSnapshot = snapshot;
       setSimulating(true);
       setBusyLabel('Simulating playoffs...');

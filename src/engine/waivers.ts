@@ -1,3 +1,4 @@
+import { isHumanTeam } from './teamControl';
 import {
   ActionResult,
   buildContract,
@@ -298,8 +299,10 @@ export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult
     // Try CPU claims in priority order — stopping at the user's slot
     let claimed = false;
     for (const team of priorityOrder) {
-      if (team.id === snapshot.userTeamId) break;
-      if (team.ownerUserId) continue;
+      if (isHumanTeam(team, snapshot.userTeamId)) {
+        if (team.id === snapshot.userTeamId) break;
+        continue;
+      }
       if (claimedToday.has(team.id)) continue;
       if ((rosterCountByTeam.get(team.id) ?? 0) >= CPU_WAIVER_ROSTER_CAP) continue;
 

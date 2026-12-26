@@ -1,0 +1,15 @@
+services:
+  league-clock:
+    build:
+      context: .
+      dockerfile: Dockerfile.clock
+    restart: unless-stopped
+    environment:
+      - EXPO_PUBLIC_SUPABASE_URL
+      - EXPO_PUBLIC_SUPABASE_ANON_KEY
+      - DRAFT_PUSH_ROUTES
+      - DRAFT_PUSH_STATE_PATH=/clock-data/draft-push.json
+    volumes:
+      - clock-data:/clock-data
+volumes:
+  clock-data:

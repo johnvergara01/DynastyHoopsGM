@@ -29,6 +29,10 @@ interface OnboardingModalProps {
   teams: Team[];
   userTeamId: string;
   teamQuality: TeamQuality;
+  draftTimerMinutes?: number;
+  onSelectDraftTimer?: (minutes: number) => void;
+  inactivitySeasons?: number;
+  onSelectInactivity?: (seasons: number) => void;
   onSelectQuality: (quality: TeamQuality) => void;
   onPickTeam: (teamId: string) => void;
   onDismiss: () => void;
@@ -41,6 +45,10 @@ export function OnboardingModal({
   teams,
   userTeamId,
   teamQuality,
+  draftTimerMinutes,
+  onSelectDraftTimer,
+  inactivitySeasons,
+  onSelectInactivity,
   onSelectQuality,
   onPickTeam,
   onDismiss,
@@ -93,6 +101,41 @@ export function OnboardingModal({
           />
         ))}
       </View>
+      {onSelectDraftTimer && (
+        <>
+          <Text style={styles.pickerLabel}>DRAFT PICK TIMER</Text>
+          <Text style={styles.onboardingSub}>Time each GM has to make a live draft pick.</Text>
+          <View style={styles.qualityRow}>
+            {[1, 3, 5, 10, 15].map((minutes) => (
+              <Chip
+                key={minutes}
+                label={`${minutes} min`}
+                active={(draftTimerMinutes ?? 5) === minutes}
+                accessibilityLabel={`${minutes} minute draft timer`}
+                style={styles.qualityChip}
+                textStyle={styles.qualityChipText}
+                onPress={() => {
+                  hapticSelection();
+                  onSelectDraftTimer(minutes);
+                }}
+              />
+            ))}
+          </View>
+        </>
+      )}
+      {onSelectInactivity && (
+        <>
+          <Text style={styles.pickerLabel}>CPU AUTO-PILOT AFTER</Text>
+          <View style={styles.qualityRow}>
+            {[1, 2, 3].map((seasons) => (
+              <Chip key={seasons} label={`${seasons} ${seasons === 1 ? 'season' : 'seasons'}`}
+                active={(inactivitySeasons ?? 1) === seasons}
+                onPress={() => onSelectInactivity(seasons)} style={styles.qualityChip} />
+            ))}
+          </View>
+          <Text style={styles.onboardingSub}>The CPU manages inactive teams until their GM returns.</Text>
+        </>
+      )}
       <Text style={styles.pickerLabel}>CHOOSE YOUR FRANCHISE</Text>
       <ScrollView
         style={styles.teamPicker}

@@ -93,7 +93,7 @@ type SkillLabelName =
 
 interface SkillLabel {
   label: SkillLabelName;
-  /** Average rating of the elite attributes that make up this label. */
+  /** Highest rating among the elite attributes that make up this label. */
   score: number;
 }
 
@@ -121,7 +121,7 @@ function eliteStrengthLabels(
     const picked = attrs.filter((attr) => has(attr));
     if (picked.length === 0) return;
     for (const attr of picked) used.add(attr);
-    const score = picked.reduce((sum, attr) => sum + r[attr], 0) / picked.length;
+    const score = Math.max(...picked.map((attr) => r[attr]));
     out.push({ label, score });
   };
 
@@ -162,8 +162,13 @@ function eliteStrengthLabels(
       'defensiveRebounding',
       'offensiveRebounding',
     ]);
-  } else if (has('finishing') && has('midRange') && has('threePoint')) {
-    // All three levels of scoring: also absorbs close-range scoring when elite.
+  } else if (
+    has('midRange') &&
+    has('threePoint') &&
+    (has('finishing') || has('closeRange'))
+  ) {
+    // Elite at the rim, mid-range and three: also absorbs the other close
+    // scoring attributes when elite.
     add('Three-Level Scorer', ['finishing', 'closeRange', 'midRange', 'threePoint']);
   }
   if ((has('finishing') || has('closeRange')) && has('threePoint')) {
@@ -331,8 +336,9 @@ function eliteStrengthLabels(
   if (has('strength')) add('Enforcer', ['strength']);
   if (has('hustle')) add('Hustler', ['hustle']);
 
-  // Every player shows at most two skill labels. Keep the two best labels,
-  // ranked by average elite rating; ties keep the category order above.
+  // Every player shows at most two skill labels. Keep the two labels with the
+  // highest elite attribute (not the label average), so a player's best
+  // skills always show. Ties keep the category order above.
   // joinSkillLabels turns the pair into one combined label.
   if (out.length > 2) {
     return [...out].sort((a, b) => b.score - a.score).slice(0, 2);
@@ -401,6 +407,30 @@ const SKILL_MODIFIERS: Record<SkillLabelName, { modifier: string; priority: numb
   Enforcer: { modifier: 'Strong', priority: 1 },
   Hustler: { modifier: 'Hustling', priority: 3 },
 };
+
+// Skill families used for the All-Around Player label: scoring, playmaking,
+// rebounding, defense and athleticism.
+const ALL_AROUND_GROUPS: GradedAttribute[][] = [
+  ['finishing', 'closeRange', 'midRange', 'threePoint'],
+  ['passing', 'ballHandling'],
+  ['offensiveRebounding', 'defensiveRebounding'],
+  ['perimeterDefense', 'interiorDefense', 'steals', 'blocks'],
+  ['speed', 'strength', 'vertical', 'hustle'],
+];
+const ALL_AROUND_ATTRIBUTES = ALL_AROUND_GROUPS.flat();
+
+/**
+ * A player is All-Around when he is elite (A- or better) in at least four of
+ * the five skill families and has at least nine elite attributes in total.
+ */
+function isAllAround(r: PlayerRatings): boolean {
+  const eliteCount = ALL_AROUND_ATTRIBUTES.filter((attr) => r[attr] >= ELITE).length;
+  if (eliteCount < 9) return false;
+  const groups = ALL_AROUND_GROUPS.filter((group) =>
+    group.some((attr) => r[attr] >= ELITE)
+  ).length;
+  return groups >= 4;
+}
 
 // Labels that already mean elite play on both ends of the floor.
 const TWO_WAY_LABELS = new Set<SkillLabelName>(['Two-Way Big', 'Two-Way Playmaker']);
@@ -486,8 +516,13 @@ function joinSkillLabels(labels: SkillLabelName[]): string {
  *     durability are not considered: they never add a label and are never
  *     absorbed. For example, passing and ball handling at A with no other
  *     A- attributes reads "Floor General".
- *     A player shows at most two skill labels, merged into one combined
- *     label: the two best by average elite rating.
+ *     A player who is elite in at least four of the five skill families
+ *     (scoring, playmaking, rebounding, defense, athleticism) with nine or
+ *     more elite attributes reads "All-Around" plus his overall tier
+ *     ("All-Around MVP", "All-Around Superstar", "All-Around All-Star").
+ *     Otherwise a player shows at most two skill labels, merged into one
+ *     combined label: the two labels that hold the player's highest elite
+ *     ratings.
  *     When a skill label exists, it is the whole archetype: the overall tier
  *     is not appended ("Bruising Interior Anchor", not "... Starter").
  *  2. Overall tier from the overall color band (97+ MVP, 90-96 Superstar,
@@ -500,6 +535,10 @@ export function getPlayerArchetype(player: Player): string {
   const big = isBigRole(player);
   const roleLabel = big ? 'Big' : wing ? 'Wing' : 'Guard';
   const tier = overallTierLabel(r.overall);
+
+  // Elite across nearly the whole skill set: a player good at everything
+  // reads as All-Around plus his overall tier instead of two arbitrary labels.
+  if (isAllAround(r)) return `All-Around ${tier}`;
 
   const strengths = eliteStrengthLabels(r, wing, big);
   if (strengths.length > 0) {

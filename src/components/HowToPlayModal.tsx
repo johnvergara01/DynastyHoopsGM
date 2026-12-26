@@ -8,7 +8,7 @@ const HELP_SECTIONS: { heading: string; body: string; icon: IconName }[] = [
   {
     heading: 'THE LOOP',
     icon: 'home',
-    body: "Sim game days from the Hub to advance the season. Your team's games are simulated automatically — you live in the front office, not on the court.",
+    body: "Sim game days from the Hub to advance the season. Your team's games are simulated automatically — you live in the front office, not on the court. In single player you advance at your own pace. Cloud and multiplayer leagues keep simming every 8 hours on the server clock; single player can turn this on in Settings → Sim while away.",
   },
   {
     heading: 'ROSTER',

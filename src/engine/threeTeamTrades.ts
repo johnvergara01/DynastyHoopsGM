@@ -1,3 +1,4 @@
+import { isHumanTeam } from './teamControl';
 import {
   buildTradeContext,
   draftPickTradeValueForTeam,
@@ -332,7 +333,8 @@ export function executeThreeTeamTrade(
   seasonYear = 2026,
   salaryCap = CAP,
   /** The human team in the deal; its acceptance is never checked */
-  userTeamId?: string
+  userTeamId?: string,
+  approvedTeamIds: string[] = userTeamId ? [userTeamId] : []
 ): ActionResult<{ players: Player[]; teams: Team[]; futurePicks: FutureDraftPick[] }> {
   const validationError = validateThreeTeamTrade(input, players, teams, futurePicks, salaryCap);
   if (validationError) return { ok: false, error: validationError };
@@ -344,7 +346,11 @@ export function executeThreeTeamTrade(
 
   for (const id of teamIds) {
     const team = teams.find((t) => t.id === id);
-    if (!team || team.ownerUserId || id === userTeamId) continue; // human / claimed teams are not CPU-checked
+    if (!team) continue;
+    if (isHumanTeam(team, userTeamId ?? '') && id !== userTeamId && !approvedTeamIds.includes(id)) {
+      return { ok: false, error: `${team.city} ${team.name} must approve this trade.` };
+    }
+    if (isHumanTeam(team, userTeamId ?? '')) continue;
     const verdict = threeTeamAcceptanceFor(
       id,
       input,

@@ -8,8 +8,10 @@
     "@react-native-async-storage/async-storage": "2.2.0",
     "@supabase/supabase-js": "^2.120.0",
     "expo": "~58.1.5",
+    "expo-constants": "~58.0.16",
     "expo-font": "~58.0.12",
     "expo-haptics": "~58.0.8",
+    "expo-notifications": "~58.1.12",
     "expo-splash-screen": "~58.0.16",
     "expo-status-bar": "~58.0.6",
     "react": "19.3.0",
@@ -47,7 +49,8 @@
     "analyze:rotations": "tsx scripts/analyzeRotations.ts",
     "analyze:long": "tsx scripts/analyzeLongLeague.ts",
     "test": "tsx --test tests/*.test.ts",
-    "test:ui": "jest"
+    "test:ui": "jest",
+    "clock:league": "tsx scripts/runLeagueClock.ts"
   },
   "private": true
 }

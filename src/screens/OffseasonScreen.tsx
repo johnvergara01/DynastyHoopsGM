@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { DisplayText, Text } from '../components/AppText';
 import { Button, Chip, EmptyState, Icon, IconButton, ModalShell, Reveal, type IconName } from '../components/ui';
@@ -44,6 +44,9 @@ import { Theme, TYPE, useTheme } from '../theme';
 
 interface OffseasonScreenProps {
   onScout?: (id: string) => void;
+  liveDraft?: boolean;
+  clockManaged?: boolean;
+  onToggleDraftWatchlist?: (id: string) => void;
   snapshot: LeagueSnapshot;
   isBusy: boolean;
   onResign: (playerId: string, years: number, salary: number) => boolean;
@@ -142,6 +145,9 @@ function ProgressionLine({ e, maxAbs }: { e: OffseasonProgressionEntry; maxAbs?:
 
 export function OffseasonScreen({
   onScout,
+  liveDraft = false,
+  clockManaged = false,
+  onToggleDraftWatchlist,
   snapshot,
   isBusy,
   onResign,
@@ -161,10 +167,25 @@ export function OffseasonScreen({
   onAutoOffseason,
   onOpenSettings,
 }: OffseasonScreenProps) {
-  const { theme } = useTheme();
+  const { theme, revealHiddenInfo } = useTheme();
+  const scoutConf = useCallback(
+    (id: string) => (revealHiddenInfo ? 1 : scoutingConfidence(snapshot, id)),
+    [revealHiddenInfo, snapshot]
+  );
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const off = snapshot.offseason;
   const { teams, players, userTeamId, league } = snapshot;
+  const [draftNow, setDraftNow] = useState(Date.now);
+  const draftDeadline = liveDraft ? off?.draftClock?.deadline : undefined;
+  useEffect(() => {
+    if (!draftDeadline) return;
+    const timer = setInterval(() => setDraftNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [draftDeadline]);
+  const timerNow = snapshot.league.clockPausedAt ? Date.parse(snapshot.league.clockPausedAt) : draftNow;
+  const secondsLeft = draftDeadline ? Math.max(0, Math.ceil((Date.parse(draftDeadline) - timerNow) / 1000)) : null;
+  const draftWatchlist = teams.find((t) => t.id === userTeamId)?.draftWatchlistIds ?? [];
+
 
   const [resignFor, setResignFor] = useState<string | null>(null);
   const [resignSalary, setResignSalary] = useState(0);
@@ -185,8 +206,8 @@ export function OffseasonScreen({
   const [offerYears, setOfferYears] = useState(2);
 
   const pendingOffers = useMemo(
-    () => new Map((off?.userOffers ?? []).map((o) => [o.playerId, o])),
-    [off?.userOffers]
+    () => new Map((off?.userOffers ?? []).filter((o) => !o.teamId || o.teamId === userTeamId).map((o) => [o.playerId, o])),
+    [off?.userOffers, userTeamId]
   );
 
   const teamMap = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
@@ -290,19 +311,19 @@ export function OffseasonScreen({
     () =>
       off && off.phase === 'draft'
         ? projectMockDraft(
-            { ...off, prospects: off.prospects.map((p) => ({ ...p, ratings: scoutedRatings(p, scoutingConfidence(snapshot, p.id)) })) },
+            { ...off, prospects: off.prospects.map((p) => ({ ...p, ratings: scoutedRatings(p, scoutConf(p.id)) })) },
             teams,
             players,
             off.draftOrder.filter((slot) => slot.playerId === null).length
           )
         : [],
-    [off, teams, players, snapshot]
+    [off, teams, players, scoutConf]
   );
   const draftProspects = useMemo(
     () => (off ? [...off.prospects].sort((a, b) =>
-      prospectValue({ ...b, ratings: scoutedRatings(b, scoutingConfidence(snapshot, b.id)) }) -
-      prospectValue({ ...a, ratings: scoutedRatings(a, scoutingConfidence(snapshot, a.id)) })) : []),
-    [off, snapshot]
+      prospectValue({ ...b, ratings: scoutedRatings(b, scoutConf(b.id)) }) -
+      prospectValue({ ...a, ratings: scoutedRatings(a, scoutConf(a.id)) })) : []),
+    [off, scoutConf]
   );
   // News lines about the user's team (or the user's own actions) get highlighted.
   const userNewsPattern = useMemo(
@@ -340,7 +361,7 @@ export function OffseasonScreen({
     ? lotteryReveal.order[Math.min(lotteryReveal.revealed, lotteryReveal.order.length) - 1]
     : undefined;
   const draftRevealConfidence = draftReveal
-    ? scoutingConfidence(snapshot, draftReveal.player.id)
+    ? scoutConf(draftReveal.player.id)
     : 0.4;
   const draftRevealEstimate = draftReveal
     ? scoutedRatings(draftReveal.player, draftRevealConfidence)
@@ -630,7 +651,7 @@ export function OffseasonScreen({
 
       <Button
         label="Continue to the Lottery"
-        disabled={isBusy}
+        disabled={isBusy || clockManaged}
         onPress={() => {
           hapticSelection();
           const go = () => {
@@ -752,7 +773,7 @@ export function OffseasonScreen({
 
         <Button
           label="Continue to the Draft"
-          disabled={isBusy}
+          disabled={isBusy || clockManaged}
           onPress={() => {
             hapticSelection();
             onAdvanceToDraft();
@@ -782,8 +803,13 @@ export function OffseasonScreen({
                     ? 'You are on the clock!'
                     : userPick && !userPick.playerId
                       ? `Your pick is #${userPick.pick}`
-                      : 'Waiting on the CPU'}
+                      : liveDraft ? 'Waiting for the next pick' : 'Waiting on the CPU'}
                 </Text>
+                {secondsLeft !== null && Number.isFinite(secondsLeft) && (
+                  <Text style={styles.mutedText}>
+                    Pick timer {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')}
+                  </Text>
+                )}
               </View>
               <Text style={styles.clockCount}>
                 {picksMade}/{off.draftOrder.length}
@@ -803,7 +829,21 @@ export function OffseasonScreen({
             </Text>
           )}
 
-          <View style={styles.btnRow}>
+          {liveDraft && userOnClock && bestProspect && (
+            <Button
+              label="Auto-Pick Me"
+              variant="secondary"
+              disabled={isBusy}
+              onPress={() => {
+                const preferred = draftWatchlist
+                  .map((id) => off.prospects.find((p) => p.id === id))
+                  .find((p) => p !== undefined);
+                hapticSuccess();
+                makeDraftPick(preferred ?? bestProspect);
+              }}
+            />
+          )}
+          {!liveDraft && <View style={styles.btnRow}>
                                   <Button
                         label="Sim to My Pick"
                         variant="secondary"
@@ -836,7 +876,7 @@ export function OffseasonScreen({
               onSimDraft('all');
             }}
             />
-          </View>
+          </View>}
         </View>
 
         <View style={styles.chipRow}>
@@ -874,9 +914,9 @@ export function OffseasonScreen({
                     </Text>
                   </View>
                   <Text style={styles.ovrPot}>
-                    <Text style={{ color: ratingValueColor(scoutedRatings(p, scoutingConfidence(snapshot, p.id)).overall) }}>{scoutedRatings(p, scoutingConfidence(snapshot, p.id)).overall}</Text>
+                    <Text style={{ color: ratingValueColor(scoutedRatings(p, scoutConf(p.id)).overall) }}>{scoutedRatings(p, scoutConf(p.id)).overall}</Text>
                     <Text style={styles.potText}> / </Text>
-                    <Text style={{ color: ratingValueColor(p.ratings.potential) }}>{prospectCeilingRange(p, scoutingConfidence(snapshot, p.id))}</Text>
+                    <Text style={{ color: ratingValueColor(p.ratings.potential) }}>{prospectCeilingRange(p, scoutConf(p.id))}</Text>
                   </Text>
                 </TouchableOpacity>
               );
@@ -938,6 +978,17 @@ export function OffseasonScreen({
         )}
 
         {draftView === 'prospects' && (
+          <>
+          {liveDraft && selected && onToggleDraftWatchlist && (
+            <Button
+              label={draftWatchlist.includes(selected.id)
+                ? `Remove from draft watchlist (#${draftWatchlist.indexOf(selected.id) + 1})`
+                : 'Add to draft watchlist'}
+              variant="secondary"
+              disabled={isBusy}
+              onPress={() => onToggleDraftWatchlist(selected.id)}
+            />
+          )}
           <Button
             label={
               selected
@@ -966,12 +1017,13 @@ export function OffseasonScreen({
               }
             }}
           />
+          </>
         )}
 
-        <Button
+        {(!liveDraft || !clock) && <Button
           label="Continue to Free Agency"
           variant="secondary"
-          disabled={isBusy}
+          disabled={isBusy || clockManaged}
           onPress={() => {
             hapticSelection();
             const go = () => {
@@ -989,7 +1041,7 @@ export function OffseasonScreen({
               go();
             }
           }}
-        />
+        />}
       </>
     );
   };
@@ -1025,7 +1077,7 @@ export function OffseasonScreen({
               label="Sim 1 Day"
               variant="secondary"
               style={styles.btnFlex}
-              disabled={isBusy || daysLeft <= 0}
+              disabled={isBusy || clockManaged || daysLeft <= 0}
               onPress={() => {
                 hapticSelection();
                 onSimFreeAgency(1);
@@ -1035,7 +1087,7 @@ export function OffseasonScreen({
               label="Finish Free Agency"
               variant="secondary"
               style={styles.btnFlex}
-              disabled={isBusy || daysLeft <= 0}
+              disabled={isBusy || clockManaged || daysLeft <= 0}
               onPress={() => {
                 hapticSelection();
                 onSimFreeAgency(daysLeft);
@@ -1282,6 +1334,9 @@ export function OffseasonScreen({
         )}
       </View>
 
+      {snapshot.league.clockPausedAt
+        ? <Text style={styles.mutedText}>The league clock is paused.</Text>
+        : clockManaged && <Text style={styles.mutedText}>The league clock advances offseason phases automatically.</Text>}
       {off.phase === 'resign' && renderResign()}
       {off.phase === 'lottery' && renderLottery()}
       {off.phase === 'draft' && renderDraft()}
@@ -1292,7 +1347,7 @@ export function OffseasonScreen({
           <Button
             label="Start Season"
             style={styles.actionBtn}
-            disabled={isBusy}
+            disabled={isBusy || clockManaged}
             onPress={() => {
               hapticSelection();
               confirm(
@@ -1313,7 +1368,7 @@ export function OffseasonScreen({
           label="Auto-Pilot Offseason"
           variant="secondary"
           style={styles.actionBtn}
-          disabled={isBusy}
+          disabled={isBusy || clockManaged}
           onPress={() => {
             hapticSelection();
             confirm(
@@ -1541,7 +1596,7 @@ export function OffseasonScreen({
       </ModalShell>
 
       <PlayerQuickView
-        scoutingConfidence={quickView?.p ? scoutingConfidence(snapshot, quickView.p.id) : 0.4}
+        scoutingConfidence={quickView?.p ? scoutConf(quickView.p.id) : 0.4}
         canScout={!!quickView?.p && canScoutProspect(snapshot, quickView.p.id)}
         onScout={onScout}
         player={quickView?.p ?? null}

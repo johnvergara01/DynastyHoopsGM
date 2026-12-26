@@ -3,7 +3,7 @@
  * pull and server-day catch-up. All functions are inert when Supabase env
  * vars are unset (local-only mode).
  */
-import { simulateLeagueDay } from '../engine/leagueDay';
+import { stepSharedLeague, stepSharedDraft } from '../engine/sharedLeagueStep';
 import { GameSimulationResult } from '../engine/simulateGame';
 import { LeagueSnapshot } from '../engine/types';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
@@ -186,7 +186,8 @@ export async function forcePushSnapshotToCloud(
  */
 export async function pullLeagueFromCloud(
   leagueId: string,
-  userTeamId: string
+  userTeamId: string,
+  cacheLocally = true
 ): Promise<{
   snapshot?: LeagueSnapshot;
   error?: string;
@@ -217,6 +218,7 @@ export async function pullLeagueFromCloud(
     );
 
     const migrated = migrateSnapshot(snapshot);
+    if (!cacheLocally) return { snapshot: migrated };
     const saved = await saveLocalSnapshot(migrated);
     if (!saved.ok) {
       return {
@@ -258,33 +260,40 @@ export async function checkAndAdvanceServerDays(
   saveError?: string;
 }> {
   const serverTime = serverTimeOverride ?? (await fetchServerTime());
-  const nextSimMs = Date.parse(snapshot.league.nextSimTimestamp);
-
-  if (Number.isNaN(nextSimMs) || serverTime.ms < nextSimMs) {
-    return {
-      snapshot,
-      boxScores: existingBoxScores,
-      daysSimulated: 0,
-      serverTime,
-    };
+  if (snapshot.league.serverManagedClock) {
+    return { snapshot, boxScores: { ...existingBoxScores, ...(snapshot.sharedBoxScores ?? {}) },
+      daysSimulated: 0, serverTime };
   }
 
   const intervalMs = Math.max(1, snapshot.league.simIntervalHours) * 60 * 60 * 1000;
   let current = snapshot;
   let mergedBoxes = { ...existingBoxScores };
   let daysSimulated = 0;
+  let draftChanged = false;
+  const advanceDraft = () => {
+    if (!isSupabaseConfigured) return;
+    for (let i = 0; i < 100; i++) {
+      const step = stepSharedDraft(current, serverTime.ms);
+      if (!step.changed) break;
+      current = step.snapshot;
+      draftChanged = true;
+    }
+  };
+  advanceDraft();
 
   while (daysSimulated < 5) {
     const dueMs = Date.parse(current.league.nextSimTimestamp);
-    if (serverTime.ms < dueMs) break;
+    if (!Number.isFinite(dueMs) || serverTime.ms < dueMs || current.offseason?.phase === 'draft') break;
 
     // Let the caller paint progress and yield between game days
     await onDay?.(`Simulating game day ${daysSimulated + 1} of up to 5...`);
 
-    // Handles regular-season days and playoff days alike
-    const step = simulateLeagueDay(current, false);
+    // Regular season / playoffs advance by one game day; finished and
+    // offseason advance by one offseason clock step (draft pauses the clock).
+    const step = stepSharedLeague(current, dueMs);
     if (!step.simulated) {
-      // Champion already crowned: wait for the GM to start the next season
+      // Champion crowned with no next season, draft waiting on live picks, or
+      // nothing left to advance: stop the catch-up loop here.
       current = step.snapshot;
       break;
     }
@@ -298,15 +307,19 @@ export async function checkAndAdvanceServerDays(
       },
       lastSyncedAt: serverTime.iso,
     };
-    mergedBoxes = { ...mergedBoxes, ...step.results };
+    mergedBoxes = {
+      ...mergedBoxes,
+      ...(('results' in step ? step.results : {}) as Record<string, (typeof mergedBoxes)[string]>),
+    };
     daysSimulated++;
+    advanceDraft();
   }
 
   let cloudSynced: boolean | undefined;
   let conflict = false;
   let saveFailed = false;
   let saveError: string | undefined;
-  if (daysSimulated > 0) {
+  if (daysSimulated > 0 || draftChanged) {
     const push = await pushSnapshotToCloud(current);
     cloudSynced = push.synced;
     if (push.synced && push.rev !== undefined) {

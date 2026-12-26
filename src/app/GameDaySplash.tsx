@@ -75,13 +75,18 @@ export function GameDaySplash({ data, onDismiss, theme }: GameDaySplashProps) {
       .catch(() => {
         if (!stopped) run();
       });
-    const timer = setTimeout(() => {
-      if (!stopped) onDismiss();
-    }, 1600);
+    // A multi-game recap stays until the user taps it; a single result
+    // dismisses on its own after a short beat.
+    const hasRecap = (data.recap?.length ?? 0) > 1;
+    const timer = hasRecap
+      ? null
+      : setTimeout(() => {
+          if (!stopped) onDismiss();
+        }, 2400);
     return () => {
       stopped = true;
       anim?.stop();
-      clearTimeout(timer);
+      if (timer !== null) clearTimeout(timer);
     };
   }, [data, onDismiss, opacity, scale]);
 

@@ -42,6 +42,13 @@ secrets/environment variables.
 4. Each device manages only its own franchise. CPU teams ignore claimed
    teams. Trade offers are scoped to the addressed team.
 
+## Scheduled league clock
+
+The optional Node clock runner advances leagues when no device is connected.
+See [MULTIPLAYER.md](../MULTIPLAYER.md) for the command, scheduling interval
+and box-score retention. Run it on a scheduled host with the existing project
+environment variables. The runner has not been deployed automatically.
+
 ## How sync works
 
 - Every state change pushes the full snapshot with a compare-and-swap on the

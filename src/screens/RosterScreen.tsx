@@ -14,6 +14,7 @@ import { DisplayText, Text } from '../components/AppText';
 import { RatingBar } from '../components/charts';
 import { PlayerFilterModal } from '../components/PlayerFilterModal';
 import { PlayerPortrait } from '../components/PlayerPortrait';
+import { PlayerRatingsBreakdown } from '../components/PlayerRatingsBreakdown';
 import { TeamLogo } from '../components/TeamLogo';
 import { EmptyState, Icon, ModalShell, Reveal, Skeleton } from '../components/ui';
 import { getPlayerArchetype } from '../engine/archetype';
@@ -29,6 +30,7 @@ import {
   apronTierLabel,
   getTeamPayroll,
   minimumSalaryFor,
+  playerTradeValue,
 } from '../engine/gmActions';
 import { isFreeAgent } from '../engine/generateLeague';
 import { getWaiverPriorityOrder } from '../engine/waivers';
@@ -521,7 +523,7 @@ export function RosterScreen({
   onToggleWatchlist,
   loading = false,
 }: RosterScreenProps) {
-  const { theme } = useTheme();
+  const { theme, showValuations, showExactRatings, showIds, showPlayerNumbers } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const teamTotalsByTeam = useMemo(() => {
     const totals = new Map<string, TeamSeasonTotals>();
@@ -606,6 +608,18 @@ export function RosterScreen({
     () => players.find((p) => p.id === inspectedPlayerId) ?? null,
     [players, inspectedPlayerId]
   );
+  // Tab inside the player detail window. The stored id makes a newly opened
+  // player start on Overview without an effect.
+  const [inspectedTabState, setInspectedTabState] = useState<{
+    id: string | null;
+    tab: 'overview' | 'actions';
+  }>({ id: null, tab: 'overview' });
+  const inspectedTab =
+    inspectedTabState.id === inspectedPlayerId ? inspectedTabState.tab : 'overview';
+  const selectInspectedTab = (tab: 'overview' | 'actions') => {
+    hapticSelection();
+    setInspectedTabState({ id: inspectedPlayerId, tab });
+  };
 
   const finderPlayer = useMemo(
     () => players.find((p) => p.id === finderPlayerId) ?? null,
@@ -1200,7 +1214,10 @@ export function RosterScreen({
               const numVal = col.getValue(item);
               // Attribute ratings display as letter grades for everyone
               const grade =
-                col.isRating && col.key !== 'overall' && col.key !== 'potential'
+                !showExactRatings &&
+                col.isRating &&
+                col.key !== 'overall' &&
+                col.key !== 'potential'
                   ? ratingGrade(numVal)
                   : null;
               const display = grade ?? (col.format ? col.format(item) : String(numVal));
@@ -1237,6 +1254,7 @@ export function RosterScreen({
       styles,
       recordRowHeight,
       theme.goldLight,
+      showExactRatings,
     ]
   );
 
@@ -1428,18 +1446,23 @@ export function RosterScreen({
             </Text>
           </View>
         </TouchableOpacity>
-        {selectedScope === userTeamId && (
-          <TouchableOpacity
-            style={styles.chip}
-            onPress={() => {
-              hapticSelection();
-              setLineupEditOpen(true);
-            }}
-          >
-            <Text style={styles.chipText}>Edit Lineup</Text>
-          </TouchableOpacity>
-        )}
       </ScrollView>
+
+      {selectedScope === userTeamId && (
+        <TouchableOpacity
+          style={styles.editLineupBtn}
+          activeOpacity={0.75}
+          onPress={() => {
+            hapticSelection();
+            setLineupEditOpen(true);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Edit Lineup"
+        >
+          <Icon name="roster" size={16} color={theme.accentText} />
+          <Text style={styles.editLineupBtnText}>Edit Lineup</Text>
+        </TouchableOpacity>
+      )}
 
       {selectedTeam && (
         <View style={styles.strategyCard}>
@@ -1961,7 +1984,7 @@ export function RosterScreen({
                 <PlayerPortrait
                   player={inspectedPlayer}
                   team={modalTeam ?? null}
-                  size={64}
+                  size={92}
                 />
                 <View style={styles.modalHeaderInfo}>
                   <View style={styles.playerHeroNameRow}>
@@ -1985,24 +2008,7 @@ export function RosterScreen({
                   ? `/${inspectedPlayer.secondaryPosition}`
                   : ''}{' '}
                 • {formatHeight(inspectedPlayer.heightInches)} • Age{' '}
-                {inspectedPlayer.age} • OVR{' '}
-                <Text
-                  style={{
-                    color: ratingValueColor(inspectedPlayer.ratings.overall),
-                    fontWeight: '800',
-                  }}
-                >
-                  {inspectedPlayer.ratings.overall}
-                </Text>{' '}
-                / POT{' '}
-                <Text
-                  style={{
-                    color: ratingValueColor(inspectedPlayer.ratings.potential),
-                    fontWeight: '800',
-                  }}
-                >
-                  {inspectedPlayer.ratings.potential}
-                </Text>
+                {inspectedPlayer.age}
               </Text>
               <View style={styles.archetypeBadge}>
                 <Text style={styles.archetypeBadgeText}>
@@ -2027,11 +2033,83 @@ export function RosterScreen({
           );
         })()}
       >
+        <View style={styles.detailTabs}>
+          {(['overview', 'actions'] as const).map((tab) => {
+            const active = inspectedTab === tab;
+            return (
+              <TouchableOpacity
+                key={tab}
+                style={[styles.detailTab, active && styles.detailTabActive]}
+                activeOpacity={0.75}
+                onPress={() => selectInspectedTab(tab)}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  tab === 'overview' ? 'Player overview' : 'Player actions'
+                }
+                accessibilityState={{ selected: active }}
+              >
+                <Text
+                  style={[styles.detailTabText, active && styles.detailTabTextActive]}
+                >
+                  {tab === 'overview' ? 'Overview' : 'Actions'}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
               <ScrollView
                 style={styles.playerModalScroll}
                 contentContainerStyle={styles.playerModalScrollContent}
               >
-              <Text style={[styles.modalSection, styles.modalSectionFirst]}>SEASON AVERAGES</Text>
+              {inspectedTab === 'overview' && (
+                <>
+              <View style={styles.detailStatRow}>
+                {(() => {
+                  const teamColor =
+                    teams.find((t) => t.id === inspectedPlayer.teamId)?.logo.primaryColor ??
+                    theme.accent;
+                  return (
+                    <>
+                      <View style={[styles.detailStatBox, { borderTopColor: teamColor }]}>
+                        <DisplayText
+                          style={[
+                            styles.detailStatNum,
+                            { color: ratingValueColor(inspectedPlayer.ratings.overall) },
+                          ]}
+                        >
+                          {inspectedPlayer.ratings.overall}
+                        </DisplayText>
+                        <Text style={styles.detailStatLabel}>OVR</Text>
+                      </View>
+                      <View style={[styles.detailStatBox, { borderTopColor: teamColor }]}>
+                        <DisplayText
+                          style={[
+                            styles.detailStatNum,
+                            { color: ratingValueColor(inspectedPlayer.ratings.potential) },
+                          ]}
+                        >
+                          {inspectedPlayer.ratings.potential}
+                        </DisplayText>
+                        <Text style={styles.detailStatLabel}>POT</Text>
+                      </View>
+                      {showValuations && (
+                        <View style={[styles.detailStatBox, { borderTopColor: teamColor }]}>
+                          <DisplayText style={styles.detailStatNum}>
+                            ~{Math.round(playerTradeValue(inspectedPlayer))}
+                          </DisplayText>
+                          <Text style={styles.detailStatLabel}>VALUE</Text>
+                        </View>
+                      )}
+                    </>
+                  );
+                })()}
+              </View>
+              <Text style={styles.modalSection}>SEASON AVERAGES</Text>
+              {inspectedPlayer.seasonStats.gamesPlayed === 0 ? (
+                <View style={styles.infoBox}>
+                  <Text style={styles.infoText}>No games played yet this season.</Text>
+                </View>
+              ) : (
               <View style={styles.statGrid}>
                 {(() => {
                   const s = inspectedPlayer.seasonStats;
@@ -2063,6 +2141,7 @@ export function RosterScreen({
                   ));
                 })()}
               </View>
+              )}
 
               {inspectedPlayer.injury && inspectedPlayer.injury.daysRemaining > 0 && (
                 <Text style={[styles.noteText, { color: theme.danger, fontWeight: '700' }]}>
@@ -2161,6 +2240,33 @@ export function RosterScreen({
                 </>
               )}
 
+              <Text style={styles.modalSection}>ATTRIBUTES</Text>
+              <View style={styles.attributesWrap}>
+                <PlayerRatingsBreakdown ratings={inspectedPlayer.ratings} />
+              </View>
+
+              {showPlayerNumbers && (
+                <>
+                  <Text style={styles.modalSection}>DEBUG NUMBERS</Text>
+                  <View style={styles.infoBox}>
+                    <Text style={styles.infoText}>
+                      Morale {getMorale(inspectedPlayer)}/100 · Rotation{' '}
+                      {inspectedPlayer.rotationMinutes} min · Durability{' '}
+                      {inspectedPlayer.ratings.durability} · Games missed{' '}
+                      {inspectedPlayer.gamesMissed ?? 0}
+                    </Text>
+                    <Text style={styles.infoText}>
+                      Injury:{' '}
+                      {inspectedPlayer.injury
+                        ? `${inspectedPlayer.injury.daysRemaining}d remaining`
+                        : 'none'}
+                      {' · '}OVR {inspectedPlayer.ratings.overall} / POT{' '}
+                      {inspectedPlayer.ratings.potential}
+                    </Text>
+                  </View>
+                </>
+              )}
+
               <Text style={styles.modalSection}>CONTRACT</Text>
               <View style={styles.infoBox}>
                 <Text style={styles.contractMain}>
@@ -2190,11 +2296,23 @@ export function RosterScreen({
                 {inspectedPlayer.teamId && (
                   <Text style={styles.contractNote}>Morale: {getMorale(inspectedPlayer)}/100</Text>
                 )}
+                {showIds && (
+                  <Text style={styles.contractNote}>
+                    Player ID: {inspectedPlayer.id}
+                    {inspectedPlayer.teamId ? ` · Team ID: ${inspectedPlayer.teamId}` : ''}
+                  </Text>
+                )}
               </View>
+                </>
+              )}
 
+              {inspectedTab === 'actions' && (
+                <>
               {inspectedPlayer.teamId === userTeamId && (
                 <View style={styles.gmActions}>
-                  <Text style={styles.modalSection}>ROSTER ACTIONS</Text>
+                  <Text style={[styles.modalSection, styles.modalSectionFirst]}>
+                    CONTRACT & ROLE
+                  </Text>
                   <View style={styles.minutesRow}>
                     <Text style={styles.minutesLabel}>
                       Rotation Target: {inspectedPlayer.rotationMinutes} min
@@ -2376,7 +2494,22 @@ export function RosterScreen({
                           : 'Make Starter'}
                       </Text>
                     </TouchableOpacity>
-                    {onToggleTradeBlock && (
+                  </View>
+                </View>
+              )}
+
+              {inspectedPlayer.teamId !== null && (
+                <>
+                  <Text
+                    style={[
+                      styles.modalSection,
+                      inspectedPlayer.teamId !== userTeamId && styles.modalSectionFirst,
+                    ]}
+                  >
+                    TRADE
+                  </Text>
+                  {inspectedPlayer.teamId === userTeamId && onToggleTradeBlock && (
+                    <View style={styles.gmBtnGrid}>
                       <TouchableOpacity
                         style={styles.gmActionBtn}
                         onPress={() => onToggleTradeBlock(inspectedPlayer.id)}
@@ -2386,11 +2519,88 @@ export function RosterScreen({
                             teams.find((t) => t.id === userTeamId),
                             inspectedPlayer.id
                           )
-                            ? 'Remove from Block'
+                            ? 'Remove from Trade Block'
                             : 'Put on Trade Block'}
                         </Text>
                       </TouchableOpacity>
-                    )}
+                    </View>
+                  )}
+                  <View style={styles.finderBox}>
+                    <TouchableOpacity
+                      style={styles.finderBtn}
+                      onPress={() => runTradeFinder(inspectedPlayer)}
+                    >
+                      <Text style={styles.finderBtnText}>Trade Finder</Text>
+                    </TouchableOpacity>
+                  </View>
+                  {inspectedPlayer.teamId !== userTeamId && onTradeForPlayer && (
+                    <TouchableOpacity
+                      style={[styles.signBtn, styles.signBtnFlat]}
+                      onPress={() => {
+                        onTradeForPlayer(inspectedPlayer);
+                        setInspectedPlayerId(null);
+                      }}
+                    >
+                      <Text style={styles.signBtnText}>
+                        Trade for {inspectedPlayer.firstName} {inspectedPlayer.lastName}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </>
+              )}
+
+              {inspectedPlayer.teamId === null && (
+                <>
+                  <Text style={[styles.modalSection, styles.modalSectionFirst]}>
+                    ACQUIRE
+                  </Text>
+                  {inspectedPlayer.onWaivers ? (
+                    <>
+                      <Text style={styles.noteText}>
+                        On waivers (priority #{waiverRank ?? '—'}) — claim before it clears or a
+                        CPU team with better priority does.
+                      </Text>
+                      <TouchableOpacity
+                        style={[styles.signBtn, styles.signBtnFlat]}
+                        onPress={() => {
+                          const res = onClaimWaiver?.(inspectedPlayer.id);
+                          if (res && !res.ok) {
+                            Alert.alert('Waivers', res.error ?? 'Could not claim the player.');
+                            return;
+                          }
+                          hapticSuccess();
+                          setInspectedPlayerId(null);
+                        }}
+                      >
+                        <Text style={styles.signBtnText}>Claim off Waivers</Text>
+                      </TouchableOpacity>
+                    </>
+                  ) : (
+                    <TouchableOpacity
+                      style={[styles.signBtn, styles.signBtnFlat]}
+                      onPress={() => {
+                        const res = onSignFreeAgent?.(inspectedPlayer.id);
+                        if (res && !res.ok) {
+                          // A rival-offer Alert was already shown by App; do not stack another.
+                          if (!res.handled) {
+                            Alert.alert('Free Agency', res.error ?? 'Could not sign the player.');
+                          }
+                          return;
+                        }
+                        hapticSuccess();
+                        setInspectedPlayerId(null);
+                      }}
+                    >
+                      <Text style={styles.signBtnText}>Sign to Roster</Text>
+                    </TouchableOpacity>
+                  )}
+                </>
+              )}
+
+              {inspectedPlayer.teamId === userTeamId && (
+                <>
+                  <Text style={[styles.modalSection, styles.dangerSection]}>RELEASE</Text>
+                  <View style={styles.gmBtnGrid}>
                     <TouchableOpacity
                       style={[styles.gmActionBtn, styles.gmDangerBtn]}
                       onPress={() => {
@@ -2442,78 +2652,10 @@ export function RosterScreen({
                       </TouchableOpacity>
                     )}
                   </View>
-                </View>
-              )}
-
-              {inspectedPlayer.teamId !== null && (
-                <View style={styles.finderBox}>
-                  <TouchableOpacity
-                    style={styles.finderBtn}
-                    onPress={() => runTradeFinder(inspectedPlayer)}
-                  >
-                    <Text style={styles.finderBtnText}>Trade Finder</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              {inspectedPlayer.teamId &&
-                inspectedPlayer.teamId !== userTeamId &&
-                onTradeForPlayer && (
-                  <TouchableOpacity
-                    style={styles.signBtn}
-                    onPress={() => {
-                      onTradeForPlayer(inspectedPlayer);
-                      setInspectedPlayerId(null);
-                    }}
-                  >
-                    <Text style={styles.signBtnText}>
-                      Trade for {inspectedPlayer.firstName} {inspectedPlayer.lastName}
-                    </Text>
-                  </TouchableOpacity>
-                )}
-
-              {inspectedPlayer.teamId === null && inspectedPlayer.onWaivers && (
-                <>
-                  <Text style={styles.noteText}>
-                    On waivers (priority #{waiverRank ?? '—'}) — claim before it clears or a
-                    CPU team with better priority does.
-                  </Text>
-                  <TouchableOpacity
-                    style={styles.signBtn}
-                    onPress={() => {
-                      const res = onClaimWaiver?.(inspectedPlayer.id);
-                      if (res && !res.ok) {
-                        Alert.alert('Waivers', res.error ?? 'Could not claim the player.');
-                        return;
-                      }
-                      hapticSuccess();
-                      setInspectedPlayerId(null);
-                    }}
-                  >
-                    <Text style={styles.signBtnText}>Claim off Waivers</Text>
-                  </TouchableOpacity>
                 </>
               )}
-              {inspectedPlayer.teamId === null && !inspectedPlayer.onWaivers && (
-                <TouchableOpacity
-                  style={styles.signBtn}
-                  onPress={() => {
-                    const res = onSignFreeAgent?.(inspectedPlayer.id);
-                    if (res && !res.ok) {
-                      // A rival-offer Alert was already shown by App; do not stack another.
-                      if (!res.handled) {
-                        Alert.alert('Free Agency', res.error ?? 'Could not sign the player.');
-                      }
-                      return;
-                    }
-                    hapticSuccess();
-                    setInspectedPlayerId(null);
-                  }}
-                >
-                  <Text style={styles.signBtnText}>Sign to Roster</Text>
-                </TouchableOpacity>
-              )}
 
+              <Text style={styles.modalSection}>TRACK</Text>
               <View style={styles.vsBtnRow}>
                 {onToggleWatchlist && (
                   <TouchableOpacity
@@ -2596,6 +2738,8 @@ export function RosterScreen({
                   </View>
                 </TouchableOpacity>
               </View>
+                </>
+              )}
               </ScrollView>
       </ModalShell>
       )}
@@ -3591,6 +3735,25 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   chipTextActive: {
     color: t.accentText,
   },
+  editLineupBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginHorizontal: 12,
+    marginTop: 8,
+    marginBottom: 2,
+    minHeight: 40,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: t.accentBorder,
+    backgroundColor: t.accentSoft,
+  },
+  editLineupBtnText: {
+    color: t.accentText,
+    fontSize: 14,
+    fontWeight: '800',
+  },
   tabFilterRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -3783,13 +3946,45 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   playerModalScrollContent: {
     paddingBottom: 8,
   },
-  playerModalTitleWrap: { flex: 1 },
+  // No flex here: these sit in a column whose height comes from the content,
+  // so flex: 1 collapsed the header to zero height and overlapped the scroll.
+  playerModalTitleWrap: {},
   playerTeamBand: {
     height: 4,
     borderRadius: 2,
     marginBottom: 10,
   },
-  playerHero: { flex: 1, flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  playerHero: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  detailTabs: {
+    flexDirection: 'row',
+    gap: 6,
+    marginBottom: 10,
+    backgroundColor: t.inset,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: t.borderSoft,
+    padding: 4,
+  },
+  detailTab: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 36,
+    borderRadius: 8,
+  },
+  detailTabActive: {
+    backgroundColor: t.accentSoft,
+    borderWidth: 1,
+    borderColor: t.accentBorder,
+  },
+  detailTabText: {
+    color: t.textMuted,
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  detailTabTextActive: {
+    color: t.accentText,
+  },
   playerHeroNameRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -3828,7 +4023,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
   },
-  vsBtnRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
+  vsBtnRow: { flexDirection: 'row', gap: 8, marginTop: 0 },
   vsBtnHalf: { flex: 1 },
   watchBtnActive: {
     backgroundColor: t.accentSoft,
@@ -3909,7 +4104,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     textAlign: 'center',
   },
   cmpWin: { color: t.success },
-  modalTitle: { color: t.text, fontSize: 17, fontWeight: '800', flexShrink: 1 },
+  modalTitle: { color: t.text, fontSize: 20, fontWeight: '800', flexShrink: 1, lineHeight: 24 },
   modalSub: { color: t.textMuted, fontSize: 13, marginTop: 2 },
   archetypeBadge: {
     alignSelf: 'flex-start',
@@ -3935,6 +4130,39 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     marginBottom: 6,
   },
   modalSectionFirst: { marginTop: 2 },
+  detailStatRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 6,
+  },
+  detailStatBox: {
+    flex: 1,
+    backgroundColor: t.inset,
+    borderWidth: 1,
+    borderColor: t.border,
+    borderTopWidth: 3,
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  detailStatNum: {
+    color: t.text,
+    fontSize: 26,
+    fontWeight: '400',
+    lineHeight: 30,
+    fontVariant: ['tabular-nums'],
+  },
+  detailStatLabel: {
+    color: t.textDim,
+    fontSize: 11,
+    fontWeight: '900',
+    letterSpacing: 1,
+    marginTop: 2,
+  },
+  attributesWrap: {
+    marginTop: 2,
+    marginBottom: 2,
+  },
   statGrid: {
     flexDirection: 'row',
     backgroundColor: t.inset,
@@ -3968,6 +4196,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   contractMain: { color: t.text, fontSize: 14, fontWeight: '800' },
   contractNote: { color: t.textMuted, fontSize: 13, lineHeight: 18, marginTop: 5 },
   gmActions: { gap: 8, marginTop: 0 },
+  dangerSection: { color: t.danger },
+  signBtnFlat: { marginTop: 0 },
   minutesRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',

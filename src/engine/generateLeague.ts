@@ -240,39 +240,143 @@ export const emptyStats = (): SeasonStats => ({
   ftAttempted: 0,
 });
 
-function positionOffset(
-  position: Position,
-  attr: keyof Omit<PlayerRatings, 'overall' | 'potential'>
-): number {
-  const table: Record<
-    Position,
-    Partial<Record<keyof Omit<PlayerRatings, 'overall' | 'potential'>, number>>
-  > = {
-    PG: {
-      passing: 11, ballHandling: 11, perimeterDefense: 4, steals: 5, speed: 8,
-      finishing: -3, closeRange: -6, offensiveRebounding: -14, defensiveRebounding: -9,
-      interiorDefense: -16, blocks: -14, strength: -8, vertical: 0,
-    },
-    SG: {
-      threePoint: 8, midRange: 6, perimeterDefense: 4, ballHandling: 4, speed: 5,
-      offensiveRebounding: -10, defensiveRebounding: -6, interiorDefense: -12, blocks: -10, strength: -4,
-    },
-    SF: {
-      perimeterDefense: 5, interiorDefense: 2, finishing: 3, midRange: 3,
-      strength: 3, vertical: 3, hustle: 3,
-    },
-    PF: {
-      closeRange: 6, finishing: 5, offensiveRebounding: 8, defensiveRebounding: 7,
-      interiorDefense: 6, blocks: 5, strength: 7, vertical: 5,
-      ballHandling: -7, passing: -5, speed: -5,
-    },
-    C: {
-      closeRange: 10, finishing: 8, offensiveRebounding: 13, defensiveRebounding: 14,
-      interiorDefense: 13, blocks: 12, strength: 13,
-      ballHandling: -14, passing: -7, threePoint: -14, midRange: -7, speed: -11,
-    },
-  };
-  return table[position][attr] ?? 0;
+type SkillKey = keyof Omit<PlayerRatings, 'overall' | 'potential'>;
+
+const POSITION_OFFSETS: Record<Position, Partial<Record<SkillKey, number>>> = {
+  PG: {
+    passing: 11, ballHandling: 11, perimeterDefense: 4, steals: 5, speed: 8,
+    finishing: -3, closeRange: -6, offensiveRebounding: -14, defensiveRebounding: -9,
+    interiorDefense: -16, blocks: -14, strength: -8, vertical: 0,
+  },
+  SG: {
+    threePoint: 8, midRange: 6, perimeterDefense: 4, ballHandling: 4, speed: 5,
+    offensiveRebounding: -10, defensiveRebounding: -6, interiorDefense: -12, blocks: -10, strength: -4,
+  },
+  SF: {
+    perimeterDefense: 5, interiorDefense: 2, finishing: 3, midRange: 3,
+    strength: 3, vertical: 3, hustle: 3,
+  },
+  PF: {
+    closeRange: 6, finishing: 5, offensiveRebounding: 8, defensiveRebounding: 7,
+    interiorDefense: 6, blocks: 5, strength: 7, vertical: 5,
+    ballHandling: -7, passing: -5, speed: -5,
+  },
+  C: {
+    closeRange: 10, finishing: 8, offensiveRebounding: 13, defensiveRebounding: 14,
+    interiorDefense: 13, blocks: 12, strength: 13,
+    ballHandling: -14, passing: -7, threePoint: -14, midRange: -7, speed: -11,
+  },
+};
+
+function positionOffset(position: Position, attr: SkillKey): number {
+  return POSITION_OFFSETS[position][attr] ?? 0;
+}
+
+const SKILL_KEYS: SkillKey[] = [
+  'finishing', 'closeRange', 'midRange', 'threePoint', 'freeThrow', 'passing',
+  'ballHandling', 'offensiveRebounding', 'offenseIQ', 'perimeterDefense',
+  'interiorDefense', 'steals', 'blocks', 'defensiveRebounding', 'defenseIQ',
+  'speed', 'strength', 'vertical', 'hustle', 'stamina', 'durability',
+];
+
+/**
+ * Position-aware weights for the overall rating. A guard's overall is built
+ * mostly from shooting, handling, passing and perimeter defense; big-man
+ * attributes carry small weights, so a guard's weak interior defense hardly
+ * lowers his overall (and the reverse for a center).
+ */
+const OVERALL_WEIGHTS: Record<Position, Record<SkillKey, number>> = {
+  PG: {
+    finishing: 1.25, closeRange: 0.1, midRange: 1.75, threePoint: 2.5, freeThrow: 1,
+    passing: 2, ballHandling: 2.5, offensiveRebounding: 0.05, offenseIQ: 1.5,
+    perimeterDefense: 0.5, interiorDefense: 0.05, steals: 0.25, blocks: 0.05,
+    defensiveRebounding: 0.05, defenseIQ: 0.25, speed: 1, strength: 0.05,
+    vertical: 0.1, hustle: 0.25, stamina: 0.25, durability: 0.25,
+  },
+  SG: {
+    finishing: 1.5, closeRange: 0.5, midRange: 1.75, threePoint: 2.25, freeThrow: 1,
+    passing: 1, ballHandling: 1.5, offensiveRebounding: 0.1, offenseIQ: 1.25,
+    perimeterDefense: 0.75, interiorDefense: 0.1, steals: 0.5, blocks: 0.1,
+    defensiveRebounding: 0.15, defenseIQ: 0.5, speed: 1.25, strength: 0.1,
+    vertical: 0.25, hustle: 0.25, stamina: 0.25, durability: 0.25,
+  },
+  SF: {
+    finishing: 1.5, closeRange: 0.75, midRange: 1.25, threePoint: 1.5, freeThrow: 0.75,
+    passing: 1.25, ballHandling: 1.25, offensiveRebounding: 0.25, offenseIQ: 1.25,
+    perimeterDefense: 1.25, interiorDefense: 0.5, steals: 0.75, blocks: 0.35,
+    defensiveRebounding: 0.35, defenseIQ: 0.75, speed: 1, strength: 0.6,
+    vertical: 0.6, hustle: 0.5, stamina: 0.25, durability: 0.25,
+  },
+  PF: {
+    finishing: 1.5, closeRange: 1.75, midRange: 0.75, threePoint: 0.75, freeThrow: 0.5,
+    passing: 0.5, ballHandling: 0.35, offensiveRebounding: 1.25, offenseIQ: 0.75,
+    perimeterDefense: 0.35, interiorDefense: 1.5, steals: 0.35, blocks: 1.25,
+    defensiveRebounding: 1.5, defenseIQ: 0.6, speed: 0.35, strength: 1.25,
+    vertical: 0.6, hustle: 0.6, stamina: 0.35, durability: 0.35,
+  },
+  C: {
+    finishing: 1.5, closeRange: 2, midRange: 0.4, threePoint: 0.15, freeThrow: 0.4,
+    passing: 0.4, ballHandling: 0.15, offensiveRebounding: 1.5, offenseIQ: 0.6,
+    perimeterDefense: 0.3, interiorDefense: 2, steals: 0.3, blocks: 1.75,
+    defensiveRebounding: 1.75, defenseIQ: 0.6, speed: 0.3, strength: 1.5,
+    vertical: 0.9, hustle: 0.7, stamina: 0.35, durability: 0.35,
+  },
+};
+
+/**
+ * Weighted-average shift from the position generation offsets. Subtracting it
+ * during league generation keeps the overall scale in line with the old plain
+ * average, so the league talent mean does not move with the new weights.
+ */
+const POSITION_OVERALL_BIAS: Record<Position, number> = (() => {
+  const out = {} as Record<Position, number>;
+  for (const pos of Object.keys(POSITION_OFFSETS) as Position[]) {
+    const weights = OVERALL_WEIGHTS[pos];
+    let weighted = 0;
+    let total = 0;
+    let plain = 0;
+    for (const key of SKILL_KEYS) {
+      const w = weights[key];
+      weighted += w * positionOffset(pos, key);
+      total += w;
+      plain += positionOffset(pos, key);
+    }
+    out[pos] = weighted / total - plain / SKILL_KEYS.length;
+  }
+  return out;
+})();
+
+/** Weighted average of the position-weighted skills before calibration. */
+function weightedOverallRaw(ratings: PlayerRatings, position: Position): number {
+  const weights = OVERALL_WEIGHTS[position];
+  let sum = 0;
+  let total = 0;
+  for (const key of SKILL_KEYS) {
+    const w = weights[key];
+    sum += ratings[key] * w;
+    total += w;
+  }
+  return sum / total;
+}
+
+/**
+ * Position-aware overall. The positional generation offsets give each
+ * position's weighted average a fixed head start (a point guard gets credit
+ * for his passing and handle, a center for his paint skills); subtracting
+ * POSITION_OVERALL_BIAS keeps the scale fair at normal talent levels. The
+ * adjustment fades out near the top, so a star with 99s in his key skills can
+ * reach 99 without needing 99s in attributes that do not fit his role (e.g. a
+ * guard's interior defense). A high-end curve above 87 then lets peak stars
+ * separate from ordinary starters.
+ */
+export function overallForRatings(ratings: PlayerRatings, position: Position): number {
+  const raw = weightedOverallRaw(ratings, position);
+  // At raw 84 the bias applies in full; by raw 99 it has faded to zero so a
+  // maxed-out player can actually reach 99 overall.
+  const eliteFraction = clamp((raw - 83) / 16, 0, 1);
+  const adjusted = raw - POSITION_OVERALL_BIAS[position] * (1 - eliteFraction);
+  const curved = adjusted <= 87 ? adjusted : 87 + (adjusted - 87) * 1.48;
+  return Math.round(clamp(curved, 40, 99));
 }
 
 /**
@@ -282,9 +386,9 @@ function positionOffset(
  * the 26-33 prime and veteran window, with only a few young standouts.
  */
 const TALENT_OFFSET_BY_AGE: Record<number, number> = {
-  19: -9, 20: -8, 21: -7, 22: -6, 23: -5, 24: -3, 25: -1.5,
-  26: -0.5, 27: 0, 28: 0, 29: 0, 30: 0, 31: -0.5, 32: -1,
-  33: -1.5, 34: -2.5, 35: -4, 36: -6, 37: -8, 38: -10,
+  19: -9, 20: -9, 21: -11, 22: -10, 23: -9, 24: -3, 25: -1.5,
+  26: -0.5, 27: 0, 28: 0, 29: 0, 30: 0, 31: -1, 32: -5,
+  33: -5.5, 34: -5.5, 35: -5, 36: -5.5, 37: -6, 38: -6.5,
 };
 
 function ageTalentOffset(age: number): number {
@@ -327,48 +431,9 @@ function buildRatingsForTalent(
   const stamina = r('stamina');
   const durability = r('durability');
 
-  const overall = Math.round(
-    clamp(
-      (finishing +
-        closeRange +
-        midRange +
-        threePoint +
-        freeThrow +
-        passing +
-        ballHandling +
-        offensiveRebounding +
-        offenseIQ +
-        perimeterDefense +
-        interiorDefense +
-        steals +
-        blocks +
-        defensiveRebounding +
-        defenseIQ +
-        speed +
-        strength +
-        vertical +
-        hustle +
-        stamina +
-        durability) /
-        21,
-      40,
-      99
-    )
-  );
-
-  // The development roll is still drawn for every age band in the same order
-  // so seeded leagues keep the same random stream. For young players the room
-  // is added to the prime level (not the current overall), so starting lower
-  // as a teenager does not lower the ceiling.
-  const growthRoom = age <= 25 ? randInt(1, 9) : age <= 28 ? randInt(0, 4) : 0;
-  const potential =
-    age <= 28
-      ? Math.round(clamp(Math.max(overall, primeTalent + growthRoom), overall, 99))
-      : overall;
-
-  return {
-    overall,
-    potential,
+  const baseRatings: PlayerRatings = {
+    overall: 0,
+    potential: 0,
     finishing,
     closeRange,
     midRange,
@@ -391,6 +456,19 @@ function buildRatingsForTalent(
     stamina,
     durability,
   };
+  const overall = overallForRatings(baseRatings, position);
+
+  // The development roll is still drawn for every age band in the same order
+  // so seeded leagues keep the same random stream. For young players the room
+  // is added to the prime level (not the current overall), so starting lower
+  // as a teenager does not lower the ceiling.
+  const growthRoom = age <= 25 ? randInt(1, 9) : age <= 28 ? randInt(0, 4) : 0;
+  const potential =
+    age <= 28
+      ? Math.round(clamp(Math.max(overall, primeTalent + growthRoom), overall, 99))
+      : overall;
+
+  return { ...baseRatings, overall, potential };
 }
 
 /**
@@ -453,14 +531,19 @@ function buildContractForPlayer(
   // money doesn't track current OVR — aging vets stay overpaid, late bloomers
   // stay cheap. Draw it for every player in range (even when the result is not
   // used) so seeded leagues keep the same random stream as before.
+  // Draw the contract variance using the plain (unweighted) skill average so
+  // seeded leagues keep the exact random draw pattern of the old formula.
+  const plainOverall = Math.round(
+    SKILL_KEYS.reduce((sum, key) => sum + player.ratings[key], 0) / SKILL_KEYS.length
+  );
   let factor = 1;
-  if (overall > 57 && overall < 90) {
+  if (plainOverall > 57 && plainOverall < 90) {
     factor = 0.7 + Math.random() * 0.6; // uniform 0.70-1.30, mean ~1.0
     factor *= 1 + (age - 27) * 0.01; // vets drift up (paid for their prime), kids drift down
     factor = clamp(factor, 0.6, 1.45);
   }
   const rolledYears = unassigned ? 0 : overall >= 82 ? randInt(2, 4) : randInt(1, 3);
-  const playerOption = !unassigned && overall >= 80 && age >= 26 && Math.random() < 0.35;
+  const playerOption = !unassigned && plainOverall >= 80 && age >= 26 && Math.random() < 0.35;
 
   if (yearsPro < VETERAN_MINIMUM_YEARS) {
     const pick = rookieScalePickForOverall(overall);
@@ -567,30 +650,10 @@ function heightForPosition(position: Position): number {
   }
 }
 
-export function recalculateOverall(ratings: PlayerRatings): number {
-  const sum =
-    ratings.finishing +
-    ratings.closeRange +
-    ratings.midRange +
-    ratings.threePoint +
-    ratings.freeThrow +
-    ratings.passing +
-    ratings.ballHandling +
-    ratings.offensiveRebounding +
-    ratings.offenseIQ +
-    ratings.perimeterDefense +
-    ratings.interiorDefense +
-    ratings.steals +
-    ratings.blocks +
-    ratings.defensiveRebounding +
-    ratings.defenseIQ +
-    ratings.speed +
-    ratings.strength +
-    ratings.vertical +
-    ratings.hustle +
-    ratings.stamina +
-    ratings.durability;
-  return Math.round(clamp(sum / 21, 40, 99));
+export function recalculateOverall(ratings: PlayerRatings, position?: Position): number {
+  if (position) return overallForRatings(ratings, position);
+  const sum = SKILL_KEYS.reduce((total, key) => total + ratings[key], 0);
+  return Math.round(clamp(sum / SKILL_KEYS.length, 40, 99));
 }
 
 /**
@@ -609,15 +672,15 @@ export function createRookiePlayer(
   const talentBase = generational
     ? clamp(gaussianRandom(89, 1.3), 87, 92.5)
     : clamp(gaussianRandom(talentMean, 6.5), 55, 88);
-  let ratings = buildRatingsForTalent(talentBase, position, rawAge);
-  // A generational prospect always enters at 87+ overall: if the attribute
-  // spread lands under that line, rebuild his ratings from a higher base.
-  for (let tries = 0; generational && ratings.overall < 87 && tries < 2; tries += 1) {
-    ratings = buildRatingsForTalent(
-      Math.min(96, talentBase + (87 - ratings.overall) + 2),
-      position,
-      rawAge
-    );
+  let genBase = talentBase;
+  let ratings = buildRatingsForTalent(genBase, position, rawAge);
+  // A generational prospect always enters at 87-94 overall: adjust his
+  // generation base until the position-weighted overall lands in that band.
+  for (let tries = 0; generational && tries < 8 && (ratings.overall < 87 || ratings.overall > 94); tries += 1) {
+    genBase = ratings.overall < 87
+      ? Math.min(99, genBase + (87 - ratings.overall) + 1)
+      : Math.max(70, genBase - (ratings.overall - 94) - 1);
+    ratings = buildRatingsForTalent(genBase, position, rawAge);
   }
   // Keep rookies in line with the retirement criteria (no 21+ player below the
   // minimum rating for his age); a low-rated roll becomes a younger prospect.
@@ -667,26 +730,23 @@ export const DEFAULT_TEAM_TARGET_SPREAD = 5.2;
  */
 export const MVP_CALIBER_OVERALL = 97;
 
-const SKILL_KEYS: (keyof Omit<PlayerRatings, 'overall' | 'potential'>)[] = [
-  'finishing', 'closeRange', 'midRange', 'threePoint', 'freeThrow', 'passing',
-  'ballHandling', 'offensiveRebounding', 'offenseIQ', 'perimeterDefense',
-  'interiorDefense', 'steals', 'blocks', 'defensiveRebounding', 'defenseIQ',
-  'speed', 'strength', 'vertical', 'hustle', 'stamina', 'durability',
-];
-
 /**
  * Raises every skill evenly (clamped 35-99) until the overall reaches the
  * target, then keeps potential at least equal to the new overall. Draws no
  * random numbers, so seeded leagues keep their random stream.
  */
-export function raiseRatingsToOverall(ratings: PlayerRatings, target: number): PlayerRatings {
+export function raiseRatingsToOverall(
+  ratings: PlayerRatings,
+  target: number,
+  position?: Position
+): PlayerRatings {
   const next: PlayerRatings = { ...ratings };
   for (let guard = 0; guard < 25 && next.overall < target; guard++) {
     const shortfall = target - next.overall;
     for (const key of SKILL_KEYS) {
       next[key] = Math.round(clamp(next[key] + shortfall, 35, 99));
     }
-    next.overall = recalculateOverall(next);
+    next.overall = recalculateOverall(next, position);
   }
   next.potential = Math.min(99, Math.max(next.potential, next.overall));
   return next;
@@ -705,7 +765,7 @@ function ensureMvpCaliberPlayer(pool: Player[], capScale = 1): void {
   const prime = pool.filter((p) => p.age >= 24 && p.age <= 31);
   const candidates = prime.length > 0 ? prime : pool;
   const best = candidates.reduce((a, b) => (b.ratings.overall > a.ratings.overall ? b : a));
-  best.ratings = raiseRatingsToOverall(best.ratings, MVP_CALIBER_OVERALL);
+  best.ratings = raiseRatingsToOverall(best.ratings, MVP_CALIBER_OVERALL, best.position);
   const rostered = best.teamId !== null;
   best.contract = buildContract(
     best.age,
@@ -738,17 +798,32 @@ export function generateBellCurvePlayers(
     // average steady once the age shifts are applied), then adjusted by age:
     // young players start below their prime, veterans near their prime slip a
     // little, so most high overalls sit in the 26-33 window.
-    const primeTalent = clamp(gaussianRandom(74, 7.5), 48, 95);
+    // Late-30s veterans are a small cohort of former high-level players: a
+    // modest talent boost keeps a few of them above the age minimums instead
+    // of having every 35+ roll turned into a younger player.
+    const veteranBoost =
+      rawAge >= 38 ? 5.5 : rawAge === 37 ? 5 : rawAge === 36 ? 4.5 : rawAge === 35 ? 4 : 0;
+    const primeTalent = clamp(gaussianRandom(74, 7.5) + veteranBoost, 48, 95);
     const talentBase = primeTalent + ageTalentOffset(rawAge);
     const ratings = buildRatingsForTalent(talentBase, position, rawAge, primeTalent);
     // A player must meet the league's retirement criteria for his age, so a
     // low-rated player cannot be old (no 30-year-old 63 OVR). Old low-rated
     // rolls become younger players instead.
     const id = `p-${String(i + 1).padStart(3, '0')}`;
+    // Keep the random stream identical to the old overall formula: only the
+    // plain-average clamp consumed a roll, so draw it under that same test.
+    const plainOverall = Math.round(
+      SKILL_KEYS.reduce((s, k) => s + ratings[k], 0) / SKILL_KEYS.length
+    );
+    const plainClamped = Math.min(rawAge, maxAgeForOverall(plainOverall)) !== rawAge;
     const age = Math.min(rawAge, maxAgeForOverall(ratings.overall));
-    if (age !== rawAge) {
-      const growthRoom = age <= 25 ? randInt(1, 9) : age <= 28 ? randInt(0, 4) : 0;
-      ratings.potential = Math.round(clamp(ratings.overall + growthRoom, ratings.overall, 99));
+    if (age !== rawAge || plainClamped) {
+      const growthRoom = plainClamped
+        ? age <= 25 ? randInt(1, 9) : age <= 28 ? randInt(0, 4) : 0
+        : age <= 25 ? 4 : age <= 28 ? 2 : 0;
+      if (age !== rawAge) {
+        ratings.potential = Math.round(clamp(ratings.overall + growthRoom, ratings.overall, 99));
+      }
     }
     const { firstName, lastName } = drawName(usedNames);
 

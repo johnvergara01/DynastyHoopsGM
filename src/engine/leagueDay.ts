@@ -1,3 +1,4 @@
+import { isHumanTeam } from './teamControl';
 import { generateCpuTradeOffer, runCpuRosterManagement, runCpuTrades } from './cpuAI';
 import {
   getSeasonPhase,
@@ -12,6 +13,8 @@ import {
   tradeDeadlineDay,
 } from './schedule';
 import { processWaiversDay, WAIVER_WINDOW_DAYS } from './waivers';
+import { resolvePendingCpuTrades } from './pendingTrades';
+import { resolveThreeTeamProposals } from './pendingThreeTeamTrades';
 import { awardRaceCheckpoints, midseasonAwardRaceNews } from './awardRace';
 import { GameInjuryEvent, GameSimulationResult } from './simulateGame';
 import {
@@ -287,7 +290,7 @@ function signPlayoffInjuryReplacements(
   const signedPlayerIds = new Set<string>();
 
   for (const baseTeam of teams) {
-    if (baseTeam.id === userTeamId || baseTeam.ownerUserId) continue;
+    if (isHumanTeam(baseTeam, userTeamId)) continue;
     if (!aliveTeamIds.has(baseTeam.id)) continue;
     if ((rosterCountByTeam.get(baseTeam.id) ?? 0) >= MAX_ROSTER_SIZE) continue;
     if (!injuredTeamIds.has(baseTeam.id)) continue;
@@ -515,14 +518,20 @@ export function simulateLeagueDay(
     };
   }
 
+  // Pending CPU trades resolve at the start of the day, before waivers/games.
+  const pendingTrades = resolvePendingCpuTrades(current);
+
   // Waiver wire runs before the day's games (no transactions during playoffs)
-  const waiverResult = processWaiversDay(current);
+  const waiverResult = processWaiversDay(resolveThreeTeamProposals(pendingTrades.snapshot));
   const pre = waiverResult.snapshot;
-  const waiverNews: LeagueNewsItem[] = waiverResult.news.map((text) => ({
-    text,
-    seasonYear: pre.league.seasonYear,
-    gameDay: pre.league.currentGameDay,
-  }));
+  const waiverNews: LeagueNewsItem[] = [
+    ...pendingTrades.news,
+    ...waiverResult.news.map((text) => ({
+      text,
+      seasonYear: pre.league.seasonYear,
+      gameDay: pre.league.currentGameDay,
+    })),
+  ];
 
   const sim = simulateCurrentGameDay(
     pre.league,
@@ -537,6 +546,7 @@ export function simulateLeagueDay(
   let nextFuturePicks = pre.futurePicks ?? [];
   let nextWaivers = pre.waivers ?? [];
   let nextOffer = pre.pendingTradeOffer ?? null;
+  let nextOffers = [...(pre.pendingTradeOffers ?? [])];
   const cpuNews: LeagueNewsItem[] = [];
 
   // Trade deadline: CPU activity spikes on the day, then the window closes
@@ -608,29 +618,25 @@ export function simulateLeagueDay(
       }
     }
 
-    // Occasionally a CPU team proactively offers the user a trade
-    const offerStale =
-      !nextOffer ||
-      current.league.currentGameDay - nextOffer.createdGameDay > 20;
-    if (!deadlinePassed && offerStale && Math.random() < (deadlineTradeDay ? 0.7 : 0.4)) {
-      const offer = generateCpuTradeOffer(
-        nextTeams,
-        nextPlayers,
-        nextFuturePicks,
-        current.userTeamId,
-        current.league.seasonYear,
-        current.league.currentGameDay,
-        sim.league.salaryCap
-      );
-      if (offer) {
-        nextOffer = offer;
-        const cpuTeam = nextTeams.find((t) => t.id === offer.fromTeamId);
-        cpuNews.push({
-          text: `TRADE OFFER: ${cpuTeam ? `${cpuTeam.city} ${cpuTeam.name}` : 'A team'} wants to trade with you — check the Trade tab`,
-          seasonYear: current.league.seasonYear,
-          gameDay: current.league.currentGameDay,
-        });
-      }
+    // Shared leagues keep a separate CPU offer for each claimed team.
+    const shared = current.userTeamId === '';
+    const targets = shared
+      ? nextTeams.filter((t) => isHumanTeam(t, '')).map((t) => t.id)
+      : [current.userTeamId];
+    for (const targetId of targets) {
+      const existing = shared ? nextOffers.find((o) => o.toTeamId === targetId) : nextOffer;
+      const stale = !existing || dayJustPlayed - existing.createdGameDay > 20;
+      if (deadlinePassed || !stale || Math.random() >= (deadlineTradeDay ? 0.7 : 0.4)) continue;
+      const offer = generateCpuTradeOffer(nextTeams, nextPlayers, nextFuturePicks, targetId,
+        current.league.seasonYear, dayJustPlayed, sim.league.salaryCap);
+      if (!offer) continue;
+      if (shared) nextOffers = [...nextOffers.filter((o) => o.toTeamId !== targetId), offer];
+      else nextOffer = offer;
+      const cpuTeam = nextTeams.find((t) => t.id === offer.fromTeamId);
+      cpuNews.push({
+        text: `TRADE OFFER: ${cpuTeam ? `${cpuTeam.city} ${cpuTeam.name}` : 'A team'} wants to trade with ${nextTeams.find((t) => t.id === targetId)?.abbreviation ?? targetId}`,
+        seasonYear: current.league.seasonYear, gameDay: dayJustPlayed,
+      });
     }
   }
 
@@ -667,6 +673,7 @@ export function simulateLeagueDay(
     futurePicks: nextFuturePicks,
     waivers: nextWaivers,
     pendingTradeOffer: nextOffer,
+    pendingTradeOffers: nextOffers,
     news: prependNews(pre, [...waiverNews, ...cpuNews, ...rsNews, ...raceNews]),
     lastSyncedAt: new Date().toISOString(),
   });
@@ -683,7 +690,7 @@ export function simulateLeagueDay(
       rosters.set(p.teamId, roster);
     }
     next = { ...next, teams: next.teams.map((team) => {
-      if (team.id === next.userTeamId || team.ownerUserId) return team;
+      if (isHumanTeam(team, next.userTeamId)) return team;
       const plan = suggestedTraining(rosters.get(team.id) ?? []);
       const intensity = team.franchisePlan?.direction === 'contender' ? 'low' : plan.intensity;
       return { ...team, trainingFocus: plan.focus, trainingIntensity: intensity };

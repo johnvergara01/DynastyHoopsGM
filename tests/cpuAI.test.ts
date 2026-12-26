@@ -502,11 +502,8 @@ interface TradeWorld {
   futurePicks: FutureDraftPick[];
 }
 
-let cachedWorld: CpuWorld | null = null;
-
-function getWorld(): CpuWorld {
-  if (cachedWorld) return cachedWorld;
-  cachedWorld = withSeededRandom(20261221, () => {
+function buildCpuWorld(worldSeed: number): CpuWorld {
+  return withSeededRandom(worldSeed, () => {
     const gen = generateBellCurveLeague(10, 9, 40);
     const userTeamId = gen.teams[0].id;
     const claimedTeamId = gen.teams[1].id;
@@ -523,6 +520,15 @@ function getWorld(): CpuWorld {
     );
     return { teams: ai.teams, players: ai.players, picks, userTeamId, claimedTeamId };
   });
+}
+
+let cachedWorld: CpuWorld | null = null;
+
+function getWorld(): CpuWorld {
+  if (cachedWorld) return cachedWorld;
+  // Seed 4 keeps the trade and offer fixtures populated after the
+  // position-weighted overall and age-distribution updates changed values.
+  cachedWorld = buildCpuWorld(4);
   return cachedWorld;
 }
 
@@ -905,7 +911,9 @@ test('runCpuTrades: CPU deals can carry protected picks and swap rights', () => 
 // ---------------------------------------------------------------------------
 
 test('runCpuTrades: CPU three-team deals are legal, keep rosters valid and never touch user teams', () => {
-  const w = getWorld();
+  // Seed 89 produces CPU three-team deals across the 40 runs after the
+  // position-weighted overall and age-distribution updates changed values.
+  const w = buildCpuWorld(89);
   const pristine = cloneTradeWorld(w);
   let threeTeamDeals = 0;
   let totalTrades = 0;

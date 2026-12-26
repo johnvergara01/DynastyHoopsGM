@@ -1,3 +1,4 @@
+import { isHumanTeam } from './teamControl';
 import { projectedPayroll, runCpuRosterManagement, runCpuTrades } from './cpuAI';
 import {
   computeDraftOrder,
@@ -60,6 +61,7 @@ import {
   PlayerAwards,
   PlayerContract,
   PlayerRatings,
+  Position,
   SeasonHistoryEntry,
   SeasonStats,
   Team,
@@ -326,13 +328,14 @@ function applyProgressionDelta(
   start: PlayerRatings,
   current: PlayerRatings,
   target: PlayerRatings,
-  age: number
+  age: number,
+  position: Position
 ): PlayerRatings {
   const next: PlayerRatings = { ...current, potential: target.potential };
   for (const key of PROGRESSION_SKILL_KEYS) {
     next[key] = clamp(current[key] + (target[key] - start[key]), 35, 99);
   }
-  next.overall = recalculateOverall(next);
+  next.overall = recalculateOverall(next, position);
   if (age <= 27 && next.overall > next.potential) next.overall = next.potential;
   if (next.potential < next.overall) next.potential = next.overall;
   return next;
@@ -341,6 +344,7 @@ function applyProgressionDelta(
 function progressPlayerRatings(
   ratings: PlayerRatings,
   age: number,
+  position: Position,
   majorInjury = false,
   gamesPlayed = 0,
   minutesPlayed = 0
@@ -422,7 +426,7 @@ function progressPlayerRatings(
     }
   }
 
-  next.overall = recalculateOverall(next);
+  next.overall = recalculateOverall(next, position);
   // Cap growth at potential through age 27 unless the player already exceeded it
   if (age <= 27 && next.overall > ratings.potential) {
     next.overall = ratings.potential;
@@ -621,11 +625,18 @@ export function* beginOffseasonSteps(
     const progressTarget = progressPlayerRatings(
       { ...startRatings, potential: potentialUpdate.potential },
       nextAge,
+      p.position,
       majorInjury,
       p.seasonStats.gamesPlayed,
       p.seasonStats.minutes
     );
-    const nextRatings = applyProgressionDelta(startRatings, p.ratings, progressTarget, nextAge);
+    const nextRatings = applyProgressionDelta(
+      startRatings,
+      p.ratings,
+      progressTarget,
+      nextAge,
+      p.position
+    );
     if (potentialUpdate.reason === 'injury' && potentialUpdate.change <= -2) {
       potentialNews.push(
         `${p.firstName} ${p.lastName}: major injury lowers his potential to ${nextRatings.potential}`
@@ -723,7 +734,7 @@ export function* beginOffseasonSteps(
         { ...p, ratings: nextRatings },
         capScaleFor(league.salaryCap)
       );
-      if (p.teamId === userTeamId) {
+      if (isHumanTeam(teams.find((t) => t.id === p.teamId), userTeamId)) {
         teamOptionIds.push(p.id);
       } else {
         const abbr = abbrOf(teams, p.teamId);
@@ -1238,7 +1249,7 @@ function* drawDraftLotterySteps(
     }
     if (!expiring.has(p.id) || p.teamId === null) return p;
     const team = snapshot.teams.find((t) => t.id === p.teamId);
-    const isHuman = p.teamId === snapshot.userTeamId || Boolean(team?.ownerUserId);
+    const isHuman = isHumanTeam(team, snapshot.userTeamId);
     const name = `${p.firstName} ${p.lastName}`;
 
     if (isHuman) {
@@ -1420,7 +1431,7 @@ export function advanceToFreeAgency(snapshot: LeagueSnapshot): ActionResult<Leag
 function trimCpuRosters(players: Player[], teams: Team[], userTeamId: string): Player[] {
   let next = players;
   for (const team of teams) {
-    if (team.id === userTeamId || team.ownerUserId) continue;
+    if (isHumanTeam(team, userTeamId)) continue;
     // Trim standard players only: two-way deals live in their own slots.
     const roster = next
       .filter((p) => p.teamId === team.id && !isTwoWayPlayer(p))
@@ -1634,7 +1645,7 @@ export function startNextSeason(input: LeagueSnapshot): ActionResult<LeagueSnaps
 // ---------------------------------------------------------------------------
 
 /** Trims the user's roster to the limit and fills it to 13 with the best affordable free agents. */
-function autoFixUserRoster(snapshot: LeagueSnapshot): LeagueSnapshot {
+export function autoFixUserRoster(snapshot: LeagueSnapshot): LeagueSnapshot {
   const uid = snapshot.userTeamId;
   let players = snapshot.players;
   // Keep the updated teams: a mid-level signing sets usedMidLevelException and

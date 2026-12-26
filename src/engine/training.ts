@@ -363,7 +363,7 @@ export function applyTrainingProgress(snapshot: LeagueSnapshot): LeagueSnapshot 
           // Keep overall consistent with the sub-ratings; never drop it and
           // never move it above the player's ceiling.
           next.overall = Math.min(
-            Math.max(ratings.overall, recalculateOverall(next)),
+            Math.max(ratings.overall, recalculateOverall(next, player.position)),
             Math.max(ratings.overall, ratings.potential)
           );
           nextRatings = next;

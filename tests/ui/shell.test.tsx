@@ -48,6 +48,27 @@ describe('OnboardingModal', () => {
   });
 });
 
+test('new league draft timer choices call the selection callback', async () => {
+  const onSelectDraftTimer = jest.fn();
+  await render(
+    <OnboardingModal
+      visible
+      teams={makeTestTeams()}
+      userTeamId={USER_TEAM_ID}
+      teamQuality="random"
+      draftTimerMinutes={5}
+      onSelectDraftTimer={onSelectDraftTimer}
+      onSelectQuality={jest.fn()}
+      onPickTeam={jest.fn()}
+      onDismiss={jest.fn()}
+      theme={theme}
+    />
+  );
+  expect(screen.getByText('DRAFT PICK TIMER')).toBeTruthy();
+  await fireEvent.press(screen.getByLabelText('10 minute draft timer'));
+  expect(onSelectDraftTimer).toHaveBeenCalledWith(10);
+});
+
 describe('SettingsModal', () => {
   test('shows the shared hub and changes team from the franchise panel', async () => {
     const onSelectUserTeam = jest.fn();
@@ -100,6 +121,52 @@ describe('SettingsModal', () => {
     await fireEvent.press(screen.getByLabelText('Auto-stop long sims off'));
     expect(onToggleStopOnEvents).toHaveBeenCalledWith(false);
     expect(screen.getByLabelText('Auto-stop long sims on')).toBeTruthy();
+  });
+
+  test('sim while away toggle calls back in local mode', async () => {
+    const onToggleAutoSimAway = jest.fn();
+    await render(
+      <SettingsModal
+        visible
+        onClose={jest.fn()}
+        snapshot={makeTestLeague()}
+        hasLeague
+        isCloudConfigured={false}
+        cloudOffline={false}
+        isSyncing={false}
+        onSyncServer={jest.fn()}
+        onJoinCloudLeague={jest.fn()}
+        onNewLeague={jest.fn()}
+        autoSimAway={false}
+        onToggleAutoSimAway={onToggleAutoSimAway}
+      />
+    );
+    await fireEvent.press(screen.getByLabelText('Sim while away on'));
+    expect(onToggleAutoSimAway).toHaveBeenCalledWith(true);
+  });
+
+  test('sim while away toggle is forced on for cloud leagues', async () => {
+    const onToggleAutoSimAway = jest.fn();
+    await render(
+      <SettingsModal
+        visible
+        onClose={jest.fn()}
+        snapshot={makeTestLeague()}
+        hasLeague
+        isCloudConfigured
+        cloudOffline={false}
+        isSyncing={false}
+        onSyncServer={jest.fn()}
+        onJoinCloudLeague={jest.fn()}
+        onNewLeague={jest.fn()}
+        autoSimAway={false}
+        onToggleAutoSimAway={onToggleAutoSimAway}
+      />
+    );
+    const onChip = screen.getByLabelText('Sim while away on');
+    expect(onChip.props.accessibilityState?.disabled ?? onChip.props.disabled).toBeTruthy();
+    await fireEvent.press(onChip);
+    expect(onToggleAutoSimAway).not.toHaveBeenCalled();
   });
 });
 
