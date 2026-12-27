@@ -911,9 +911,10 @@ test('runCpuTrades: CPU deals can carry protected picks and swap rights', () => 
 // ---------------------------------------------------------------------------
 
 test('runCpuTrades: CPU three-team deals are legal, keep rosters valid and never touch user teams', () => {
-  // Seed 89 produces CPU three-team deals across the 40 runs after the
-  // position-weighted overall and age-distribution updates changed values.
-  const w = buildCpuWorld(89);
+  // Seed 103 produces CPU three-team deals across the 40 runs after the young
+  // contract pricing (rookie scale or half market ask) changed payrolls and
+  // values; the three-team search is rare (a few seeds in a large sweep).
+  const w = buildCpuWorld(103);
   const pristine = cloneTradeWorld(w);
   let threeTeamDeals = 0;
   let totalTrades = 0;

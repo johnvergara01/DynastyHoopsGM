@@ -5,6 +5,7 @@ import { hapticSelection } from '../app/haptics';
 import { GameSimulationResult } from '../engine/simulateGame';
 import { LeagueSnapshot } from '../engine/types';
 import { Theme, useTheme } from '../theme';
+import type { NewsDestination } from '../utils/newsLinks';
 import { DraftScreen } from './DraftScreen';
 import { HistoryScreen } from './HistoryScreen';
 import { NewsScreen } from './NewsScreen';
@@ -27,6 +28,10 @@ interface LeagueScreenProps {
   onNewsViewed?: () => void;
   /** Bump to jump to the Draft segment (draft-push notification tap). */
   draftSignal?: number;
+  /** News rows with a matching screen (trade offer, waiver claim, draft, playoffs). */
+  onNavigateNews?: (destination: NewsDestination) => void;
+  /** Opens a specific League segment (e.g. from a news row); nonce triggers it. */
+  jump?: { seg: 'news' | 'draft' | 'standings' | 'playoffs' | 'schedule'; nonce: number };
 }
 
 type Seg = 'news' | 'draft' | 'standings' | 'playoffs' | 'schedule';
@@ -50,6 +55,8 @@ export function LeagueScreen({
   unreadNews = 0,
   onNewsViewed,
   draftSignal,
+  onNavigateNews,
+  jump,
 }: LeagueScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -62,6 +69,12 @@ export function LeagueScreen({
   if ((draftSignal ?? 0) !== prevDraftSignal) {
     setPrevDraftSignal(draftSignal ?? 0);
     if (draftSignal) setSeg('draft');
+  }
+  // A news-row link lands here: jump to the requested segment.
+  const [prevJumpNonce, setPrevJumpNonce] = useState(0);
+  if (jump && jump.nonce !== prevJumpNonce) {
+    setPrevJumpNonce(jump.nonce);
+    setSeg(jump.seg);
   }
 
   // Viewing the News feed marks the wire as read
@@ -115,7 +128,11 @@ export function LeagueScreen({
               ))}
             </View>
             {newsTab === 'news' ? (
-              <NewsScreen snapshot={snapshot} onMarkAllRead={onNewsViewed} />
+              <NewsScreen
+                snapshot={snapshot}
+                onMarkAllRead={onNewsViewed}
+                onNavigate={onNavigateNews}
+              />
             ) : (
               <HistoryScreen snapshot={snapshot} />
             )}

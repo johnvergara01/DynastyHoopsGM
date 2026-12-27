@@ -34,6 +34,8 @@ export interface AppSettings {
   showStorageInfo: boolean;
   /** Debug: records recent actions to a log shown in Settings. */
   debugActionLog: boolean;
+  /** Last trade partner picked per user team id (Trade screen remembers context). */
+  tradePartners?: Record<string, string>;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -53,9 +55,20 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   showPlayerNumbers: false,
   showStorageInfo: false,
   debugActionLog: false,
+  tradePartners: {},
 };
 
 export const SETTINGS_STORAGE_KEY = 'dynastyhoopsgm-settings';
+
+/** Keeps only string values from a stored team-id -> partner-id map. */
+function parseTradePartners(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [teamId, partnerId] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof partnerId === 'string' && partnerId) out[teamId] = partnerId;
+  }
+  return out;
+}
 
 /** Parses stored settings; missing or malformed fields use their defaults. */
 export function parseAppSettings(raw: string | null): AppSettings {
@@ -121,6 +134,7 @@ export function parseAppSettings(raw: string | null): AppSettings {
         typeof parsed.debugActionLog === 'boolean'
           ? parsed.debugActionLog
           : DEFAULT_APP_SETTINGS.debugActionLog,
+      tradePartners: parseTradePartners(parsed.tradePartners),
     };
   } catch {
     return DEFAULT_APP_SETTINGS;

@@ -45,6 +45,8 @@ interface DashboardScreenProps {
   onResumeControl?: () => void;
   /** Opens the shared settings hub. */
   onOpenSettings: () => void;
+  /** Opens the Trade tab (Hub trade-offer banner). */
+  onOpenTrade?: () => void;
   /** Session cache of box scores (full history loads on demand) */
   boxScores?: Record<string, GameSimulationResult>;
   /** Ids of all stored box scores, for "has box" checks */
@@ -105,6 +107,7 @@ export function DashboardScreen({
   onSyncServerTime,
   onResumeControl,
   onOpenSettings,
+  onOpenTrade,
   boxScores = EMPTY_BOX_SCORES,
   onLoadBoxScore,
 }: DashboardScreenProps) {
@@ -139,6 +142,28 @@ export function DashboardScreen({
   const teamMap = useMemo(
     () => new Map<string, Team>(teams.map((t) => [t.id, t])),
     [teams]
+  );
+
+  // Unanswered CPU trade offers for the user (legacy single slot + list, by id).
+  const incomingCpuOffers = useMemo(() => {
+    const raw = [
+      ...(snapshot.pendingTradeOffers ?? []),
+      ...(snapshot.pendingTradeOffer ? [snapshot.pendingTradeOffer] : []),
+    ];
+    const seen = new Set<string>();
+    return raw.filter((o) => {
+      if (o.toTeamId !== userTeamId || seen.has(o.id)) return false;
+      seen.add(o.id);
+      return true;
+    });
+  }, [snapshot.pendingTradeOffers, snapshot.pendingTradeOffer, userTeamId]);
+  const offerTeamNames = useMemo(
+    () =>
+      incomingCpuOffers.map((o) => {
+        const t = teamMap.get(o.fromTeamId);
+        return t ? `${t.city} ${t.name}` : o.fromTeamId;
+      }),
+    [incomingCpuOffers, teamMap]
   );
 
   const confRank = useMemo(() => {
@@ -763,6 +788,41 @@ export function DashboardScreen({
         )}
       </View>
 
+      {/* Incoming CPU trade offers surfaced on the Hub instead of only the Trade tab */}
+      {incomingCpuOffers.length > 0 && onOpenTrade && (
+        <TouchableOpacity
+          activeOpacity={0.8}
+          style={[styles.card, styles.offerCard]}
+          onPress={() => {
+            hapticSelection();
+            onOpenTrade();
+          }}
+          accessibilityRole="button"
+          accessibilityLabel={
+            incomingCpuOffers.length === 1
+              ? 'Review the new trade offer'
+              : `Review ${incomingCpuOffers.length} new trade offers`
+          }
+        >
+          <View style={styles.offerRow}>
+            <View style={styles.offerTextCol}>
+              <SectionLabel>
+                TRADE OFFER{incomingCpuOffers.length > 1 ? 'S' : ''}
+              </SectionLabel>
+              <Text style={styles.offerText}>
+                {incomingCpuOffers.length === 1
+                  ? `${offerTeamNames[0]} wants to trade with you.`
+                  : `${incomingCpuOffers.length} teams want to trade with you.`}
+              </Text>
+            </View>
+            <View style={styles.offerAction}>
+              <Text style={styles.offerActionText}>Review</Text>
+              <Icon name="chevron-right" size={16} color={theme.accentText} />
+            </View>
+          </View>
+        </TouchableOpacity>
+      )}
+
       {showSimDetails && (
         <View style={styles.card}>
           <SectionLabel>SIM DEBUG</SectionLabel>
@@ -1071,6 +1131,15 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderTopWidth: 3,
     borderTopColor: t.accent,
   },
+  offerCard: {
+    borderColor: t.accentBorder,
+    backgroundColor: t.accentSoft,
+  },
+  offerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  offerTextCol: { flex: 1, gap: 2 },
+  offerText: { color: t.text, fontSize: 13, fontWeight: '700' },
+  offerAction: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  offerActionText: { color: t.accentText, fontSize: 12, fontWeight: '800' },
   cardHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',

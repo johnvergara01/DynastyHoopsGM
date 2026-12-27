@@ -78,6 +78,7 @@ import { MainMenuScreen, type NewLeagueMode } from './src/screens/MainMenuScreen
 import { RosterScreen } from './src/screens/RosterScreen';
 import { TradeScreen } from './src/screens/TradeScreen';
 import {
+  applyDayOneTeamSetup,
   clearLocalBoxScores,
   createFreshLeagueSnapshot,
   createLeagueShellSnapshot,
@@ -145,6 +146,7 @@ import { TabBar } from './src/app/TabBar';
 import type { TabKey } from './src/app/TabBar';
 import { useCatchUpServerDays } from './src/app/useCatchUpServerDays';
 import { newsItemKey, unreadNewsCount } from './src/utils/news';
+import type { NewsDestination } from './src/utils/newsLinks';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   buildTheme,
@@ -181,6 +183,11 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('hub');
   // Bumped when a draft-push notification is tapped: LeagueScreen jumps to Draft.
   const [leagueDraftSignal, setLeagueDraftSignal] = useState(0);
+  // Bumped when a News row links to a League segment (draft / playoffs).
+  const [leagueJump, setLeagueJump] = useState<{
+    seg: 'news' | 'draft' | 'standings' | 'playoffs' | 'schedule';
+    nonce: number;
+  }>();
   // Title screen on app load. The shared settings hub opens from the main
   // menu, the Hub card and the offseason card.
   const [showMainMenu, setShowMainMenu] = useState(true);
@@ -315,7 +322,7 @@ export default function App() {
     void AsyncStorage.setItem(THEME_STORAGE_KEY, m);
   }, []);
 
-  const updateAppSetting = useCallback((key: keyof AppSettings, value: boolean) => {
+  const updateAppSetting = useCallback(<K extends keyof AppSettings,>(key: K, value: AppSettings[K]) => {
     const next = { ...appSettingsRef.current, [key]: value } as AppSettings;
     appSettingsRef.current = next;
     setAppSettings(next);
@@ -793,13 +800,15 @@ export default function App() {
   }, [simReminderKey, appSettings.autoSimWhileAway, snapshot?.league.id]);
 
   // Auto catch-up when the app returns to the foreground — the league
-  // keeps simulating on the clock while you're away.
+  // keeps simulating on the clock while you're away. Server-managed leagues
+  // pull the latest cloud state at once (inside catchUpServerDays) instead of
+  // waiting for the next poll. Native uses AppState; on web a tab can regain
+  // focus without a visibility change, so window focus is listened to as well.
   useEffect(() => {
-    const sub = AppState.addEventListener('change', (state) => {
+    const catchUpOnForeground = () => {
       const snap = snapshotRef.current;
       const boxes = boxScoresRef.current;
       if (
-        state !== 'active' ||
         !snap ||
         snap.players.length === 0 ||
         catchingUpRef.current ||
@@ -830,8 +839,28 @@ export default function App() {
           catchingUpRef.current = false;
         }
       })();
+    };
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') catchUpOnForeground();
     });
-    return () => sub.remove();
+    const web = Platform.OS === 'web' && typeof window !== 'undefined';
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        catchUpOnForeground();
+      }
+    };
+    const onFocus = () => catchUpOnForeground();
+    if (web) {
+      window.addEventListener('focus', onFocus);
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      sub.remove();
+      if (web) {
+        window.removeEventListener('focus', onFocus);
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
   }, [catchUpServerDays, runWithBusy, controller]);
 
   const handleJoinCloudLeague = useCallback(
@@ -1295,6 +1324,50 @@ export default function App() {
     [snapshot, controller, startLeagueInSlot]
   );
 
+  // News rows with a matching screen open it directly.
+  const handleNewsNavigate = useCallback((destination: NewsDestination) => {
+    if (destination === 'trade') {
+      setActiveTab('trade');
+      return;
+    }
+    if (destination === 'roster') {
+      setActiveTab('roster');
+      return;
+    }
+    setLeagueJump((prev) => ({
+      seg: destination === 'draft' ? 'draft' : 'playoffs',
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+    setActiveTab('league');
+  }, []);
+
+  // Local leagues: change the real-time sim interval. When Sim while away is
+  // on, restart the countdown from now with the new interval.
+  const handleSimIntervalChange = useCallback(
+    (hours: number) => {
+      const snap = snapshotRef.current;
+      if (!snap || !Number.isFinite(hours) || hours <= 0) return;
+      const league = { ...snap.league, simIntervalHours: hours };
+      if (appSettingsRef.current.autoSimWhileAway) {
+        league.nextSimTimestamp = new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+      }
+      void persist({ ...snap, league });
+    },
+    [persist]
+  );
+
+  // Trade screen remembers the last partner team for this franchise.
+  const handleRememberTradePartner = useCallback(
+    (partnerId: string) => {
+      const snap = snapshotRef.current;
+      if (!snap || !partnerId) return;
+      const prev = appSettingsRef.current.tradePartners ?? {};
+      if (prev[snap.userTeamId] === partnerId) return;
+      updateAppSetting('tradePartners', { ...prev, [snap.userTeamId]: partnerId });
+    },
+    [updateAppSetting]
+  );
+
   const handleTradeForPlayer = useCallback((player: { teamId: string | null; id: string }) => {
     if (!player.teamId) return;
     setTradeTarget({ teamId: player.teamId, playerIds: [player.id] });
@@ -1384,10 +1457,17 @@ export default function App() {
       const withTeam: LeagueSnapshot = { ...base, teams, userTeamId: teamId };
       // Goals belong to the franchise: keep them for the same team, but build
       // fresh goals when the GM switches franchises (or deals a new league).
-      const next =
+      const next0 =
         undealt || prevTeamId !== teamId
           ? { ...withTeam, seasonGoals: generateSeasonGoals(withTeam) }
           : ensureSeasonGoals(withTeam);
+      // Day 1 only: a newly claimed franchise gets the auto lineup/style/
+      // training setup; mid-season switches keep the team's existing plan.
+      const next =
+        (undealt || prevTeamId !== teamId) &&
+        withTeam.league.currentGameDay <= 1
+          ? applyDayOneTeamSetup(next0, teamId)
+          : next0;
       if (undealt) {
         // Game ids are not league-scoped: drop the old league's box scores so
         // the new season's games do not collide with them.
@@ -1450,7 +1530,11 @@ export default function App() {
           : t;
       });
       await clearLocalBoxScores();
-      await persist(ensureSeasonGoals({ ...dealt, teams, userTeamId: teamId }), {});
+      const picked = { ...dealt, teams, userTeamId: teamId };
+      await persist(
+        ensureSeasonGoals(applyDayOneTeamSetup(picked, teamId)),
+        {}
+      );
       setBoxScoreIds(new Set());
       setBoxScores({});
     },
@@ -1794,7 +1878,11 @@ export default function App() {
         : dealt.teams;
       void (async () => {
         await clearLocalBoxScores();
-        await persist(ensureSeasonGoals({ ...dealt, teams }), {});
+        const claimed = { ...dealt, teams };
+        await persist(
+          ensureSeasonGoals(applyDayOneTeamSetup(claimed, dealt.userTeamId)),
+          {}
+        );
         setBoxScoreIds(new Set());
         setBoxScores({});
       })();
@@ -2341,12 +2429,25 @@ export default function App() {
       onToggleStopOnEvents={(v) => updateAppSetting('stopSimOnEvents', v)}
       autoSimAway={appSettings.autoSimWhileAway}
       onToggleAutoSimAway={handleToggleAutoSimAway}
+      onSimIntervalHours={
+        !leagueSyncsToCloud(snapshot) && !snapshot.league.serverManagedClock
+          ? handleSimIntervalChange
+          : undefined
+      }
       onReplayHubTour={handleReplayHubTour}
       onRestoreSnapshot={handleRestoreSnapshot}
       onDebugAdvanceDays={handleDebugAdvanceDays}
       onDebugSkipToOffseason={() => void handleDebugSkipToOffseason()}
       lastLocalSaveAt={lastLocalSaveAt}
       debugLog={debugLog}
+      onBackToMainMenu={
+        showMainMenu
+          ? undefined
+          : () => {
+              setSettingsOpen(false);
+              setShowMainMenu(true);
+            }
+      }
     />
   );
 
@@ -2447,6 +2548,7 @@ export default function App() {
               onSyncServerTime={handleSyncServer}
               onResumeControl={() => { void persist(snapshot); }}
               onOpenSettings={() => setSettingsOpen(true)}
+              onOpenTrade={() => setActiveTab('trade')}
             />
           ) : null}
 
@@ -2497,6 +2599,8 @@ export default function App() {
               unreadNews={unreadNews}
               onNewsViewed={handleNewsViewed}
               draftSignal={leagueDraftSignal}
+              onNavigateNews={handleNewsNavigate}
+              jump={leagueJump}
             />
           )}
 
@@ -2519,6 +2623,8 @@ export default function App() {
               pendingOffer={snapshot.pendingTradeOffers?.find((o) => o.toTeamId === snapshot.userTeamId) ?? snapshot.pendingTradeOffer ?? null}
               onRespondToOffer={handleRespondToTradeOffer}
               tradeHistory={snapshot.tradeHistory ?? []}
+              rememberedPartnerId={appSettings.tradePartners?.[snapshot.userTeamId]}
+              onRememberPartner={handleRememberTradePartner}
               initialPartnerId={tradeTarget?.teamId}
               initialPartnerPlayerIds={tradeTarget?.playerIds}
               initialUserPlayerIds={tradeTarget?.userPlayerIds}
@@ -2560,6 +2666,7 @@ export default function App() {
           unreadNews={unreadNews}
           onSelectTab={(key) => {
             if (key !== 'trade') setTradeTarget(null);
+            setLeagueJump(undefined);
             setActiveTab(key);
             hapticSelection();
           }}

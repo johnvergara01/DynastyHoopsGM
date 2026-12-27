@@ -2,6 +2,7 @@ import { Player, PlayerContract, PlayerRatings, Position, SeasonStats, Team, Def
 import { offStyleOf, OffStyle, profileForRoster, strategyForStyles, suggestedStrategy } from './teamStyle';
 import {
   buildContract,
+  estimateFreeAgentSalary,
   getYearsInLeague,
   marketSalaryCurve,
   maxAgeForOverall,
@@ -500,7 +501,7 @@ export function rookieContractYears(pick: number): number {
  * - 73-77 OVR: late first-round scale (pick 15 = $4.3M at 77 down to pick 29 = $2.6M at 73)
  * - 72 and lower: second-round minimum ($1M)
  */
-function rookieScalePickForOverall(overall: number): number {
+export function rookieScalePickForOverall(overall: number): number {
   if (overall >= 78) return clamp(Math.round(1 + (90 - overall) * 1.08), 1, 14);
   if (overall >= 73) return clamp(Math.round(15 + (77 - overall) * 3.5), 15, 30);
   return 31;
@@ -512,7 +513,10 @@ function rookieScalePickForOverall(overall: number): number {
  *   rookie-scale deal: the draft slot comes from his overall (stars get
  *   #1-pick money, 78-89 get lottery money, 73-77 get late first-round money,
  *   72 and lower get the $1M second-round minimum) and the deal shortens by
- *   each season already played.
+ *   each season already played. The salary is the greater of that scale and
+ *   half his market ask (which credits young upside), so prospects with high
+ *   ceilings are not all parked on minimum deals and fresh rosters stay close
+ *   to the salary floor.
  * - Veterans at 72 OVR or lower get the $2.1M veteran minimum.
  * - Veterans from 73 to 85 OVR get the market curve with the usual 0.70-1.30
  *   contract variance ($2.1M at 72 → $12.5M at 78 → ~$21.9M at 85).
@@ -551,10 +555,16 @@ function buildContractForPlayer(
     const yearsRemaining = unassigned
       ? 0
       : clamp((scaleDeal ? rookieContractYears(pick) : 2) - yearsPro, 1, 4);
+    // Rookie-scale years: the draft-slot scale sets the floor, and the player
+    // earns at least half his market ask (which includes his youth upside).
+    // Deterministic (no random draw), so seeded leagues keep the same stream.
+    const halfAsk =
+      Math.round((0.5 * estimateFreeAgentSalary(player, capScale)) / 100_000) * 100_000;
+    const annualSalary = Math.max(rookieSalary(pick), halfAsk);
     // First-round rookie deals carry a team option on the final season.
     return buildContract(
       age,
-      rookieSalary(pick),
+      annualSalary,
       yearsRemaining,
       false,
       !unassigned && scaleDeal && yearsRemaining >= 2

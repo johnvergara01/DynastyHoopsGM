@@ -1115,6 +1115,60 @@ export function resignPlayer(
   };
 }
 
+/**
+ * Re-signs every expiring player on the user's team who will accept at his
+ * asking price for his preferred contract length, with no no-trade clause.
+ * Unhappy players (morale too low) and bought-out players stay undecided so
+ * the GM can handle them one at a time.
+ */
+export function resignAllExpiring(snapshot: LeagueSnapshot): ActionResult<LeagueSnapshot> {
+  const err = wrongPhase(snapshot, 'resign');
+  if (err) return { ok: false, error: err };
+  const off = snapshot.offseason as OffseasonState;
+  const capScale = capScaleFor(snapshot.league.salaryCap);
+  const eligible = getUserExpiringPlayers(snapshot).filter(
+    (p) =>
+      !isBlockedFromTeam(p, snapshot.userTeamId, snapshot.league.seasonYear) &&
+      !refusesContract(p)
+  );
+  if (eligible.length === 0) {
+    return { ok: false, error: 'None of your expiring players will re-sign right now.' };
+  }
+  const signed = new Map<string, string>();
+  for (const p of eligible) {
+    const length = clamp(getContractLengthPreference(p).preferredYears, 1, 4);
+    const salary = getAcceptableSalary(p, capScale, length, 0);
+    signed.set(p.id, `${p.firstName} ${p.lastName} (${length}y, ${fmtM(salary)})`);
+  }
+  const players = snapshot.players.map((p) => {
+    const note = signed.get(p.id);
+    if (!note) return p;
+    const length = clamp(getContractLengthPreference(p).preferredYears, 1, 4);
+    const salary = getAcceptableSalary(p, capScale, length, 0);
+    return {
+      ...p,
+      contract: {
+        ...buildContract(p.age, salary, length),
+        signedThisOffseason: true,
+      },
+    };
+  });
+  return {
+    ok: true,
+    data: {
+      ...snapshot,
+      players,
+      offseason: withNews(
+        {
+          ...off,
+          expiringPlayerIds: off.expiringPlayerIds.filter((id) => !signed.has(id)),
+        },
+        `You re-signed ${eligible.length} expiring player${eligible.length === 1 ? '' : 's'}: ${[...signed.values()].join(', ')}`
+      ),
+    },
+  };
+}
+
 function releaseToFreeAgency(p: Player): Player {
   return { ...p, lastTeamId: p.teamId ?? p.lastTeamId, teamId: null, rotationMinutes: 0, contract: { ...NO_CONTRACT } };
 }

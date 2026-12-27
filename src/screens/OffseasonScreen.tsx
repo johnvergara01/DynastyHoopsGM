@@ -21,6 +21,7 @@ import {
   getContractCapHit,
   getContractLengthPreference,
   getTeamPayroll,
+  isBlockedFromTeam,
   MAX_ROSTER_SIZE,
   MIN_ROSTER_SIZE,
   minimumSalaryFor,
@@ -51,6 +52,8 @@ interface OffseasonScreenProps {
   snapshot: LeagueSnapshot;
   isBusy: boolean;
   onResign: (playerId: string, years: number, salary: number, noTrade?: boolean) => boolean;
+  /** Re-signs every willing expiring player at his asking price (preferred years, no NTC). */
+  onResignAll: () => boolean;
   onLetGo: (playerId: string) => void;
   onExerciseTeamOption: (playerId: string) => void;
   onDeclineTeamOption: (playerId: string) => void;
@@ -153,6 +156,7 @@ export function OffseasonScreen({
   snapshot,
   isBusy,
   onResign,
+  onResignAll,
   onLetGo,
   onExerciseTeamOption,
   onDeclineTeamOption,
@@ -221,6 +225,16 @@ export function OffseasonScreen({
   );
 
   const expiring = useMemo(() => getUserExpiringPlayers(snapshot), [snapshot]);
+  // Players who will accept at asking price (unhappy or bought-out players stay undecided).
+  const resignEligible = useMemo(
+    () =>
+      expiring.filter(
+        (p) =>
+          !refusesContract(p) &&
+          !isBlockedFromTeam(p, userTeamId, league.seasonYear)
+      ).length,
+    [expiring, userTeamId, league.seasonYear]
+  );
   const teamOptions = useMemo(() => getUserTeamOptionPlayers(snapshot), [snapshot]);
 
   const userRoster = useMemo(
@@ -524,6 +538,42 @@ export function OffseasonScreen({
         <Text style={styles.mutedText}>
           Offer salary and length; he signs when the salary meets his asking price.
         </Text>
+
+        {expiring.length > 0 && (
+          <TouchableOpacity activeOpacity={0.7}
+            style={[
+              styles.smallBtn,
+              styles.resignAllBtn,
+              (isBusy || resignEligible === 0) && styles.disabled,
+            ]}
+            disabled={isBusy || resignEligible === 0}
+            onPress={() => {
+              hapticSelection();
+              const refusing = expiring.length - resignEligible;
+              confirm(
+                'Re-sign all',
+                `${resignEligible} expiring player${resignEligible === 1 ? '' : 's'} will re-sign at his asking price for his preferred length, with no no-trade clause.${
+                  refusing > 0
+                    ? ` ${refusing} unhappy player${refusing === 1 ? '' : 's'} will stay undecided.`
+                    : ''
+                }`,
+                () => {
+                  if (onResignAll()) {
+                    hapticSuccess();
+                    setResignFor(null);
+                  }
+                },
+                'Re-sign all'
+              );
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Re-sign all expiring players at asking price"
+          >
+            <Text style={styles.smallBtnText}>
+              Re-sign all at asking price ({resignEligible})
+            </Text>
+          </TouchableOpacity>
+        )}
 
         {expiring.length === 0 ? (
           emptyRow('info', 'No players on your roster have expiring contracts.')
@@ -1825,6 +1875,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   smallBtnGhost: { backgroundColor: t.border },
   smallBtnText: { color: t.onAccent, fontSize: 12, fontWeight: '800' },
+  resignAllBtn: { paddingVertical: 10, marginTop: 2 },
 
   btnRow: { flexDirection: 'row', gap: 6, marginTop: 4 },
   btnFlex: { flex: 1 },

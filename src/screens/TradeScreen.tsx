@@ -62,6 +62,10 @@ interface TradeScreenProps {
   onRespondToOffer?: (accept: boolean) => { ok: boolean; error?: string };
   /** Pre-select assets on mount (e.g. "Trade for him" or Trade Finder from roster) */
   initialPartnerId?: string;
+  /** Default partner when the screen opens with no explicit target (last partner used). */
+  rememberedPartnerId?: string;
+  /** Called when the GM picks a different partner team. */
+  onRememberPartner?: (partnerId: string) => void;
   initialPartnerPlayerIds?: string[];
   initialUserPlayerIds?: string[];
   initialUserPickIds?: string[];
@@ -147,6 +151,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   pendingOffer = null,
   onRespondToOffer,
   initialPartnerId,
+  rememberedPartnerId,
+  onRememberPartner,
   initialPartnerPlayerIds,
   initialUserPlayerIds,
   initialUserPickIds,
@@ -263,7 +269,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       ? initialThreeTeamTrade!.teamIds[1]
       : initialPartnerId && otherTeams.some((t) => t.id === initialPartnerId)
         ? initialPartnerId
-        : otherTeams[0]?.id ?? ''
+        : rememberedPartnerId && otherTeams.some((t) => t.id === rememberedPartnerId)
+          ? rememberedPartnerId
+          : otherTeams[0]?.id ?? ''
   );
   const [userSelected, setUserSelected] = useState<string[]>(
     threePrefill ? threePrefill.userPlayers : initialUserPlayerIds ?? []
@@ -665,6 +673,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   const handleSelectPartner = (id: string) => {
     hapticSelection();
     setPartnerId(id);
+    onRememberPartner?.(id);
     // A team cannot be both partners: drop the third team if it collides.
     if (id === thirdPartnerId) setThirdPartnerId('');
     setPartnerSelected([]);

@@ -47,6 +47,7 @@ export {
 export type { LeagueSlotInfo, LeagueSlotIndex, SlotKind } from './leagueSlots';
 
 export {
+  applyDayOneTeamSetup,
   createLeagueShellSnapshot,
   dealLeagueSnapshot,
   createFreshLeagueSnapshot,

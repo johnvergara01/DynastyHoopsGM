@@ -15,7 +15,10 @@ import {
   TeamQualityPreference,
 } from '../engine/generateLeague';
 import { capScaleFor } from '../engine/gmActions';
+import { optimizeTeamLineupAndRotation } from '../engine/cpuAI';
 import { generateSeasonSchedule } from '../engine/schedule';
+import { profileForRoster, suggestedStrategy } from '../engine/teamStyle';
+import { suggestedTraining } from '../engine/training';
 import { LeagueSnapshot, LeagueState } from '../engine/types';
 import { CURRENT_SCHEMA_VERSION } from './migrations';
 
@@ -92,6 +95,36 @@ export function dealLeagueSnapshot(
       draftYear: seasonYear + 1,
       prospects: generateDraftClass(seasonYear + 1, draftClassSizeFor(shell.teams.length)),
     },
+  };
+}
+
+/**
+ * Day-1 franchise setup: applies the same auto-optimized lineup/rotation and
+ * roster-fit style + training plan the in-game AUTO buttons offer, so a new
+ * league's user team starts ready to play instead of on deal-time defaults.
+ * Only call this when a franchise is first claimed on day 1 — it would
+ * overwrite deliberate mid-season settings otherwise.
+ */
+export function applyDayOneTeamSetup(
+  snapshot: LeagueSnapshot,
+  teamId: string
+): LeagueSnapshot {
+  if (snapshot.players.length === 0) return snapshot;
+  const team = snapshot.teams.find((t) => t.id === teamId);
+  if (!team) return snapshot;
+  const optimized = optimizeTeamLineupAndRotation(team, snapshot.players);
+  const roster = optimized.players.filter((p) => p.teamId === teamId);
+  const training = suggestedTraining(roster);
+  const nextTeam = {
+    ...optimized.team,
+    strategy: suggestedStrategy(profileForRoster(roster)),
+    trainingFocus: training.focus,
+    trainingIntensity: training.intensity,
+  };
+  return {
+    ...snapshot,
+    teams: snapshot.teams.map((t) => (t.id === teamId ? nextTeam : t)),
+    players: optimized.players,
   };
 }
 

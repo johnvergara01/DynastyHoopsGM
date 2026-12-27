@@ -81,6 +81,50 @@ describe('ScheduleScreen', () => {
     await fireEvent.press(screen.getByText('League Calendar'));
     expect(screen.getByText('My Team Schedule')).toBeTruthy();
   });
+
+  test('pins the next game and jumps to its day when tapped', async () => {
+    await render(
+      <ScheduleScreen
+        currentGameDay={1}
+        schedule={schedule}
+        teams={teams}
+        userTeamId={USER_TEAM_ID}
+        boxScores={{}}
+        boxScoreIds={new Set<string>()}
+        onLoadBoxScore={jest.fn(async () => null)}
+      />
+    );
+
+    // Day 1 has the played game; the pinned card shows the Day 2 game (at Alpine Hawks).
+    expect(screen.getByText('NEXT GAME')).toBeTruthy();
+    expect(screen.getByText(/@ Alpine Hawks/)).toBeTruthy();
+    expect(screen.getByText(/Day 2/)).toBeTruthy();
+    expect(screen.getByText(/Day 1 \(Today\)/)).toBeTruthy();
+
+    // Switch to the team list, then tap the pinned card to return to the league
+    // calendar on the next game's day.
+    await fireEvent.press(screen.getByText('League Calendar'));
+    expect(screen.getByText('My Team Schedule')).toBeTruthy();
+    await fireEvent.press(screen.getByText(/@ Alpine Hawks/));
+    expect(screen.getByText('League Calendar')).toBeTruthy();
+    expect(screen.getAllByText(/Day 2/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Day 1 \(Today\)/)).toBeNull();
+  });
+
+  test('hides the pinned card when the user has no unplayed games', async () => {
+    await render(
+      <ScheduleScreen
+        currentGameDay={2}
+        schedule={schedule.filter((g) => g.id !== 'g-2026-2-1')}
+        teams={teams}
+        userTeamId={USER_TEAM_ID}
+        boxScores={{}}
+        boxScoreIds={new Set<string>()}
+        onLoadBoxScore={jest.fn(async () => null)}
+      />
+    );
+    expect(screen.queryByText('NEXT GAME')).toBeNull();
+  });
 });
 
 describe('DraftScreen', () => {

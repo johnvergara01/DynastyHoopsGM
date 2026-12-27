@@ -12,11 +12,14 @@ import { hapticSelection } from '../app/haptics';
 import { LeagueNewsItem, LeagueSnapshot, Team } from '../engine/types';
 import { Theme, TYPE, useTheme } from '../theme';
 import { newsItemKey } from '../utils/news';
+import { newsDestination, type NewsDestination } from '../utils/newsLinks';
 
 interface NewsScreenProps {
   snapshot: LeagueSnapshot;
   /** Clears the unread news badge (same callback used when News is opened) */
   onMarkAllRead?: () => void;
+  /** Opens the screen that fits a tappable news row (trade offers, claims, draft, playoffs). */
+  onNavigate?: (destination: NewsDestination) => void;
 }
 
 type Topic = 'ALL' | 'Trades' | 'Injuries' | 'Moves' | 'Milestones' | 'Draft';
@@ -183,7 +186,7 @@ function buildWeeklyRecap(
   };
 }
 
-export function NewsScreen({ snapshot, onMarkAllRead }: NewsScreenProps) {
+export function NewsScreen({ snapshot, onMarkAllRead, onNavigate }: NewsScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [seasonFilter, setSeasonFilter] = useState<number | 'ALL'>(snapshot.league.seasonYear);
@@ -356,15 +359,41 @@ export function NewsScreen({ snapshot, onMarkAllRead }: NewsScreenProps) {
         data={items}
         keyExtractor={(_, i) => itemKeys[i] ?? String(i)}
         ListHeaderComponent={recapCard ?? undefined}
-        renderItem={({ item: n }) => (
-          <View style={styles.newsRow}>
-            <Text style={styles.newsMeta}>
-              {n.seasonYear}
-              {n.gameDay ? ` • G${n.gameDay}` : ''}
-            </Text>
-            <Text style={styles.newsText}>{n.text}</Text>
-          </View>
-        )}
+        renderItem={({ item: n }) => {
+          const dest = onNavigate ? newsDestination(n.text) : null;
+          const body = (
+            <>
+              <Text style={styles.newsMeta}>
+                {n.seasonYear}
+                {n.gameDay ? ` • G${n.gameDay}` : ''}
+              </Text>
+              <View style={styles.newsTextRow}>
+                <Text style={styles.newsText}>{n.text}</Text>
+                {dest && (
+                  <Text style={styles.newsLink}>
+                    Open {dest === 'roster' ? 'roster' : dest === 'trade' ? 'trade' : dest === 'draft' ? 'draft' : 'playoffs'} ›
+                  </Text>
+                )}
+              </View>
+            </>
+          );
+          return dest ? (
+            <TouchableOpacity
+              activeOpacity={0.7}
+              style={[styles.newsRow, styles.newsRowLink]}
+              onPress={() => {
+                hapticSelection();
+                onNavigate?.(dest);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={`Open in ${dest}: ${n.text}`}
+            >
+              {body}
+            </TouchableOpacity>
+          ) : (
+            <View style={styles.newsRow}>{body}</View>
+          );
+        }}
         ListEmptyComponent={
           allNews.length > 0 ? (
             <EmptyState icon="info" title="No news matches these filters." />
@@ -450,5 +479,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderColor: t.borderSoft,
   },
   newsMeta: { ...TYPE.small, color: t.textDim, marginBottom: 2 },
-  newsText: { color: t.textBody, fontSize: 13, lineHeight: 17 },
+  newsText: { color: t.textBody, fontSize: 13, lineHeight: 17, flex: 1 },
+  newsTextRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  newsRowLink: { borderColor: t.accentBorder },
+  newsLink: { color: t.accentText, fontSize: 12, fontWeight: '700' },
 });

@@ -16,7 +16,9 @@ import {
   autoCompleteOffseasonSteps,
   declineTeamOption,
   exerciseTeamOption,
+  getUserExpiringPlayers,
   releaseExpiringPlayer,
+  resignAllExpiring,
   resignPlayer,
   startNextSeasonSteps,
 } from '../engine/offseason';
@@ -70,6 +72,22 @@ export function OffseasonTab({
         const res = resignPlayer(snapshot, playerId, years, salary, noTrade);
         if (res.ok && res.data) {
           persist(res.data);
+          return true;
+        }
+        if (res.error) Alert.alert('Re-sign', res.error);
+        return false;
+      }}
+      onResignAll={() => {
+        const res = resignAllExpiring(snapshot);
+        if (res.ok && res.data) {
+          const count =
+            getUserExpiringPlayers(snapshot).length -
+            getUserExpiringPlayers(res.data).length;
+          offerUndo?.(
+            snapshot,
+            count === 1 ? 'Re-signed 1 player' : `Re-signed ${count} players`
+          );
+          void persist(res.data);
           return true;
         }
         if (res.error) Alert.alert('Re-sign', res.error);

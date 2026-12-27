@@ -53,7 +53,11 @@ import {
   updatePlayerMinutes,
   waivePlayer,
 } from '../src/engine/gmActions';
-import { generateBellCurveLeague } from '../src/engine/generateLeague';
+import {
+  generateBellCurveLeague,
+  rookieSalary,
+  rookieScalePickForOverall,
+} from '../src/engine/generateLeague';
 import type { Player, Position, Team } from '../src/engine/types';
 import { makePlayer, makeTeam, withSeededRandom } from './helpers';
 
@@ -175,25 +179,27 @@ test('minimum salary: $1M for players under 3 years in the league, veteran minim
   assert.match(overMinYoung.error ?? '', /cap space/i);
 });
 
-test('generated league contracts: young players get rookie scale, low-rated veterans get the $2.1M veteran minimum', () => {
+test('generated league contracts: young players get the rookie scale or half their market ask, low-rated veterans get the $2.1M veteran minimum', () => {
   const { teams, players } = withSeededRandom(424242, () => generateBellCurveLeague(30, 15, 50));
   assert.equal(teams.length, 30);
   let young = 0;
-  let youngOnScale = 0;
+  let youngAboveMinimum = 0;
   let vetMinimum = 0;
   for (const p of players) {
     const salary = p.contract.annualSalary;
     if (getYearsInLeague(p) < VETERAN_MINIMUM_YEARS) {
       young += 1;
-      // Rookie scale: #1 pick money down to the $1M minimum, never the $2.1M veteran minimum.
-      assert.ok(salary >= MIN_SALARY && salary <= 12_500_000, `${p.id} young salary ${salary}`);
-      assert.notEqual(salary, MIN_VETERAN_SALARY, `${p.id} young on veteran minimum`);
-      if (p.ratings.overall >= 73 && p.ratings.overall <= 77) {
-        // Late first-round scale: $2.5M (pick 30) to $4.3M (pick 15).
-        assert.ok(salary >= 2_500_000 && salary <= 4_300_000, `${p.id} 73-77 OVR rookie salary ${salary}`);
-      }
-      if (p.ratings.overall <= 72) assert.equal(salary, MIN_SALARY, `${p.id} low-rated young gets $1M`);
-      if (salary > MIN_SALARY) youngOnScale += 1;
+      // Rookie-scale years: the draft-slot scale (from overall) sets the floor
+      // and the player earns at least half his market ask, which credits young
+      // upside so high-ceiling prospects are not all parked on the $1M minimum.
+      const scale = rookieSalary(rookieScalePickForOverall(p.ratings.overall));
+      const halfAsk = Math.round((0.5 * estimateFreeAgentSalary(p, 1)) / 100_000) * 100_000;
+      assert.equal(salary, Math.max(scale, halfAsk), `${p.id} young salary ${salary}`);
+      assert.ok(
+        salary >= MIN_SALARY && salary <= MAX_SALARY / 2,
+        `${p.id} young salary ${salary} out of range`
+      );
+      if (salary > MIN_SALARY) youngAboveMinimum += 1;
     } else {
       assert.ok(salary >= MIN_VETERAN_SALARY, `${p.id} veteran salary ${salary} below veteran minimum`);
       if (p.ratings.overall <= 72) {
@@ -206,7 +212,7 @@ test('generated league contracts: young players get rookie scale, low-rated vete
       }
     }
   }
-  assert.ok(young > 0 && youngOnScale > 0, `young ${young}, on scale ${youngOnScale}`);
+  assert.ok(young > 0 && youngAboveMinimum > 0, `young ${young}, above minimum ${youngAboveMinimum}`);
   assert.ok(vetMinimum > 0, 'some older players get the veteran minimum');
 });
 

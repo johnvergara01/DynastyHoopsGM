@@ -8,7 +8,7 @@ import {
 import { DisplayText, Text } from '../components/AppText';
 import { BoxScoreModal } from '../components/BoxScoreModal';
 import { TeamLogo } from '../components/TeamLogo';
-import { Chip, EmptyState, IconButton } from '../components/ui';
+import { Chip, EmptyState, IconButton, SectionLabel } from '../components/ui';
 import { hapticSelection } from '../app/haptics';
 import { GameSimulationResult } from '../engine/simulateGame';
 import { Player, ScheduledGame, Team } from '../engine/types';
@@ -93,16 +93,25 @@ export function ScheduleScreen({
     [schedule]
   );
 
-  const nextUserGameDay = useMemo(() => {
-    const days = schedule
-      .filter(
-        (g) =>
-          !g.played &&
-          (g.homeTeamId === userTeamId || g.awayTeamId === userTeamId)
-      )
-      .map((g) => g.gameDay);
-    return days.length > 0 ? Math.min(...days) : null;
+  // The user's next unplayed game (pinned card at the top of the screen).
+  const nextUserGame = useMemo(() => {
+    let earliest: ScheduledGame | null = null;
+    for (const g of schedule) {
+      if (g.played) continue;
+      if (g.homeTeamId !== userTeamId && g.awayTeamId !== userTeamId) continue;
+      if (!earliest || g.gameDay < earliest.gameDay) earliest = g;
+    }
+    return earliest;
   }, [schedule, userTeamId]);
+
+  const nextUserGameDay = nextUserGame ? nextUserGame.gameDay : null;
+
+  const jumpToNextGame = () => {
+    if (!nextUserGame) return;
+    hapticSelection();
+    setMyTeamOnly(false);
+    setSelectedDay(nextUserGame.gameDay);
+  };
 
   const lastPlayedDay = useMemo(() => {
     const days = schedule.filter((g) => g.played).map((g) => g.gameDay);
@@ -124,6 +133,45 @@ export function ScheduleScreen({
   return (
     <View style={styles.screen}>
       <View style={styles.content}>
+      {/* Pinned next game: tap to jump to that game day */}
+      {nextUserGame &&
+        (() => {
+          const isHome = nextUserGame.homeTeamId === userTeamId;
+          const opp = teamMap.get(isHome ? nextUserGame.awayTeamId : nextUserGame.homeTeamId);
+          const oppLabel = opp ? `${opp.city} ${opp.name}` : 'TBD';
+          const isToday = nextUserGame.gameDay === currentGameDay;
+          return (
+            <TouchableOpacity
+              activeOpacity={0.7}
+              style={styles.nextGameCard}
+              onPress={jumpToNextGame}
+              accessibilityRole="button"
+              accessibilityLabel={`Next game: Day ${nextUserGame.gameDay}, ${isHome ? 'vs' : 'at'} ${oppLabel}. Tap to view that day`}
+            >
+              <View style={styles.nextGameTop}>
+                <SectionLabel>NEXT GAME</SectionLabel>
+                <Text style={styles.nextGameDay}>
+                  Day {nextUserGame.gameDay}
+                  {isToday ? ' · Today' : ''}
+                </Text>
+              </View>
+              <View style={styles.nextGameRow}>
+                {opp && <TeamLogo logo={opp.logo} size={34} />}
+                <View style={styles.nextGameInfo}>
+                  <Text style={styles.nextGameOpp} numberOfLines={1}>
+                    {isHome ? 'vs' : '@'} {oppLabel}
+                  </Text>
+                  <Text style={styles.nextGameMeta}>
+                    {opp?.abbreviation ?? 'TBD'} ({opp?.wins ?? 0}-{opp?.losses ?? 0}) ·{' '}
+                    {isHome ? 'Home' : 'Away'}
+                  </Text>
+                </View>
+                <Text style={styles.nextGameCta}>View day ›</Text>
+              </View>
+            </TouchableOpacity>
+          );
+        })()}
+
       {/* Controls */}
       <View style={styles.controls}>
         <Chip
@@ -181,10 +229,7 @@ export function ScheduleScreen({
             <TouchableOpacity
               style={styles.jumpBtn}
               activeOpacity={0.7}
-              onPress={() => {
-                hapticSelection();
-                setSelectedDay(nextUserGameDay);
-              }}
+              onPress={jumpToNextGame}
               accessibilityRole="button"
             >
               <Text style={styles.jumpBtnText}>My Next Game</Text>
@@ -307,6 +352,26 @@ export function ScheduleScreen({
 const makeStyles = (t: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: t.bg, padding: 10 },
   content: { flex: 1, width: '100%', maxWidth: 820, alignSelf: 'center' },
+  nextGameCard: {
+    backgroundColor: t.accentSoft,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: t.accentBorder,
+    padding: 10,
+    marginBottom: 10,
+  },
+  nextGameTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  nextGameDay: { ...TYPE.small, color: t.textMuted, fontWeight: '700' },
+  nextGameRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  nextGameInfo: { flex: 1 },
+  nextGameOpp: { ...TYPE.body, color: t.text, fontWeight: '800' },
+  nextGameMeta: { ...TYPE.small, color: t.textMuted, marginTop: 2 },
+  nextGameCta: { color: t.accentText, fontSize: 12, fontWeight: '700' },
   controls: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -151,11 +151,26 @@ like `DeviceNotRegistered` are logged.
 
 ## Remaining work
 
-- Verify the two-device server-clock flow on real devices: create or join a
-  shared league on two devices, confirm it flips to `serverManagedClock`, and
-  confirm days and draft deadlines advance from the edge clock.
+- Server-clock flow verified on live Supabase with two browser profiles on the
+  web preview (2026-12-27, test league deleted afterwards): GM A created a
+  league and claimed Boston; GM B joined by ID and claimed Atlanta (Boston shown
+  as OTHER GM); the edge clock flipped `serverManagedClock` within a minute;
+  commissioner "Advance one day" advanced Game Day 1 → 2 (8 games, shared box
+  scores, news) and both tabs refreshed; "Pause clock" set `clockPausedAt` and
+  "Resume clock" cleared it and shifted `nextSimTimestamp` by the paused time;
+  GM A proposed Shepard ↔ Gill, GM B saw it in the Hub GM ACTIONS inbox and
+  accepted on the Trade tab; both rosters, payrolls, trade history and news
+  matched on both tabs. Every push was a clean CAS revision (rev 0 → 11, no
+  conflicts). Still open: repeat on two real native devices.
+- Foreground refresh for shared leagues: when the app returns to the
+  foreground, `App.tsx` calls `catchUpServerDays`, which for a server-managed
+  league pulls the latest cloud row at once (no local sim) and updates the
+  screen. This runs on AppState → active (native and web) and, on web, also on
+  `window` focus and `document` visibility → visible, so a tab that was hidden
+  does not wait for the 60 s poll. Hidden browser tabs still do not poll.
 - Verify push delivery on native devices (draft pick, trade offer, three-team
   approval, trade deadline, and the Send test notification button). Not tested
-  yet as of 2026-12-27.
+  yet as of 2026-12-27. Web preview cannot test Expo push, the native Share
+  sheet or `Alert` action buttons.
 - Simultaneous GM actions were verified once on live Supabase (join + trade);
   keep an eye on CAS conflict dialogs during heavier multi-GM testing.

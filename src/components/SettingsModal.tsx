@@ -52,6 +52,8 @@ interface SettingsModalProps {
   /** Local mode: sim missed game days while away (always on for cloud leagues) */
   autoSimAway?: boolean;
   onToggleAutoSimAway?: (value: boolean) => void;
+  /** Local leagues: hours between automatic sim days when Sim while away is on. */
+  onSimIntervalHours?: (hours: number) => void;
   /** Closes settings and replays the Hub walkthrough. */
   onReplayHubTour?: () => void;
   /** Applies a validated backup snapshot to the app. */
@@ -64,6 +66,8 @@ interface SettingsModalProps {
   lastLocalSaveAt?: string | null;
   /** Recent debug log lines (newest first). */
   debugLog?: string[];
+  /** Returns to the title screen (hidden when settings opens from the menu). */
+  onBackToMainMenu?: () => void;
 }
 
 type Panel = 'settings' | 'help' | 'intro' | 'teams';
@@ -118,12 +122,14 @@ export function SettingsModal({
   onToggleStopOnEvents,
   autoSimAway = false,
   onToggleAutoSimAway,
+  onSimIntervalHours,
   onReplayHubTour,
   onRestoreSnapshot,
   onDebugAdvanceDays,
   onDebugSkipToOffseason,
   lastLocalSaveAt,
   debugLog = [],
+  onBackToMainMenu,
 }: SettingsModalProps) {
   const {
     theme,
@@ -345,7 +351,8 @@ export function SettingsModal({
             'Adds text labels and borders to win/loss and goal results.'
           )}
 
-          {(onToggleStopOnEvents || onToggleAutoSimAway) && sectionHead('bolt', 'SIMULATION')}
+          {(onToggleStopOnEvents || onToggleAutoSimAway || onSimIntervalHours) &&
+            sectionHead('bolt', 'SIMULATION')}
           {onToggleAutoSimAway &&
             settingToggle(
               'Sim while away',
@@ -356,6 +363,29 @@ export function SettingsModal({
                 : 'Simulates game days that pass while you are away, when you open the app again. Off by default: advance at your own pace.',
               leagueCloud
             )}
+          {onSimIntervalHours && (
+            <>
+              <Text style={styles.groupLabel}>Sim interval (real time)</Text>
+              <View style={styles.appearanceRow}>
+                {[4, 8, 12, 24].map((hours) => (
+                  <Chip
+                    key={hours}
+                    label={`${hours}h`}
+                    active={(snapshot.league.simIntervalHours ?? 8) === hours}
+                    onPress={() => {
+                      hapticSelection();
+                      onSimIntervalHours(hours);
+                    }}
+                    accessibilityLabel={`${hours} hour sim interval`}
+                    style={styles.appearanceChip}
+                  />
+                ))}
+              </View>
+              <Text style={styles.hint}>
+                Hours between automatic sim days when Sim while away is on.
+              </Text>
+            </>
+          )}
           {onToggleStopOnEvents &&
             settingToggle(
               'Auto-stop long sims',
@@ -623,6 +653,20 @@ export function SettingsModal({
           <Text style={styles.hint}>
             Starting a new league erases this device&apos;s saved league.
           </Text>
+          {onBackToMainMenu && (
+            <Button
+              label="BACK TO MAIN MENU"
+              variant="secondary"
+              onPress={() => {
+                hapticSelection();
+                handleSettingsClose();
+                onBackToMainMenu();
+              }}
+              accessibilityLabel="Back to main menu"
+              style={styles.blockBtn}
+              textStyle={styles.actionBtnText}
+            />
+          )}
 
           {sectionHead('help', 'HELP')}
           {onReplayHubTour && (

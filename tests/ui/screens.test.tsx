@@ -330,6 +330,7 @@ describe('OffseasonScreen', () => {
       snapshot,
       isBusy: false,
       onResign: jest.fn(() => true),
+      onResignAll: jest.fn(() => true),
       onLetGo: jest.fn(),
       onExerciseTeamOption: jest.fn(),
       onDeclineTeamOption: jest.fn(),

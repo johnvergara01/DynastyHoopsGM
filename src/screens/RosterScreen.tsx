@@ -821,6 +821,21 @@ export function RosterScreen({
     [userRosterSorted]
   );
 
+  // Bulk rotation tweak: add or subtract minutes for every starter at once.
+  // Clamped to the same 0-42 range the engine enforces; unchanged players are skipped.
+  const adjustStarterMinutes = useCallback(
+    (delta: number) => {
+      if (!onUpdateMinutes) return;
+      hapticSelection();
+      for (const p of userRosterSorted) {
+        if (!starterSet.has(p.id)) continue;
+        const next = Math.max(0, Math.min(42, p.rotationMinutes + delta));
+        if (next !== p.rotationMinutes) onUpdateMinutes(p.id, next);
+      }
+    },
+    [onUpdateMinutes, userRosterSorted, starterSet]
+  );
+
   const suggestedTeamStyle = useMemo(
     () =>
       selectedTeam?.id === userTeamId
@@ -3226,6 +3241,27 @@ export function RosterScreen({
                 <Text style={styles.autoLineupBtnText}>Auto-Set Lineup</Text>
               </TouchableOpacity>
             )}
+            {onUpdateMinutes && userStarterIds.length > 0 && (
+              <View style={styles.bulkMinRow}>
+                <Text style={styles.bulkMinLabel}>ALL STARTERS</Text>
+                <TouchableOpacity
+                  style={styles.bulkMinBtn}
+                  onPress={() => adjustStarterMinutes(-2)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Remove 2 minutes from every starter"
+                >
+                  <Text style={styles.bulkMinBtnText}>−2 Starters</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.bulkMinBtn}
+                  onPress={() => adjustStarterMinutes(2)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Add 2 minutes to every starter"
+                >
+                  <Text style={styles.bulkMinBtnText}>+2 Starters</Text>
+                </TouchableOpacity>
+              </View>
+            )}
             <ScrollView style={styles.lineupScroll}>
               {userRosterSorted.map((p) => {
                 const isStarter = userStarterIds.includes(p.id);
@@ -4499,6 +4535,29 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     color: t.success,
     fontWeight: '800',
     fontSize: 14,
+  },
+  bulkMinRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 10,
+  },
+  bulkMinLabel: {
+    flex: 1,
+    color: t.textMuted,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  bulkMinBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 6,
+    backgroundColor: t.border,
+  },
+  bulkMinBtnText: {
+    color: t.textBody,
+    fontSize: 12,
+    fontWeight: '700',
   },
   lineupHint: {
     color: t.textDim,
