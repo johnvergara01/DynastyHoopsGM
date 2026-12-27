@@ -54,5 +54,9 @@ supabase/.temp/
 supabase/.branches/
 supabase/.env
 
+# Firebase service account keys (secret - never commit)
+*firebase-adminsdk*.json
+serviceAccount*.json
+
 # Generated Supabase edge function bundle (rebuild: npm run build:clock-function)
 supabase/functions/league-clock/index.ts

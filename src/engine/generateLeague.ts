@@ -1,8 +1,11 @@
 import { Player, PlayerContract, PlayerRatings, Position, SeasonStats, Team, DefensiveSchemeStyle, TeamLogoShape } from './types';
 import { offStyleOf, OffStyle, profileForRoster, strategyForStyles, suggestedStrategy } from './teamStyle';
 import {
+  BASE_SALARY_CAP,
   buildContract,
   estimateFreeAgentSalary,
+  getContractCapHit,
+  getSalaryFloor,
   getYearsInLeague,
   marketSalaryCurve,
   maxAgeForOverall,
@@ -786,6 +789,65 @@ function ensureMvpCaliberPlayer(pool: Player[], capScale = 1): void {
   );
 }
 
+/**
+ * Every generated team must carry at least the salary floor: bad teams still
+ * spend in the real league, and a roster dealt mostly minimum deals can land
+ * far enough below the floor ($89M vs $126M seen in diagnostics) that the
+ * season-end dead-money rule would punish a team for a roster it never chose.
+ * Raises the cheapest contracts first toward each player's market ask, then
+ * spreads any remainder across the roster (overpaying to reach the floor is
+ * what real deep-lottery teams do). Deterministic — no random draws — and
+ * over-36 deals are skipped because their cap hit is fixed by the proration.
+ * Only full-size rosters are topped up: smaller fixture rosters keep raw
+ * market deals and rely on the season-end dead-money rule like any other
+ * below-floor team.
+ */
+function applyGeneratedSalaryFloor(
+  players: Player[],
+  teams: Team[],
+  capScale: number,
+  rosterSize: number
+): void {
+  if (rosterSize < 13) return;
+  const floor = getSalaryFloor(BASE_SALARY_CAP * capScale);
+  const maxSalary = MAX_SALARY * capScale;
+  for (const team of teams) {
+    const roster = players.filter((p) => p.teamId === team.id);
+    if (roster.length === 0) continue;
+    const payroll = roster.reduce((sum, p) => sum + getContractCapHit(p.contract), 0);
+    let deficit = floor - payroll;
+    if (deficit <= 0) continue;
+    const byCheap = [...roster].sort(
+      (a, b) =>
+        a.contract.annualSalary - b.contract.annualSalary || a.id.localeCompare(b.id)
+    );
+    const raise = (p: Player, amount: number) => {
+      p.contract = { ...p.contract, annualSalary: p.contract.annualSalary + amount };
+      deficit -= amount;
+    };
+    // Pass 1: cheapest deals up toward their market ask.
+    for (const p of byCheap) {
+      if (deficit <= 0) break;
+      if (p.contract.over36) continue;
+      const ask = Math.round(estimateFreeAgentSalary(p, capScale) / 100_000) * 100_000;
+      const room = Math.max(0, Math.min(ask, maxSalary) - p.contract.annualSalary);
+      const bump = Math.min(room, deficit);
+      if (bump > 0) raise(p, bump);
+    }
+    // Pass 2: still short — spread the rest across the roster.
+    if (deficit > 0) {
+      const share = Math.ceil(deficit / roster.length / 100_000) * 100_000;
+      for (const p of byCheap) {
+        if (deficit <= 0) break;
+        if (p.contract.over36) continue;
+        const room = Math.max(0, maxSalary - p.contract.annualSalary);
+        const bump = Math.min(room, share, deficit);
+        if (bump > 0) raise(p, bump);
+      }
+    }
+  }
+}
+
 export function generateBellCurvePlayers(
   teams: Team[],
   maxPlayersPerTeam = 15,
@@ -969,6 +1031,10 @@ export function generateBellCurvePlayers(
   // Guarantee an MVP-caliber player after rosters and contracts are set, so
   // the seeded deal order and every other player stay exactly as generated.
   ensureMvpCaliberPlayer(pool, capScale);
+
+  // No generated roster starts below the salary floor (deterministic salary
+  // top-up; runs after every contract is final).
+  applyGeneratedSalaryFloor(pool, teams, capScale, maxPlayersPerTeam);
 
   return pool;
 }

@@ -293,7 +293,7 @@ export const DEF_STYLE_LABELS: Record<DefensiveSchemeStyle, string> = {
 
 export const OFF_PRESETS: Record<OffStyle, { pace: number; threePointRate: number }> = {
   'pace-space': { pace: 76, threePointRate: 74 },
-  'motion': { pace: 58, threePointRate: 60 },
+  'motion': { pace: 62, threePointRate: 60 },
   'pnr': { pace: 64, threePointRate: 52 },
   'heliocentric': { pace: 58, threePointRate: 60 },
 };
