@@ -3,7 +3,7 @@ import { generateFutureDraftPicks } from '../src/engine/draft';
 import { generateBellCurveLeague } from '../src/engine/generateLeague';
 import { getTeamPayroll } from '../src/engine/gmActions';
 import { simulateLeagueDay } from '../src/engine/leagueDay';
-import { advanceToDraft, advanceToFreeAgency, autoCompleteOffseason, beginOffseason, isRegularSeasonComplete } from '../src/engine/offseason';
+import { advanceToDraft, advanceToFreeAgency, autoCompleteOffseason, beginOffseason, isRegularSeasonComplete, MAX_LEFTOVER_FREE_AGENTS } from '../src/engine/offseason';
 import { generateSeasonSchedule } from '../src/engine/schedule';
 import type { LeagueSnapshot } from '../src/engine/types';
 import { withSeededRandom } from './seededRandom';
@@ -53,6 +53,17 @@ function run() {
     injuryEvents += snap.players.reduce((n, p) => n + (p.injuryHistory ?? []).filter((h) => h.seasonYear === snap.league.seasonYear).length, 0);
     gamesMissed += snap.players.reduce((n, p) => n + (p.gamesMissed ?? 0), 0);
     starSeasons += snap.players.filter((p) => p.teamId && p.ratings.overall >= 85).length;
+    // beginOffseason also trims leftover free agents beyond the best 60, so
+    // compute that stay set first to keep the retired-age report to real retirees.
+    const faValue = (p: LeagueSnapshot['players'][number]) =>
+      p.ratings.overall + Math.max(0, p.ratings.potential - p.ratings.overall) * 0.3;
+    const stayingFreeAgents = new Set(
+      snap.players
+        .filter((p) => p.teamId === null)
+        .sort((a, b) => faValue(b) - faValue(a))
+        .slice(0, MAX_LEFTOVER_FREE_AGENTS)
+        .map((p) => p.id)
+    );
     const finished = beginOffseason(snap);
     const champion = finished.summary.championTeamId;
     titles.set(champion, (titles.get(champion) ?? 0) + 1);
@@ -63,7 +74,11 @@ function run() {
     const afterAging = new Map(finished.snapshot.players.map((p) => [p.id, p]));
     for (const before of snap.players) {
       const after = afterAging.get(before.id);
-      if (!after) { retiredAge += before.age; retiredObserved++; continue; }
+      if (!after) {
+        const trimmedFreeAgent = before.teamId === null && !stayingFreeAgents.has(before.id);
+        if (!trimmedFreeAgent) { retiredAge += before.age; retiredObserved++; }
+        continue;
+      }
       const bucket = before.age < 25 ? 'under 25' : before.age < 30 ? '25-29' : before.age < 35 ? '30-34' : '35+';
       const entry = aging.get(bucket) ?? { count: 0, change: 0 };
       entry.count++; entry.change += after.ratings.overall - before.ratings.overall;
@@ -91,7 +106,7 @@ function run() {
   console.log(`Games ${games} | close ${pct(close, games)} | blowouts ${pct(blowouts, games)} | OT ${pct(overtime, games)}`);
   console.log(`Titles ${titles.size}/30 teams, max ${Math.max(...titles.values())}; MVPs ${mvps.size}, max ${Math.max(...mvps.values())}`);
   console.log(`Three-year draft 80+ hits ${hits}/${evaluated} (${pct(hits, evaluated)}), lottery ${lotteryHits}/${lotteryEvaluated} (${pct(lotteryHits, lotteryEvaluated)})`);
-  console.log(`Retirements ${retirements}, observed mean age ${retiredObserved ? (retiredAge / retiredObserved).toFixed(1) : 'n/a'}`);
+  console.log(`Retirements ${retirements}, observed mean age ${retiredObserved ? (retiredAge / retiredObserved).toFixed(1) : 'n/a'} (${retiredObserved} real retiree removals, trimmed FAs excluded)`);
   console.log(`Injury history events ${injuryEvents}, games missed ${gamesMissed}, 85+ player-seasons ${starSeasons}`);
   for (const [bucket, a] of aging) console.log(`Aging ${bucket}: ${(a.change / a.count).toFixed(2)} OVR across ${a.count} player-seasons`);
 }

@@ -39,6 +39,7 @@ export type IconName =
   | 'star-filled'
   | 'alert'
   | 'info'
+  | 'trash'
   | 'sun'
   | 'moon'
   | 'check';
@@ -193,6 +194,16 @@ export function Icon({ name, size = 20, color }: IconProps) {
           <Path d="M12 3.5 22 20H2L12 3.5Z" {...common} />
           <Path d="M12 9.5v4.5" {...common} />
           <Circle cx="12" cy="17" r="0.9" fill={stroke} stroke="none" />
+        </>
+      );
+      break;
+    case 'trash':
+      body = (
+        <>
+          <Path d="M4 7h16" {...common} />
+          <Path d="M9.5 7V4.8A1.3 1.3 0 0 1 10.8 3.5h2.4a1.3 1.3 0 0 1 1.3 1.3V7" {...common} />
+          <Path d="M6.5 7 7.4 20a1.5 1.5 0 0 0 1.5 1.4h6.2a1.5 1.5 0 0 0 1.5-1.4L17.5 7" {...common} />
+          <Path d="M10 11v6M14 11v6" {...common} />
         </>
       );
       break;

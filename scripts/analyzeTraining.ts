@@ -411,7 +411,10 @@ function runLeague(setup: RunSetup, label: string): RunResult {
         if (p.teamId) pregameFatigue.set(p.id, p.fatigue ?? 0);
       }
       const day = snap.league.currentGameDay;
-      const dayRes = simulateLeagueDay(snap);
+      // Keep the forced training plans: simulateLeagueDay normally replaces
+      // CPU plans with AUTO suggestions every 10th day, which would make every
+      // intensity strategy identical.
+      const dayRes = simulateLeagueDay(snap, true, { keepTrainingPlans: true });
       if (!dayRes.simulated) break;
       snap = dayRes.snapshot;
       if (day % 10 === 0 && setup.strategy !== 'rest') blocks++;

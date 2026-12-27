@@ -93,6 +93,12 @@ lives in `clock_kv` (service-role only) instead of a file. The Node runner and
 Docker container below remain a working alternative; only one clock should run
 at a time per league.
 
+Status (verified 2026-12-27): this deployment is live. The schema objects,
+`get_server_time()`, RLS policies, the active `league-clock-tick` cron job and
+the `clock_config` row are present in the live project. The function has run
+with no errors (1,112 invocations in 19 hours, ~0.5 s average) and the app's
+cloud connection works. The Node runner is not running there.
+
 ## Clock container
 
 On a Docker host, supply the existing Supabase environment variables to Compose
@@ -145,7 +151,11 @@ like `DeviceNotRegistered` are logged.
 
 ## Remaining work
 
-- Verify the edge function clock end to end: deploy it, confirm leagues flip
-  to `serverManagedClock`, and verify push delivery on native devices.
+- Verify the two-device server-clock flow on real devices: create or join a
+  shared league on two devices, confirm it flips to `serverManagedClock`, and
+  confirm days and draft deadlines advance from the edge clock.
+- Verify push delivery on native devices (draft pick, trade offer, three-team
+  approval, trade deadline, and the Send test notification button). Not tested
+  yet as of 2026-12-27.
 - Simultaneous GM actions were verified once on live Supabase (join + trade);
   keep an eye on CAS conflict dialogs during heavier multi-GM testing.

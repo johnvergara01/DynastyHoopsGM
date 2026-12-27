@@ -1,4 +1,5 @@
 import { isHumanTeam } from './teamControl';
+import { ntcVetoedPlayers } from './noTradeClause';
 import {
   buildTradeContext,
   draftPickTradeValueForTeam,
@@ -182,6 +183,13 @@ export function validateThreeTeamTrade(
     if (!(flows.outPicks.get(id) ?? []).every((pid) => ownedPickIds.has(pid))) {
       return 'One or more draft picks are not owned by the sending team.';
     }
+  }
+
+  // No-trade clauses: each leg's destination must pass the player's consent
+  // check, same as a two-team deal.
+  for (const leg of input.legs) {
+    const veto = ntcVetoedPlayers(leg.fromTeamId, leg.toTeamId, leg.playerIds, teams, players);
+    if (veto.length > 0) return veto[0].consent.reason;
   }
 
   // Pick protections and pick swaps use the same rules as a two-team deal.

@@ -11,6 +11,9 @@ import {
 } from '../src/engine/offseason';
 import { generateSeasonSchedule } from '../src/engine/schedule';
 import { LeagueSnapshot } from '../src/engine/types';
+import { withSeededRandom } from './seededRandom';
+
+const VERIFY_SEED = 20261226;
 
 function assert(cond: boolean, msg: string) {
   if (!cond) {
@@ -220,4 +223,4 @@ function main() {
   console.log('ALL 5-SEASON ENGINE VERIFICATION CHECKS PASSED.');
 }
 
-main();
+withSeededRandom(VERIFY_SEED, main);

@@ -403,7 +403,12 @@ export interface LeagueDayResult {
 export function simulateLeagueDay(
   snapshot: LeagueSnapshot,
   advanceTimestamp = true,
-  diagnostics?: { skipTraining?: boolean; skipCpuManagement?: boolean }
+  diagnostics?: {
+    skipTraining?: boolean;
+    skipCpuManagement?: boolean;
+    /** Keep each CPU team's existing training plan (used by training diagnostics). */
+    keepTrainingPlans?: boolean;
+  }
 ): LeagueDayResult {
   const current = maybeStartPlayoffs(snapshot);
   const phase = getSeasonPhase(current);
@@ -689,12 +694,14 @@ export function simulateLeagueDay(
       roster.push(p);
       rosters.set(p.teamId, roster);
     }
-    next = { ...next, teams: next.teams.map((team) => {
-      if (isHumanTeam(team, next.userTeamId)) return team;
-      const plan = suggestedTraining(rosters.get(team.id) ?? []);
-      const intensity = team.franchisePlan?.direction === 'contender' ? 'low' : plan.intensity;
-      return { ...team, trainingFocus: plan.focus, trainingIntensity: intensity };
-    }) };
+    if (!diagnostics?.keepTrainingPlans) {
+      next = { ...next, teams: next.teams.map((team) => {
+        if (isHumanTeam(team, next.userTeamId)) return team;
+        const plan = suggestedTraining(rosters.get(team.id) ?? []);
+        const intensity = team.franchisePlan?.direction === 'contender' ? 'low' : plan.intensity;
+        return { ...team, trainingFocus: plan.focus, trainingIntensity: intensity };
+      }) };
+    }
     next = applyTrainingProgress(next);
   }
 

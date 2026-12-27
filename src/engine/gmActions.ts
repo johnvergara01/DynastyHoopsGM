@@ -2,6 +2,7 @@ import { scoutedRatings } from './prospectScouting';
 import { FutureDraftPick, PickProtection, Player, PlayerContract, Position, Team } from './types';
 import { pickStateKey } from './pickStateKey';
 import { moraleAskFactor, refusesContract } from './morale';
+import { ntcAdjustedSalary, ntcVetoedPlayers } from './noTradeClause';
 import { isTwoWayPlayer } from './twoWayRules';
 import { sanitizeTradeBlock } from './tradeBlock';
 
@@ -520,7 +521,9 @@ export function signFreeAgent(
   /** Optional salary override (e.g. to beat a rival free-agency offer). */
   offerSalary?: number,
   /** Current league year, for the same-season buyout block check. */
-  seasonYear?: number
+  seasonYear?: number,
+  /** Stamp a no-trade clause on the new deal (caller pays the premium). */
+  noTrade = false
 ): ActionResult<{ players: Player[]; teams: Team[] }> {
   const target = players.find((p) => p.id === playerId);
   if (!target) return { ok: false, error: 'Player not found.' };
@@ -619,6 +622,7 @@ export function signFreeAgent(
           rotationMinutes: 8,
           contract: {
             ...buildContract(target.age, contractSalary, contractYears),
+            ...(noTrade ? { noTrade: true } : {}),
             signedThisOffseason: true,
           },
         }
@@ -2532,6 +2536,16 @@ export function validateTrade(
     return 'One or more players are not on the expected roster.';
   }
 
+  // No-trade clauses: a player with one must approve the destination. He
+  // compares the receiving team's record and roster strength to his current
+  // situation and vetoes clearly worse landing spots.
+  const vetoA = ntcVetoedPlayers(teamAId, teamBId, outgoingFromAIds, teams, players);
+  const vetoB = ntcVetoedPlayers(teamBId, teamAId, outgoingFromBIds, teams, players);
+  if (vetoA.length > 0 || vetoB.length > 0) {
+    const veto = [...vetoA, ...vetoB][0];
+    return veto.consent.reason;
+  }
+
   // Every outgoing pick must actually be owned by the team sending it
   const picksAIds = new Set<string>();
   const picksBIds = new Set<string>();
@@ -2922,6 +2936,8 @@ export interface ExtensionTerms {
   years: number;
   /** Offered annual salary for the new contract */
   salary: number;
+  /** Ask for a no-trade clause (adds the NTC salary premium to the ask) */
+  noTrade?: boolean;
 }
 
 /**
@@ -2968,7 +2984,10 @@ export function extendPlayerContract(
       error: `Extensions can add 1 to ${maxAdded} year${maxAdded === 1 ? '' : 's'}.`,
     };
   }
-  const requiredSalary = getExtensionAsk(target, capScale, added);
+  // A no-trade clause costs the player security, so he asks for a premium.
+  const wantsNTC = Boolean(terms?.noTrade);
+  const baseAsk = getExtensionAsk(target, capScale, added);
+  const requiredSalary = wantsNTC ? ntcAdjustedSalary(baseAsk) : baseAsk;
   let annualSalary = requiredSalary;
   if (terms) {
     const offered = Math.round(terms.salary / 100_000) * 100_000;
@@ -2998,6 +3017,7 @@ export function extendPlayerContract(
       target.contract.playerOption,
       Boolean(target.contract.teamOption)
     ),
+    ...(wantsNTC ? { noTrade: true } : {}),
     signedThisOffseason: true,
   };
   const currentPayroll = getTeamPayroll(teamId, players, teams);

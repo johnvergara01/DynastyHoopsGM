@@ -53,6 +53,8 @@ export interface PersistControllerDeps {
   onBoxScores: (boxes: Record<string, GameSimulationResult>) => void;
   onBoxScoreIds: (ids: ReadonlySet<string>) => void;
   onOfflineChange: (offline: boolean) => void;
+  /** Called after each successful local snapshot save (slot metadata refresh). */
+  onLocalSaved?: (snapshot: LeagueSnapshot) => void;
   setTimeoutFn?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimeoutFn?: (handle: ReturnType<typeof setTimeout>) => void;
   /** Debounce for prefs-only cloud pushes (default 1200 ms). */
@@ -161,6 +163,7 @@ export class PersistController {
               ? { ...next, cloudRev: this.cloudRev }
               : next;
           const saved = await this.deps.saveLocalSnapshot(effective);
+          if (saved.ok) this.deps.onLocalSaved?.(effective);
           if (!this.storageAlerted && (!saved.ok || saved.warning)) {
             this.storageAlerted = true;
             alertPersistSaveIssue(this.deps.alert, saved);
@@ -212,6 +215,7 @@ export class PersistController {
               this.latest = syncedSnap;
               this.deps.onSnapshot(syncedSnap);
               const savedSynced = await this.deps.saveLocalSnapshot(syncedSnap);
+              if (savedSynced.ok) this.deps.onLocalSaved?.(syncedSnap);
               if (
                 !this.storageAlerted &&
                 (!savedSynced.ok || savedSynced.warning)
@@ -264,6 +268,7 @@ export class PersistController {
               this.latest = syncedSnap;
               this.deps.onSnapshot((cur) => (cur === snap ? syncedSnap : cur));
               const savedSynced = await this.deps.saveLocalSnapshot(syncedSnap);
+              if (savedSynced.ok) this.deps.onLocalSaved?.(syncedSnap);
               if (
                 !this.storageAlerted &&
                 (!savedSynced.ok || savedSynced.warning)
@@ -375,6 +380,7 @@ export class PersistController {
           this.latest = withRev;
           this.deps.onSnapshot((cur) => (cur === base ? withRev : cur));
           const savedSynced = await this.deps.saveLocalSnapshot(withRev);
+          if (savedSynced.ok) this.deps.onLocalSaved?.(withRev);
           if (
             !this.storageAlerted &&
             (!savedSynced.ok || savedSynced.warning)

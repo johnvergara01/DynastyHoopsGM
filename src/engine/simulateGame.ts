@@ -71,6 +71,26 @@ const clamp = (val: number, min: number, max: number) =>
 
 export const DEFAULT_SHOT_RATING_COEFFICIENT = 0.0045;
 
+/** Largest home-court edge an arena can give (2% on its own make probability). */
+export const HOME_COURT_EDGE_MAX = 0.02;
+
+/**
+ * Stable home-court edge for a team's arena: 0 to HOME_COURT_EDGE_MAX (0–2%).
+ * A hash of the city and name keeps the edge for an arena the same across
+ * saves and seasons without adding stored fields. Unknown names fall back to
+ * the team id.
+ */
+export function homeCourtEdgeFor(team: Pick<Team, 'city' | 'name' | 'id'>): number {
+  const arena = `${team.city ?? ''}|${team.name ?? ''}`.trim();
+  const key = (arena.length > 1 ? arena : team.id ?? '').toLowerCase();
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return ((hash >>> 0) / 4294967295) * HOME_COURT_EDGE_MAX;
+}
+
 /** A team enters the penalty on its fifth regulation foul or fourth overtime
  * foul, and on its second foul in the final two minutes of either period. */
 export function isTeamInPenalty(fouls: number, lastTwoFouls: number, overtime: boolean): boolean {
@@ -238,6 +258,13 @@ const ZONE_MITIGATION_IQ_WEIGHT = 0.35;
 const ZONE_IQ_EDGE_MAX = 0.06;
 const MAKE_PROB_FLOOR = 0.05;
 const MAKE_PROB_CEILING = 0.92;
+// Shooting-luck regression: each team's running (points scored − points
+// expected) pulls its next make probability the other way, so a hot or cold
+// night settles back toward the team's true level. SHOT_LUCK_PULL is the
+// make-probability shift per point of excess scoring; 0 = pure independent
+// rolls. Tuned with scripts/analyzeBlowouts.ts (see HANDOFF §5).
+const SHOT_LUCK_PULL = 0.001;
+const SHOT_LUCK_SHIFT_MAX = 0.05;
 const FOUL_PROB_PAINT = 0.19;
 const FOUL_PROB_PERIMETER = 0.07;
 const AND_ONE_FACTOR = 0.22;
@@ -929,17 +956,17 @@ function buildTeamPlan(
     // threes (more vs 3-heavy/good-shooting opponents), gives up boards.
     tovMult = 0.15 + 0.45 * stlFit;
     funnelThreeAdj =
-      0.095 * clamp(oppThreeRate / 70, 0.3, 1.25);
-    makeModAdjInside = -0.062 * (0.35 + 0.65 * intD);
+      0.105 * clamp(oppThreeRate / 70, 0.3, 1.25);
+    makeModAdjInside = -0.048 * (0.35 + 0.65 * intD);
     makeModAdjThree = 0.02 * (0.35 + 0.65 * oppPerimFit);
     offRebAllowedMult =
-      1 + 0.11 * (0.4 + 0.6 * oppRebFit) * (1 - 0.35 * rebFit);
+      1 + 0.125 * (0.4 + 0.6 * oppRebFit) * (1 - 0.35 * rebFit);
   } else if (defStyle === 'blitz') {
     // Trap pressure forces turnovers but leaves the paint open; the cost grows
     // with the opponent's interior scoring and falls with own perimeter defense.
     tovMult = 1.2 + 0.9 * stlFit;
     funnelInsideAdj =
-      0.143 * (0.35 + 0.65 * oppInsideFit) * (1.15 - 0.35 * perD);
+      0.147 * (0.35 + 0.65 * oppInsideFit) * (1.15 - 0.35 * perD);
   } else if (defStyle === 'switch') {
     // Switching denies clean perimeter looks and keeps the ball in front with
     // versatile defenders, but gives up boards; weak/one-way defenders get
@@ -952,21 +979,21 @@ function buildTeamPlan(
         (0.3 + 0.7 * switchVersatility) *
         (0.65 + 0.35 * oppPerimFit) -
       0.08 * (switchVersatility - 0.49);
-    makeModAdjInside = -0.018 - 0.4 * (switchVersatility - 0.49);
+    makeModAdjInside = -0.02 - 0.6 * (switchVersatility - 0.49);
     offRebAllowedMult =
-      1 + 0.13 * (0.4 + 0.6 * oppRebFit) * (1 - 0.3 * rebFit);
+      1 + 0.12 * (0.4 + 0.6 * oppRebFit) * (1 - 0.3 * rebFit);
   } else if (defStyle === 'drop') {
     // Drop anchors the big in the paint but concedes pull-up threes; value
     // grows with own interior/blocking and the opponent's outside shooting.
     // Rim fit is centered near the league mean (~0.465): good rim protectors
     // get a real edge from Drop, poor ones get almost nothing.
-    makeModAdjInside = -0.03 - 0.46 * (rimFit - 0.465);
-    makeModAdjThree = 0.04 * (0.4 + 0.6 * oppPerimFit);
+    makeModAdjInside = -0.037 - 0.8 * (rimFit - 0.465);
+    makeModAdjThree = 0.038 * (0.4 + 0.6 * oppPerimFit);
   }
 
   const blitzPressure =
     defStyle === 'blitz'
-      ? 0.02 *
+      ? 0.016 *
         (0.35 + 0.65 * stlFit) *
         (0.6 + 0.4 * perD) *
         (0.55 + 0.45 * (1 - oppHandleFit)) *
@@ -1083,6 +1110,11 @@ export function simulateGame(
   let awayUnit: Player[] = [];
   let rotationAt = -1;
   let wasGarbage = false;
+  const homeCourtEdge = homeCourtEdgeFor(homeTeam);
+  // Running (scored − expected) points for each offense, pulled back toward
+  // zero by the next make probability (SHOT_LUCK_PULL).
+  let homeLuck = 0;
+  let awayLuck = 0;
 
   // Average possession length for the regulation and overtime targets. The
   // real clock in the loop samples each possession around these means.
@@ -1185,13 +1217,16 @@ export function simulateGame(
     }
 
     // Possession share follows each team's effective pace (fast teams get
-    // more of the ball, not just a faster game for everyone)
-    const homeHasBall = balancedPossessionAllocation
-      ? Math.random() < homePossessionsRemaining / Math.max(1, allocationsRemaining)
-      : Math.random() < homeBallProb;
-    if (balancedPossessionAllocation) {
+    // more of the ball, not just a faster game for everyone). If the real
+    // clock plays past the planned split, extra possessions keep the same
+    // share instead of falling to the away team.
+    let homeHasBall: boolean;
+    if (balancedPossessionAllocation && allocationsRemaining > 0) {
+      homeHasBall = Math.random() < homePossessionsRemaining / allocationsRemaining;
       allocationsRemaining--;
       if (homeHasBall) homePossessionsRemaining--;
+    } else {
+      homeHasBall = Math.random() < homeBallProb;
     }
     poss += 1;
 
@@ -1617,22 +1652,33 @@ export function simulateGame(
           Math.max(1, defLineup.length)
         : undefined;
 
-    const makeProb = clamp(
+    const rawMakeProb = clamp(
       (buzzerHeave ? BUZZER_HEAVE_MAKE_MULT : 1) *
-      baseMakeProbability(
-        shooter,
-        matchupDefender,
-        zone,
-        boxScores[shooter.id].fatigueEnd,
-        boxScores[matchupDefender.id]?.fouls ?? 0,
-        zoneLineupAvgDef,
-        shotRatingCoefficient,
-        defPlan.zoneBlend,
-        boxScores[matchupDefender.id].fatigueEnd
-      ) *
+        baseMakeProbability(
+          shooter,
+          matchupDefender,
+          zone,
+          boxScores[shooter.id].fatigueEnd,
+          boxScores[matchupDefender.id]?.fouls ?? 0,
+          zoneLineupAvgDef,
+          shotRatingCoefficient,
+          defPlan.zoneBlend,
+          boxScores[matchupDefender.id].fatigueEnd
+        ) *
         offPlan.makeMult *
         defPlan.makeMod(zone) *
-        matchupMod,
+        matchupMod *
+        (homeHasBall ? 1 + homeCourtEdge : 1),
+      MAKE_PROB_FLOOR,
+      MAKE_PROB_CEILING
+    );
+    const makeProb = clamp(
+      rawMakeProb +
+        clamp(
+          -SHOT_LUCK_PULL * (homeHasBall ? homeLuck : awayLuck),
+          -SHOT_LUCK_SHIFT_MAX,
+          SHOT_LUCK_SHIFT_MAX
+        ),
       MAKE_PROB_FLOOR,
       MAKE_PROB_CEILING
     );
@@ -1655,6 +1701,9 @@ export function simulateGame(
         }
         boxScores[shooter.id].points += pointsValue;
         addPoints(pointsValue);
+        const luckDelta = pointsValue * (1 - rawMakeProb);
+        if (homeHasBall) homeLuck += luckDelta;
+        else awayLuck += luckDelta;
       }
       const freeThrows = madeAndOne ? 1 : zone === 'three' ? 3 : 2;
       const ftPct = clamp(shooter.ratings.freeThrow / 100, FREE_THROW_MIN, FREE_THROW_MAX);
@@ -1708,6 +1757,9 @@ export function simulateGame(
       if (Math.random() < blockProb) {
         boxScores[shotBlocker.id].blocks += 1;
         playByPlay.push(`${shotBlocker.lastName} blocks ${shooter.lastName}'s ${zone} shot!`);
+        const luckDelta = -rawMakeProb * pointsValue;
+        if (homeHasBall) homeLuck += luckDelta;
+        else awayLuck += luckDelta;
         resolveRebound(offLineup, defLineup, boxScores, playByPlay, defPlan.offRebAllowedMult);
         continue;
       }
@@ -1719,6 +1771,9 @@ export function simulateGame(
       boxScores[shooter.id].points += pointsValue;
 
       addPoints(pointsValue);
+      const madeLuckDelta = pointsValue * (1 - rawMakeProb);
+      if (homeHasBall) homeLuck += madeLuckDelta;
+      else awayLuck += madeLuckDelta;
 
       if (
         passer &&
@@ -1737,6 +1792,9 @@ export function simulateGame(
         playByPlay.push(`${shooter.lastName} scores ${pointsValue} on a ${zone} attempt.`);
       }
     } else {
+      const missedLuckDelta = -rawMakeProb * pointsValue;
+      if (homeHasBall) homeLuck += missedLuckDelta;
+      else awayLuck += missedLuckDelta;
       playByPlay.push(`${shooter.lastName} misses a ${zone} shot.`);
       const reb = resolveRebound(
         offLineup,
@@ -1749,7 +1807,7 @@ export function simulateGame(
         const putbackDef =
           defLineup.find((d) => d.position === 'C' || d.position === 'PF') ?? defLineup[0];
         boxScores[reb.rebounder.id].fgAttempted += 1;
-        const putbackProb = clamp(
+        const rawPutbackProb = clamp(
           baseMakeProbability(
             reb.rebounder,
             putbackDef,
@@ -1762,7 +1820,18 @@ export function simulateGame(
             boxScores[putbackDef.id].fatigueEnd
           ) *
             offPlan.makeMult *
-            defPlan.makeMod('inside'),
+            defPlan.makeMod('inside') *
+            (homeHasBall ? 1 + homeCourtEdge : 1),
+          MAKE_PROB_FLOOR,
+          MAKE_PROB_CEILING
+        );
+        const putbackProb = clamp(
+          rawPutbackProb +
+            clamp(
+              -SHOT_LUCK_PULL * (homeHasBall ? homeLuck : awayLuck),
+              -SHOT_LUCK_SHIFT_MAX,
+              SHOT_LUCK_SHIFT_MAX
+            ),
           MAKE_PROB_FLOOR,
           MAKE_PROB_CEILING
         );
@@ -1771,6 +1840,13 @@ export function simulateGame(
           boxScores[reb.rebounder.id].points += 2;
           addPoints(2);
           playByPlay.push(`${reb.rebounder.lastName} scores on the putback!`);
+          const putbackLuckDelta = 2 * (1 - rawPutbackProb);
+          if (homeHasBall) homeLuck += putbackLuckDelta;
+          else awayLuck += putbackLuckDelta;
+        } else {
+          const putbackLuckDelta = -2 * rawPutbackProb;
+          if (homeHasBall) homeLuck += putbackLuckDelta;
+          else awayLuck += putbackLuckDelta;
         }
       }
     }

@@ -79,23 +79,37 @@ import { RosterScreen } from './src/screens/RosterScreen';
 import { TradeScreen } from './src/screens/TradeScreen';
 import {
   clearLocalBoxScores,
-  clearLocalData,
   createFreshLeagueSnapshot,
   createLeagueShellSnapshot,
   dealLeagueSnapshot,
+  deleteLeagueSlotData,
   fetchServerTime,
   forcePushSnapshotToCloud,
   getOrCreatePlayerId,
+  isSlotOccupied,
   listStoredBoxScoreIds,
   loadLocalBoxScore,
   loadLocalSnapshot,
+  loadSlotIndex,
+  LOCAL_SLOT_IDS,
+  MAIN_SLOT_ID,
+  MAIN_STORAGE_NS,
+  MAX_LOCAL_LEAGUES,
+  MP_SLOT_ID,
+  moveLeagueNamespace,
+  nextFreeLocalSlot,
+  nsForSlot,
   onlyLocalPrefsDiffer,
   pullLeagueFromCloud,
   pushSnapshotToCloud,
+  recordLeagueSlotMeta,
   saveLocalBoxScores,
   MAX_STORED_BOX_SCORES,
   saveLocalSnapshot,
   ServerTimeResult,
+  setActiveSlot,
+  setActiveStorageNamespace,
+  type LeagueSlotInfo,
 } from './src/storage/hybridStore';
 import { isSupabaseConfigured, leagueSyncsToCloud } from './src/storage/supabaseClient';
 import { appAlert, alertSaveFailed } from './src/app/alertAdapter';
@@ -106,6 +120,7 @@ import {
   type AppSettings,
 } from './src/app/appSettings';
 import { hapticSelection, setHapticsEnabled } from './src/app/haptics';
+import { requestSimReminderPermission, syncSimReminder } from './src/app/localNotifications';
 import { BusyOverlay } from './src/app/BusyOverlay';
 import {
   GameDaySplash,
@@ -237,6 +252,15 @@ export default function App() {
   const appSettingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
   const [debugLog, setDebugLog] = useState<string[]>([]);
   const [lastLocalSaveAt, setLastLocalSaveAt] = useState<string | null>(null);
+  // Which saved-league slot is loaded (main = legacy keys, s1/s2 = extra local
+  // leagues, mp = the multiplayer league). Drives the storage namespace.
+  const [activeSlotId, setActiveSlotId] = useState<string>(MAIN_SLOT_ID);
+  const activeSlotIdRef = useRef<string>(MAIN_SLOT_ID);
+  const [slotInfos, setSlotInfos] = useState<LeagueSlotInfo[]>([]);
+  const refreshSlotInfos = useCallback(async () => {
+    const index = await loadSlotIndex();
+    setSlotInfos(index.slots);
+  }, []);
 
   // Persist queue + cloud sync orchestration (saves, pushes, conflict choice).
   const controllerRef = useRef<PersistController | null>(null);
@@ -255,13 +279,29 @@ export default function App() {
       onBoxScores: (boxes) => setBoxScores(boxes),
       onBoxScoreIds: (ids) => setBoxScoreIds(ids),
       onOfflineChange: setCloudOffline,
+      onLocalSaved: (saved) => {
+        void recordLeagueSlotMeta(activeSlotIdRef.current, saved);
+      },
     });
   }
   const controller = controllerRef.current as PersistController;
 
   // Server-day catch-up, known box-score ids and the box-score id setter.
-  const { boxScoreIds, setBoxScoreIds, rememberBoxIds, catchUpServerDays } =
+  const { boxScoreIds, setBoxScoreIds, rememberBoxIds, catchUpServerDays: rawCatchUpServerDays } =
     useCatchUpServerDays(controller);
+  // Catch-up saves bypass the persist controller, so refresh slot metadata here.
+  const catchUpServerDays = useCallback(
+    async (
+      snap: LeagueSnapshot,
+      boxes: Record<string, GameSimulationResult>,
+      onProgress?: (label: string) => void
+    ) => {
+      const res = await rawCatchUpServerDays(snap, boxes, onProgress);
+      void recordLeagueSlotMeta(activeSlotIdRef.current, res.snapshot);
+      return res;
+    },
+    [rawCatchUpServerDays]
+  );
 
   // Keeping simulating in a ref lets the AppState listener (subscribed once)
   // skip foreground catch-up while a Sim Day/Week/Playoffs run is still going.
@@ -382,14 +422,67 @@ export default function App() {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [loadResult, storedBoxIds, pid, storedTheme, storedSettings] = await Promise.all([
-        loadLocalSnapshot(),
-        listStoredBoxScoreIds(),
-        getOrCreatePlayerId(),
+      const [slotIndex, storedTheme, storedSettings, pid] = await Promise.all([
+        loadSlotIndex(),
         AsyncStorage.getItem(THEME_STORAGE_KEY),
         loadAppSettings(),
+        getOrCreatePlayerId(),
       ]);
       if (!mounted) return;
+      // Pre-slots cloud leagues lived in the legacy 'main' keys: move them to
+      // the dedicated multiplayer namespace once so local leagues can use
+      // main. This runs regardless of the active slot — checking only the
+      // resolved slot would strand a cloud league in 'main' while s1/s2/mp
+      // are in use. Skipped when 'mp' already has a save (never overwrite).
+      const mpNs = nsForSlot(MP_SLOT_ID);
+      const [mainSnapRaw, mpSnapRaw] = await Promise.all([
+        AsyncStorage.getItem(`${MAIN_STORAGE_NS}snapshot:v1`),
+        AsyncStorage.getItem(`${mpNs}snapshot:v1`),
+      ]);
+      let mpMigrated = false;
+      if (mainSnapRaw && !mpSnapRaw) {
+        try {
+          const parsed = JSON.parse(mainSnapRaw) as {
+            league?: { multiplayer?: boolean };
+            players?: unknown[];
+          } | null;
+          if (
+            parsed?.league?.multiplayer !== false &&
+            (parsed?.players?.length ?? 0) > 0
+          ) {
+            await moveLeagueNamespace(MAIN_STORAGE_NS, mpNs);
+            mpMigrated = true;
+            const migrated = await loadLocalSnapshot(mpNs);
+            if (migrated.snapshot) {
+              void recordLeagueSlotMeta(MP_SLOT_ID, migrated.snapshot);
+            }
+          }
+        } catch {
+          // Corrupt main snapshot: the normal load path handles it.
+        }
+      }
+
+      // Resolve which saved league to open: the persisted active slot, falling
+      // back to the first dealt league, then 'main'. When the migration just
+      // emptied 'main' and it was the active slot, open the multiplayer slot.
+      let slotId = slotIndex.activeSlotId;
+      const slotKnown =
+        slotId === MAIN_SLOT_ID || slotIndex.slots.some((s) => s.slotId === slotId);
+      if (!slotKnown) {
+        slotId = slotIndex.slots.find((s) => s.dealt)?.slotId ?? MAIN_SLOT_ID;
+      }
+      if (mpMigrated && slotId === MAIN_SLOT_ID) slotId = MP_SLOT_ID;
+      let ns = nsForSlot(slotId);
+      setActiveStorageNamespace(ns);
+      let loadResult = await loadLocalSnapshot(ns);
+      const [storedBoxIds] = await Promise.all([listStoredBoxScoreIds(ns)]);
+      if (!mounted) return;
+      activeSlotIdRef.current = slotId;
+      setActiveSlotId(slotId);
+      // Persist the resolved slot when it differs (migration moved main→mp,
+      // or the stored active slot no longer holds a save) so the next launch
+      // doesn't reopen an empty slot.
+      if (slotId !== slotIndex.activeSlotId) void setActiveSlot(slotId);
       const storedSnap = loadResult.snapshot;
       const needsResave = Boolean(loadResult.needsResave);
       if (storedTheme === 'light' || storedTheme === 'dark') {
@@ -400,6 +493,7 @@ export default function App() {
       setHapticsEnabled(storedSettings.haptics);
       setBoxScoreIds(new Set(storedBoxIds));
       setPlayerId(pid);
+      void refreshSlotInfos();
       alertStartupWarning(appAlert, loadResult.warning);
       const { initial, showOnboarding: showOnboardingNow, saveInitial } = planStartupLoad(
         loadResult,
@@ -416,6 +510,7 @@ export default function App() {
         controller.recordCloudRev(shell);
         setSnapshot(shell);
         setLoading(false);
+        void recordLeagueSlotMeta(slotId, shell);
         if (shell !== initial) await saveLocalSnapshot(shell);
         else if (needsResave && storedSnap) await saveLocalSnapshot(initial);
         void fetchServerTime(leagueSyncsToCloud(shell)).then((time) => {
@@ -435,6 +530,7 @@ export default function App() {
         controller.setLatest(finalSnap);
         controller.recordCloudRev(finalSnap);
         setSnapshot(finalSnap);
+        void recordLeagueSlotMeta(slotId, finalSnap);
         void fetchServerTime(false).then((time) => {
           if (mounted) setServerTime(time);
         });
@@ -453,6 +549,7 @@ export default function App() {
           controller.setLatest(finalSnap);
           controller.recordCloudRev(finalSnap);
           setSnapshot(finalSnap);
+          void recordLeagueSlotMeta(slotId, finalSnap);
           setBoxScores(checked.boxScores);
           setServerTime(checked.serverTime);
           if (checked.saveFailed) alertSaveFailed(checked.saveError);
@@ -479,7 +576,7 @@ export default function App() {
     return () => {
       mounted = false;
     };
-  }, [catchUpServerDays, persist, runWithBusy, controller]);
+  }, [catchUpServerDays, persist, runWithBusy, controller, refreshSlotInfos]);
 
   const handleSimComplete = useCallback(
     (before: LeagueSnapshot, after: LeagueSnapshot) => {
@@ -685,6 +782,16 @@ export default function App() {
     return () => { stopped = true; clearInterval(timer); };
   }, [liveDraftActive, draftPhaseActive, controller, catchUpServerDays]);
 
+  // Single-player sim reminder: keep one local notification scheduled for the
+  // league's next sim timestamp while "Sim while away" is on. Cloud leagues
+  // already get server push alerts, so this is local-mode only.
+  const simReminderKey = `${snapshot?.league.id ?? ''}:${snapshot?.league.nextSimTimestamp ?? ''}`;
+  useEffect(() => {
+    const local = Boolean(snapshot) && !leagueSyncsToCloud(snapshot);
+    void syncSimReminder(snapshot, local && appSettings.autoSimWhileAway);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [simReminderKey, appSettings.autoSimWhileAway, snapshot?.league.id]);
+
   // Auto catch-up when the app returns to the foreground — the league
   // keeps simulating on the clock while you're away.
   useEffect(() => {
@@ -731,18 +838,28 @@ export default function App() {
     async (leagueId: string) => {
       if (!leagueId) return;
       await runWithBusy('Joining league...', async () => {
-        // Cancel queued saves/debounce and wait for in-flight jobs so they
-        // cannot write old league data after the join clears storage.
+        // Flush + invalidate the current league before switching namespaces so
+        // queued saves cannot write old league data into the mp slot.
+        const before = snapshotRef.current;
+        if (before && before.players.length > 0) await persist(before);
         await controller.prepareForReplace();
-        const res = await pullLeagueFromCloud(leagueId, snapshot?.userTeamId ?? '');
+        // The multiplayer league always lives in its own namespace.
+        const mpNs = nsForSlot(MP_SLOT_ID);
+        setActiveStorageNamespace(mpNs);
+        const res = await pullLeagueFromCloud(leagueId, before?.userTeamId ?? '');
         if (res.error || !res.snapshot) {
+          // Restore the previous namespace so the app keeps working on it.
+          setActiveStorageNamespace(nsForSlot(activeSlotIdRef.current));
           Alert.alert('Join League Failed', res.error ?? 'Could not load league.');
           return;
         }
         if (res.saveFailed) alertSaveFailed(res.saveError);
         // Game ids aren't league-scoped — drop the old league's box scores
-        // so they can't collide with the joined league's games.
-        await clearLocalBoxScores();
+        // so they can't collide with the joined league's games. Wipe the rest
+        // of the slot too: a different cloud league's per-season history keys
+        // would otherwise be orphaned under the mp namespace.
+        await deleteLeagueSlotData(MP_SLOT_ID);
+        await clearLocalBoxScores(mpNs);
         setBoxScores({});
         setBoxScoreIds(new Set());
         let joined = res.snapshot;
@@ -784,6 +901,11 @@ export default function App() {
         controller.cancelScheduledPush();
         controller.setLatest(joined);
         setSnapshot(joined);
+        activeSlotIdRef.current = MP_SLOT_ID;
+        setActiveSlotId(MP_SLOT_ID);
+        await setActiveSlot(MP_SLOT_ID);
+        void recordLeagueSlotMeta(MP_SLOT_ID, joined);
+        void refreshSlotInfos();
         await persist(joined);
         const time = await fetchServerTime();
         setServerTime(time);
@@ -794,16 +916,18 @@ export default function App() {
         setTeamPickerNonce((n) => n + 1);
       });
     },
-    [snapshot, runWithBusy, persist, playerId, controller]
+    [runWithBusy, persist, playerId, controller, refreshSlotInfos]
   );
 
   const handleToggleAutoSimAway = useCallback(
     (value: boolean) => {
       updateAppSetting('autoSimWhileAway', value);
-      // Turning it on in local mode: start the clock from now so time spent
-      // with the setting off does not sim at once.
+      // Turning it on in local mode: ask for notification permission (for the
+      // sim reminder) and start the clock from now so time spent with the
+      // setting off does not sim at once.
       const snap = snapshotRef.current;
       if (value && !leagueSyncsToCloud(snap) && snap && snap.players.length > 0) {
+        void requestSimReminderPermission();
         const intervalMs = Math.max(1, snap.league.simIntervalHours) * 60 * 60 * 1000;
         persist({
           ...snap,
@@ -884,37 +1008,194 @@ export default function App() {
         setSettingsOpen(false);
         setActiveTab('hub');
         await saveLocalSnapshot(restored);
+        void recordLeagueSlotMeta(activeSlotIdRef.current, restored);
+        void refreshSlotInfos();
         Alert.alert('Backup restored', 'The league on this device now matches the backup.');
       });
     },
-    [runWithBusy, controller, setBoxScoreIds]
+    [runWithBusy, controller, setBoxScoreIds, refreshSlotInfos]
   );
 
-  const handleResetLeague = useCallback(async (mode: NewLeagueMode = 'single') => {
-    await runWithBusy('Creating new league...', async () => {
-      // Shell only — rosters are dealt when the GM picks a franchise in onboarding
-      const fresh = createLeagueShellSnapshot(
-        'Dynasty Hoops GM',
-        8,
-        5,
-        mode === 'multi'
-      );
-      // Invalidate queued saves and wait for in-flight jobs before clearing.
-      await controller.prepareForReplace();
-      await clearLocalData();
-      controller.resetCloudState();
-      controller.setLatest(fresh);
-      setSnapshot(fresh);
-      await saveLocalSnapshot(fresh);
-      setBoxScoreIds(new Set());
-      setBoxScores({});
-      setShowOnboarding(true);
-      setActiveTab('hub');
-    });
-  }, [runWithBusy, controller]);
+  // ---- Saved-league slots -------------------------------------------------
 
-  // Main menu "New League": unpicked shells open the franchise picker at once;
-  // existing leagues confirm the wipe inside MainMenuScreen, then reset here.
+  /**
+   * Loads a slot's snapshot into app state. Switches the storage namespace,
+   * reloads snapshot + box-score ids, and optionally runs server catch-up.
+   */
+  const activateSlot = useCallback(
+    async (slotId: string, opts?: { catchUp?: boolean }): Promise<boolean> => {
+      const ns = nsForSlot(slotId);
+      setActiveStorageNamespace(ns);
+      const res = await loadLocalSnapshot(ns);
+      if (!res.snapshot) return false;
+      const ids = await listStoredBoxScoreIds(ns);
+      setBoxScores({});
+      setBoxScoreIds(new Set(ids));
+      controller.resetCloudState();
+      controller.setLatest(res.snapshot);
+      controller.recordCloudRev(res.snapshot);
+      activeSlotIdRef.current = slotId;
+      setActiveSlotId(slotId);
+      await setActiveSlot(slotId);
+      setSnapshot(res.snapshot);
+      setUndoOffer(null);
+      setSimSplash(null);
+      setSimMilestone(null);
+      void recordLeagueSlotMeta(slotId, res.snapshot);
+      void refreshSlotInfos();
+      const time = await fetchServerTime(leagueSyncsToCloud(res.snapshot));
+      setServerTime(time);
+      // An undealt shell can't sim — land on the franchise picker instead.
+      if (res.snapshot.players.length === 0) {
+        setShowOnboarding(true);
+        setShowMainMenu(false);
+        return true;
+      }
+      if (
+        opts?.catchUp &&
+        (leagueSyncsToCloud(res.snapshot) ||
+          appSettingsRef.current.autoSimWhileAway)
+      ) {
+        catchingUpRef.current = true;
+        try {
+          const checked = await catchUpServerDays(res.snapshot, {}, (label) =>
+            setBusyLabel(label)
+          );
+          controller.setLatest(checked.snapshot);
+          controller.recordCloudRev(checked.snapshot);
+          setSnapshot(checked.snapshot);
+          setBoxScores(checked.boxScores);
+          setServerTime(checked.serverTime);
+          if (checked.saveFailed) alertSaveFailed(checked.saveError);
+        } finally {
+          catchingUpRef.current = false;
+        }
+      }
+      return true;
+    },
+    [controller, catchUpServerDays, refreshSlotInfos]
+  );
+
+  /** Main-menu league picker: swap the open league for another saved slot. */
+  const handleSwitchLeague = useCallback(
+    async (slotId: string) => {
+      if (
+        slotId === activeSlotIdRef.current ||
+        simulatingRef.current ||
+        catchingUpRef.current ||
+        busyRef.current
+      )
+        return;
+      await runWithBusy('Loading league...', async () => {
+        // Flush the current league into its own namespace first.
+        const cur = snapshotRef.current;
+        if (cur && cur.players.length > 0) await persist(cur);
+        await controller.prepareForReplace();
+        const ok = await activateSlot(slotId, { catchUp: true });
+        if (!ok) {
+          await activateSlot(activeSlotIdRef.current);
+          Alert.alert('League Not Found', 'That saved league could not be loaded.');
+        }
+      });
+    },
+    [runWithBusy, persist, controller, activateSlot]
+  );
+
+  /** Creates an undealt league shell in a free local slot (post-delete fallback). */
+  const startFreshShellInFreeSlot = useCallback(async () => {
+    const index = await loadSlotIndex();
+    const target = nextFreeLocalSlot(index) ?? MAIN_SLOT_ID;
+    const ns = nsForSlot(target);
+    setActiveStorageNamespace(ns);
+    await deleteLeagueSlotData(target);
+    const fresh = createLeagueShellSnapshot('Dynasty Hoops GM', 8, 5, false);
+    controller.resetCloudState();
+    controller.setLatest(fresh);
+    setSnapshot(fresh);
+    await saveLocalSnapshot(fresh);
+    setBoxScores({});
+    setBoxScoreIds(new Set(await listStoredBoxScoreIds(ns)));
+    activeSlotIdRef.current = target;
+    setActiveSlotId(target);
+    await setActiveSlot(target);
+    void recordLeagueSlotMeta(target, fresh);
+    void refreshSlotInfos();
+    setShowOnboarding(true);
+    setShowMainMenu(false);
+    setActiveTab('hub');
+  }, [controller, refreshSlotInfos]);
+
+  /** Deletes a saved league's data; reloads a fallback when it was open. */
+  const handleDeleteLeague = useCallback(
+    (slotId: string) => {
+      const info = slotInfos.find((s) => s.slotId === slotId);
+      const label = info?.teamName ?? info?.leagueName ?? 'this league';
+      Alert.alert(
+        'Delete League',
+        `Delete ${label}? Its save, season history and box scores are removed from this device.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Delete',
+            style: 'destructive',
+            onPress: () =>
+              void runWithBusy('Deleting league...', async () => {
+                await controller.prepareForReplace();
+                await deleteLeagueSlotData(slotId);
+                void refreshSlotInfos();
+                if (slotId !== activeSlotIdRef.current) return;
+                // The open league was deleted: load another save or start fresh.
+                const index = await loadSlotIndex();
+                const fallback = index.slots.find((s) => s.dealt) ?? index.slots[0];
+                if (fallback && (await activateSlot(fallback.slotId, { catchUp: true }))) return;
+                await startFreshShellInFreeSlot();
+              }),
+          },
+        ]
+      );
+    },
+    [slotInfos, runWithBusy, controller, refreshSlotInfos, activateSlot, startFreshShellInFreeSlot]
+  );
+
+  /** Creates a new undealt league shell in the given slot (clears it first). */
+  const startLeagueInSlot = useCallback(
+    async (target: string, mode: NewLeagueMode) => {
+      await runWithBusy('Creating new league...', async () => {
+        // Flush the current league into its own namespace, then switch.
+        const cur = snapshotRef.current;
+        if (cur && cur.players.length > 0) await persist(cur);
+        await controller.prepareForReplace();
+        const ns = nsForSlot(target);
+        setActiveStorageNamespace(ns);
+        await deleteLeagueSlotData(target);
+        // Shell only — rosters are dealt when the GM picks a franchise.
+        const fresh = createLeagueShellSnapshot(
+          'Dynasty Hoops GM',
+          8,
+          5,
+          mode === 'multi'
+        );
+        controller.resetCloudState();
+        controller.setLatest(fresh);
+        setSnapshot(fresh);
+        await saveLocalSnapshot(fresh);
+        setBoxScores({});
+        setBoxScoreIds(new Set(await listStoredBoxScoreIds(ns)));
+        activeSlotIdRef.current = target;
+        setActiveSlotId(target);
+        await setActiveSlot(target);
+        void recordLeagueSlotMeta(target, fresh);
+        void refreshSlotInfos();
+        setShowOnboarding(true);
+        setShowMainMenu(false);
+        setActiveTab('hub');
+      });
+    },
+    [runWithBusy, persist, controller, refreshSlotInfos]
+  );
+
+  // Main menu "New League" / "Join League". Existing leagues are preserved in
+  // their slots; only an occupied target slot asks for confirmation.
   const handleJoinLeagueFromMenu = useCallback(
     (leagueId: string) => {
       setShowMainMenu(false);
@@ -925,32 +1206,93 @@ export default function App() {
 
   const handleNewLeagueFromMenu = useCallback(
     (mode?: NewLeagueMode) => {
-      setShowMainMenu(false);
+      const snap = snapshotRef.current;
       // Callers that don't pick a mode (Settings "new league") keep the
       // current league's mode so a multiplayer save stays multiplayer.
       const effective: NewLeagueMode =
-        mode ?? (snapshot?.league.multiplayer === false ? 'single' : 'multi');
-      if (!snapshot || snapshot.players.length === 0) {
+        mode ?? (snap?.league.multiplayer === false ? 'single' : 'multi');
+      if (!snap || snap.players.length === 0) {
+        setShowMainMenu(false);
         // First-run undealt shell: stamp the chosen mode before onboarding so
         // a single-player league never pushes to the cloud after the pick.
-        if (
-          snapshot &&
-          snapshot.league.multiplayer !== (effective === 'multi')
-        ) {
+        if (snap && snap.league.multiplayer !== (effective === 'multi')) {
           const stamped: LeagueSnapshot = {
-            ...snapshot,
-            league: { ...snapshot.league, multiplayer: effective === 'multi' },
+            ...snap,
+            league: { ...snap.league, multiplayer: effective === 'multi' },
           };
           controller.setLatest(stamped);
           setSnapshot(stamped);
           void saveLocalSnapshot(stamped);
+          void recordLeagueSlotMeta(activeSlotIdRef.current, stamped);
         }
         setShowOnboarding(true);
         return;
       }
-      void handleResetLeague(effective);
+      void (async () => {
+        const index = await loadSlotIndex();
+        if (effective === 'multi') {
+          // Multiplayer leagues always live in the dedicated 'mp' slot.
+          if (isSlotOccupied(index, MP_SLOT_ID)) {
+            Alert.alert(
+              'Start New League',
+              'This replaces your saved multiplayer league on this device. Other saved leagues are not affected.',
+              [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: 'Replace League',
+                  style: 'destructive',
+                  onPress: () => {
+                    setShowMainMenu(false);
+                    void startLeagueInSlot(MP_SLOT_ID, 'multi');
+                  },
+                },
+              ]
+            );
+            return;
+          }
+          setShowMainMenu(false);
+          void startLeagueInSlot(MP_SLOT_ID, 'multi');
+          return;
+        }
+        const free = nextFreeLocalSlot(index);
+        if (free) {
+          // A free slot means the current league is preserved — no confirm.
+          setShowMainMenu(false);
+          void startLeagueInSlot(free, 'single');
+          return;
+        }
+        // All local slots are full: the only overwrite is the open league —
+        // and only when it is itself a local league (the mp slot can't hold
+        // a single-player save).
+        const activeIsLocal = (LOCAL_SLOT_IDS as readonly string[]).includes(
+          activeSlotIdRef.current
+        );
+        const curTeam = snapshot?.teams.find((t) => t.id === snapshot.userTeamId);
+        const curLabel = curTeam ? `${curTeam.city} ${curTeam.name}` : 'your current league';
+        Alert.alert(
+          'League Slots Full',
+          activeIsLocal
+            ? `You already have ${MAX_LOCAL_LEAGUES} single-player leagues. Delete one from the league list, or replace ${curLabel}.`
+            : `You already have ${MAX_LOCAL_LEAGUES} single-player leagues. Delete one from the league list, or switch to a local league and replace it.`,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            ...(activeIsLocal
+              ? [
+                  {
+                    text: `Replace ${curTeam?.name ?? 'Current'}`,
+                    style: 'destructive' as const,
+                    onPress: () => {
+                      setShowMainMenu(false);
+                      void startLeagueInSlot(activeSlotIdRef.current, 'single');
+                    },
+                  },
+                ]
+              : []),
+          ]
+        );
+      })();
     },
-    [snapshot, handleResetLeague, controller]
+    [snapshot, controller, startLeagueInSlot]
   );
 
   const handleTradeForPlayer = useCallback((player: { teamId: string | null; id: string }) => {
@@ -1258,9 +1600,9 @@ export default function App() {
   );
 
   const handleOfferFreeAgent = useCallback(
-    (playerId: string, salary: number, years: number) => {
+    (playerId: string, salary: number, years: number, noTrade?: boolean) => {
       if (!snapshot) return { ok: false, error: 'League not loaded.' };
-      const res = submitFreeAgentOffer(snapshot, playerId, salary, years);
+      const res = submitFreeAgentOffer(snapshot, playerId, salary, years, { noTrade });
       if (res.ok && res.data) persist(res.data);
       else if (res.error) Alert.alert('Offer', res.error);
       return { ok: res.ok, error: res.error };
@@ -1514,7 +1856,7 @@ export default function App() {
   );
 
   const handleExtendPlayer = useCallback(
-    (playerId: string, years: number, salary: number) => {
+    (playerId: string, years: number, salary: number, noTrade = false) => {
       if (!snapshot) return { ok: false, error: 'League not loaded.' };
       const res = extendPlayerContract(
         playerId,
@@ -1522,7 +1864,7 @@ export default function App() {
         snapshot.players,
         snapshot.league.salaryCap,
         snapshot.teams,
-        { years, salary }
+        { years, salary, noTrade }
       );
       if (res.ok && res.data) {
         const name = playerName(snapshot.players, playerId);
@@ -2018,7 +2360,11 @@ export default function App() {
               snapshot={snapshot}
               hasLeague={snapshot.players.length > 0}
               cloudConfigured={isSupabaseConfigured}
+              leagues={slotInfos}
+              activeSlotId={activeSlotId}
               onContinue={() => setShowMainMenu(false)}
+              onSelectLeague={(slotId) => void handleSwitchLeague(slotId)}
+              onDeleteLeague={handleDeleteLeague}
               onNewLeague={handleNewLeagueFromMenu}
               onJoinLeague={handleJoinLeagueFromMenu}
               onOpenSettings={() => setSettingsOpen(true)}
@@ -2135,6 +2481,9 @@ export default function App() {
               onRunBusy={runWithBusy}
               watchlistIds={snapshot.watchlistIds ?? EMPTY_IDS}
               onToggleWatchlist={handleToggleWatchlist}
+              schedule={snapshot.schedule}
+              playoffs={snapshot.playoffs}
+              onLoadBoxScore={handleLoadBoxScore}
             />
           )}
 

@@ -29,8 +29,8 @@ npm run analyze:balance     # seeded balance diagnostics (scripts/analyzeBalance
 npm run analyze:rotations   # rotation mode comparison
 npm run analyze:long        # long league audit: npm run analyze:long -- <seasons> <seed>
 npm run analyze:trades      # trade model checks + seeded CPU trade sweeps
-npm test                    # unit tests: 385 tests in 30 files (tests/*.test.ts, Node test runner via tsx)
-npm run test:ui             # screen component tests: 44 tests in 4 files (Jest + jest-expo, tests/ui/*.test.tsx)
+npm test                    # unit tests: 414 tests in 40 files (tests/*.test.ts, Node test runner via tsx)
+npm run test:ui             # screen component tests: 52 tests in 5 files (Jest + jest-expo, tests/ui/*.test.tsx)
 npx tsx scripts/analyzeBlowouts.ts   # blowout-rate diagnostics (all sections; --section=overview|coeff|paired|season|levers|isolate)
 npx tsx scripts/sim10Seasons.ts      # 10-season analytics harness
 ```
@@ -48,7 +48,7 @@ This app does **not** use Expo Router or any navigation library. Do not migrate 
 - Storage lives in `src/storage/` (`hybridStore.ts` is the facade re-exporting `localStore.ts` for AsyncStorage snapshot/prefs, `boxScoreStore.ts` for per-game box scores, `leagueFactory.ts`, `snapshotDiff.ts`, and `cloudSync.ts` for push/pull/catch-up/server time; `migrations.ts` for pure schema migrations, `CURRENT_SCHEMA_VERSION = 24`; `cloudState.ts` for the pure cloud `state_json` mapping; `supabaseClient.ts` is optional cloud sync and is inert when env vars are unset).
 - App orchestration helpers live in `src/app/` (React Native-free persist/cloud/conflict controller `persistController.ts`, hooks, tab bar, onboarding, busy overlay, `GameDaySplash`, `MilestoneBanner`, `UndoToast`, `HubTourModal`, `appSettings.ts`, `haptics.ts`); `App.tsx` owns state and wires screens.
 - Diagnostics live in `scripts/` (run with `tsx`). `scripts/seededRandom.ts` gives reproducible seeds.
-- Unit tests live in `tests/` (Node built-in test runner via `tsx`, run with `npm test`; 39 files, 385 tests). Screen component tests live in `tests/ui/` (Jest + jest-expo, `npm run test:ui`; 5 files, 44 tests; Jest only picks up `tests/ui/**/*.test.tsx`; covers the main screens, League sub-screens, Playoffs, PlayerQuickView, BoxScoreModal and the shell pieces). Each Node test file has `/// <reference types="node" />` at the top for Node type definitions. Use the builders and `withSeededRandom` from `tests/helpers.ts`; keep tests deterministic and prefer `assert.match` on stable text fragments over exact error copy.
+- Unit tests live in `tests/` (Node built-in test runner via `tsx`, run with `npm test`; 40 files, 414 tests). Screen component tests live in `tests/ui/` (Jest + jest-expo, `npm run test:ui`; 5 files, 52 tests; Jest only picks up `tests/ui/**/*.test.tsx`; covers the main screens, League sub-screens, Playoffs, PlayerQuickView, BoxScoreModal and the shell pieces). Each Node test file has `/// <reference types="node" />` at the top for Node type definitions. Use the builders and `withSeededRandom` from `tests/helpers.ts`; keep tests deterministic and prefer `assert.match` on stable text fragments over exact error copy.
 - `HANDOFF.md` is the concise reference for architecture, conventions, known issues and next steps; update the relevant section when you finish a meaningful change. Do not grow it into a long session log — detailed history lives in git (`git log`; old log §3–§240 at `git show f7c6f75:HANDOFF.md`). `README.md` covers user-facing setup and features.
 
 ## Expo / build rules
@@ -72,6 +72,16 @@ This app does **not** use Expo Router or any navigation library. Do not migrate 
 - Read `MULTIPLAYER.md` and the multiplayer status in `HANDOFF.md` before changing shared leagues.
 - The scheduled runner is `scripts/runLeagueClock.ts`. The container loop and deployment files are `scripts/clockLoop.ts`, `Dockerfile.clock` and `compose.clock.yml`. Run only one clock host per deployment.
 - Operator controls support `--pause`, `--resume` and `--advance` for a single league. In-app commissioner controls ship in Settings → League & Cloud (`src/engine/clockControl.ts`).
-- Draft push auto-registers the device token on `Team.draftPushToken` (Settings → Draft Push) and the clock delivers with Expo receipt polling. `DRAFT_PUSH_ROUTES` remains an operator override.
+- League alerts auto-register the device token on `Team.draftPushToken` (Settings → League Alerts) and the clock delivers all league alerts (draft, trades, deadline) with Expo receipt polling. `DRAFT_PUSH_ROUTES` remains an operator override.
 - `league.multiplayer === false` marks a single-player league: it must never touch Supabase. Gate every cloud code path through `leagueSyncsToCloud()` (`src/storage/supabaseClient.ts`) — do not add new bare `isSupabaseConfigured` checks for league behavior.
 - Verify real multi-device cloud behavior and native push delivery before calling multiplayer release-ready. Local checks alone do not verify deployment.
+
+## Release shortcut
+
+When the user says **"save project"** (or similar: "ship it", "build and push"), run all three steps in order:
+
+1. **Verify** — `npx tsc --noEmit`, `npx expo lint`, `npm test`, `npm run test:ui`. Fix failures before proceeding.
+2. **Commit + push** — stage everything, commit with the standard Devin trailer, `git push` to the current branch.
+3. **EAS build** — `npx eas-cli@latest build --profile preview --platform android` for test builds (use `--profile production` only when the user says production/store). Report the build page link when it finishes.
+
+Notes: no commit is required before `eas build` (it packages the working tree), but the commit first keeps the build reproducible. Supabase env vars for builds live in `eas.json` `env` blocks — keep them in sync with `.env` if the project URL or key changes.

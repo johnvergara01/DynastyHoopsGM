@@ -32,6 +32,7 @@ import { pickStateKey } from './pickStateKey';
 import { isTwoWayPlayer } from './twoWayRules';
 import { executeThreeTeamTrade, ThreeTeamTradeInput } from './threeTeamTrades';
 import { scoutTeam } from './scouting';
+import { cpuWantsNoTradeClause } from './noTradeClause';
 import { coachNudge, profileForRotation, suggestedStrategy } from './teamStyle';
 
 const STARTER_POSITIONS: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
@@ -245,6 +246,13 @@ export function runCpuRosterManagement(
       const picked = affordable;
       const pickedYears = affordableYears;
       const sal = getContractAsk(picked, capScale, pickedYears);
+      const pickedContract = buildContract(picked.age, sal, pickedYears);
+      const pickedNtc = cpuWantsNoTradeClause(
+        picked,
+        pickedContract,
+        salaryCap,
+        team.lastActionSeasonYear ?? 0
+      );
       const charge = firstYearCapHit(picked.age, sal, pickedYears);
       consumeException(usedException, charge);
       payroll += charge;
@@ -254,7 +262,8 @@ export function runCpuRosterManagement(
               ...p,
               teamId: team.id,
               contract: {
-                ...buildContract(picked.age, sal, pickedYears),
+                ...pickedContract,
+                ...(pickedNtc ? { noTrade: true } : {}),
                 signedThisOffseason: true,
               },
             }
@@ -313,8 +322,17 @@ export function runCpuRosterManagement(
               return p;
             }
             if (p.id === upgrade!.id) {
+              const upgradeContract = buildContract(upgrade!.age, sal, years);
+              const upgradeNtc = cpuWantsNoTradeClause(
+                upgrade!,
+                upgradeContract,
+                salaryCap,
+                team.lastActionSeasonYear ?? 0
+              );
               return { ...p, teamId: team.id, contract: {
-                ...buildContract(upgrade!.age, sal, years), signedThisOffseason: true,
+                ...upgradeContract,
+                ...(upgradeNtc ? { noTrade: true } : {}),
+                signedThisOffseason: true,
               } };
             }
             return p;

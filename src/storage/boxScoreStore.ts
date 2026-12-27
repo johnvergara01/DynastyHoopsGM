@@ -1,20 +1,28 @@
 /**
  * Per-game box-score persistence: one AsyncStorage row per game plus an
  * ordered index, capped at MAX_STORED_BOX_SCORES. Also migrates the legacy
- * single-blob `boxscores:v1` key on first use.
+ * single-blob `boxscores:v1` key on first use. All keys live under the active
+ * storage namespace so each saved league keeps its own box scores.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GameSimulationResult } from '../engine/simulateGame';
+import { getActiveStorageNamespace } from './namespace';
 
-const BOXSCORES_KEY = 'dynastyhoopsgm:boxscores:v1'; // legacy single-blob key (migration only)
-const BOXSCORE_PREFIX = 'dynastyhoopsgm:box:';
-const BOXSCORE_INDEX_KEY = 'dynastyhoopsgm:box:index';
 /** Covers a full 82-game season (~1230 games) plus playoffs with headroom. */
 export const MAX_STORED_BOX_SCORES = 1600;
 
-async function loadBoxScoreIndex(): Promise<string[]> {
+function keysFor(ns: string) {
+  return {
+    legacyBlob: `${ns}boxscores:v1`,
+    prefix: `${ns}box:`,
+    index: `${ns}box:index`,
+  };
+}
+
+async function loadBoxScoreIndex(ns: string): Promise<string[]> {
+  const keys = keysFor(ns);
   try {
-    const raw = await AsyncStorage.getItem(BOXSCORE_INDEX_KEY);
+    const raw = await AsyncStorage.getItem(keys.index);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
@@ -24,21 +32,22 @@ async function loadBoxScoreIndex(): Promise<string[]> {
 }
 
 /**
- * One-time migration from the legacy single-blob `dynastyhoopsgm:boxscores:v1` key to
+ * One-time migration from the legacy single-blob `boxscores:v1` key to
  * per-game keys. Old saves keep their box scores; the blob is removed after.
  */
-async function migrateLegacyBoxScores(): Promise<string[]> {
+async function migrateLegacyBoxScores(ns: string): Promise<string[]> {
+  const keys = keysFor(ns);
   try {
-    const raw = await AsyncStorage.getItem(BOXSCORES_KEY);
+    const raw = await AsyncStorage.getItem(keys.legacyBlob);
     if (!raw) return [];
     const legacy = JSON.parse(raw) as Record<string, GameSimulationResult>;
     const entries = Object.entries(legacy).slice(-MAX_STORED_BOX_SCORES);
     if (entries.length > 0) {
       await AsyncStorage.multiSet(
-        entries.map(([id, box]) => [BOXSCORE_PREFIX + id, JSON.stringify(box)] as [string, string])
+        entries.map(([id, box]) => [keys.prefix + id, JSON.stringify(box)] as [string, string])
       );
     }
-    await AsyncStorage.removeItem(BOXSCORES_KEY);
+    await AsyncStorage.removeItem(keys.legacyBlob);
     return entries.map(([id]) => id);
   } catch {
     return [];
@@ -46,13 +55,15 @@ async function migrateLegacyBoxScores(): Promise<string[]> {
 }
 
 /** Ids of every stored box score, oldest first (runs the legacy migration). */
-export async function listStoredBoxScoreIds(): Promise<string[]> {
+export async function listStoredBoxScoreIds(
+  ns: string = getActiveStorageNamespace()
+): Promise<string[]> {
   try {
-    let index = await loadBoxScoreIndex();
+    let index = await loadBoxScoreIndex(ns);
     if (index.length === 0) {
-      index = await migrateLegacyBoxScores();
+      index = await migrateLegacyBoxScores(ns);
       if (index.length > 0) {
-        await AsyncStorage.setItem(BOXSCORE_INDEX_KEY, JSON.stringify(index));
+        await AsyncStorage.setItem(keysFor(ns).index, JSON.stringify(index));
       }
     }
     return index;
@@ -63,10 +74,11 @@ export async function listStoredBoxScoreIds(): Promise<string[]> {
 
 /** Loads a single game's box score on demand (keeps startup memory flat). */
 export async function loadLocalBoxScore(
-  gameId: string
+  gameId: string,
+  ns: string = getActiveStorageNamespace()
 ): Promise<GameSimulationResult | null> {
   try {
-    const raw = await AsyncStorage.getItem(BOXSCORE_PREFIX + gameId);
+    const raw = await AsyncStorage.getItem(keysFor(ns).prefix + gameId);
     if (!raw) return null;
     return JSON.parse(raw) as GameSimulationResult;
   } catch {
@@ -84,15 +96,17 @@ export async function loadLocalBoxScore(
  * history is never dropped just because it isn't in the record.
  */
 export async function saveLocalBoxScores(
-  boxScores: Record<string, GameSimulationResult>
+  boxScores: Record<string, GameSimulationResult>,
+  ns: string = getActiveStorageNamespace()
 ): Promise<string[] | null> {
+  const keys = keysFor(ns);
   try {
     const entries = Object.entries(boxScores);
 
-    let index = await loadBoxScoreIndex();
+    let index = await loadBoxScoreIndex(ns);
     let indexDirty = false;
     if (index.length === 0) {
-      const migrated = await migrateLegacyBoxScores();
+      const migrated = await migrateLegacyBoxScores(ns);
       if (migrated.length > 0) {
         index = migrated;
         indexDirty = true;
@@ -107,18 +121,18 @@ export async function saveLocalBoxScores(
     if (nextIndex.length > MAX_STORED_BOX_SCORES) {
       const dropped = nextIndex.slice(0, nextIndex.length - MAX_STORED_BOX_SCORES);
       nextIndex = nextIndex.slice(-MAX_STORED_BOX_SCORES);
-      await AsyncStorage.multiRemove(dropped.map((id) => BOXSCORE_PREFIX + id));
+      await AsyncStorage.multiRemove(dropped.map((id) => keys.prefix + id));
       indexDirty = true;
     }
 
     if (toWrite.length > 0) {
       await AsyncStorage.multiSet(
-        toWrite.map(([id, box]) => [BOXSCORE_PREFIX + id, JSON.stringify(box)] as [string, string])
+        toWrite.map(([id, box]) => [keys.prefix + id, JSON.stringify(box)] as [string, string])
       );
       indexDirty = true;
     }
     if (indexDirty) {
-      await AsyncStorage.setItem(BOXSCORE_INDEX_KEY, JSON.stringify(nextIndex));
+      await AsyncStorage.setItem(keys.index, JSON.stringify(nextIndex));
     }
     return nextIndex;
   } catch (err) {
@@ -127,10 +141,13 @@ export async function saveLocalBoxScores(
   }
 }
 
-export async function clearLocalBoxScores(): Promise<void> {
-  const keys = await AsyncStorage.getAllKeys();
-  const boxKeys = keys.filter(
-    (k) => k.startsWith(BOXSCORE_PREFIX) || k === BOXSCORE_INDEX_KEY || k === BOXSCORES_KEY
+export async function clearLocalBoxScores(
+  ns: string = getActiveStorageNamespace()
+): Promise<void> {
+  const keys = keysFor(ns);
+  const allKeys = await AsyncStorage.getAllKeys();
+  const boxKeys = allKeys.filter(
+    (k) => k.startsWith(keys.prefix) || k === keys.index || k === keys.legacyBlob
   );
   if (boxKeys.length > 0) await AsyncStorage.multiRemove(boxKeys);
 }

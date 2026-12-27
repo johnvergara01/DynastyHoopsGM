@@ -13,6 +13,7 @@ import {
 import { DisplayText, Text } from '../components/AppText';
 import { RatingBar } from '../components/charts';
 import { PlayerFilterModal } from '../components/PlayerFilterModal';
+import { PlayerGameLog } from '../components/PlayerGameLog';
 import { PlayerPortrait } from '../components/PlayerPortrait';
 import { PlayerRatingsBreakdown } from '../components/PlayerRatingsBreakdown';
 import { TeamLogo } from '../components/TeamLogo';
@@ -46,11 +47,13 @@ import {
   TRAINING_INTENSITIES,
 } from '../engine/training';
 import { countTwoWayPlayers, MAX_TWO_WAY_PLAYERS } from '../engine/twoWay';
+import { ntcAdjustedSalary, NTC_SALARY_PREMIUM } from '../engine/noTradeClause';
 import { standardRosterCount } from '../engine/twoWayRules';
 import type { TradeFinderPackage } from '../engine/gmActions';
 import { findThreeTeamPackages } from '../engine/threeTeamTrades';
 import type { ThreeTeamTradeFinderPackage } from '../engine/threeTeamTrades';
-import { DefensiveSchemeStyle, FutureDraftPick, PickProtection, Player, Position, SeasonStats, Team, TeamStrategy, TrainingFocus, TrainingIntensity } from '../engine/types';
+import { DefensiveSchemeStyle, FutureDraftPick, PickProtection, Player, PlayoffState, Position, ScheduledGame, SeasonStats, Team, TeamStrategy, TrainingFocus, TrainingIntensity } from '../engine/types';
+import { GameSimulationResult } from '../engine/simulateGame';
 import { ratingGrade, ratingGradeColor, ratingValueColor } from '../utils/grades';
 import {
   DEF_PRESETS,
@@ -466,7 +469,8 @@ interface RosterScreenProps {
   onExtendPlayer?: (
     playerId: string,
     years: number,
-    salary: number
+    salary: number,
+    noTrade?: boolean
   ) => { ok: boolean; error?: string };
   onAutoOptimizeTeam?: () => void;
   onUpdateStrategy?: (patch: Partial<TeamStrategy>) => void;
@@ -491,6 +495,11 @@ interface RosterScreenProps {
   onToggleWatchlist?: (playerId: string) => void;
   /** Shows skeleton rows while players are still loading (cloud pull / first load). */
   loading?: boolean;
+  /** League schedule + playoff state for the player detail game log. */
+  schedule?: ScheduledGame[];
+  playoffs?: PlayoffState | null;
+  /** Lazy per-game box-score loader for the game log tab. */
+  onLoadBoxScore?: (gameId: string) => Promise<GameSimulationResult | null>;
 }
 
 export function RosterScreen({
@@ -522,6 +531,9 @@ export function RosterScreen({
   watchlistIds = EMPTY_WATCHLIST,
   onToggleWatchlist,
   loading = false,
+  schedule,
+  playoffs,
+  onLoadBoxScore,
 }: RosterScreenProps) {
   const { theme, showValuations, showExactRatings, showIds, showPlayerNumbers } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -577,6 +589,7 @@ export function RosterScreen({
   const [extendOpen, setExtendOpen] = useState(false);
   const [extendYears, setExtendYears] = useState(1);
   const [extendSalary, setExtendSalary] = useState(0);
+  const [extendNoTrade, setExtendNoTrade] = useState(false);
   const [lineupEditOpen, setLineupEditOpen] = useState(false);
   const [stylePickerAxis, setStylePickerAxis] = useState<'offense' | 'defense' | null>(null);
   const [styleGuideOpen, setStyleGuideOpen] = useState(false);
@@ -612,11 +625,11 @@ export function RosterScreen({
   // player start on Overview without an effect.
   const [inspectedTabState, setInspectedTabState] = useState<{
     id: string | null;
-    tab: 'overview' | 'actions';
+    tab: 'overview' | 'games' | 'actions';
   }>({ id: null, tab: 'overview' });
   const inspectedTab =
     inspectedTabState.id === inspectedPlayerId ? inspectedTabState.tab : 'overview';
-  const selectInspectedTab = (tab: 'overview' | 'actions') => {
+  const selectInspectedTab = (tab: 'overview' | 'games' | 'actions') => {
     hapticSelection();
     setInspectedTabState({ id: inspectedPlayerId, tab });
   };
@@ -2034,7 +2047,7 @@ export function RosterScreen({
         })()}
       >
         <View style={styles.detailTabs}>
-          {(['overview', 'actions'] as const).map((tab) => {
+          {(['overview', 'games', 'actions'] as const).map((tab) => {
             const active = inspectedTab === tab;
             return (
               <TouchableOpacity
@@ -2044,14 +2057,18 @@ export function RosterScreen({
                 onPress={() => selectInspectedTab(tab)}
                 accessibilityRole="button"
                 accessibilityLabel={
-                  tab === 'overview' ? 'Player overview' : 'Player actions'
+                  tab === 'overview'
+                    ? 'Player overview'
+                    : tab === 'games'
+                      ? 'Player game log'
+                      : 'Player actions'
                 }
                 accessibilityState={{ selected: active }}
               >
                 <Text
                   style={[styles.detailTabText, active && styles.detailTabTextActive]}
                 >
-                  {tab === 'overview' ? 'Overview' : 'Actions'}
+                  {tab === 'overview' ? 'Overview' : tab === 'games' ? 'Games' : 'Actions'}
                 </Text>
               </TouchableOpacity>
             );
@@ -2293,6 +2310,11 @@ export function RosterScreen({
                     Two-way contract — cannot play in the playoffs
                   </Text>
                 )}
+                {inspectedPlayer.contract.noTrade && (
+                  <Text style={styles.contractNote}>
+                    No-trade clause — he must approve any trade destination
+                  </Text>
+                )}
                 {inspectedPlayer.teamId && (
                   <Text style={styles.contractNote}>Morale: {getMorale(inspectedPlayer)}/100</Text>
                 )}
@@ -2303,6 +2325,22 @@ export function RosterScreen({
                   </Text>
                 )}
               </View>
+                </>
+              )}
+
+              {inspectedTab === 'games' && (
+                <>
+                  <Text style={[styles.modalSection, styles.modalSectionFirst]}>
+                    GAME LOG
+                  </Text>
+                  <PlayerGameLog
+                    player={inspectedPlayer}
+                    teams={teams}
+                    schedule={schedule}
+                    playoffs={playoffs}
+                    players={players}
+                    onLoadBoxScore={onLoadBoxScore}
+                  />
                 </>
               )}
 
@@ -2365,6 +2403,7 @@ export function RosterScreen({
                             style={styles.extendBtn}
                             onPress={() => {
                               setExtendOpen(true);
+                              setExtendNoTrade(false);
                               setExtendYears(offer.yearsToAdd);
                               setExtendSalary(offer.annualSalary);
                             }}
@@ -2379,6 +2418,7 @@ export function RosterScreen({
                         );
                       }
                       const ask = getExtensionAsk(inspectedPlayer, capScale, extendYears);
+                      const displayAsk = extendNoTrade ? ntcAdjustedSalary(ask) : ask;
                       const newTotal = inspectedPlayer.contract.yearsRemaining + extendYears;
                       return (
                         <View style={styles.extBox}>
@@ -2401,13 +2441,13 @@ export function RosterScreen({
                             >
                               <Text style={styles.extChipText}>+$0.5M</Text>
                             </TouchableOpacity>
-                            {extendSalary !== ask && (
+                            {extendSalary !== displayAsk && (
                               <TouchableOpacity
                                 style={styles.extChip}
-                                onPress={() => setExtendSalary(ask)}
+                                onPress={() => setExtendSalary(displayAsk)}
                               >
                                 <Text style={styles.extChipText}>
-                                  Ask ${(ask / 1_000_000).toFixed(1)}M
+                                  Ask ${(displayAsk / 1_000_000).toFixed(1)}M
                                 </Text>
                               </TouchableOpacity>
                             )}
@@ -2420,7 +2460,8 @@ export function RosterScreen({
                                 style={[styles.extChip, extendYears === y && styles.extChipActive]}
                                 onPress={() => {
                                   setExtendYears(y);
-                                  setExtendSalary(getExtensionAsk(inspectedPlayer, capScale, y));
+                                  const base = getExtensionAsk(inspectedPlayer, capScale, y);
+                                  setExtendSalary(extendNoTrade ? ntcAdjustedSalary(base) : base);
                                 }}
                               >
                                 <Text
@@ -2435,16 +2476,46 @@ export function RosterScreen({
                             ))}
                           </View>
                           <Text style={styles.extAsk}>
-                            He asks ${(ask / 1_000_000).toFixed(1)}M/yr to add {extendYears} year
+                            He asks ${(displayAsk / 1_000_000).toFixed(1)}M/yr to add {extendYears} year
                             {extendYears === 1 ? '' : 's'} ({newTotal} total)
+                            {extendNoTrade ? ` — includes a no-trade clause (+${Math.round((NTC_SALARY_PREMIUM - 1) * 100)}%)` : ''}
                           </Text>
-                          {extendSalary < ask ? (
+                          {inspectedPlayer.contract.noTrade && !extendNoTrade && (
+                            <Text style={styles.extWarn}>
+                              His current no-trade clause is not part of this extension.
+                            </Text>
+                          )}
+                          {extendSalary < displayAsk ? (
                             <Text style={styles.extWarn}>
                               Below his asking price — he will reject this offer.
                             </Text>
                           ) : extendSalary > ask ? (
                             <Text style={styles.extAsk}>Above his asking price — he will sign.</Text>
                           ) : null}
+                          <TouchableOpacity
+                            style={[styles.extChip, extendNoTrade && styles.extChipActive]}
+                            onPress={() => {
+                              const next = !extendNoTrade;
+                              setExtendNoTrade(next);
+                              // Keep the offer at the asking price when the
+                              // clause changes the ask (same as re-sign/offers).
+                              if (extendSalary === ask || extendSalary === displayAsk) {
+                                setExtendSalary(next ? ntcAdjustedSalary(ask) : ask);
+                              }
+                            }}
+                            accessibilityRole="button"
+                            accessibilityLabel="Include a no-trade clause"
+                            accessibilityState={{ selected: extendNoTrade }}
+                          >
+                            <Text
+                              style={[
+                                styles.extChipText,
+                                extendNoTrade && styles.extChipTextActive,
+                              ]}
+                            >
+                              No-trade clause
+                            </Text>
+                          </TouchableOpacity>
                           <View style={styles.extBtns}>
                             <TouchableOpacity
                               style={styles.extCancelBtn}
@@ -2458,7 +2529,8 @@ export function RosterScreen({
                                 const res = onExtendPlayer(
                                   inspectedPlayer.id,
                                   extendYears,
-                                  extendSalary
+                                  extendSalary,
+                                  extendNoTrade
                                 );
                                 if (res.ok) {
                                   hapticSuccess();

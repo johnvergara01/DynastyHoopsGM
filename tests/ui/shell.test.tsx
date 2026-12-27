@@ -278,8 +278,12 @@ describe('MainMenuScreen', () => {
     snapshot: makeTestLeague(),
     hasLeague: false,
     cloudConfigured: true,
+    leagues: [],
+    activeSlotId: 'main',
     onContinue: jest.fn(),
     onNewLeague: jest.fn(),
+    onSelectLeague: jest.fn(),
+    onDeleteLeague: jest.fn(),
     onJoinLeague: jest.fn(),
     onOpenSettings: jest.fn(),
   };

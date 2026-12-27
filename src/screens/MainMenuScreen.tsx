@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Alert, Image, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Image, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { DisplayText, Text } from '../components/AppText';
 import { TeamLogo } from '../components/TeamLogo';
-import { Button, Icon, IconButton } from '../components/ui';
+import { Button, Icon, IconButton, SectionLabel } from '../components/ui';
 import { hapticSelection } from '../app/haptics';
 import type { LeagueSnapshot } from '../engine/types';
+import type { LeagueSlotInfo } from '../storage/leagueSlots';
 import { withAlpha, TYPE, type Theme, useTheme } from '../theme';
 import { extractLeagueId } from '../utils/leagueId';
 
@@ -19,12 +20,38 @@ interface MainMenuScreenProps {
   hasLeague: boolean;
   /** Supabase env vars present — multiplayer needs cloud sync. */
   cloudConfigured: boolean;
+  /** Saved-league slots for the picker (empty on first run). */
+  leagues: LeagueSlotInfo[];
+  /** Slot id of the currently loaded league. */
+  activeSlotId: string;
   onContinue: () => void;
   onNewLeague: (mode: NewLeagueMode) => void;
+  /** Loads another saved league slot. */
+  onSelectLeague: (slotId: string) => void;
+  /** Deletes a saved league slot (asks for confirmation). */
+  onDeleteLeague: (slotId: string) => void;
   /** Joins a shared league by id (or pasted invite text). */
   onJoinLeague: (leagueId: string) => void;
   /** Opens the shared settings hub. */
   onOpenSettings: () => void;
+}
+
+const PHASE_LABELS: Record<string, string> = {
+  regular: 'Regular Season',
+  playoffs: 'Playoffs',
+  finished: 'Season Complete',
+  offseason: 'Offseason',
+};
+
+function slotSubtitle(info: LeagueSlotInfo): string {
+  if (!info.dealt) return info.leagueName ?? 'New league — pick a team';
+  const parts: string[] = [];
+  if (info.seasonYear) parts.push(`Season ${info.seasonYear}`);
+  if (info.wins !== undefined && info.losses !== undefined) {
+    parts.push(`${info.wins}-${info.losses}`);
+  }
+  if (info.phase) parts.push(PHASE_LABELS[info.phase] ?? info.phase);
+  return parts.join(' • ');
 }
 
 /** Title screen shown on app load: continue the season, pick a mode, or open settings. */
@@ -32,8 +59,12 @@ export function MainMenuScreen({
   snapshot,
   hasLeague,
   cloudConfigured,
+  leagues,
+  activeSlotId,
   onContinue,
   onNewLeague,
+  onSelectLeague,
+  onDeleteLeague,
   onJoinLeague,
   onOpenSettings,
 }: MainMenuScreenProps) {
@@ -48,23 +79,19 @@ export function MainMenuScreen({
   const isMultiplayer = snapshot.league.multiplayer !== false;
   const trimmedJoinId = extractLeagueId(joinInput);
 
+  // Active league first, then most recently saved.
+  const sortedLeagues = useMemo(() => {
+    return [...leagues].sort((a, b) => {
+      if (a.slotId === activeSlotId) return -1;
+      if (b.slotId === activeSlotId) return 1;
+      return (b.lastSavedAt ?? '').localeCompare(a.lastSavedAt ?? '');
+    });
+  }, [leagues, activeSlotId]);
+
   const requestNewLeague = (mode: NewLeagueMode) => {
-    if (!hasLeague) {
-      onNewLeague(mode);
-      return;
-    }
-    Alert.alert(
-      'Start New League',
-      'This erases your current league, season history, and saved box scores on this device. This cannot be undone.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Start New League',
-          style: 'destructive',
-          onPress: () => onNewLeague(mode),
-        },
-      ]
-    );
+    // Slot allocation and overwrite confirmations live in the App handler —
+    // a free slot preserves the current league, so no blanket warning here.
+    onNewLeague(mode);
   };
 
   const submitJoin = () => {
@@ -210,6 +237,60 @@ export function MainMenuScreen({
           </View>
         )}
       </View>
+
+      {sortedLeagues.length > 0 && (
+        <View style={styles.leaguesCard}>
+          <SectionLabel>SAVED LEAGUES</SectionLabel>
+          {sortedLeagues.map((info) => {
+            const isActive = info.slotId === activeSlotId;
+            const accent = info.logo?.primaryColor ?? theme.accent;
+            return (
+              <View key={info.slotId} style={styles.leagueRow}>
+                <View
+                  style={[styles.leagueBadge, { backgroundColor: withAlpha(accent, 0.18), borderColor: withAlpha(accent, 0.55) }]}
+                >
+                  {info.logo ? (
+                    <TeamLogo logo={info.logo} size={34} />
+                  ) : (
+                    <Icon name="trophy" size={16} color={accent} />
+                  )}
+                </View>
+                <View style={styles.leagueInfo}>
+                  <View style={styles.leagueTitleRow}>
+                    <Text style={styles.leagueName} numberOfLines={1}>
+                      {info.teamName ?? info.leagueName ?? 'Saved league'}
+                    </Text>
+                    {info.kind === 'multiplayer' && (
+                      <Text style={styles.leagueMp}>MP</Text>
+                    )}
+                    {isActive && <Text style={styles.leagueCurrent}>CURRENT</Text>}
+                  </View>
+                  <Text style={styles.leagueMeta} numberOfLines={1}>
+                    {slotSubtitle(info)}
+                  </Text>
+                </View>
+                {!isActive && (
+                  <IconButton
+                    icon="chevron-right"
+                    onPress={() => {
+                      hapticSelection();
+                      onSelectLeague(info.slotId);
+                    }}
+                    accessibilityLabel={`Open ${info.teamName ?? info.leagueName ?? 'league'}`}
+                    color={theme.textMuted}
+                  />
+                )}
+                <IconButton
+                  icon="trash"
+                  onPress={() => onDeleteLeague(info.slotId)}
+                  accessibilityLabel={`Delete ${info.teamName ?? info.leagueName ?? 'league'}`}
+                  color={theme.danger}
+                />
+              </View>
+            );
+          })}
+        </View>
+      )}
     </>
   );
 
@@ -446,4 +527,43 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontWeight: '900',
     letterSpacing: 0.6,
   },
+  leaguesCard: {
+    backgroundColor: t.card,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: t.border,
+    padding: 14,
+    gap: 8,
+  },
+  leagueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 6,
+  },
+  leagueBadge: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  leagueInfo: { flex: 1 },
+  leagueTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  leagueName: { color: t.text, fontSize: 14, fontWeight: '800', flexShrink: 1 },
+  leagueMp: {
+    color: t.goldLight,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+  },
+  leagueCurrent: {
+    color: t.accent,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+  },
+  leagueMeta: { color: t.textMuted, fontSize: 11, marginTop: 2 },
 });

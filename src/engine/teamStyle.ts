@@ -273,7 +273,7 @@ export const DEF_STYLE_DETAILS: Record<DefensiveSchemeStyle, StyleDetails> = {
     label: 'Zone',
     pros: 'Protects the paint and blends ratings to hide weak individual defenders',
     cons: 'Concedes 3PT volume/efficiency, offensive boards, and high-IQ attacks',
-    idealFor: 'Strong rebounding teams or rosters hiding poor perimeter defenders',
+    idealFor: 'Rosters hiding weak interior defenders',
   },
 };
 
@@ -372,7 +372,6 @@ export function suggestedStrategy(
   const hdlF = rel('avgBallHandling');
   const stlF = rel('avgSteals');
   const blkF = rel('avgBlocks');
-  const rebF = rel('avgRebounding');
   // Only true superstar-gap rosters (topCreator >> roster mean) score high for Heliocentric
   const starF = clamp((p.starGap - 10) / 10, 0, 1);
 
@@ -394,14 +393,18 @@ export function suggestedStrategy(
     heliocentric: 0.025 + starF * 0.6 + hdlF * 0.2 + (1 - passF) * 0.18,
   };
 
+  // Defense scores are calibrated to a 240-roster paired sample (8 leagues,
+  // 80 games per roster per defense, 120 held-out rosters for validation)
+  // after the named-defense sim rebalance: slopes are the measured fit
+  // signals and bases are re-centered scheme values so all four identities
+  // stay reachable. Switch: versatile two-way defenders; Drop: rim protection
+  // (interior defense + blocks); Blitz: steals; Zone: hides weak rim
+  // protection, so it scores inversely with blocks.
   const defScores: Record<DefensiveSchemeStyle, number> = {
-    // Drop: rim protection; Switch: versatile two-way defenders;
-    // Zone: rebounders + interior defense covering weak perimeter defenders;
-    // Blitz: steals, perimeter pressure and speed.
-    drop: 0.064 + rimF * 0.55 + intDF * 0.25 + rebF * 0.1,
-    switch: 0.008 + versF * 0.55 + minDefF * 0.25 + perDF * 0.15,
-    zone: -0.05 + rebF * 0.55 + intDF * 0.35 + (1 - perDF) * 0.2,
-    blitz: -0.082 + stlF * 0.5 + perDF * 0.35 + spdF * 0.15,
+    switch: 0.015 + (versF - 0.485) * 22.5,
+    drop: 0.07 + (rimF - 0.458) * 24.6,
+    blitz: -0.03 + (stlF - 0.539) * 11.1,
+    zone: -0.35 - (blkF - 0.457) * 11.4,
   };
   if (opponent) {
     const enemyOff = offStyleOf(opponent.strategy);

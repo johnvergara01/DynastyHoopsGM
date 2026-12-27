@@ -1,0 +1,75 @@
+/**
+ * Playoff coaching adjustments. Coaches tighten rotations once the games
+ * matter: deep-bench minutes shrink every playoff game, and a team trailing
+ * in the series (or coming off a blowout loss) leans even harder on its top
+ * players. Implemented as per-game rotationMinutes overrides on roster
+ * copies — the regular-season rotation is never mutated.
+ */
+import type { PlayoffSeries, Player } from './types';
+
+/** How far behind in the series a team must be to coach desperate. */
+const DESPERATE_DEFICIT = 2;
+const LATE_SERIES_GAME = 4;
+const BLOWOUT_MARGIN = 12;
+
+function seriesStanding(teamId: string, series: PlayoffSeries) {
+  const isHigh = teamId === series.highSeedId;
+  return {
+    wins: isHigh ? series.highWins : series.lowWins,
+    losses: isHigh ? series.lowWins : series.highWins,
+  };
+}
+
+/**
+ * 0 = normal playoff rotation, up to 1 = desperate (down 0-2 / 1-3, or a
+ * late-series deficit after a blowout loss).
+ */
+export function playoffUrgency(teamId: string, series: PlayoffSeries): number {
+  const { wins, losses } = seriesStanding(teamId, series);
+  const played = series.games.length;
+  const deficit = losses - wins;
+  let urgency = 0;
+  if (deficit >= DESPERATE_DEFICIT) {
+    urgency = 1;
+  } else if (deficit === 1 && played >= LATE_SERIES_GAME) {
+    urgency = 0.5;
+  }
+  const last = series.games[played - 1];
+  if (last && last.winnerId !== teamId) {
+    const margin = Math.abs(last.homeScore - last.awayScore);
+    if (margin >= BLOWOUT_MARGIN) urgency = Math.min(1, urgency + 0.25);
+  }
+  return urgency;
+}
+
+/**
+ * Returns the roster with playoff-adjusted rotation minutes. Players outside
+ * the core group (top 8-10 by rotation minutes) get a reduced target so the
+ * sim concentrates possessions on the rotation; garbage-time eligibility is
+ * unchanged since deep reserves keep a few minutes.
+ */
+export function playoffAdjustedRoster(
+  teamId: string,
+  roster: Player[],
+  series: PlayoffSeries
+): Player[] {
+  const urgency = playoffUrgency(teamId, series);
+  const coreSize = urgency >= 0.8 ? 8 : urgency >= 0.4 ? 9 : 10;
+  const benchFactor = urgency >= 0.8 ? 0.45 : urgency >= 0.4 ? 0.6 : 0.75;
+
+  const ranked = [...roster].sort(
+    (a, b) => b.rotationMinutes - a.rotationMinutes || b.ratings.overall - a.ratings.overall
+  );
+  const rankOf = new Map(ranked.map((p, i) => [p.id, i]));
+  return roster.map((p) => {
+    const rank = rankOf.get(p.id) ?? roster.length;
+    if (rank < coreSize || p.rotationMinutes <= 0) return p;
+    // Scale down only — the 3-minute floor must never raise a deep bench
+    // player's target above his regular-season allocation.
+    const scaled = Math.max(3, Math.round(p.rotationMinutes * benchFactor));
+    return {
+      ...p,
+      rotationMinutes: Math.min(p.rotationMinutes, scaled),
+    };
+  });
+}

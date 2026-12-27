@@ -16,6 +16,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  HOME_COURT_EDGE_MAX,
+  homeCourtEdgeFor,
   simulateGame,
   type GameSimulationResult,
 } from '../src/engine/simulateGame';
@@ -411,4 +413,51 @@ test('team penalty thresholds reset by period and differ in overtime', () => {
   assert.equal(isTeamInPenalty(4, 0, true), true);
   assert.equal(isTeamInPenalty(2, 1, false), false);
   assert.equal(isTeamInPenalty(2, 2, false), true);
+});
+
+test('home-court edge is a small, stable, per-arena value', () => {
+  assert.equal(HOME_COURT_EDGE_MAX, 0.02);
+  const home = makeTeam('HOM', { city: 'Home', name: 'Town' });
+  const edge = homeCourtEdgeFor(home);
+  assert.ok(edge >= 0 && edge <= HOME_COURT_EDGE_MAX, `edge ${edge} is in 0–2%`);
+  assert.equal(homeCourtEdgeFor({ ...home }), edge, 'the same arena keeps the same edge');
+  const edges = ['Home', 'Away', 'Dallas', 'Chicago', 'Miami', 'Denver', 'Boston'].map(
+    (city) => homeCourtEdgeFor(makeTeam(city.slice(0, 3).toUpperCase(), { city, name: 'Club' }))
+  );
+  for (const e of edges) {
+    assert.ok(e >= 0 && e <= HOME_COURT_EDGE_MAX, `edge ${e} is in 0–2%`);
+  }
+  assert.ok(new Set(edges.map((e) => e.toFixed(6))).size > 1, 'arenas get different edges');
+});
+
+test('extra possessions keep the home share when the clock plays past the target', () => {
+  // Identical teams over many seeds: the split must not hand extra possessions
+  // to the away team (home court gives only a tiny edge).
+  const m = makeMatchup();
+  const games = 400;
+  let homeWins = 0;
+  let homePts = 0;
+  let awayPts = 0;
+  let homeFga = 0;
+  let awayFga = 0;
+  for (let seed = 1; seed <= games; seed++) {
+    const sim = withSeededRandom(seed, () =>
+      simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster, 200)
+    );
+    if (sim.homeScore > sim.awayScore) homeWins++;
+    homePts += sim.homeScore;
+    awayPts += sim.awayScore;
+    for (const box of Object.values(sim.boxScores)) {
+      if (box.teamId === 'HOM') homeFga += box.fgAttempted;
+      else awayFga += box.fgAttempted;
+    }
+  }
+  const homeWinPct = homeWins / games;
+  const fgaDiff = Math.abs(homeFga - awayFga) / (homeFga + awayFga);
+  assert.ok(homeWinPct > 0.46 && homeWinPct < 0.6, `home win share ${homeWinPct.toFixed(3)}`);
+  assert.ok(
+    (homePts - awayPts) / games > -1,
+    `home/away points ${(homePts / games).toFixed(1)} / ${(awayPts / games).toFixed(1)}`
+  );
+  assert.ok(fgaDiff < 0.008, `shot attempt share gap ${(100 * fgaDiff).toFixed(2)}%`);
 });

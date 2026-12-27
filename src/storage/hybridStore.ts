@@ -28,6 +28,24 @@ export {
 
 export { onlyLocalPrefsDiffer } from './snapshotDiff';
 
+export { getActiveStorageNamespace, setActiveStorageNamespace, MAIN_STORAGE_NS } from './namespace';
+export {
+  MAIN_SLOT_ID,
+  MP_SLOT_ID,
+  LOCAL_SLOT_IDS,
+  MAX_LOCAL_LEAGUES,
+  nsForSlot,
+  loadSlotIndex,
+  setActiveSlot,
+  nextFreeLocalSlot,
+  isSlotOccupied,
+  recordLeagueSlotMeta,
+  deleteLeagueSlotData,
+  moveLeagueNamespace,
+  isLeagueScopedKey,
+} from './leagueSlots';
+export type { LeagueSlotInfo, LeagueSlotIndex, SlotKind } from './leagueSlots';
+
 export {
   createLeagueShellSnapshot,
   dealLeagueSnapshot,

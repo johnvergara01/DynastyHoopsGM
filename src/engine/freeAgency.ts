@@ -33,6 +33,7 @@ import {
   refusesContract,
 } from './morale';
 import { isTwoWayPlayer } from './twoWayRules';
+import { cpuWantsNoTradeClause, NTC_SALARY_PREMIUM } from './noTradeClause';
 import { FreeAgentOffer, LeagueSnapshot, OffseasonState, Player, Team } from './types';
 
 /** Days of offseason free agency (about two weeks on the league calendar). */
@@ -216,7 +217,8 @@ export function submitFreeAgentOffer(
   snapshot: LeagueSnapshot,
   playerId: string,
   salary: number,
-  years: number
+  years: number,
+  options?: { noTrade?: boolean }
 ): ActionResult<LeagueSnapshot> {
   const off = snapshot.offseason;
   if (!off || off.phase !== 'freeAgency') {
@@ -283,7 +285,13 @@ export function submitFreeAgentOffer(
   const teamId = snapshot.userTeamId;
   const shared = snapshot.teams.some((t) => Boolean(t.ownerUserId));
   const rest = (off.userOffers ?? []).filter((o) => o.playerId !== playerId || (o.teamId ?? teamId) !== teamId);
-  const offer: FreeAgentOffer = { playerId, salary: offerSalary, years: offerYears, ...(shared ? { teamId } : {}) };
+  const offer: FreeAgentOffer = {
+    playerId,
+    salary: offerSalary,
+    years: offerYears,
+    ...(options?.noTrade ? { noTrade: true } : {}),
+    ...(shared ? { teamId } : {}),
+  };
   return {
     ok: true,
     data: { ...snapshot, offseason: { ...off, userOffers: [...rest, offer] } },
@@ -351,10 +359,14 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
   // 1. Resolve the user's pending offers. Each player considers every offer on
   // the table (the user's and the best rival offer for the day), accepts or
   // rejects each one, and signs with the highest offer he would accept.
+  // A no-trade clause costs the team ~8%: the player only grants it when the
+  // offer clears his normal ask scaled up by the premium.
+  const acceptanceSalary = (offer: FreeAgentOffer) =>
+    offer.noTrade ? offer.salary / NTC_SALARY_PREMIUM : offer.salary;
   const offerScore = (offer: FreeAgentOffer) => {
     const player = players.find((p) => p.id === offer.playerId);
     const team = teams.find((t) => t.id === (offer.teamId ?? userTeamId));
-    if (!player || !team || !acceptsContractOffer(player, offer.salary, offer.years, capScale, off.freeAgencyDay)) return -Infinity;
+    if (!player || !team || !acceptsContractOffer(player, acceptanceSalary(offer), offer.years, capScale, off.freeAgencyDay)) return -Infinity;
     return offer.salary * (1 + freeAgentTeamPreference(player, team, players, offer.years));
   };
   const orderedOffers = [...(off.userOffers ?? [])].sort((a, b) =>
@@ -375,7 +387,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     const rival = bestRivalOffer({ ...snapshot, players, teams }, player.id, rivalContext());
     const userAccepted = acceptsContractOffer(
       player,
-      offer.salary,
+      acceptanceSalary(offer),
       offer.years,
       capScale,
       off.freeAgencyDay
@@ -400,7 +412,8 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
         offer.years,
         false,
         offer.salary,
-        snapshot.league.seasonYear
+        snapshot.league.seasonYear,
+        Boolean(offer.noTrade)
       );
       let usedMle = false;
       if (!result.ok) {
@@ -413,7 +426,8 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
           offer.years,
           true,
           offer.salary,
-          snapshot.league.seasonYear
+          snapshot.league.seasonYear,
+          Boolean(offer.noTrade)
         );
         if (retry.ok) {
           result = retry;
@@ -472,6 +486,13 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
         continue;
       }
 
+      const rivalContract = buildContract(player.age, sal, rival.years);
+      const rivalNtc = cpuWantsNoTradeClause(
+        player,
+        rivalContract,
+        cap,
+        snapshot.league.seasonYear
+      );
       players = players.map((p) =>
         p.id === player.id
           ? {
@@ -479,7 +500,8 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
               teamId: rivalTeam.id,
               rotationMinutes: 8,
               contract: {
-                ...buildContract(player.age, sal, rival.years),
+                ...rivalContract,
+                ...(rivalNtc ? { noTrade: true } : {}),
                 signedThisOffseason: true,
               },
             }
@@ -658,12 +680,20 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     }
 
     const idx = indexById.get(target.id) as number;
+    const newContract = buildContract(target.age, sal, years);
+    const grantNtc = cpuWantsNoTradeClause(
+      target,
+      newContract,
+      cap,
+      snapshot.league.seasonYear
+    );
     players[idx] = {
       ...target,
       teamId: team.id,
       rotationMinutes: 8,
       contract: {
-        ...buildContract(target.age, sal, years),
+        ...newContract,
+        ...(grantNtc ? { noTrade: true } : {}),
         signedThisOffseason: true,
       },
     };
@@ -673,8 +703,9 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
 
     if (target.ratings.overall >= FA_SIGNING_NEWS_MIN_OVR) {
       const tag = usedException === 'mle' ? ' (MLE)' : usedException === 'tpe' ? ' (TPE)' : '';
+      const ntcTag = grantNtc ? ' (NTC)' : '';
       news.unshift(
-        `FA Day ${day} - ${team.abbreviation} signs ${target.firstName} ${target.lastName} (${target.position}, ${target.ratings.overall} OVR)${tag}: ${years}y, $${(sal / 1e6).toFixed(1)}M`
+        `FA Day ${day} - ${team.abbreviation} signs ${target.firstName} ${target.lastName} (${target.position}, ${target.ratings.overall} OVR)${tag}${ntcTag}: ${years}y, $${(sal / 1e6).toFixed(1)}M`
       );
     }
   }

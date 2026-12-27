@@ -114,6 +114,14 @@ export interface SeasonHistoryEntry {
   /** All-Star selections split by conference, formatted as "Name (POS/TEAM)" */
   allStarEast?: string[];
   allStarWest?: string[];
+  /** All-Star exhibition result (absent on older history entries and thin rosters) */
+  allStarGame?: {
+    eastScore: number;
+    westScore: number;
+    mvpName: string;
+    mvpStatsLine: string;
+    overtimes?: number;
+  };
   /** e.g. "Champions", "Lost in the Conference Finals", "Missed the playoffs" */
   userPlayoffResult?: string;
   /** Graded season goals for the user's team (absent on older entries) */
@@ -381,6 +389,8 @@ export interface FreeAgentOffer {
   /** Annual salary offered */
   salary: number;
   years: number;
+  /** Offer includes a no-trade clause (priced in via the NTC premium) */
+  noTrade?: boolean;
 }
 
 export interface OffseasonState {
@@ -632,6 +642,12 @@ export interface PlayerContract {
    * against the cap in the earlier seasons instead (NBA deferred-compensation rule).
    */
   over36?: Over36Terms;
+  /**
+   * No-trade clause: the player must approve any trade destination. He
+   * evaluates the receiving team's quality (record + roster strength) and
+   * vetoes deals to situations worse than his current one.
+   */
+  noTrade?: boolean;
 }
 
 export interface SeasonStats {

@@ -1,4 +1,5 @@
 import { GameInjuryEvent, GameSimulationResult, simulateGame } from './simulateGame';
+import { playoffAdjustedRoster } from './playoffCoaching';
 import { isTwoWayPlayer } from './twoWay';
 import {
   forfeitWinScore,
@@ -413,7 +414,15 @@ export function simulatePlayoffDay(
       homeScore = homeWins ? winScore : 0;
       awayScore = homeWins ? 0 : winScore;
     } else {
-      const sim = simulateGame(homeTeam, awayTeam, homeRoster, awayRoster);
+      // Coaches tighten the rotation for playoff games; a team trailing in
+      // the series (or reeling from a blowout) leans on its top players even
+      // harder. Adjusted copies keep the stored rotation untouched.
+      const sim = simulateGame(
+        homeTeam,
+        awayTeam,
+        playoffAdjustedRoster(homeId, homeRoster, series),
+        playoffAdjustedRoster(awayId, awayRoster, series)
+      );
       results[gameId] = sim;
       if (sim.injuries) allInjuries.push(...sim.injuries);
       homeScore = sim.homeScore;

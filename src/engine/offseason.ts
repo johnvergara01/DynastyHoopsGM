@@ -1,4 +1,7 @@
 import { isHumanTeam } from './teamControl';
+import { simulateAllStarGame } from './allStarGame';
+import { decidePlayerOption } from './playerOptions';
+import { cpuWantsNoTradeClause, ntcAdjustedSalary } from './noTradeClause';
 import { projectedPayroll, runCpuRosterManagement, runCpuTrades } from './cpuAI';
 import {
   computeDraftOrder,
@@ -23,7 +26,6 @@ import { isTwoWayPlayer } from './twoWayRules';
 import { FREE_AGENCY_DAYS, simulateFreeAgencyDay } from './freeAgency';
 import { emptyStats, recalculateOverall } from './generateLeague';
 import {
-  acceptsContractOffer,
   ActionResult,
   buildContract,
   capScaleFor,
@@ -100,7 +102,7 @@ const INJURY_POTENTIAL_DROP_WEIGHTS: { minDays: number; weights: number[] }[] = 
 ];
 
 /** Unsigned free agents beyond this many leave the league at the end of each season. */
-const MAX_LEFTOVER_FREE_AGENTS = 60;
+export const MAX_LEFTOVER_FREE_AGENTS = 60;
 
 const NO_CONTRACT = { annualSalary: 0, yearsRemaining: 0, playerOption: false };
 const fmtM = (n: number) => `$${(n / 1e6).toFixed(1)}M`;
@@ -526,6 +528,11 @@ export function* beginOffseasonSteps(
     3
   );
 
+  // All-Star exhibition: East vs West showcase. Cosmetic only — no standings,
+  // records or player stats are affected; the result is stored on the season
+  // history entry and announced in the news.
+  const allStarGame = simulateAllStarGame(allStarEast, allStarWest);
+
   const summary: SeasonHistoryEntry = {
     seasonYear: league.seasonYear,
     championTeamId: champion.id,
@@ -549,6 +556,15 @@ export function* beginOffseasonSteps(
     allStarNames: allStarPlayers.map(honoreeName),
     allStarEast: allStarEast.map(honoreeName),
     allStarWest: allStarWest.map(honoreeName),
+    allStarGame: allStarGame
+      ? {
+          eastScore: allStarGame.eastScore,
+          westScore: allStarGame.westScore,
+          mvpName: allStarGame.mvpName,
+          mvpStatsLine: allStarGame.mvpStatsLine,
+          overtimes: allStarGame.overtimes,
+        }
+      : undefined,
     userPlayoffResult: describeSeasonResult(playoffs, userTeam.id),
     goalResults: goalResults.length > 0 ? goalResults : undefined,
   };
@@ -706,19 +722,32 @@ export function* beginOffseasonSteps(
     if (playerOptionYear) {
       const name = `${p.firstName} ${p.lastName}`;
       const team = teams.find((t) => t.id === p.teamId);
-      const abbr = team ? `${team.city} ${team.name}` : 'his team';
       const ask = getContractAsk(
         { ...p, ratings: nextRatings },
         capScaleFor(league.salaryCap)
       );
-      // Rational player: opt out only if the open market pays meaningfully more
-      const optsOut = ask > p.contract.annualSalary * 1.15;
+      // The player decides: money, winning, role, morale and age all feed the
+      // stay/leave score, and the news explains his reasoning.
+      const decision = decidePlayerOption(
+        { ...p, ratings: nextRatings },
+        {
+          marketAsk: ask,
+          optionSalary: p.contract.annualSalary,
+          teamWins: team?.wins ?? 0,
+          teamLosses: team?.losses ?? 0,
+          playoffResult: describeSeasonResult(playoffs, p.teamId ?? ''),
+        }
+      );
       nextPlayerOption = false;
-      if (optsOut) {
+      if (decision.optsOut) {
         releasedByOption.add(p.id);
-        optionNews.push(`${name} declines his player option and hits free agency`);
+        optionNews.push(
+          `${name} opts out of his player option — ${decision.reason}`
+        );
       } else {
-        optionNews.push(`${name} exercises his player option and stays with ${abbr}`);
+        optionNews.push(
+          `${name} exercises his player option — ${decision.reason}`
+        );
       }
     }
 
@@ -774,6 +803,7 @@ export function* beginOffseasonSteps(
         // start-of-season escalator once) and two-way status on continuing deals.
         ...(p.contract.signedThisOffseason ? { signedThisOffseason: true } : {}),
         ...(p.contract.twoWay ? { twoWay: true } : {}),
+        ...(p.contract.noTrade ? { noTrade: true } : {}),
       },
       seasonStats: emptyStats(),
       careerStats: updatedCareer,
@@ -882,6 +912,15 @@ export function* beginOffseasonSteps(
   if (allStarSnubs.length > 0) {
     pushAwardNews(
       `All-Star snubs: ${allStarSnubs.map(snubName).join(', ')} left off the roster, and fans are debating it`
+    );
+  }
+  if (allStarGame) {
+    const winner = allStarGame.eastScore > allStarGame.westScore ? 'East' : 'West';
+    const loser = winner === 'East' ? 'West' : 'East';
+    const wScore = winner === 'East' ? allStarGame.eastScore : allStarGame.westScore;
+    const lScore = winner === 'East' ? allStarGame.westScore : allStarGame.eastScore;
+    pushAwardNews(
+      `All-Star Game: ${winner} ${wScore}, ${loser} ${lScore}${allStarGame.overtimes ? ` (${allStarGame.overtimes}OT)` : ''} — ${allStarGame.mvpName} wins All-Star Game MVP (${allStarGame.mvpStatsLine})`
     );
   }
   pushAwardNews(
@@ -1006,7 +1045,9 @@ export function resignPlayer(
   snapshot: LeagueSnapshot,
   playerId: string,
   years: number,
-  offerSalary?: number
+  offerSalary?: number,
+  /** Ask for a no-trade clause: raises the salary ask by the NTC premium. */
+  noTrade = false
 ): ActionResult<LeagueSnapshot> {
   const err = wrongPhase(snapshot, 'resign');
   if (err) return { ok: false, error: err };
@@ -1026,7 +1067,8 @@ export function resignPlayer(
   const capScale = capScaleFor(snapshot.league.salaryCap);
   const length = clamp(Math.round(years), 1, 4);
   // Asking price for that length (higher the further it is from what he prefers).
-  const requiredSalary = getAcceptableSalary(player, capScale, length, 0);
+  const baseAsk = getAcceptableSalary(player, capScale, length, 0);
+  const requiredSalary = noTrade ? ntcAdjustedSalary(baseAsk) : baseAsk;
   let salary = requiredSalary;
   if (offerSalary !== undefined) {
     const offered = Math.round(offerSalary / 100_000) * 100_000;
@@ -1039,7 +1081,9 @@ export function resignPlayer(
         error: `Offers cannot exceed the maximum salary ($${(maxSalaryFor(snapshot.league.salaryCap) / 1_000_000).toFixed(1)}M).`,
       };
     }
-    if (!acceptsContractOffer(player, offered, length, capScale, 0)) {
+    // The ask already includes the no-trade premium when requested, so the
+    // offer must clear requiredSalary (not just the base market ask).
+    if (offered < requiredSalary) {
       return {
         ok: false,
         error: `Offer rejected. He wants at least $${(requiredSalary / 1_000_000).toFixed(1)}M/yr for ${length} year${length === 1 ? '' : 's'}.`,
@@ -1057,6 +1101,7 @@ export function resignPlayer(
               ...p,
               contract: {
                 ...buildContract(player.age, salary, length),
+                ...(noTrade ? { noTrade: true } : {}),
                 signedThisOffseason: true,
               },
             }
@@ -1102,12 +1147,9 @@ export function releaseExpiringPlayer(
 
 /** Removes the team option from a contract after the team picks it up. */
 function clearTeamOption(contract: PlayerContract): PlayerContract {
-  return {
-    annualSalary: contract.annualSalary,
-    yearsRemaining: contract.yearsRemaining,
-    playerOption: false,
-    ...(contract.over36 ? { over36: contract.over36 } : {}),
-  };
+  const next = { ...contract };
+  delete next.teamOption;
+  return next;
 }
 
 /** The user's players whose final-year team option awaits a decision. */
@@ -1278,10 +1320,18 @@ function* drawDraftLotterySteps(
       if (p.ratings.overall >= 75) {
         news.push(`${abbrOf(snapshot.teams, p.teamId)} re-signs ${name} (${p.ratings.overall} OVR): ${years}y, ${fmtM(ask)}`);
       }
-      return {
-        ...p,
-        contract: { ...buildContract(p.age, ask, years), signedThisOffseason: true },
+      const newContract = {
+        ...buildContract(p.age, ask, years),
+        signedThisOffseason: true,
       };
+      // Stars on long, well-paid deals sometimes insist on a no-trade clause.
+      if (cpuWantsNoTradeClause(p, newContract, snapshot.league.salaryCap, snapshot.league.seasonYear)) {
+        newContract.noTrade = true;
+        if (p.ratings.overall >= 82) {
+          news.push(`${name} insists on a no-trade clause in his new deal with ${abbrOf(snapshot.teams, p.teamId)}`);
+        }
+      }
+      return { ...p, contract: newContract };
     }
 
     if (p.ratings.overall >= 75) {

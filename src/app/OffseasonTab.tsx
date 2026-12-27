@@ -66,8 +66,8 @@ export function OffseasonTab({
       onToggleDraftWatchlist={(id) => { void persist(toggleDraftWatchlist(snapshot, id)); }}
       onScout={(id) => { const next = observeProspect(snapshot, id); if (next !== snapshot) void persist(next); }}
       isBusy={simulating}
-      onResign={(playerId, years, salary) => {
-        const res = resignPlayer(snapshot, playerId, years, salary);
+      onResign={(playerId, years, salary, noTrade) => {
+        const res = resignPlayer(snapshot, playerId, years, salary, noTrade);
         if (res.ok && res.data) {
           persist(res.data);
           return true;

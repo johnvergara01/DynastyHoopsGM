@@ -13,6 +13,7 @@ import { ratingValueColor } from '../utils/grades';
 import { bestAvailableProspect, getOnTheClock, prospectValue } from '../engine/draft';
 import { projectMockDraft } from '../engine/mockDraft';
 import { freeAgentTeamPreference } from '../engine/freeAgency';
+import { ntcAdjustedSalary } from '../engine/noTradeClause';
 import { prospectCeilingRange } from '../engine/scouting';
 import {
   capScaleFor,
@@ -49,7 +50,7 @@ interface OffseasonScreenProps {
   onToggleDraftWatchlist?: (id: string) => void;
   snapshot: LeagueSnapshot;
   isBusy: boolean;
-  onResign: (playerId: string, years: number, salary: number) => boolean;
+  onResign: (playerId: string, years: number, salary: number, noTrade?: boolean) => boolean;
   onLetGo: (playerId: string) => void;
   onExerciseTeamOption: (playerId: string) => void;
   onDeclineTeamOption: (playerId: string) => void;
@@ -63,7 +64,8 @@ interface OffseasonScreenProps {
   onOfferFreeAgent: (
     playerId: string,
     salary: number,
-    years: number
+    years: number,
+    noTrade?: boolean
   ) => { ok: boolean; error?: string } | void;
   onWithdrawOffer: (playerId: string) => void;
   onSignTwoWay?: (playerId: string) => { ok: boolean; error?: string } | void;
@@ -190,6 +192,7 @@ export function OffseasonScreen({
   const [resignFor, setResignFor] = useState<string | null>(null);
   const [resignSalary, setResignSalary] = useState(0);
   const [resignYears, setResignYears] = useState(2);
+  const [resignNoTrade, setResignNoTrade] = useState(false);
   const [draftView, setDraftView] = useState<'prospects' | 'board' | 'mock'>('prospects');
   const [selectedProspectId, setSelectedProspectId] = useState<string | null>(null);
   const [lotteryReveal, setLotteryReveal] = useState<{
@@ -204,6 +207,7 @@ export function OffseasonScreen({
   const [offerFor, setOfferFor] = useState<string | null>(null);
   const [offerSalary, setOfferSalary] = useState(0);
   const [offerYears, setOfferYears] = useState(2);
+  const [offerNoTrade, setOfferNoTrade] = useState(false);
 
   const pendingOffers = useMemo(
     () => new Map((off?.userOffers ?? []).filter((o) => !o.teamId || o.teamId === userTeamId).map((o) => [o.playerId, o])),
@@ -530,6 +534,7 @@ export function OffseasonScreen({
             const askForYears =
               resignAsks.get(p.id) ?? getContractAsk(p, capScale, resignYears);
             const editing = resignFor === p.id;
+            const displayAsk = resignNoTrade ? ntcAdjustedSalary(askForYears) : askForYears;
             return (
               <React.Fragment key={p.id}>
                 <TouchableOpacity activeOpacity={0.7}
@@ -567,6 +572,7 @@ export function OffseasonScreen({
                           setResignFor(null);
                         } else {
                           setResignFor(p.id);
+                          setResignNoTrade(false);
                           setResignYears(pref.preferredYears);
                           setResignSalary(getContractAsk(p, capScale, pref.preferredYears));
                         }
@@ -598,11 +604,11 @@ export function OffseasonScreen({
                       />
                       <Text style={styles.offerSalary}>{fmtM(resignSalary)}/yr</Text>
                       <Chip label="+$0.5M" active={false} onPress={() => setResignSalary((v) => v + 500_000)} />
-                      {resignSalary !== askForYears && (
+                      {resignSalary !== displayAsk && (
                         <Chip
-                          label={`Ask ${fmtM(askForYears)}`}
+                          label={`Ask ${fmtM(displayAsk)}`}
                           active={false}
-                          onPress={() => setResignSalary(askForYears)}
+                          onPress={() => setResignSalary(displayAsk)}
                         />
                       )}
                     </View>
@@ -615,14 +621,33 @@ export function OffseasonScreen({
                           active={resignYears === y}
                           onPress={() => {
                             setResignYears(y);
-                            setResignSalary(getContractAsk(p, capScale, y));
+                            const base = getContractAsk(p, capScale, y);
+                            setResignSalary(resignNoTrade ? ntcAdjustedSalary(base) : base);
                           }}
                         />
                       ))}
                     </View>
+                    <View style={styles.chipRow}>
+                      <Chip
+                        label="No-trade clause"
+                        active={resignNoTrade}
+                        onPress={() => {
+                          hapticSelection();
+                          const next = !resignNoTrade;
+                          setResignNoTrade(next);
+                          if (resignSalary === askForYears || resignSalary === displayAsk) {
+                            setResignSalary(next ? ntcAdjustedSalary(askForYears) : askForYears);
+                          }
+                        }}
+                      />
+                      {resignNoTrade && (
+                        <Text style={styles.chipLabel}>He&rsquo;ll demand a premium to accept it</Text>
+                      )}
+                    </View>
                     <Text style={styles.askText}>
-                      Asks {fmtM(askForYears)}/yr for {fmtYears(resignYears)}
+                      Asks {fmtM(displayAsk)}/yr for {fmtYears(resignYears)}
                       {resignYears !== pref.preferredYears ? ` · prefers ${pref.preferredYears}y` : ''}
+                      {resignNoTrade ? ' · incl. no-trade clause' : ''}
                     </Text>
                     <View style={styles.btnRow}>
                       <TouchableOpacity activeOpacity={0.7} style={styles.secondaryBtn} onPress={() => { hapticSelection(); setResignFor(null); }}>
@@ -632,7 +657,7 @@ export function OffseasonScreen({
                         style={[styles.smallBtn, styles.offerSubmit, isBusy && styles.disabled]}
                         disabled={isBusy}
                         onPress={() => {
-                          if (onResign(p.id, resignYears, resignSalary)) {
+                          if (onResign(p.id, resignYears, resignSalary, resignNoTrade)) {
                             hapticSuccess();
                             setResignFor(null);
                           }
@@ -1115,6 +1140,7 @@ export function OffseasonScreen({
               faOfferAsks.get(p.id) ?? getContractAsk(p, capScale, offerYears);
             const pending = pendingOffers.get(p.id);
             const editing = offerFor === p.id;
+            const displayAsk = offerNoTrade ? ntcAdjustedSalary(askForYears) : askForYears;
             return (
               <React.Fragment key={p.id}>
                 <TouchableOpacity activeOpacity={0.7}
@@ -1167,6 +1193,7 @@ export function OffseasonScreen({
                           onPress={() => {
                             hapticSelection();
                             setOfferFor(editing ? null : p.id);
+                            setOfferNoTrade(false);
                             setOfferSalary(ask);
                             setOfferYears(pref.preferredYears);
                           }}
@@ -1208,11 +1235,11 @@ export function OffseasonScreen({
                       />
                       <Text style={styles.offerSalary}>{fmtM(offerSalary)}/yr</Text>
                       <Chip label="+$0.5M" active={false} onPress={() => setOfferSalary((v) => v + 500_000)} />
-                      {offerSalary !== askForYears && (
+                      {offerSalary !== displayAsk && (
                         <Chip
-                          label={`Ask ${fmtM(askForYears)}`}
+                          label={`Ask ${fmtM(displayAsk)}`}
                           active={false}
-                          onPress={() => setOfferSalary(askForYears)}
+                          onPress={() => setOfferSalary(displayAsk)}
                         />
                       )}
                     </View>
@@ -1225,13 +1252,32 @@ export function OffseasonScreen({
                           active={offerYears === y}
                           onPress={() => {
                             setOfferYears(y);
-                            setOfferSalary(getContractAsk(p, capScale, y));
+                            const base = getContractAsk(p, capScale, y);
+                            setOfferSalary(offerNoTrade ? ntcAdjustedSalary(base) : base);
                           }}
                         />
                       ))}
                     </View>
+                    <View style={styles.chipRow}>
+                      <Chip
+                        label="No-trade clause"
+                        active={offerNoTrade}
+                        onPress={() => {
+                          hapticSelection();
+                          const next = !offerNoTrade;
+                          setOfferNoTrade(next);
+                          if (offerSalary === askForYears || offerSalary === displayAsk) {
+                            setOfferSalary(next ? ntcAdjustedSalary(askForYears) : askForYears);
+                          }
+                        }}
+                      />
+                      {offerNoTrade && (
+                        <Text style={styles.chipLabel}>He&rsquo;ll demand a premium to accept it</Text>
+                      )}
+                    </View>
                     <Text style={styles.askText}>
-                      Asks {fmtM(askForYears)}/yr for {fmtYears(offerYears)}
+                      Asks {fmtM(displayAsk)}/yr for {fmtYears(offerYears)}
+                      {offerNoTrade ? ' · incl. no-trade clause' : ''}
                     </Text>
                     {userTeam && (
                       <Text style={styles.mutedText}>
@@ -1240,7 +1286,7 @@ export function OffseasonScreen({
                             ? 'limited opportunity' : 'neutral'}
                       </Text>
                     )}
-                    {offerSalary < askForYears && (
+                    {offerSalary < displayAsk && (
                       <Text style={styles.warnText}>
                         Below his asking price — he may reject and wait for a better offer.
                       </Text>
@@ -1253,7 +1299,7 @@ export function OffseasonScreen({
                         style={[styles.smallBtn, styles.offerSubmit, isBusy && styles.disabled]}
                         disabled={isBusy}
                         onPress={() => {
-                          const res = onOfferFreeAgent(p.id, offerSalary, offerYears);
+                          const res = onOfferFreeAgent(p.id, offerSalary, offerYears, offerNoTrade);
                           if (res && !res.ok) return;
                           hapticSuccess();
                           setOfferFor(null);

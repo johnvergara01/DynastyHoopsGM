@@ -677,7 +677,7 @@ test('beginOffseason: player options auto-resolve for every team (cheap star opt
   assert.deepEqual(outPlayer.contract, NO_CONTRACT);
   assert.ok(
     off.news.some((line) =>
-      line.includes(`${optOut.firstName} ${optOut.lastName} declines his player option and hits free agency`)
+      line.includes(`${optOut.firstName} ${optOut.lastName} opts out of his player option`)
     )
   );
 
@@ -698,7 +698,7 @@ test('beginOffseason: player options auto-resolve for every team (cheap star opt
   assert.equal(off.playerOptionIds, undefined);
   assert.ok(
     off.news.some((line) =>
-      line.includes(`${userOptOut.firstName} ${userOptOut.lastName} declines his player option`)
+      line.includes(`${userOptOut.firstName} ${userOptOut.lastName} opts out of his player option`)
     )
   );
 });

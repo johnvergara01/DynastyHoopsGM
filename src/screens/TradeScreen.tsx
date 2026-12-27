@@ -42,6 +42,7 @@ import {
   type ThreeTeamLeg,
   type ThreeTeamTradeInput,
 } from '../engine/threeTeamTrades';
+import { evaluateNoTradeConsent } from '../engine/noTradeClause';
 import { isHumanTeam } from '../engine/teamControl';
 
 interface TradeScreenProps {
@@ -879,6 +880,30 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       allSwaps,
     ]
   );
+  // No-trade clause preview: how each NTC player feels about his destination.
+  const ntcNotes = useMemo(() => {
+    const notes: { name: string; approved: boolean; reason: string }[] = [];
+    for (const id of userSelected) {
+      const p = players.find((x) => x.id === id);
+      if (!p?.contract.noTrade) continue;
+      const c = evaluateNoTradeConsent(p, userTeamId, activePartnerId, teams, players);
+      if (c) notes.push({ name: `${p.firstName} ${p.lastName}`, ...c });
+    }
+    for (const id of partnerSelected) {
+      const p = players.find((x) => x.id === id);
+      if (!p?.contract.noTrade) continue;
+      const c = evaluateNoTradeConsent(p, activePartnerId, userTeamId, teams, players);
+      if (c) notes.push({ name: `${p.firstName} ${p.lastName}`, ...c });
+    }
+    return notes;
+  }, [
+    userSelected,
+    partnerSelected,
+    players,
+    teams,
+    userTeamId,
+    activePartnerId,
+  ]);
   // A declined offer gets a counter: the cheapest user add-ons that make the
   // partner accept. Null when no simple add-on works (e.g. a core piece ask).
   const counter = useMemo(
@@ -1363,7 +1388,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           </Text>
         </View>
         <Text style={styles.playerMeta}>
-          {p.position} · {p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} (
+          {p.position} · {p.contract.noTrade ? 'NTC · ' : ''}{p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} (
           {p.contract.yearsRemaining}y)
           {showValuations ? ` · ~${Math.round(playerTradeValue(p))}` : ''}
         </Text>
@@ -2031,6 +2056,26 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         </View>
       </View>
 
+      {ntcNotes.length > 0 && anySelection && (
+        <View style={[styles.verdictBanner, styles.verdictWarn]}>
+          <View style={styles.verdictHead}>
+            <Icon name="lock" size={15} color={theme.brand} />
+            <Text style={styles.verdictText}>NO-TRADE CLAUSES</Text>
+          </View>
+          {ntcNotes.map((n) => (
+            <Text
+              key={n.name}
+              style={[
+                styles.verdictDetail,
+                { color: n.approved ? theme.success : theme.danger },
+              ]}
+            >
+              {n.reason}
+            </Text>
+          ))}
+        </View>
+      )}
+
       {tradeError && anySelection && (
         <View style={[styles.verdictBanner, styles.verdictWarn]}>
           <View style={styles.verdictHead}>
@@ -2310,7 +2355,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                     </Text>
                   </View>
                   <Text style={styles.playerMeta}>
-                    {p.position} · {p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} (
+                    {p.position} · {p.contract.noTrade ? 'NTC · ' : ''}{p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} (
                     {p.contract.yearsRemaining}y)
                     {showValuations ? ` · ~${Math.round(playerTradeValue(p))}` : ''}
                   </Text>
@@ -2492,7 +2537,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                     </Text>
                   </View>
                   <Text style={styles.playerMeta}>
-                    {p.position} · {p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} (
+                    {p.position} · {p.contract.noTrade ? 'NTC · ' : ''}{p.contract.twoWay ? '2W · ' : ''}{fmtMoney(p.contract.annualSalary)} (
                     {p.contract.yearsRemaining}y)
                     {showValuations ? ` · ~${Math.round(playerTradeValue(p))}` : ''}
                   </Text>
