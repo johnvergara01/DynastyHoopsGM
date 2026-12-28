@@ -56,7 +56,9 @@ export interface CloudStateJson {
   commissionerUserId: string | null;
   clockCommand: LeagueClockCommand | null;
   multiplayer?: boolean;
-  sharedBoxScores: NonNullable<LeagueSnapshot['sharedBoxScores']>;
+  /** Legacy inline box scores — read-only fallback for rows written before
+   *  payloads moved to the league_shared_box_scores table. Never written. */
+  sharedBoxScores?: NonNullable<LeagueSnapshot['sharedBoxScores']>;
 }
 
 /** Field list of the snapshot that travels in `leagues.state_json`. */
@@ -92,7 +94,8 @@ export function buildCloudStateJson(snapshot: LeagueSnapshot): CloudStateJson {
     commissionerUserId: snapshot.league.commissionerUserId ?? null,
     clockCommand: snapshot.league.clockCommand ?? null,
     multiplayer: snapshot.league.multiplayer,
-    sharedBoxScores: snapshot.sharedBoxScores ?? {},
+    // sharedBoxScores intentionally absent: box-score payloads live in the
+    // league_shared_box_scores table so state_json stays small.
   };
 }
 
@@ -109,11 +112,14 @@ export interface CloudLeagueRow {
   state_json?: Partial<CloudStateJson>;
 }
 
-/** Rebuilds a LeagueSnapshot from a pulled `leagues` row. */
+/** Rebuilds a LeagueSnapshot from a pulled `leagues` row.
+ *  `sharedBoxScores` is the payload from league_shared_box_scores; when omitted
+ *  the legacy inline `state_json.sharedBoxScores` is used as a fallback. */
 export function snapshotFromCloudRow(
   row: CloudLeagueRow,
   userTeamId: string,
-  lastSyncedAt: string
+  lastSyncedAt: string,
+  sharedBoxScores?: NonNullable<LeagueSnapshot['sharedBoxScores']>
 ): LeagueSnapshot {
   const stateJson = row.state_json ?? {};
   return {
@@ -148,7 +154,7 @@ export function snapshotFromCloudRow(
     offseason: stateJson.offseason ?? null,
     pendingTradeOffer: stateJson.pendingTradeOffer ?? null,
     pendingTradeOffers: stateJson.pendingTradeOffers ?? [],
-    sharedBoxScores: stateJson.sharedBoxScores ?? {},
+    sharedBoxScores: sharedBoxScores ?? stateJson.sharedBoxScores ?? {},
     waivers: stateJson.waivers ?? [],
     seasonGoals: stateJson.seasonGoals,
     draftPreview: stateJson.draftPreview ?? null,

@@ -24,6 +24,95 @@ export function setClockPaused(snapshot: LeagueSnapshot, paused: boolean, now: n
   };
 }
 
+/**
+ * True when `userId` may change league-wide rules (clock commands, draft
+ * timer, CPU auto-pilot window): the commissioner, or — before a
+ * commissioner is chosen — any GM who owns a claimed team.
+ */
+export function isLeagueCommissioner(
+  snapshot: LeagueSnapshot,
+  userId: string | null | undefined
+): boolean {
+  if (!userId) return false;
+  const commissioner = snapshot.league.commissionerUserId;
+  if (commissioner) return commissioner === userId;
+  return snapshot.teams.some((t) => t.ownerUserId === userId);
+}
+
+/**
+ * The GM who creates a multiplayer league becomes its commissioner. Called
+ * when an undealt league shell is dealt and a franchise is claimed; no-op
+ * for single-player leagues, leagues that already have a commissioner, and
+ * GMs who do not own a claimed team.
+ */
+export function ensureLeagueCommissioner(
+  snapshot: LeagueSnapshot,
+  userId: string | null | undefined
+): LeagueSnapshot {
+  if (!userId || snapshot.league.commissionerUserId) return snapshot;
+  if (snapshot.league.multiplayer === false) return snapshot;
+  if (!snapshot.teams.some((t) => t.ownerUserId === userId)) return snapshot;
+  return {
+    ...snapshot,
+    league: { ...snapshot.league, commissionerUserId: userId },
+  };
+}
+
+export interface LeagueRuleResult {
+  ok: boolean;
+  error?: string;
+  snapshot?: LeagueSnapshot;
+}
+
+function leagueRuleAccessError(
+  snapshot: LeagueSnapshot,
+  userId: string | null | undefined
+): string | null {
+  return isLeagueCommissioner(snapshot, userId)
+    ? null
+    : 'Only the league commissioner can change league rules.';
+}
+
+/** Sets the live-draft pick timer (whole minutes, 1–60). Commissioner only. */
+export function setLeagueDraftTimerMinutes(
+  snapshot: LeagueSnapshot,
+  minutes: number,
+  userId: string | null | undefined
+): LeagueRuleResult {
+  const denied = leagueRuleAccessError(snapshot, userId);
+  if (denied) return { ok: false, error: denied };
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) {
+    return { ok: false, error: 'Draft timer must be a whole number of minutes (1–60).' };
+  }
+  return {
+    ok: true,
+    snapshot: {
+      ...snapshot,
+      league: { ...snapshot.league, draftTimerMinutes: minutes },
+    },
+  };
+}
+
+/** Sets the idle-season count before a GM's team goes to CPU auto-pilot (1–10). Commissioner only. */
+export function setLeagueInactivitySeasons(
+  snapshot: LeagueSnapshot,
+  seasons: number,
+  userId: string | null | undefined
+): LeagueRuleResult {
+  const denied = leagueRuleAccessError(snapshot, userId);
+  if (denied) return { ok: false, error: denied };
+  if (!Number.isInteger(seasons) || seasons < 1 || seasons > 10) {
+    return { ok: false, error: 'Auto-pilot window must be a whole number of seasons (1–10).' };
+  }
+  return {
+    ok: true,
+    snapshot: {
+      ...snapshot,
+      league: { ...snapshot.league, inactivitySeasons: seasons },
+    },
+  };
+}
+
 export interface ClockCommandResult {
   ok: boolean;
   error?: string;
@@ -75,6 +164,8 @@ export interface AppliedClockCommand {
   snapshot: LeagueSnapshot;
   /** True when an authorized 'advance' command should force one league step. */
   advance: boolean;
+  /** True when an authorized 'fastForward' command should run offseason steps until the draft or new season. */
+  fastForward: boolean;
   /** True when a pending command was present (and cleared). */
   consumed: boolean;
 }
@@ -87,7 +178,7 @@ export interface AppliedClockCommand {
  */
 export function applyClockCommand(snapshot: LeagueSnapshot, nowMs: number): AppliedClockCommand {
   const command = snapshot.league.clockCommand;
-  if (!command) return { snapshot, advance: false, consumed: false };
+  if (!command) return { snapshot, advance: false, fastForward: false, consumed: false };
   const commissioner = snapshot.league.commissionerUserId;
   const authorized = !commissioner || commissioner === command.requestedBy;
   // Commands older than 30 minutes are stale (the runner was likely down);
@@ -96,6 +187,7 @@ export function applyClockCommand(snapshot: LeagueSnapshot, nowMs: number): Appl
   const fresh = Number.isFinite(requestedMs) && nowMs - requestedMs <= 30 * 60 * 1000;
   let next = snapshot;
   let advance = false;
+  let fastForward = false;
   if (authorized && fresh && Number.isFinite(nowMs)) {
     if (command.action === 'pause') {
       next = setClockPaused(next, true, nowMs);
@@ -103,6 +195,8 @@ export function applyClockCommand(snapshot: LeagueSnapshot, nowMs: number): Appl
       next = setClockPaused(next, false, nowMs);
     } else if (command.action === 'advance') {
       advance = true;
+    } else if (command.action === 'fastForward') {
+      fastForward = true;
     }
   }
   return {
@@ -111,6 +205,7 @@ export function applyClockCommand(snapshot: LeagueSnapshot, nowMs: number): Appl
       league: { ...next.league, clockCommand: undefined },
     },
     advance,
+    fastForward,
     consumed: true,
   };
 }

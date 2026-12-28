@@ -1,7 +1,10 @@
 import React from 'react';
 import { TeamLogoConfig } from './engine/types';
 
-export type ThemeMode = 'dark' | 'light';
+/** Stored appearance preference; 'system' resolves via useColorScheme. */
+export type ThemeMode = 'dark' | 'light' | 'system';
+/** The concrete palette mode after resolving 'system'. */
+export type ResolvedThemeMode = Exclude<ThemeMode, 'system'>;
 
 /** Shared spacing scale (dp). */
 export const SPACE = { xs: 4, sm: 6, md: 8, lg: 12, xl: 16, xxl: 24 } as const;
@@ -22,7 +25,7 @@ export const TYPE = {
 export const THEME_STORAGE_KEY = 'dynastyhoopsgm-theme';
 
 export interface Theme {
-  mode: ThemeMode;
+  mode: ResolvedThemeMode;
   /** App shell / loading background (darkest surface) */
   bgDeep: string;
   /** Screen background */
@@ -209,7 +212,7 @@ const DEFAULT_ACCENT = '#F59E0B';
  * `highContrast` pushes text and border colors toward maximum contrast.
  */
 export function buildTheme(
-  mode: ThemeMode,
+  mode: ResolvedThemeMode,
   accentLogo?: Pick<TeamLogoConfig, 'primaryColor' | 'secondaryColor'> | null,
   highContrast = false
 ): Theme {

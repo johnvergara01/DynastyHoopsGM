@@ -7,7 +7,7 @@ import React from 'react';
 import { Share } from 'react-native';
 import { fireEvent, render, screen } from '@testing-library/react-native';
 
-import { buildTheme } from '../../src/theme';
+import { buildTheme, ThemeContext, type ThemeContextValue } from '../../src/theme';
 import { BusyOverlay } from '../../src/app/BusyOverlay';
 import { OnboardingModal } from '../../src/app/OnboardingModal';
 import { TabBar } from '../../src/app/TabBar';
@@ -83,7 +83,6 @@ describe('SettingsModal', () => {
         isSyncing={false}
         onSyncServer={jest.fn()}
         onJoinCloudLeague={jest.fn()}
-        onNewLeague={jest.fn()}
         onSelectUserTeam={onSelectUserTeam}
         playerId={null}
       />
@@ -112,7 +111,6 @@ describe('SettingsModal', () => {
       isSyncing: false,
       onSyncServer: jest.fn(),
       onJoinCloudLeague: jest.fn(),
-      onNewLeague: jest.fn(),
       onToggleStopOnEvents,
     };
     await render(<SettingsModal {...baseProps} stopOnEvents />);
@@ -135,7 +133,6 @@ describe('SettingsModal', () => {
         isSyncing={false}
         onSyncServer={jest.fn()}
         onJoinCloudLeague={jest.fn()}
-        onNewLeague={jest.fn()}
         autoSimAway={false}
         onToggleAutoSimAway={onToggleAutoSimAway}
       />
@@ -149,6 +146,9 @@ describe('SettingsModal', () => {
       .spyOn(Share, 'share')
       .mockResolvedValue({ action: 'sharedAction' } as never);
     const league = makeTestLeague();
+    league.teams = league.teams.map((t) =>
+      t.id === league.userTeamId ? { ...t, ownerUserId: 'mp-test' } : t
+    );
     await render(
       <SettingsModal
         visible
@@ -160,7 +160,6 @@ describe('SettingsModal', () => {
         isSyncing={false}
         onSyncServer={jest.fn()}
         onJoinCloudLeague={jest.fn()}
-        onNewLeague={jest.fn()}
         playerId="mp-test"
       />
     );
@@ -175,18 +174,22 @@ describe('SettingsModal', () => {
   test('league draft timer and auto-pilot settings call back for cloud leagues', async () => {
     const onDraftTimerMinutes = jest.fn();
     const onInactivitySeasons = jest.fn();
+    const league = makeTestLeague();
+    league.teams = league.teams.map((t) =>
+      t.id === league.userTeamId ? { ...t, ownerUserId: 'gm-1' } : t
+    );
     await render(
       <SettingsModal
         visible
         onClose={jest.fn()}
-        snapshot={makeTestLeague()}
+        snapshot={league}
         hasLeague
         isCloudConfigured
         cloudOffline={false}
         isSyncing={false}
         onSyncServer={jest.fn()}
         onJoinCloudLeague={jest.fn()}
-        onNewLeague={jest.fn()}
+        playerId="gm-1"
         onDraftTimerMinutes={onDraftTimerMinutes}
         onInactivitySeasons={onInactivitySeasons}
       />
@@ -200,20 +203,130 @@ describe('SettingsModal', () => {
     expect(onInactivitySeasons).toHaveBeenCalledWith(2);
   });
 
-  test('join accepts a pasted invite message', async () => {
+  test('league rules are hidden from non-commissioner GMs', async () => {
+    const league = makeTestLeague();
+    league.teams = league.teams.map((t) =>
+      t.id === league.userTeamId ? { ...t, ownerUserId: 'gm-1' } : t
+    );
+    league.league.commissionerUserId = 'gm-1';
+    await render(
+      <SettingsModal
+        visible
+        onClose={jest.fn()}
+        snapshot={league}
+        hasLeague
+        isCloudConfigured
+        cloudOffline={false}
+        isSyncing={false}
+        onSyncServer={jest.fn()}
+        onJoinCloudLeague={jest.fn()}
+        playerId="gm-2"
+        onDraftTimerMinutes={jest.fn()}
+        onInactivitySeasons={jest.fn()}
+      />
+    );
+
+    expect(screen.queryByText('Draft pick timer')).toBeNull();
+    expect(screen.queryByText('CPU auto-pilot after')).toBeNull();
+    expect(screen.queryByLabelText('Share league code')).toBeNull();
+  });
+
+  test('clock commands confirm once queued', async () => {
+    const onClockCommand = jest.fn().mockResolvedValue(true);
+    const league = makeTestLeague();
+    league.teams = league.teams.map((t) =>
+      t.id === league.userTeamId ? { ...t, ownerUserId: 'gm-1' } : t
+    );
+    league.league.serverManagedClock = true;
+    await render(
+      <SettingsModal
+        visible
+        onClose={jest.fn()}
+        snapshot={league}
+        hasLeague
+        isCloudConfigured
+        cloudOffline={false}
+        isSyncing={false}
+        onSyncServer={jest.fn()}
+        onJoinCloudLeague={jest.fn()}
+        playerId="gm-1"
+        onClockCommand={onClockCommand}
+      />
+    );
+
+    await fireEvent.press(screen.getByLabelText('Advance league clock one day'));
+    expect(onClockCommand).toHaveBeenCalledWith('advance');
+    expect(
+      await screen.findByText(/Advance queued — applies on the next clock tick/)
+    ).toBeTruthy();
+  });
+
+  test('system appearance chip calls setMode', async () => {
+    const setMode = jest.fn();
+    const themeValue: ThemeContextValue = {
+      mode: 'dark',
+      setMode,
+      theme: buildTheme('dark'),
+      highContrast: false,
+      largeText: false,
+      haptics: true,
+      colorBlind: false,
+      showValuations: false,
+      showExactRatings: false,
+      revealHiddenInfo: false,
+      showTradeDetails: false,
+      showIds: false,
+      showSimDetails: false,
+      showPlayerNumbers: false,
+      showStorageInfo: false,
+      debugActionLog: false,
+      setHighContrast: jest.fn(),
+      setLargeText: jest.fn(),
+      setHaptics: jest.fn(),
+      setColorBlind: jest.fn(),
+      setShowValuations: jest.fn(),
+      setShowExactRatings: jest.fn(),
+      setRevealHiddenInfo: jest.fn(),
+      setShowTradeDetails: jest.fn(),
+      setShowIds: jest.fn(),
+      setShowSimDetails: jest.fn(),
+      setShowPlayerNumbers: jest.fn(),
+      setShowStorageInfo: jest.fn(),
+      setDebugActionLog: jest.fn(),
+    };
+    await render(
+      <ThemeContext.Provider value={themeValue}>
+        <SettingsModal
+          visible
+          onClose={jest.fn()}
+          snapshot={makeTestLeague()}
+          hasLeague
+          isCloudConfigured={false}
+          cloudOffline={false}
+          isSyncing={false}
+          onSyncServer={jest.fn()}
+          onJoinCloudLeague={jest.fn()}
+        />
+      </ThemeContext.Provider>
+    );
+
+    await fireEvent.press(screen.getByLabelText('System appearance'));
+    expect(setMode).toHaveBeenCalledWith('system');
+  });
+
+  test('join accepts a pasted invite message before a league exists', async () => {
     const onJoinCloudLeague = jest.fn();
     await render(
       <SettingsModal
         visible
         onClose={jest.fn()}
         snapshot={makeTestLeague()}
-        hasLeague
+        hasLeague={false}
         isCloudConfigured
         cloudOffline={false}
         isSyncing={false}
         onSyncServer={jest.fn()}
         onJoinCloudLeague={onJoinCloudLeague}
-        onNewLeague={jest.fn()}
         playerId="mp-test"
       />
     );
@@ -238,7 +351,6 @@ describe('SettingsModal', () => {
         isSyncing={false}
         onSyncServer={jest.fn()}
         onJoinCloudLeague={jest.fn()}
-        onNewLeague={jest.fn()}
         onSelectUserTeam={jest.fn()}
         playerId="mp-test"
         teamPickerSignal={1}
@@ -248,8 +360,9 @@ describe('SettingsModal', () => {
     expect(screen.getByText('Select Your Franchise')).toBeTruthy();
   });
 
-  test('sim while away toggle is forced on for cloud leagues', async () => {
+  test('hides single-player sim options for cloud leagues', async () => {
     const onToggleAutoSimAway = jest.fn();
+    const onToggleStopOnEvents = jest.fn();
     await render(
       <SettingsModal
         visible
@@ -261,15 +374,15 @@ describe('SettingsModal', () => {
         isSyncing={false}
         onSyncServer={jest.fn()}
         onJoinCloudLeague={jest.fn()}
-        onNewLeague={jest.fn()}
         autoSimAway={false}
         onToggleAutoSimAway={onToggleAutoSimAway}
+        stopOnEvents
+        onToggleStopOnEvents={onToggleStopOnEvents}
       />
     );
-    const onChip = screen.getByLabelText('Sim while away on');
-    expect(onChip.props.accessibilityState?.disabled ?? onChip.props.disabled).toBeTruthy();
-    await fireEvent.press(onChip);
-    expect(onToggleAutoSimAway).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Sim while away on')).toBeNull();
+    expect(screen.queryByLabelText('Auto-stop long sims on')).toBeNull();
+    expect(screen.queryByText('SIMULATION')).toBeNull();
   });
 });
 

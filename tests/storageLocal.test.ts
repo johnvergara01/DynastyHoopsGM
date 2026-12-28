@@ -434,6 +434,39 @@ test('save failures are reported and leave caches retryable', async () => {
   assert.deepEqual((await loadSnapshot())?.watchlistIds, ['p2']);
 });
 
+test('shared box scores persist in chunked side keys, not the main snapshot row', async () => {
+  const snapshot = makeTestSnapshot();
+  // Play-by-play large enough to span multiple 400KB chunks.
+  const playByPlay = Array.from(
+    { length: 8000 },
+    (_, i) => `Play ${i} ${'x'.repeat(60)}`
+  );
+  const sharedBoxScores = {
+    'g-1': {
+      homeTeamId: 'T1',
+      awayTeamId: 'T2',
+      homeScore: 101,
+      awayScore: 99,
+      possessions: 100,
+      boxScores: {},
+      playByPlay,
+    },
+  };
+  const saved = await saveLocalSnapshot({ ...snapshot, sharedBoxScores });
+  assert.equal(saved.ok, true);
+
+  // The main snapshot row must not carry the multi-MB payload.
+  const mainRaw = memory.get(SNAPSHOT_KEY);
+  assert.ok(mainRaw);
+  assert.equal(mainRaw!.includes('playByPlay'), false);
+
+  const chunkKeys = keysWithPrefix('dynastyhoopsgm:sharedbox:v1:');
+  assert.ok(chunkKeys.length >= 2, `expected multiple chunks, got ${chunkKeys.length}`);
+
+  const loaded = await loadSnapshot();
+  assert.deepEqual(loaded?.sharedBoxScores, sharedBoxScores);
+});
+
 test('onlyLocalPrefsDiffer rejects every non-pref snapshot field change', () => {
   const base = makeTestSnapshot();
   const full: LeagueSnapshot = {
@@ -486,6 +519,7 @@ test('onlyLocalPrefsDiffer rejects every non-pref snapshot field change', () => 
       { ...full, pendingTradeOffer: { ...full.pendingTradeOffer } as LeagueSnapshot['pendingTradeOffer'] },
     ],
     ['draftPreview', { ...full, draftPreview: { ...full.draftPreview! } }],
+    ['sharedBoxScores', { ...full, sharedBoxScores: {} }],
   ];
   for (const [label, variant] of variants) {
     assert.equal(onlyLocalPrefsDiffer(full, variant), false, `${label} change must not be prefs-only`);

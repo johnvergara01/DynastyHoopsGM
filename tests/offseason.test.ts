@@ -1676,11 +1676,13 @@ test('free agency day: a higher rival bid takes the player at the rival terms', 
   assert.equal(signed.contract.annualSalary, found.rival.salary);
   assert.equal(signed.contract.yearsRemaining, found.rival.years);
   assert.deepEqual(out.offseason?.userOffers, []);
+  // A human offer was on the table, so the outcome is always news — even for
+  // low-OVR players (CPU-only signings stay OVR-gated).
   assert.ok(
-    !(out.offseason?.news ?? []).some(
+    (out.offseason?.news ?? []).some(
       (line) => line.includes('outbids you') && line.includes(found.fa.id)
     ),
-    'a 75 OVR outbid stays off the news'
+    'a human-offer outbid is reported on the news'
   );
 });
 
@@ -2358,4 +2360,27 @@ test('offseason clock: free-agency days tick by and the next season starts', () 
   assert.ok(guard <= 25, 'the offseason finishes within the free-agency days');
   assert.equal(getSeasonPhase(snap), 'regular');
   assert.equal(snap.league.seasonYear, w.begun.league.seasonYear + 1);
+});
+
+test('offseason clock: offseason steps tick hourly, the new season uses simIntervalHours', () => {
+  const w = getFixture();
+
+  const before = Date.now();
+  const toLottery = advanceOffseasonClock(w.begun, true);
+  const elapsed = Date.parse(toLottery.snapshot.league.nextSimTimestamp) - before;
+  assert.ok(elapsed > 55 * 60 * 1000 && elapsed < 65 * 60 * 1000, `offseason step interval ~1h, got ${elapsed}ms`);
+
+  // Once the new season starts the regular-season interval applies again.
+  let snap = w.postFa;
+  let guard = 0;
+  while (snap.offseason?.phase === 'freeAgency' && guard < 25) {
+    snap = withSeededRandom(200 + guard, () => advanceOffseasonClock(snap, true)).snapshot;
+    guard++;
+  }
+  assert.equal(getSeasonPhase(snap), 'regular');
+  const seasonStart = Date.parse(snap.league.nextSimTimestamp) - Date.now();
+  assert.ok(
+    seasonStart > 23 * 60 * 60 * 1000 && seasonStart < 25 * 60 * 60 * 1000,
+    `new-season interval ~24h, got ${seasonStart}ms`
+  );
 });

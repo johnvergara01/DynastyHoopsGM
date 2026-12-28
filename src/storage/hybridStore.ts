@@ -54,12 +54,20 @@ export {
 } from './leagueFactory';
 
 export {
+  fetchLeagueRev,
   fetchServerTime,
   pushSnapshotToCloud,
   forcePushSnapshotToCloud,
   pullLeagueFromCloud,
   checkAndAdvanceServerDays,
+  subscribeLeagueUpdates,
 } from './cloudSync';
+export {
+  fetchSharedBoxScores,
+  fetchSharedBoxScoreIds,
+  fetchLeagueBoxScore,
+  pushSharedBoxScores,
+} from './cloudBoxScores';
 export type { ServerTimeResult } from './cloudSync';
 
 export type SyncMode = 'cloud' | 'local';

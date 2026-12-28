@@ -24,6 +24,10 @@ interface StoreKeys {
   draftPreview: string;
   prefs: string;
   cloudRev: string;
+  /** Envelope ({leagueId, chunks}) for the chunked shared-box-score side keys. */
+  sharedBox: string;
+  /** Prefix for the chunk rows (`<sharedBox>:<index>`). */
+  sharedBoxPrefix: string;
 }
 
 function keysFor(ns: string): StoreKeys {
@@ -36,10 +40,17 @@ function keysFor(ns: string): StoreKeys {
     draftPreview: `${ns}draftpreview:v1`,
     prefs: `${ns}prefs:v1`,
     cloudRev: `${ns}cloudrev:v1`,
+    sharedBox: `${ns}sharedbox:v1`,
+    sharedBoxPrefix: `${ns}sharedbox:v1:`,
   };
 }
 /** Android AsyncStorage rows have a ~2MB CursorWindow limit; warn before we get there. */
 export const SNAPSHOT_SIZE_WARN_BYTES = 1_500_000;
+/**
+ * Shared box scores (up to ~120 full game sims with play-by-play) can reach
+ * several MB, so they persist as chunked side keys well under the row limit.
+ */
+const SHARED_BOX_CHUNK_CHARS = 400_000;
 const PLAYER_ID_KEY = 'dynastyhoopsgm:player-id';
 
 export interface SaveSnapshotResult {
@@ -82,6 +93,8 @@ const lastSavedHistory = new Map<string, SeasonHistoryEntry[]>();
 const lastSavedSnapshot = new Map<string, LeagueSnapshot | null>();
 const lastSavedSchedule = new Map<string, LeagueSnapshot['schedule'] | null>();
 const lastSavedDraftPreview = new Map<string, LeagueSnapshot['draftPreview'] | null>();
+/** Last shared-box-score JSON written per namespace (null = none stored). */
+const lastSavedSharedBox = new Map<string, string | null>();
 
 /** Drops cached write-state for a namespace (after its data was deleted). */
 export function invalidateLocalCaches(ns: string): void {
@@ -89,6 +102,7 @@ export function invalidateLocalCaches(ns: string): void {
   lastSavedSnapshot.delete(ns);
   lastSavedSchedule.delete(ns);
   lastSavedDraftPreview.delete(ns);
+  lastSavedSharedBox.delete(ns);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -184,6 +198,7 @@ export async function loadLocalSnapshot(
           keys.draftPreview,
           keys.prefs,
           keys.cloudRev,
+          keys.sharedBox,
         ]),
       ]);
       const withHistory = hadInlineHistory
@@ -375,6 +390,43 @@ export async function loadLocalSnapshot(
         }
       }
 
+      // ---- Shared box scores: chunked side keys (kept out of the main row) ----
+      // Old saves may still carry them inline; chunk data wins when present.
+      const sharedEnvRaw = side.get(keys.sharedBox);
+      if (sharedEnvRaw) {
+        try {
+          const env: unknown = JSON.parse(sharedEnvRaw);
+          if (
+            isRecord(env) &&
+            env.leagueId === hydrated.league.id &&
+            typeof env.chunks === 'number' &&
+            Number.isInteger(env.chunks) &&
+            env.chunks > 0
+          ) {
+            const chunkKeys = Array.from(
+              { length: env.chunks },
+              (_, i) => `${keys.sharedBoxPrefix}${i}`
+            );
+            const rows = await AsyncStorage.multiGet(chunkKeys);
+            if (rows.every(([, value]) => typeof value === 'string')) {
+              const rawShared = rows.map(([, value]) => value as string).join('');
+              lastSavedSharedBox.set(ns, rawShared);
+              try {
+                hydrated = {
+                  ...hydrated,
+                  sharedBoxScores: JSON.parse(rawShared) as LeagueSnapshot['sharedBoxScores'],
+                };
+              } catch {
+                // Corrupt chunk payload: keep any inline value and let the next
+                // cloud pull repopulate the shared box scores.
+              }
+            }
+          }
+        } catch {
+          // Ignore a corrupt shared-box envelope; the snapshot still loads.
+        }
+      }
+
       const migrated = migrateSnapshot(hydrated);
       // Only trust the side-key caches when the key was in the current format:
       // legacy inline/raw data must be written out again on the next full save.
@@ -466,6 +518,7 @@ export async function saveLocalSnapshot(
   delete main.history;
   delete main.schedule;
   delete main.draftPreview;
+  delete main.sharedBoxScores;
   let json = '';
   try {
     json = JSON.stringify(main);
@@ -517,6 +570,42 @@ export async function saveLocalSnapshot(
       await AsyncStorage.removeItem(keys.cloudRev);
     }
     await saveLocalHistory(snapshot.history ?? [], ns);
+
+    // Shared box scores (up to ~120 full game sims) can reach several MB —
+    // persist them as chunked side keys so the main snapshot row stays under
+    // Android's ~2MB CursorWindow limit. Skipped entirely when unchanged.
+    const sharedJson =
+      snapshot.sharedBoxScores && Object.keys(snapshot.sharedBoxScores).length > 0
+        ? JSON.stringify(snapshot.sharedBoxScores)
+        : null;
+    if (sharedJson !== lastSavedSharedBox.get(ns)) {
+      const chunkCount =
+        sharedJson === null ? 0 : Math.ceil(sharedJson.length / SHARED_BOX_CHUNK_CHARS);
+      const allKeys = await AsyncStorage.getAllKeys();
+      const staleChunks = allKeys.filter((k) => {
+        if (!k.startsWith(keys.sharedBoxPrefix)) return false;
+        const index = Number(k.slice(keys.sharedBoxPrefix.length));
+        return !Number.isInteger(index) || index >= chunkCount;
+      });
+      if (staleChunks.length > 0) await AsyncStorage.multiRemove(staleChunks);
+      if (sharedJson === null) {
+        await AsyncStorage.removeItem(keys.sharedBox);
+      } else {
+        const chunkPairs: [string, string][] = [];
+        for (let i = 0; i < chunkCount; i++) {
+          chunkPairs.push([
+            `${keys.sharedBoxPrefix}${i}`,
+            sharedJson.slice(i * SHARED_BOX_CHUNK_CHARS, (i + 1) * SHARED_BOX_CHUNK_CHARS),
+          ]);
+        }
+        chunkPairs.push([
+          keys.sharedBox,
+          JSON.stringify({ leagueId: snapshot.league.id, chunks: chunkCount }),
+        ]);
+        await AsyncStorage.multiSet(chunkPairs);
+      }
+      lastSavedSharedBox.set(ns, sharedJson);
+    }
     lastSavedSnapshot.set(ns, snapshot);
     lastSavedSchedule.set(ns, snapshot.schedule);
     lastSavedDraftPreview.set(ns, snapshot.draftPreview ?? null);
@@ -548,10 +637,15 @@ export async function clearLocalData(
   await clearLocalBoxScores(ns);
   try {
     const allKeys = await AsyncStorage.getAllKeys();
-    const historyKeys = allKeys.filter((k) => k.startsWith(keys.historyPrefix));
-    if (historyKeys.length > 0) await AsyncStorage.multiRemove(historyKeys);
+    const sideKeys = allKeys.filter(
+      (k) =>
+        k.startsWith(keys.historyPrefix) ||
+        k.startsWith(keys.sharedBoxPrefix) ||
+        k === keys.sharedBox
+    );
+    if (sideKeys.length > 0) await AsyncStorage.multiRemove(sideKeys);
   } catch (err) {
-    console.warn('[storage] failed to clear season history:', err);
+    console.warn('[storage] failed to clear side keys:', err);
   }
   invalidateLocalCaches(ns);
   await AsyncStorage.multiRemove([

@@ -22,7 +22,16 @@ import {
   type PushStateStore,
 } from '../src/engine/draftPush';
 import { buildCloudStateJson, snapshotFromCloudRow, type CloudLeagueRow } from '../src/storage/cloudState';
+import {
+  fetchSharedBoxScoreIds,
+  fetchSharedBoxScores,
+  hasBoxScoreRows,
+  pushSharedBoxScores,
+} from '../src/storage/cloudBoxScores';
+import type { GameSimulationResult } from '../src/engine/simulateGame';
 import { stepSharedDraft, stepSharedLeague } from '../src/engine/sharedLeagueStep';
+import { getSeasonPhase } from '../src/engine/playoffs';
+import { OFFSEASON_STEP_MS } from '../src/engine/offseasonClock';
 
 declare const Deno: {
   env: { get(key: string): string | undefined };
@@ -84,13 +93,83 @@ async function tick(client: SupabaseClient, now: number): Promise<string[]> {
     const expectedRev = row.rev ?? 0;
     let changed = !snapshot.league.serverManagedClock;
     snapshot = { ...snapshot, league: { ...snapshot.league, serverManagedClock: true } };
+    // Shared box scores live in league_shared_box_scores, not state_json.
+    // The ~2MB payload loads lazily: only when a game day may sim (it feeds
+    // stepSharedLeague's last-120 merge). Writes that didn't sim only need
+    // the tiny box_ids probe to detect a legacy migration.
+    let sharedBoxes: Record<string, GameSimulationResult> | null = null;
+    let boxesChanged = false;
+    let boxesUnavailable = false;
+    // Legacy inline payload migrating to per-game rows needs a full write;
+    // steady-state ticks only upsert the games they just simulated.
+    let boxMigration = false;
+    // ids + legacy payload column but zero league_box_scores rows: the merged
+    // payload IS the legacy blob, so the next write must be a full one —
+    // it creates the per-game rows and clears the payload column.
+    let payloadMigration = false;
+    const newBoxIds: string[] = [];
+    const sideBoxIds = () =>
+      fetchSharedBoxScoreIds(client, row.id).catch(() => null);
+    const loadSharedBoxes = async () => {
+      if (sharedBoxes) return sharedBoxes;
+      const ids = await sideBoxIds();
+      if (ids === null) {
+        boxesUnavailable = true;
+        return {};
+      }
+      if (!ids.length) {
+        // Side table empty: keep any legacy inline payload (state_json rows
+        // written before the split) so it can migrate on the next write.
+        sharedBoxes = snapshot.sharedBoxScores ?? {};
+        if (Object.keys(sharedBoxes).length) {
+          boxesChanged = true;
+          boxMigration = true;
+        }
+        return sharedBoxes;
+      }
+      const [payload, rowsExist] = await Promise.all([
+        fetchSharedBoxScores(client, row.id).catch(() => null),
+        hasBoxScoreRows(client, row.id).catch(() => null),
+      ]);
+      if (!payload || !Object.keys(payload).length) {
+        // Ids exist but the payload didn't load — simming now would truncate
+        // the last-120 window, so skip this league until next tick.
+        boxesUnavailable = true;
+        return {};
+      }
+      sharedBoxes = payload;
+      if (rowsExist === false) payloadMigration = true;
+      return sharedBoxes;
+    };
+    const injectSharedBoxes = async () => {
+      const boxes = await loadSharedBoxes();
+      if (boxesUnavailable) return;
+      if (boxes !== snapshot.sharedBoxScores) {
+        snapshot = { ...snapshot, sharedBoxScores: boxes };
+      }
+    };
+    // Writes strip box scores from state_json; if the side table is empty but
+    // a legacy inline payload exists, flag it for migration (the payload is
+    // already on the snapshot — no extra read needed).
+    const checkBoxMigration = async () => {
+      if (sharedBoxes) return;
+      const ids = await sideBoxIds();
+      if (ids === null || ids.length > 0) return;
+      const legacy = snapshot.sharedBoxScores ?? {};
+      if (Object.keys(legacy).length) {
+        sharedBoxes = legacy;
+        boxesChanged = true;
+      }
+    };
     // In-app commissioner commands ride the same compare-and-swap push.
     let forceAdvance = false;
+    let fastForward = false;
     const applied = applyClockCommand(snapshot, now);
     if (applied.consumed) {
       snapshot = applied.snapshot;
       changed = true;
       forceAdvance = applied.advance;
+      fastForward = applied.fastForward;
     }
     const advanceDraft = () => {
       for (let i = 0; i < 100; i++) {
@@ -103,13 +182,51 @@ async function tick(client: SupabaseClient, now: number): Promise<string[]> {
     if (snapshot.league.clockPausedAt && !changed) return;
     if (!snapshot.league.clockPausedAt) {
       advanceDraft();
+      // Commissioner fast-forward: run offseason steps back-to-back until the
+      // live draft (GMs pick) or the new season starts. Regular/playoff phases
+      // are untouched — use the skip-to-offseason debug tool for those.
+      if (fastForward) {
+        for (let i = 0; i < 40; i++) {
+          const phase = getSeasonPhase(snapshot);
+          if (phase !== 'offseason' && phase !== 'finished') break;
+          if (snapshot.offseason?.phase === 'draft') break;
+          const step = stepSharedLeague(snapshot, now + i);
+          if (!step.simulated) break;
+          snapshot = step.snapshot;
+          changed = true;
+        }
+        const interval = snapshot.offseason
+          ? OFFSEASON_STEP_MS
+          : Math.max(1, snapshot.league.simIntervalHours) * 3600000;
+        snapshot = {
+          ...snapshot,
+          league: { ...snapshot.league, nextSimTimestamp: new Date(now + interval).toISOString() },
+        };
+      }
       for (let i = 0; i < 5; i++) {
         const forced = forceAdvance && i === 0;
         const due = forced ? now : Date.parse(snapshot.league.nextSimTimestamp);
         if (!Number.isFinite(due) || due > now || snapshot.offseason?.phase === 'draft') break;
+        // Game-day steps merge new results into the last-120 shared box
+        // scores, so the payload must be loaded before stepping. Checked per
+        // step because an offseason step can start a new season mid-loop.
+        const phase = getSeasonPhase(snapshot);
+        if (phase === 'regular' || phase === 'playoffs') {
+          await injectSharedBoxes();
+          if (boxesUnavailable) {
+            logs.push(`${row.id}: shared box scores unreadable; retry next tick`);
+            return;
+          }
+        }
         const step = stepSharedLeague(snapshot, due);
         if (!step.simulated) break;
-        const interval = Math.max(1, snapshot.league.simIntervalHours) * 3600000;
+        if ('results' in step && step.results && Object.keys(step.results).length) {
+          boxesChanged = true;
+          newBoxIds.push(...Object.keys(step.results));
+        }
+        const interval = step.snapshot.offseason
+          ? OFFSEASON_STEP_MS
+          : Math.max(1, snapshot.league.simIntervalHours) * 3600000;
         snapshot = { ...step.snapshot, league: { ...step.snapshot.league, nextSimTimestamp: new Date(due + interval).toISOString() } };
         changed = true;
         advanceDraft();
@@ -122,12 +239,18 @@ async function tick(client: SupabaseClient, now: number): Promise<string[]> {
       }
       return;
     }
+    // Writes strip box scores from state_json; check the tiny box_ids probe
+    // for a legacy inline payload that needs migrating to the side table.
+    await checkBoxMigration();
     const { data, error } = await client.from('leagues').update({
       season_year: snapshot.league.seasonYear,
       current_game_day: snapshot.league.currentGameDay,
       next_sim_timestamp: snapshot.league.nextSimTimestamp,
       salary_cap: snapshot.league.salaryCap,
       state_json: buildCloudStateJson(snapshot),
+      draft_active: snapshot.offseason?.phase === 'draft',
+      clock_command_pending: snapshot.league.clockCommand != null,
+      clock_paused: snapshot.league.clockPausedAt != null,
       rev: expectedRev + 1,
       updated_at: new Date(now).toISOString(),
     }).eq('id', row.id).eq('rev', expectedRev).select('rev').maybeSingle();
@@ -136,6 +259,15 @@ async function tick(client: SupabaseClient, now: number): Promise<string[]> {
       logs.push(`${row.id}: changed during processing; retry on next tick`);
     } else {
       logs.push(`${row.id}: clock updated`);
+      if (boxesChanged) {
+        const pushed = await pushSharedBoxScores(
+          client,
+          row.id,
+          snapshot.sharedBoxScores ?? {},
+          boxMigration || payloadMigration || !newBoxIds.length ? undefined : newBoxIds
+        );
+        if (!pushed.ok) logs.push(`${row.id}: shared box score write failed; retrying next tick`);
+      }
       if (!snapshot.league.clockPausedAt) {
         try { await deliverLeaguePushes(snapshot, pushStore, Deno.env.get('DRAFT_PUSH_ROUTES')); }
         catch { logs.push(`${row.id}: draft push delivery failed; retrying next tick`); }
@@ -143,8 +275,30 @@ async function tick(client: SupabaseClient, now: number): Promise<string[]> {
     }
   }
 
+  // Only fetch leagues that can need work this tick: a due sim step, the
+  // live draft (pick deadlines live inside state_json), or a pending
+  // commissioner clock command. Reading every league's state_json every
+  // minute was the main driver of database memory/IO load.
+  const nowIso = new Date(now).toISOString();
+  // Escape hatch: any row written in the last 10 minutes is scanned even when
+  // the flag columns say "no work". Clients on builds that predate the flag
+  // columns push clock commands into state_json without setting
+  // clock_command_pending — without this, a resume command on a paused league
+  // would never be seen. Processing the row rewrites the flags correctly.
+  const recentIso = new Date(now - 10 * 60 * 1000).toISOString();
+  const dueFilter = [
+    `and(clock_paused.eq.false,next_sim_timestamp.lte."${nowIso}")`,
+    'and(clock_paused.eq.false,draft_active.eq.true)',
+    'clock_command_pending.eq.true',
+    `updated_at.gte."${recentIso}"`,
+  ].join(',');
   for (let offset = 0; ; offset += 100) {
-    const { data, error } = await client.from('leagues').select('*').order('id').range(offset, offset + 99);
+    const { data, error } = await client
+      .from('leagues')
+      .select('*')
+      .or(dueFilter)
+      .order('id')
+      .range(offset, offset + 99);
     if (error) throw new Error(pgError(error));
     const rows = (data ?? []) as unknown as CloudLeagueRow[];
     for (const row of rows) await processRow(row);

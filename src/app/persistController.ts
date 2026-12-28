@@ -8,6 +8,7 @@
 import type { GameSimulationResult } from '../engine/simulateGame';
 import type { LeagueSnapshot } from '../engine/types';
 import { onlyLocalPrefsDiffer } from '../storage/snapshotDiff';
+import { rebaseSnapshot } from '../storage/snapshotMerge';
 import { alertPersistSaveIssue, alertSaveFailed, type AlertFn } from './alerts';
 import { pruneBoxScores } from './boxScores';
 
@@ -21,6 +22,8 @@ export interface CloudPushResult {
 export interface CloudPullResult {
   snapshot?: LeagueSnapshot;
   error?: string;
+  /** Shared box-score game ids from the cloud side table, when pulled. */
+  sharedBoxScoreIds?: string[];
   saveFailed?: boolean;
   saveError?: string;
 }
@@ -198,9 +201,11 @@ export class PersistController {
         if (!this.deps.isCloudEnabled()) return;
         const push = await this.deps.pushSnapshotToCloud(effective);
         if (push.conflict) {
-          // Cloud state is newer: let the GM choose between keeping this change
-          // (overwrite the cloud copy) and loading the latest cloud state.
-          this.promptSyncConflict(effective, seq);
+          // Cloud state is newer: try a silent three-way rebase first (remote
+          // sim progress + local team action usually touch disjoint fields),
+          // and only prompt when the changes genuinely overlap.
+          const resolved = await this.resolveConflict(effective, seq);
+          if (!resolved) this.promptSyncConflict(effective, seq);
           return;
         }
         this.deps.onOfflineChange(!push.synced);
@@ -254,7 +259,8 @@ export class PersistController {
         if (!this.deps.isCloudEnabled()) return;
         const push = await this.deps.pushSnapshotToCloud(effective);
         if (push.conflict) {
-          this.promptSyncConflict(effective, this.seq);
+          const resolved = await this.resolveConflict(effective, this.seq);
+          if (!resolved) this.promptSyncConflict(effective, this.seq);
           return;
         }
         this.deps.onOfflineChange(!push.synced);
@@ -284,6 +290,77 @@ export class PersistController {
         this.warn('[app] cloud push failed:', err);
       });
     }, this.localPushDelayMs);
+  }
+
+  // ---- Conflict resolution -------------------------------------------------
+
+  /**
+   * Attempts to resolve a lost compare-and-swap without prompting: pulls the
+   * latest cloud state and three-way merges it against `lastSynced` (the
+   * common ancestor). Disjoint changes (e.g. remote clock sim progress plus a
+   * local lineup edit) merge and re-push silently; overlapping changes, a
+   * failed pull, or a second conflict return false so the caller shows the
+   * usual Keep Mine / Load Latest choice.
+   */
+  private async resolveConflict(
+    effective: LeagueSnapshot,
+    seq: number
+  ): Promise<boolean> {
+    const base = this.lastSynced;
+    if (!base || base.league.id !== effective.league.id) return false;
+    const pulled = await this.deps.pullLeagueFromCloud(
+      effective.league.id,
+      effective.userTeamId
+    );
+    if (!pulled.snapshot) return false;
+    const remote = pulled.snapshot;
+    const rebase = rebaseSnapshot(base, effective, remote);
+    if (rebase.kind === 'conflict') return false;
+
+    if (rebase.kind === 'adopt-remote') {
+      // No cloud-visible local changes — the remote state is strictly newer.
+      this.recordPulledCloudState(remote);
+      if (seq === this.seq) {
+        this.latest = remote;
+        this.deps.onSnapshot(remote);
+      }
+      return true;
+    }
+
+    const merged = rebase.snapshot;
+    const push = await this.deps.pushSnapshotToCloud(merged);
+    if (push.conflict) return false;
+    if (!push.synced) {
+      // Couldn't reach the cloud — keep the local change and stay quiet; the
+      // next persist retries the push.
+      this.deps.onOfflineChange(true);
+      return true;
+    }
+    this.deps.onOfflineChange(false);
+    const syncedSnap =
+      push.rev !== undefined ? { ...merged, cloudRev: push.rev } : merged;
+    this.lastSynced = syncedSnap;
+    if (push.rev !== undefined) this.cloudRev = push.rev;
+    if (seq === this.seq) {
+      this.latest = syncedSnap;
+      this.deps.onSnapshot(syncedSnap);
+      const saved = await this.deps.saveLocalSnapshot(syncedSnap);
+      if (saved.ok) this.deps.onLocalSaved?.(syncedSnap);
+      if (!this.storageAlerted && (!saved.ok || saved.warning)) {
+        this.storageAlerted = true;
+        alertPersistSaveIssue(this.deps.alert, saved);
+      }
+    }
+    return true;
+  }
+
+  /** Bookkeeping after any successful cloud pull (rebase or Load Latest). */
+  private recordPulledCloudState(remote: LeagueSnapshot): void {
+    this.lastSynced = remote;
+    this.cloudRev = remote.cloudRev;
+    void this.deps.listStoredBoxScoreIds().then((ids) =>
+      this.deps.onBoxScoreIds(new Set(ids))
+    );
   }
 
   // ---- Conflict choice ----------------------------------------------------

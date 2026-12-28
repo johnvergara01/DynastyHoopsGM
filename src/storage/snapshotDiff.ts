@@ -46,7 +46,8 @@ export function sameSnapshotData(
     (prev.playoffs ?? null) !== (next.playoffs ?? null) ||
     (prev.offseason ?? null) !== (next.offseason ?? null) ||
     (prev.pendingTradeOffer ?? null) !== (next.pendingTradeOffer ?? null) ||
-    (prev.draftPreview ?? null) !== (next.draftPreview ?? null)
+    (prev.draftPreview ?? null) !== (next.draftPreview ?? null) ||
+    (prev.sharedBoxScores ?? null) !== (next.sharedBoxScores ?? null)
   );
 }
 

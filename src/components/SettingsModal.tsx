@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   ScrollView,
@@ -11,6 +11,7 @@ import {
 import { ONBOARDING_LINES } from '../app/OnboardingModal';
 import { hapticSelection } from '../app/haptics';
 import { extractLeagueId } from '../utils/leagueId';
+import { isLeagueCommissioner } from '../engine/clockControl';
 import type { LeagueClockCommand, LeagueSnapshot } from '../engine/types';
 import { tradeDeadlineDay } from '../engine/schedule';
 import { Theme, TYPE, useTheme } from '../theme';
@@ -20,6 +21,13 @@ import { BackupRestoreModal } from './BackupRestoreModal';
 import { HowToPlayModal } from './HowToPlayModal';
 import { TeamLogo } from './TeamLogo';
 import { Button, Chip, Icon, type IconName, ModalShell, SectionLabel } from './ui';
+
+const CLOCK_ACTION_LABELS: Record<LeagueClockCommand['action'], string> = {
+  pause: 'Clock pause',
+  resume: 'Clock resume',
+  advance: 'Advance',
+  fastForward: 'Fast-forward',
+};
 
 interface SettingsModalProps {
   visible: boolean;
@@ -32,7 +40,6 @@ interface SettingsModalProps {
   isSyncing: boolean;
   onSyncServer: () => void;
   onJoinCloudLeague: (leagueId: string) => void;
-  onNewLeague: () => void;
   onSelectUserTeam?: (teamId: string) => void;
   /** Increment to open the franchise picker (e.g. right after joining a league). */
   teamPickerSignal?: number;
@@ -40,8 +47,8 @@ interface SettingsModalProps {
   playerId?: string | null;
   /** Registers (token) or clears (null) this franchise's league alerts push token. */
   onDraftPushToken?: (token: string | null) => void;
-  /** Queues a commissioner clock command for the shared league clock. */
-  onClockCommand?: (action: LeagueClockCommand['action']) => void;
+  /** Queues a commissioner clock command for the shared league clock; resolves true once queued. */
+  onClockCommand?: (action: LeagueClockCommand['action']) => Promise<boolean> | void;
   /** Sets the live-draft pick timer (minutes) on the shared league. */
   onDraftTimerMinutes?: (minutes: number) => void;
   /** Sets how many idle seasons before a GM's team goes to CPU auto-pilot. */
@@ -110,7 +117,6 @@ export function SettingsModal({
   isSyncing,
   onSyncServer,
   onJoinCloudLeague,
-  onNewLeague,
   onSelectUserTeam,
   teamPickerSignal,
   playerId,
@@ -167,6 +173,13 @@ export function SettingsModal({
   const [backupOpen, setBackupOpen] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
   const [leagueIdInput, setLeagueIdInput] = useState('');
+  const [clockSending, setClockSending] = useState(false);
+  const [clockNotice, setClockNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!clockNotice) return;
+    const timer = setTimeout(() => setClockNotice(null), 5000);
+    return () => clearTimeout(timer);
+  }, [clockNotice]);
   // Adjust-state-during-render: a new picker signal opens the franchise sheet.
   const [prevPickerSignal, setPrevPickerSignal] = useState(0);
   if ((teamPickerSignal ?? 0) !== prevPickerSignal) {
@@ -194,36 +207,41 @@ export function SettingsModal({
   const handleSettingsClose = () => {
     setPanel('settings');
     setBackupOpen(false);
+    setClockNotice(null);
     onClose();
   };
 
-  const requestNewLeague = () => {
-    if (!hasLeague) {
-      handleSettingsClose();
-      onNewLeague();
-      return;
-    }
-    Alert.alert(
-      'Start New League',
-      'This erases your current league, season history, and saved box scores on this device. This cannot be undone.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Start New League',
-          style: 'destructive',
-          onPress: () => {
-            handleSettingsClose();
-            onNewLeague();
-          },
-        },
-      ]
-    );
+  // Clock commands apply on the runner's next tick (~1 min); confirm the queue.
+  const sendClockCommand = (action: LeagueClockCommand['action']) => {
+    if (clockSending || !onClockCommand) return;
+    hapticSelection();
+    setClockSending(true);
+    setClockNotice(null);
+    void (async () => {
+      try {
+        const ok = await onClockCommand(action);
+        if (ok) {
+          setClockNotice(
+            `${CLOCK_ACTION_LABELS[action]} queued — applies on the next clock tick (about a minute).`
+          );
+        }
+      } catch {
+        // Failures are alerted by the command handler.
+      } finally {
+        setClockSending(false);
+      }
+    })();
   };
 
   // This league syncs to the cloud only when it isn't single-player
   // (`league.multiplayer === false`); joining other leagues stays available
   // whenever Supabase is configured.
   const leagueCloud = isCloudConfigured && snapshot.league.multiplayer !== false;
+
+  // League-wide controls (clock commands, draft timer, CPU auto-pilot window,
+  // sharing the league code) belong to the commissioner — the GM who created
+  // the league. Before one is chosen, any claimed GM may manage them.
+  const canManageLeague = hasLeague && isLeagueCommissioner(snapshot, playerId);
 
   const syncStatus = isSyncing
     ? 'Syncing with server...'
@@ -268,8 +286,7 @@ export function SettingsModal({
     label: string,
     value: boolean,
     onChange: (v: boolean) => void,
-    hint?: string,
-    forceOn = false
+    hint?: string
   ) => (
     <>
       <View style={styles.toggleRow}>
@@ -279,8 +296,7 @@ export function SettingsModal({
             <Chip
               key={String(v)}
               label={v ? 'On' : 'Off'}
-              active={forceOn || value === v}
-              disabled={forceOn}
+              active={value === v}
               onPress={() => {
                 hapticSelection();
                 onChange(v);
@@ -293,6 +309,38 @@ export function SettingsModal({
       </View>
       {hint ? <Text style={styles.hint}>{hint}</Text> : null}
     </>
+  );
+
+  // Compact settings-list row used inside actionGroup cards — replaces the
+  // heavy full-width buttons so actions match the chip/toggle rows above.
+  const actionItem = (
+    icon: IconName,
+    label: string,
+    onPress: () => void,
+    opts: { disabled?: boolean; a11yLabel?: string; first?: boolean } = {}
+  ) => (
+    <TouchableOpacity
+      style={[
+        styles.actionItem,
+        !opts.first && styles.actionItemDivider,
+        opts.disabled && styles.actionItemDisabled,
+      ]}
+      activeOpacity={0.7}
+      disabled={opts.disabled}
+      onPress={() => {
+        hapticSelection();
+        onPress();
+      }}
+      accessibilityRole="button"
+      accessibilityLabel={opts.a11yLabel ?? label}
+      accessibilityState={{ disabled: Boolean(opts.disabled) }}
+    >
+      <Icon name={icon} size={16} color={theme.textMuted} />
+      <Text style={styles.actionItemLabel} numberOfLines={1}>
+        {label}
+      </Text>
+      <Icon name="chevron-right" size={14} color={theme.textDim} />
+    </TouchableOpacity>
   );
 
   const saveBytes = useMemo(
@@ -316,17 +364,17 @@ export function SettingsModal({
         >
           {sectionHead('sun', 'APPEARANCE', true)}
           <View style={styles.appearanceRow}>
-            {(['dark', 'light'] as const).map((m) => (
+            {(['system', 'dark', 'light'] as const).map((m) => (
               <Chip
                 key={m}
-                label={m === 'dark' ? 'Dark' : 'Light'}
+                label={m === 'system' ? 'System' : m === 'dark' ? 'Dark' : 'Light'}
                 active={mode === m}
-                icon={m === 'dark' ? 'moon' : 'sun'}
+                icon={m === 'system' ? 'contrast' : m === 'dark' ? 'moon' : 'sun'}
                 onPress={() => {
                   hapticSelection();
                   setMode(m);
                 }}
-                accessibilityLabel={`${m === 'dark' ? 'Dark' : 'Light'} appearance`}
+                accessibilityLabel={`${m === 'system' ? 'System' : m === 'dark' ? 'Dark' : 'Light'} appearance`}
                 style={styles.appearanceChip}
               />
             ))}
@@ -351,19 +399,17 @@ export function SettingsModal({
             'Adds text labels and borders to win/loss and goal results.'
           )}
 
-          {(onToggleStopOnEvents || onToggleAutoSimAway || onSimIntervalHours) &&
+          {!leagueCloud &&
+            (onToggleStopOnEvents || onToggleAutoSimAway || onSimIntervalHours) &&
             sectionHead('bolt', 'SIMULATION')}
-          {onToggleAutoSimAway &&
+          {!leagueCloud && onToggleAutoSimAway &&
             settingToggle(
               'Sim while away',
               autoSimAway,
               onToggleAutoSimAway,
-              leagueCloud
-                ? 'Always on for cloud and multiplayer leagues so every device sims the same days.'
-                : 'Simulates game days that pass while you are away, when you open the app again. Off by default: advance at your own pace.',
-              leagueCloud
+              'Simulates game days that pass while you are away, when you open the app again. Off by default: advance at your own pace.'
             )}
-          {onSimIntervalHours && (
+          {!leagueCloud && onSimIntervalHours && (
             <>
               <Text style={styles.groupLabel}>Sim interval (real time)</Text>
               <View style={styles.appearanceRow}>
@@ -386,7 +432,7 @@ export function SettingsModal({
               </Text>
             </>
           )}
-          {onToggleStopOnEvents &&
+          {!leagueCloud && onToggleStopOnEvents &&
             settingToggle(
               'Auto-stop long sims',
               stopOnEvents,
@@ -413,17 +459,12 @@ export function SettingsModal({
             </Text>
           )}
           {onSelectUserTeam && snapshot.teams.length > 0 && (
-            <Button
-              label="CHANGE TEAM"
-              variant="secondary"
-              onPress={() => {
-                hapticSelection();
-                setPanel('teams');
-              }}
-              accessibilityLabel="Change team"
-              style={styles.blockBtn}
-              textStyle={styles.actionBtnText}
-            />
+            <View style={styles.actionGroup}>
+              {actionItem('roster', 'Change team', () => setPanel('teams'), {
+                a11yLabel: 'Change team',
+                first: true,
+              })}
+            </View>
           )}
 
           {sectionHead('info', 'LEAGUE & CLOUD')}
@@ -462,31 +503,20 @@ export function SettingsModal({
               </Text>
             </View>
           )}
-          <Button
-            label={isSyncing ? 'SYNCING...' : 'SYNC SERVER'}
-            variant="secondary"
-            disabled={!hasLeague || isSyncing}
-            onPress={() => {
-              hapticSelection();
+          <View style={styles.actionGroup}>
+            {actionItem('sync', isSyncing ? 'Syncing…' : 'Sync server', () => {
               handleSettingsClose();
               onSyncServer();
-            }}
-            accessibilityLabel="Sync server"
-            style={styles.blockBtn}
-            textStyle={styles.actionBtnText}
-          />
-          <Button
-            label="BACKUP & RESTORE"
-            variant="secondary"
-            disabled={!hasLeague}
-            onPress={() => {
-              hapticSelection();
-              setBackupOpen(true);
-            }}
-            accessibilityLabel="Backup and restore league"
-            style={styles.blockBtn}
-            textStyle={styles.actionBtnText}
-          />
+            }, {
+              disabled: !hasLeague || isSyncing,
+              a11yLabel: 'Sync server',
+              first: true,
+            })}
+            {actionItem('download', 'Backup & restore', () => setBackupOpen(true), {
+              disabled: !hasLeague,
+              a11yLabel: 'Backup and restore league',
+            })}
+          </View>
           <Text style={styles.hint}>
             Export or restore a league save on this device.
           </Text>
@@ -505,10 +535,7 @@ export function SettingsModal({
               {hasLeague &&
                 snapshot.league.serverManagedClock &&
                 onClockCommand &&
-                playerId &&
-                (snapshot.league.commissionerUserId
-                  ? snapshot.league.commissionerUserId === playerId
-                  : snapshot.teams.some((t) => t.ownerUserId === playerId)) && (
+                canManageLeague && (
                   <>
                     <Text style={styles.syncStatus}>
                       Commissioner clock{snapshot.league.clockPausedAt ? ' (paused)' : ''}
@@ -517,10 +544,10 @@ export function SettingsModal({
                       <Button
                         label={snapshot.league.clockPausedAt ? 'RESUME CLOCK' : 'PAUSE CLOCK'}
                         variant="secondary"
-                        onPress={() => {
-                          hapticSelection();
-                          onClockCommand(snapshot.league.clockPausedAt ? 'resume' : 'pause');
-                        }}
+                        disabled={clockSending}
+                        onPress={() =>
+                          sendClockCommand(snapshot.league.clockPausedAt ? 'resume' : 'pause')
+                        }
                         accessibilityLabel={snapshot.league.clockPausedAt ? 'Resume league clock' : 'Pause league clock'}
                         style={styles.actionBtn}
                         textStyle={styles.actionBtnText}
@@ -528,25 +555,37 @@ export function SettingsModal({
                       <Button
                         label="ADVANCE ONE DAY"
                         variant="secondary"
-                        disabled={Boolean(snapshot.league.clockPausedAt)}
-                        onPress={() => {
-                          hapticSelection();
-                          onClockCommand('advance');
-                        }}
+                        disabled={clockSending || Boolean(snapshot.league.clockPausedAt)}
+                        onPress={() => sendClockCommand('advance')}
                         accessibilityLabel="Advance league clock one day"
                         style={styles.actionBtn}
                         textStyle={styles.actionBtnText}
                       />
+                      <Button
+                        label="FAST FORWARD"
+                        variant="secondary"
+                        disabled={clockSending || Boolean(snapshot.league.clockPausedAt)}
+                        onPress={() => sendClockCommand('fastForward')}
+                        accessibilityLabel="Fast forward offseason to the draft or new season"
+                        style={styles.actionBtn}
+                        textStyle={styles.actionBtnText}
+                      />
                     </View>
+                    {clockNotice && (
+                      <View style={[styles.infoNote, styles.successNote]}>
+                        <Icon name="check" size={14} color={theme.success} />
+                        <Text style={styles.infoNoteText}>{clockNotice}</Text>
+                      </View>
+                    )}
                     <Text style={styles.hint}>
-                      Pause or resume the shared simulation clock, or force one
-                      game day. Commands apply on the next clock tick (about a
-                      minute). The first GM to use these controls becomes the
-                      league commissioner.
+                      Pause or resume the shared simulation clock, force one
+                      game day, or fast-forward the offseason to the live draft
+                      or new season. Commands apply on the next clock tick
+                      (about a minute). The league creator is the commissioner.
                     </Text>
                   </>
                 )}
-              {onDraftTimerMinutes && (
+              {onDraftTimerMinutes && canManageLeague && (
                 <>
                   <Text style={styles.groupLabel}>Draft pick timer</Text>
                   <View style={styles.appearanceRow}>
@@ -569,7 +608,7 @@ export function SettingsModal({
                   </Text>
                 </>
               )}
-              {onInactivitySeasons && (
+              {onInactivitySeasons && canManageLeague && (
                 <>
                   <Text style={styles.groupLabel}>CPU auto-pilot after</Text>
                   <View style={styles.appearanceRow}>
@@ -595,23 +634,25 @@ export function SettingsModal({
               {hasLeague && (
                 <>
                   <Text style={styles.syncStatus}>League ID: {snapshot.league.id}</Text>
-                  <Button
-                    label="SHARE LEAGUE CODE"
-                    variant="secondary"
-                    onPress={handleShareLeague}
-                    accessibilityLabel="Share league code"
-                    style={styles.blockBtn}
-                    textStyle={styles.actionBtnText}
-                  />
-                  <Text style={styles.hint}>
-                    Send this code to friends — they paste it into Join league on
-                    their device to play in your league.
-                  </Text>
+                  {canManageLeague && (
+                    <>
+                      <View style={styles.actionGroup}>
+                        {actionItem('share', 'Share league code', handleShareLeague, {
+                          a11yLabel: 'Share league code',
+                          first: true,
+                        })}
+                      </View>
+                      <Text style={styles.hint}>
+                        Send this code to friends — they paste it into Join
+                        league on their device to play in your league.
+                      </Text>
+                    </>
+                  )}
                 </>
               )}
             </>
           )}
-          {isCloudConfigured && (
+          {isCloudConfigured && !hasLeague && (
             <>
               <Text style={styles.hint}>
                 Join a multiplayer league with its League ID or a shared invite.
@@ -642,70 +683,33 @@ export function SettingsModal({
               </View>
             </>
           )}
-          <Button
-            label="START NEW LEAGUE"
-            variant="secondary"
-            onPress={requestNewLeague}
-            accessibilityLabel="Start new league"
-            style={styles.dangerBtn}
-            textStyle={styles.dangerBtnText}
-          />
-          <Text style={styles.hint}>
-            Starting a new league erases this device&apos;s saved league.
-          </Text>
           {onBackToMainMenu && (
-            <Button
-              label="BACK TO MAIN MENU"
-              variant="secondary"
-              onPress={() => {
-                hapticSelection();
+            <View style={styles.actionGroup}>
+              {actionItem('home', 'Back to main menu', () => {
                 handleSettingsClose();
                 onBackToMainMenu();
-              }}
-              accessibilityLabel="Back to main menu"
-              style={styles.blockBtn}
-              textStyle={styles.actionBtnText}
-            />
+              }, {
+                a11yLabel: 'Back to main menu',
+                first: true,
+              })}
+            </View>
           )}
 
           {sectionHead('help', 'HELP')}
-          {onReplayHubTour && (
-            <Button
-              label="REPLAY HUB TOUR & TIPS"
-              variant="secondary"
-              disabled={!hasLeague}
-              onPress={() => {
-                hapticSelection();
-                onReplayHubTour();
-              }}
-              accessibilityLabel="Replay Hub tour and tips"
-              style={styles.blockBtn}
-              textStyle={styles.actionBtnText}
-            />
-          )}
-          <View style={styles.actionRow}>
-            <Button
-              label="How to Play"
-              variant="secondary"
-              onPress={() => {
-                hapticSelection();
-                setPanel('help');
-              }}
-              accessibilityLabel="How to Play"
-              style={styles.actionBtn}
-              textStyle={styles.actionBtnText}
-            />
-            <Button
-              label="Intro Tips"
-              variant="secondary"
-              onPress={() => {
-                hapticSelection();
-                setPanel('intro');
-              }}
-              accessibilityLabel="Replay intro tips"
-              style={styles.actionBtn}
-              textStyle={styles.actionBtnText}
-            />
+          <View style={styles.actionGroup}>
+            {onReplayHubTour &&
+              actionItem('star', 'Replay hub tour & tips', onReplayHubTour, {
+                disabled: !hasLeague,
+                a11yLabel: 'Replay Hub tour and tips',
+                first: true,
+              })}
+            {actionItem('help', 'How to Play', () => setPanel('help'), {
+              a11yLabel: 'How to Play',
+              first: !onReplayHubTour,
+            })}
+            {actionItem('info', 'Intro tips', () => setPanel('intro'), {
+              a11yLabel: 'Replay intro tips',
+            })}
           </View>
 
           {/* Debug tools stay collapsed at the bottom so they are out of the way. */}
@@ -781,39 +785,48 @@ export function SettingsModal({
                 'Records recent actions below and in the console.'
               )}
 
-              {!leagueCloud && (onDebugAdvanceDays || onDebugSkipToOffseason) && (
-                <View style={styles.actionRow}>
-                  {onDebugAdvanceDays && (
-                    <Button
-                      label="ADVANCE 10 DAYS"
-                      variant="secondary"
-                      disabled={!hasLeague}
-                      onPress={() => {
-                        hapticSelection();
-                        handleSettingsClose();
-                        onDebugAdvanceDays();
-                      }}
-                      accessibilityLabel="Debug advance 10 days"
-                      style={styles.actionBtn}
-                      textStyle={styles.actionBtnText}
-                    />
+              {((!leagueCloud && onDebugAdvanceDays) || onDebugSkipToOffseason) && (
+                <>
+                  <View style={styles.actionRow}>
+                    {!leagueCloud && onDebugAdvanceDays && (
+                      <Button
+                        label="ADVANCE 10 DAYS"
+                        variant="secondary"
+                        disabled={!hasLeague}
+                        onPress={() => {
+                          hapticSelection();
+                          handleSettingsClose();
+                          onDebugAdvanceDays();
+                        }}
+                        accessibilityLabel="Debug advance 10 days"
+                        style={styles.actionBtn}
+                        textStyle={styles.actionBtnText}
+                      />
+                    )}
+                    {onDebugSkipToOffseason && (
+                      <Button
+                        label="SKIP TO OFFSEASON"
+                        variant="secondary"
+                        disabled={!hasLeague}
+                        onPress={() => {
+                          hapticSelection();
+                          handleSettingsClose();
+                          onDebugSkipToOffseason();
+                        }}
+                        accessibilityLabel="Debug skip to offseason"
+                        style={styles.actionBtn}
+                        textStyle={styles.actionBtnText}
+                      />
+                    )}
+                  </View>
+                  {leagueCloud && onDebugSkipToOffseason && (
+                    <Text style={styles.hint}>
+                      On a shared-clock league this sims the rest of the season
+                      on this device and syncs it — other GMs pick it up on
+                      their next sync.
+                    </Text>
                   )}
-                  {onDebugSkipToOffseason && (
-                    <Button
-                      label="SKIP TO OFFSEASON"
-                      variant="secondary"
-                      disabled={!hasLeague}
-                      onPress={() => {
-                        hapticSelection();
-                        handleSettingsClose();
-                        onDebugSkipToOffseason();
-                      }}
-                      accessibilityLabel="Debug skip to offseason"
-                      style={styles.actionBtn}
-                      textStyle={styles.actionBtnText}
-                    />
-                  )}
-                </View>
+                </>
               )}
 
               {showStorageInfo && (
@@ -1020,13 +1033,25 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 8,
   },
   actionBtnText: { fontSize: 13, fontWeight: '800', color: t.textBody },
-  blockBtn: {
-    minHeight: 42,
+  actionGroup: {
+    backgroundColor: t.inset,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: t.border,
+    overflow: 'hidden',
+    marginTop: 8,
+  },
+  actionItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 46,
     paddingVertical: 10,
     paddingHorizontal: 12,
-    borderRadius: 8,
-    marginTop: 4,
   },
+  actionItemDivider: { borderTopWidth: 1, borderTopColor: t.borderSoft },
+  actionItemDisabled: { opacity: 0.45 },
+  actionItemLabel: { ...TYPE.body, color: t.text, flex: 1 },
   syncStatus: { ...TYPE.meta, color: t.textBody, marginBottom: 4 },
   groupLabel: {
     ...TYPE.small,
@@ -1049,6 +1074,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   offlineNote: { borderColor: t.warning, backgroundColor: t.warningSoft },
   localNote: { borderColor: t.border, backgroundColor: t.inset },
+  successNote: { borderColor: t.success, backgroundColor: t.successSoft },
   infoNoteText: { ...TYPE.meta, color: t.textBody, flex: 1, lineHeight: 17 },
   joinRow: { flexDirection: 'row', gap: 8, marginTop: 6 },
   input: {
@@ -1069,14 +1095,6 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 8,
   },
   joinBtnText: { fontSize: 13, fontWeight: '800' },
-  dangerBtn: {
-    marginTop: 12,
-    minHeight: 42,
-    paddingVertical: 10,
-    borderRadius: 8,
-    borderColor: t.danger,
-  },
-  dangerBtnText: { color: t.danger, fontSize: 13, fontWeight: '800' },
   tipLine: { color: t.textBody, fontSize: 13, lineHeight: 18, marginTop: 6 },
   teamOptionText: { ...TYPE.body, color: t.text, flex: 1 },
   teamList: { flexShrink: 1, maxHeight: 400 },

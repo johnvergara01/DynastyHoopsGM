@@ -16,6 +16,11 @@ import {
 import { migrateSnapshot } from './migrations';
 import { saveLocalSnapshot } from './localStore';
 import { saveLocalBoxScores } from './boxScoreStore';
+import {
+  fetchLeagueRev as fetchLeagueRevRow,
+  fetchSharedBoxScoreIds,
+  pushSharedBoxScores,
+} from './cloudBoxScores';
 
 export interface ServerTimeResult {
   iso: string;
@@ -55,6 +60,11 @@ function buildCloudMeta(snapshot: LeagueSnapshot, stateJson: CloudStateJson) {
     sim_interval_hours: snapshot.league.simIntervalHours,
     salary_cap: snapshot.league.salaryCap,
     state_json: stateJson,
+    // Tick-schedule flags: the per-minute clock only scans rows that can need
+    // work (due sim, live draft, pending commissioner command).
+    draft_active: snapshot.offseason?.phase === 'draft',
+    clock_command_pending: snapshot.league.clockCommand != null,
+    clock_paused: snapshot.league.clockPausedAt != null,
     updated_at: new Date().toISOString(),
   };
 }
@@ -185,15 +195,72 @@ export async function forcePushSnapshotToCloud(
 }
 
 /**
+ * Current cloud rev for a league — a tiny `select rev` used by poll loops to
+ * skip the full state_json pull when nothing changed. Null when unreadable.
+ */
+export async function fetchLeagueRev(leagueId: string): Promise<number | null> {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isSupabaseConfigured) return null;
+  try {
+    return await fetchLeagueRevRow(supabase, leagueId);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Subscribes to realtime updates for this league; `onUpdate` fires on any
+ * change (clock ticks, other GMs' pushes). Returns an unsubscribe function, or
+ * null when Supabase isn't configured. Subscribes to league_rev_pings — a
+ * trigger mirrors leagues.rev into tiny rows — because postgres_changes on
+ * leagues would broadcast the whole ~400KB state_json per tick. Requires the
+ * ping table in the supabase_realtime publication (see supabase/schema.sql).
+ */
+export function subscribeLeagueUpdates(
+  leagueId: string,
+  onUpdate: () => void
+): (() => void) | null {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isSupabaseConfigured || !leagueId) return null;
+  try {
+    const channel = supabase
+      .channel(`league:${leagueId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'league_rev_pings',
+          filter: `league_id=eq.${leagueId}`,
+        },
+        () => onUpdate()
+      )
+      .subscribe();
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Pulls an existing multiplayer league from Supabase by ID and caches it locally.
+ * Box scores are per-game rows in league_box_scores: `sharedBoxScoreIds` is
+ * always returned (cheap id list) and individual games lazy-load on demand —
+ * the ~2.4MB payload is never bulk-downloaded. `opts.includeBoxScores` is
+ * accepted for call-site compatibility but no longer fetches anything.
  */
 export async function pullLeagueFromCloud(
   leagueId: string,
   userTeamId: string,
-  cacheLocally = true
+  cacheLocally = true,
+  _opts?: { includeBoxScores?: boolean }
 ): Promise<{
   snapshot?: LeagueSnapshot;
   error?: string;
+  /** Game ids of the league's shared box scores (from the side table). */
+  sharedBoxScoreIds?: string[];
   /** Local cache save failed after the cloud pull succeeded */
   saveFailed?: boolean;
   saveError?: string;
@@ -204,12 +271,12 @@ export async function pullLeagueFromCloud(
   }
 
   try {
-    const { data, error } = await supabase
-      .from('leagues')
-      .select('*')
-      .eq('id', leagueId)
-      .single();
+    const [rowResult, idsResult] = await Promise.all([
+      supabase.from('leagues').select('*').eq('id', leagueId).single(),
+      fetchSharedBoxScoreIds(supabase, leagueId).catch(() => null),
+    ]);
 
+    const { data, error } = rowResult;
     if (error || !data) {
       return { error: error?.message ?? 'League not found.' };
     }
@@ -219,18 +286,25 @@ export async function pullLeagueFromCloud(
       userTeamId,
       new Date().toISOString()
     );
+    // Ids from the side table win; fall back to whatever legacy inline
+    // state_json.sharedBoxScores the row still carries.
+    const sharedBoxScoreIds =
+      idsResult && idsResult.length > 0
+        ? idsResult
+        : Object.keys(snapshot.sharedBoxScores ?? {});
 
     const migrated = migrateSnapshot(snapshot);
-    if (!cacheLocally) return { snapshot: migrated };
+    if (!cacheLocally) return { snapshot: migrated, sharedBoxScoreIds };
     const saved = await saveLocalSnapshot(migrated);
     if (!saved.ok) {
       return {
         snapshot: migrated,
+        sharedBoxScoreIds,
         saveFailed: true,
         saveError: saved.error ?? 'Could not save the league on this device.',
       };
     }
-    return { snapshot: migrated };
+    return { snapshot: migrated, sharedBoxScoreIds };
   } catch (err) {
     return {
       error: err instanceof Error ? err.message : 'Failed to fetch cloud league.',
@@ -277,6 +351,9 @@ export async function checkAndAdvanceServerDays(
   let mergedBoxes = { ...existingBoxScores };
   let daysSimulated = 0;
   let draftChanged = false;
+  // Game ids simulated this batch — pushed as per-game rows so other devices
+  // can open them (state_json no longer carries box-score payloads).
+  const newBoxIds: string[] = [];
   const advanceDraft = () => {
     if (!leagueCloud) return;
     for (let i = 0; i < 100; i++) {
@@ -318,6 +395,9 @@ export async function checkAndAdvanceServerDays(
       ...mergedBoxes,
       ...(('results' in step ? step.results : {}) as Record<string, (typeof mergedBoxes)[string]>),
     };
+    if ('results' in step && step.results) {
+      newBoxIds.push(...Object.keys(step.results));
+    }
     daysSimulated++;
     advanceDraft();
   }
@@ -370,6 +450,33 @@ export async function checkAndAdvanceServerDays(
     if (boxIds === null) {
       saveFailed = true;
       saveError = saveError ?? 'Could not save box scores on this device.';
+    }
+    // Local-clock cloud leagues share box scores via per-game rows: upsert
+    // just the games this batch simulated. When the side table is still
+    // empty (pre-migration league), write the full last-120 set once.
+    // stored === null means the id read failed — skip entirely: a full write
+    // on an unknown id set would prune rows other devices wrote.
+    if (leagueCloud && cloudSynced === true && !conflict && daysSimulated > 0) {
+      const supabase = getSupabaseClient();
+      const recentBoxes = Object.fromEntries(
+        Object.entries(current.sharedBoxScores ?? {}).slice(-120)
+      );
+      if (supabase && Object.keys(recentBoxes).length) {
+        const stored = await fetchSharedBoxScoreIds(supabase, current.league.id).catch(
+          () => null
+        );
+        if (stored !== null) {
+          // recentBoxes is only this device's last-120 — preserveIds keeps
+          // the cloud's other games exempt from the prune and in box_ids.
+          void pushSharedBoxScores(
+            supabase,
+            current.league.id,
+            recentBoxes,
+            stored.length ? newBoxIds : undefined,
+            { preserveIds: stored }
+          ).catch(() => {});
+        }
+      }
     }
   }
 

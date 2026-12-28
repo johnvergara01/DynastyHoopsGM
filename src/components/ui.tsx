@@ -42,6 +42,10 @@ export type IconName =
   | 'trash'
   | 'sun'
   | 'moon'
+  | 'contrast'
+  | 'sync'
+  | 'share'
+  | 'download'
   | 'check';
 
 interface IconProps {
@@ -230,6 +234,43 @@ export function Icon({ name, size = 20, color }: IconProps) {
       break;
     case 'moon':
       body = <Path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z" {...common} />;
+      break;
+    case 'contrast':
+      body = (
+        <>
+          <Circle cx="12" cy="12" r="9" {...common} />
+          <Path d="M12 3a9 9 0 0 1 0 18V3Z" fill={stroke} stroke="none" />
+        </>
+      );
+      break;
+    case 'sync':
+      body = (
+        <>
+          <Path d="M20 12a8 8 0 1 1-2.3-5.6" {...common} />
+          <Path d="M20 3.5V8h-4.5" {...common} />
+          <Path d="M4 12a8 8 0 1 0 2.3 5.6" {...common} />
+          <Path d="M4 20.5V16h4.5" {...common} />
+        </>
+      );
+      break;
+    case 'share':
+      body = (
+        <>
+          <Circle cx="6" cy="12" r="2.6" {...common} />
+          <Circle cx="17.5" cy="5.5" r="2.6" {...common} />
+          <Circle cx="17.5" cy="18.5" r="2.6" {...common} />
+          <Path d="m8.4 10.9 7-4M8.4 13.1l7 4" {...common} />
+        </>
+      );
+      break;
+    case 'download':
+      body = (
+        <>
+          <Path d="M12 4v10.5" {...common} />
+          <Path d="m7.5 10 4.5 4.5L16.5 10" {...common} />
+          <Path d="M5 19.5h14" {...common} />
+        </>
+      );
       break;
     case 'check':
       body = <Path d="m5 12.5 4.5 4.5L19 7.5" {...common} />;

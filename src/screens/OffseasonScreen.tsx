@@ -60,7 +60,8 @@ interface OffseasonScreenProps {
   onAdvanceToLottery: () => void;
   /** Opens the draft from the lottery period (or runs the lottery and draft from re-sign). */
   onAdvanceToDraft: () => void;
-  onDraftPlayer: (playerId: string) => void;
+  /** Returns false (or a promise of false) when the pick was rejected. */
+  onDraftPlayer: (playerId: string) => void | boolean | Promise<boolean>;
   onSimDraft: (mode: 'to-user' | 'all') => void;
   onAdvanceToFreeAgency: () => void;
   onSimFreeAgency: (days: number) => void;
@@ -724,9 +725,10 @@ export function OffseasonScreen({
         )}
       </View>
 
+      {!clockManaged && (
       <Button
         label="Continue to the Lottery"
-        disabled={isBusy || clockManaged}
+        disabled={isBusy}
         onPress={() => {
           hapticSelection();
           const go = () => {
@@ -745,14 +747,24 @@ export function OffseasonScreen({
           }
         }}
       />
+      )}
     </>
   );
 
   const makeDraftPick = (prospect: Player) => {
     const pickNumber = clock?.pick ?? userPick?.pick ?? off.draftOrder.length;
     setSelectedProspectId(null);
-    setDraftReveal({ player: prospect, pickNumber });
-    onDraftPlayer(prospect.id);
+    // Live-draft picks confirm asynchronously: only reveal the pick-in card
+    // once the pick is actually accepted, so a rejected pick doesn't look made.
+    const result = onDraftPlayer(prospect.id);
+    const reveal = () => setDraftReveal({ player: prospect, pickNumber });
+    if (result && typeof (result as Promise<boolean>).then === 'function') {
+      void (result as Promise<boolean>).then((ok) => {
+        if (ok) reveal();
+      });
+    } else if (result !== false) {
+      reveal();
+    }
   };
 
   const renderLottery = () => {
@@ -846,14 +858,14 @@ export function OffseasonScreen({
           )}
         </View>
 
-        <Button
+        {!clockManaged && <Button
           label="Continue to the Draft"
-          disabled={isBusy || clockManaged}
+          disabled={isBusy}
           onPress={() => {
             hapticSelection();
             onAdvanceToDraft();
           }}
-        />
+        />}
       </>
     );
   };
@@ -905,18 +917,32 @@ export function OffseasonScreen({
           )}
 
           {liveDraft && userOnClock && bestProspect && (
-            <Button
-              label="Auto-Pick Me"
-              variant="secondary"
-              disabled={isBusy}
-              onPress={() => {
-                const preferred = draftWatchlist
-                  .map((id) => off.prospects.find((p) => p.id === id))
-                  .find((p) => p !== undefined);
-                hapticSuccess();
-                makeDraftPick(preferred ?? bestProspect);
-              }}
-            />
+            <View style={styles.btnRow}>
+              <Button
+                label="Auto-Pick Me"
+                variant="secondary"
+                style={styles.btnFlex}
+                disabled={isBusy}
+                onPress={() => {
+                  const preferred = draftWatchlist
+                    .map((id) => off.prospects.find((p) => p.id === id))
+                    .find((p) => p !== undefined);
+                  hapticSuccess();
+                  makeDraftPick(preferred ?? bestProspect);
+                }}
+              />
+              <Button
+                label={`Draft ${bestProspect.firstName} ${bestProspect.lastName}`}
+                variant="secondary"
+                style={styles.btnFlex}
+                disabled={isBusy}
+                onPress={() => {
+                  hapticSuccess();
+                  makeDraftPick(bestProspect);
+                }}
+                accessibilityLabel={`Draft best available prospect ${bestProspect.firstName} ${bestProspect.lastName}`}
+              />
+            </View>
           )}
           {!liveDraft && <View style={styles.btnRow}>
                                   <Button
@@ -1095,10 +1121,10 @@ export function OffseasonScreen({
           </>
         )}
 
-        {(!liveDraft || !clock) && <Button
+        {(!liveDraft || !clock) && !clockManaged && <Button
           label="Continue to Free Agency"
           variant="secondary"
-          disabled={isBusy || clockManaged}
+          disabled={isBusy}
           onPress={() => {
             hapticSelection();
             const go = () => {
@@ -1147,12 +1173,13 @@ export function OffseasonScreen({
           <Text style={styles.mutedText}>
             Make an offer; he weighs it against rival offers.
           </Text>
+          {!clockManaged && (
           <View style={styles.btnRow}>
             <Button
               label="Sim 1 Day"
               variant="secondary"
               style={styles.btnFlex}
-              disabled={isBusy || clockManaged || daysLeft <= 0}
+              disabled={isBusy || daysLeft <= 0}
               onPress={() => {
                 hapticSelection();
                 onSimFreeAgency(1);
@@ -1162,13 +1189,14 @@ export function OffseasonScreen({
               label="Finish Free Agency"
               variant="secondary"
               style={styles.btnFlex}
-              disabled={isBusy || clockManaged || daysLeft <= 0}
+              disabled={isBusy || daysLeft <= 0}
               onPress={() => {
                 hapticSelection();
                 onSimFreeAgency(daysLeft);
               }}
             />
           </View>
+          )}
         </View>
 
         <View style={styles.card}>
@@ -1438,12 +1466,13 @@ export function OffseasonScreen({
       {off.phase === 'draft' && renderDraft()}
       {off.phase === 'freeAgency' && renderFreeAgency()}
 
+      {!clockManaged && (
       <View style={styles.actionRow}>
         {off.phase === 'freeAgency' && (
           <Button
             label="Start Season"
             style={styles.actionBtn}
-            disabled={isBusy || clockManaged}
+            disabled={isBusy}
             onPress={() => {
               hapticSelection();
               confirm(
@@ -1464,7 +1493,7 @@ export function OffseasonScreen({
           label="Auto-Pilot Offseason"
           variant="secondary"
           style={styles.actionBtn}
-          disabled={isBusy || clockManaged}
+          disabled={isBusy}
           onPress={() => {
             hapticSelection();
             confirm(
@@ -1479,6 +1508,7 @@ export function OffseasonScreen({
           }}
         />
       </View>
+      )}
 
       <View style={styles.card}>
         <Text style={styles.cardTitle}>OFFSEASON NEWS</Text>

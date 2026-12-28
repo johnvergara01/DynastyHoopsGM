@@ -8,6 +8,7 @@ import type { GameSimulationResult } from '../engine/simulateGame';
 import type { LeagueSnapshot } from '../engine/types';
 import {
   checkAndAdvanceServerDays,
+  fetchLeagueRev,
   fetchServerTime,
   listStoredBoxScoreIds,
   pullLeagueFromCloud,
@@ -26,6 +27,8 @@ export interface CatchUpResult {
   serverTime: ServerTimeResult;
   saveFailed: boolean;
   saveError?: string;
+  /** Shared box-score game ids from the cloud side table, when pulled. */
+  sharedBoxScoreIds?: string[];
 }
 
 export function useCatchUpServerDays(controller: PersistController) {
@@ -61,7 +64,26 @@ export function useCatchUpServerDays(controller: PersistController) {
       if (leagueCloud && snap.league.serverManagedClock) {
         const seq = controller.seq;
         await controller.chain;
-        const pulled = await pullLeagueFromCloud(snap.league.id, snap.userTeamId, false);
+        // Cheap rev probe first: foregrounding the app used to pull the full
+        // state_json (and the box-score payload in-season) every time, even
+        // when the cloud row hadn't moved.
+        const remoteRev = await fetchLeagueRev(snap.league.id);
+        if (remoteRev !== null && remoteRev <= (snap.cloudRev ?? -1)) {
+          return {
+            snapshot: cur,
+            boxScores: curBoxes,
+            daysSimulated,
+            serverTime,
+            saveFailed,
+            saveError,
+          };
+        }
+        // Pull is ids-only now: per-game box rows lazy-load on demand via
+        // handleLoadBoxScore, so foreground refresh never bulk-downloads the
+        // ~2.4MB payload. includeBoxScores is kept for call-site compatibility.
+        const pulled = await pullLeagueFromCloud(snap.league.id, snap.userTeamId, false, {
+          includeBoxScores: !snap.offseason,
+        });
         if (pulled.snapshot && seq === controller.seq &&
             (pulled.snapshot.cloudRev ?? 0) >= (snap.cloudRev ?? 0)) {
           cur = pulled.snapshot;
@@ -75,6 +97,15 @@ export function useCatchUpServerDays(controller: PersistController) {
           }
           controller.recordCloudRev(cur);
           controller.markCloudSynced(cur);
+          return {
+            snapshot: cur,
+            boxScores: curBoxes,
+            daysSimulated,
+            serverTime,
+            saveFailed,
+            saveError,
+            sharedBoxScoreIds: pulled.sharedBoxScoreIds,
+          };
         }
         return { snapshot: cur, boxScores: curBoxes, daysSimulated, serverTime, saveFailed, saveError };
       }

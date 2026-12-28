@@ -1,5 +1,6 @@
 import { bestAvailableProspect, getOnTheClock, simulateDraftStep, draftProspect } from './draft';
 import { advanceToFreeAgency } from './offseason';
+import { OFFSEASON_STEP_MS } from './offseasonClock';
 import type { ActionResult } from './gmActions';
 import type { LeagueSnapshot } from './types';
 
@@ -59,8 +60,7 @@ export function advanceLiveDraft(snapshot: LeagueSnapshot, nowMs: number): LiveD
     const result = advanceToFreeAgency(snapshot);
     if (result.ok && result.data) {
       const next = result.data;
-      const interval = Math.max(1, next.league.simIntervalHours) * 3600000;
-      return { snapshot: { ...next, league: { ...next.league, nextSimTimestamp: new Date(nowMs + interval).toISOString() } }, changed: true };
+      return { snapshot: { ...next, league: { ...next.league, nextSimTimestamp: new Date(nowMs + OFFSEASON_STEP_MS).toISOString() } }, changed: true };
     }
   }
   const current = startDraftClock(snapshot, nowMs);

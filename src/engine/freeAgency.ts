@@ -530,13 +530,13 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       // completed (roster full, cap, ...), so the rival signs him — not an outbid.
       const signedAfterUserFailed =
         userAccepted && userScore >= rivalScore && Boolean(userSignError);
-      if (player.ratings.overall >= FA_SIGNING_NEWS_MIN_OVR) {
-        news.unshift(
-          signedAfterUserFailed
-            ? `FA Day ${day} - ${rivalTeam.abbreviation} signs ${name} (${player.position}, ${player.ratings.overall} OVR)${tag}: ${rival.years}y, $${(sal / 1e6).toFixed(1)}M (${userNote})`
-            : `FA Day ${day} - ${rivalTeam.abbreviation} ${rival.salary > offer.salary ? 'outbids you for' : 'signs'} ${name} (${player.position}, ${player.ratings.overall} OVR)${tag}: ${rival.years}y, $${(sal / 1e6).toFixed(1)}M (${userNote})`
-        );
-      }
+      // Every offer in this loop came from a human GM, so the outcome is
+      // always news — unlike CPU-only signings below, which stay OVR-gated.
+      news.unshift(
+        signedAfterUserFailed
+          ? `FA Day ${day} - ${rivalTeam.abbreviation} signs ${name} (${player.position}, ${player.ratings.overall} OVR)${tag}: ${rival.years}y, $${(sal / 1e6).toFixed(1)}M (${userNote})`
+          : `FA Day ${day} - ${rivalTeam.abbreviation} ${rival.salary > offer.salary ? 'outbids you for' : 'signs'} ${name} (${player.position}, ${player.ratings.overall} OVR)${tag}: ${rival.years}y, $${(sal / 1e6).toFixed(1)}M (${userNote})`
+      );
       continue;
     }
 

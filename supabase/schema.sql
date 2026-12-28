@@ -83,6 +83,133 @@ create policy "Users can claim a team"
   on public.league_members for insert
   with check ((select auth.uid()) = user_id);
 
+-- Shared box scores live outside leagues.state_json: the snapshot blob stays
+-- small (~hundreds of KB) so every clock tick, push and poll is cheap. One row
+-- per league holds the most recent ~120 full game sims plus their id list.
+-- Re-run this file to add the table to an existing project.
+create table if not exists public.league_shared_box_scores (
+  league_id text primary key references public.leagues(id) on delete cascade,
+  box_ids jsonb not null default '[]'::jsonb,
+  payload jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.league_shared_box_scores enable row level security;
+
+-- Same shared-league model as public.leagues (see the policy note above).
+drop policy if exists "Shared box score access" on public.league_shared_box_scores;
+create policy "Shared box score access"
+  on public.league_shared_box_scores for all
+  to anon, authenticated
+  using ((select auth.role()) in ('anon', 'authenticated'))
+  with check ((select auth.role()) in ('anon', 'authenticated'));
+
+grant select, insert, update, delete on public.league_shared_box_scores to anon, authenticated;
+
+-- Tick-scheduling columns: the per-minute clock only fetches leagues that can
+-- actually need work — a due sim step (next_sim_timestamp), the live draft
+-- (picks run on draftClock deadlines inside state_json), or a pending
+-- commissioner clock command. Both app pushes and clock-runner writes keep
+-- these flags in sync with state_json; the backfill below seeds existing rows.
+alter table public.leagues add column if not exists draft_active boolean not null default false;
+alter table public.leagues add column if not exists clock_command_pending boolean not null default false;
+-- Paused clocks keep next_sim_timestamp in the past, so without this flag a
+-- paused league would match the tick's due-filter every minute forever.
+alter table public.leagues add column if not exists clock_paused boolean not null default false;
+
+update public.leagues set
+  draft_active = coalesce(state_json->'offseason'->>'phase' = 'draft', false),
+  clock_command_pending = state_json->>'clockCommand' is not null,
+  clock_paused = coalesce(state_json->>'clockPausedAt' is not null, false)
+where draft_active is distinct from coalesce(state_json->'offseason'->>'phase' = 'draft', false)
+   or clock_command_pending is distinct from (state_json->>'clockCommand' is not null)
+   or clock_paused is distinct from coalesce(state_json->>'clockPausedAt' is not null, false);
+
+create index if not exists leagues_next_sim_idx on public.leagues (next_sim_timestamp);
+
+-- Per-game box scores: one row per game so clients fetch a single ~20KB box
+-- score on demand instead of a ~2.4MB payload blob. league_shared_box_scores
+-- keeps only the id list (its legacy `payload` column remains as a read
+-- fallback for rows written before this table existed).
+create table if not exists public.league_box_scores (
+  league_id text not null references public.leagues(id) on delete cascade,
+  game_id text not null,
+  payload jsonb not null,
+  updated_at timestamptz not null default now(),
+  primary key (league_id, game_id)
+);
+
+alter table public.league_box_scores enable row level security;
+
+drop policy if exists "Shared box score game access" on public.league_box_scores;
+create policy "Shared box score game access"
+  on public.league_box_scores for all
+  to anon, authenticated
+  using ((select auth.role()) in ('anon', 'authenticated'))
+  with check ((select auth.role()) in ('anon', 'authenticated'));
+
+grant select, insert, update, delete on public.league_box_scores to anon, authenticated;
+
+-- Realtime pings: postgres_changes broadcasts the FULL row, which for leagues
+-- means ~400KB of state_json per tick per subscriber — the client only needs
+-- "rev changed". This trigger mirrors rev into a tiny table that clients
+-- subscribe to instead; the interval poll remains the fallback.
+create table if not exists public.league_rev_pings (
+  league_id text primary key references public.leagues(id) on delete cascade,
+  rev bigint not null,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.league_rev_pings enable row level security;
+
+drop policy if exists "Shared rev ping access" on public.league_rev_pings;
+create policy "Shared rev ping access"
+  on public.league_rev_pings for all
+  to anon, authenticated
+  using ((select auth.role()) in ('anon', 'authenticated'))
+  with check ((select auth.role()) in ('anon', 'authenticated'));
+
+grant select, insert, update, delete on public.league_rev_pings to anon, authenticated;
+
+create or replace function public.league_rev_ping()
+returns trigger
+language plpgsql
+set search_path = pg_catalog, public
+as $$
+begin
+  -- Skip updates that don't move rev (OLD is unassigned on INSERT, so the
+  -- tg_op guard must come first — plpgsql AND short-circuits).
+  if tg_op = 'UPDATE' and old.rev is not distinct from new.rev then
+    return new;
+  end if;
+  insert into public.league_rev_pings (league_id, rev, updated_at)
+  values (new.id, new.rev, now())
+  on conflict (league_id) do update
+    set rev = new.rev, updated_at = now();
+  return new;
+end $$;
+
+drop trigger if exists leagues_rev_ping on public.leagues;
+create trigger leagues_rev_ping
+  after insert or update on public.leagues
+  for each row execute function public.league_rev_ping();
+
+-- Realtime publication: pings carry the change signal (tiny rows); leagues is
+-- dropped so state_json stops broadcasting to every subscriber. Idempotent.
+do $$
+begin
+  alter publication supabase_realtime add table public.league_rev_pings;
+exception when duplicate_object then
+  null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime drop table public.leagues;
+exception when others then
+  null;
+end $$;
+
 -- ---------------------------------------------------------------------------
 -- League clock (Supabase Edge Function) support
 -- ---------------------------------------------------------------------------

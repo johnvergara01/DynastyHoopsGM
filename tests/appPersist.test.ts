@@ -580,3 +580,98 @@ test('box score helpers prune to the newest entries and merge ids', () => {
   assert.equal(mergeBoxIds(before, { }),
     before);
 });
+
+// ---------------------------------------------------------------------------
+// Silent conflict rebase (three-way merge)
+// ---------------------------------------------------------------------------
+
+test('conflict rebase: disjoint remote change merges and re-pushes without prompting', async () => {
+  // Remote moved: a clock-sim-style player stat change at rev 9.
+  const remote = makeLeague(9);
+  remote.players = remote.players.map((p) =>
+    p.id === 'p1' ? { ...p, ratings: { ...p.ratings, overall: 81 } } : p
+  );
+  let pushes = 0;
+  const h = createHarness({
+    pushSnapshotToCloud: async (snap) => {
+      h.calls.push.push(snap);
+      pushes += 1;
+      if (pushes === 1) return { synced: true, rev: 4 };
+      if (pushes === 2) return { synced: false, conflict: true };
+      return { synced: true, rev: (snap.cloudRev ?? 0) + 1 };
+    },
+    pullLeagueFromCloud: async (leagueId, userTeamId) => {
+      h.calls.pull.push([leagueId, userTeamId]);
+      return { snapshot: { ...remote, userTeamId } };
+    },
+  });
+
+  // First persist syncs cleanly so lastSynced is established.
+  await h.controller.persist(makeLeague(3));
+  assert.equal(h.alerts.length, 0);
+
+  // Local team action loses the CAS race to the remote rev bump.
+  const next: LeagueSnapshot = {
+    ...h.controller.latest!,
+    teams: h.controller.latest!.teams.map((t) =>
+      t.id === 'E1' ? { ...t, startingLineupIds: ['p1'] } : t
+    ),
+  };
+  await h.controller.persist(next);
+
+  // No prompt: the merge re-pushed silently.
+  assert.equal(h.alerts.length, 0);
+  assert.equal(h.calls.push.length, 3);
+  const mergedPush = h.calls.push[2];
+  assert.equal(
+    mergedPush.teams.find((t) => t.id === 'E1')?.startingLineupIds?.[0],
+    'p1'
+  );
+  assert.equal(mergedPush.players.find((p) => p.id === 'p1')?.ratings.overall, 81);
+  assert.equal(mergedPush.cloudRev, 9, 'merged push CASes on the pulled rev');
+  assert.equal(h.controller.cloudRev, 10);
+  assert.equal(h.getSnapshot()?.cloudRev, 10);
+  assert.equal(h.getSnapshot()?.teams.find((t) => t.id === 'E1')?.startingLineupIds?.[0], 'p1');
+});
+
+test('conflict rebase: overlapping remote change still shows the prompt', async () => {
+  const remote = makeLeague(9);
+  remote.league = { ...remote.league, simIntervalHours: 4 };
+  const h = createHarness({
+    pushSnapshotToCloud: async (snap) => {
+      h.calls.push.push(snap);
+      return h.calls.push.length === 1
+        ? { synced: true, rev: 4 }
+        : { synced: false, conflict: true };
+    },
+    pullLeagueFromCloud: async (leagueId, userTeamId) => ({
+      snapshot: { ...remote, userTeamId },
+    }),
+  });
+
+  await h.controller.persist(makeLeague(3));
+  const next: LeagueSnapshot = {
+    ...h.controller.latest!,
+    league: { ...h.controller.latest!.league, simIntervalHours: 12 },
+  };
+  await h.controller.persist(next);
+
+  assert.equal(h.alerts.length, 1);
+  assert.equal(h.alerts[0].title, 'Sync Conflict');
+});
+
+test('conflict rebase: no prior sync falls back to the prompt', async () => {
+  // lastSynced is null (first-ever push conflicts): nothing to rebase against.
+  const h = createHarness({
+    pushSnapshotToCloud: async (snap) => {
+      h.calls.push.push(snap);
+      return { synced: false, conflict: true };
+    },
+    pullLeagueFromCloud: async () => ({ snapshot: makeLeague(9) }),
+  });
+
+  await h.controller.persist(makeLeague(3));
+  assert.equal(h.calls.pull.length, 0, 'no pull attempted without a sync base');
+  assert.equal(h.alerts.length, 1);
+  assert.equal(h.alerts[0].title, 'Sync Conflict');
+});

@@ -163,6 +163,7 @@ const MAIN_SCOPED_MARKERS = [
   'cloudrev',
   'box:',
   'boxscores',
+  'sharedbox',
 ];
 
 /** True when `key` holds league-scoped data inside namespace `ns`. */

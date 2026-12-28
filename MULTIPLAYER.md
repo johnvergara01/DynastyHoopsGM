@@ -21,19 +21,32 @@ with one claimed franchise per GM and CPU management for unclaimed teams.
 - Live drafts use a shared deadline, immediate CPU picks, and ordered team
   watchlists for expired picks. GMs can pick immediately or select Auto-Pick Me.
 - New leagues offer a 1, 3, 5, 10 or 15 minute draft timer. Five is the default.
+  The commissioner can change it later in Settings → League & Cloud.
 - Inactive teams retain their GM claim while CPU auto-pilot manages them.
   The default window is one season, with two- and three-season choices at setup.
+  The commissioner can change the window in Settings → League & Cloud.
   Resume GM Control returns management to the GM.
-- The host shares the league from Settings → League & Cloud → Share league
-  code, or from the main menu's Multiplayer → Join League flow on the other
-  device. Friends paste the invite message (or just the `league-...` id)
-  into Join league; the id is extracted from the pasted text. After joining,
-  the franchise picker opens so the new GM chooses their team — the join flow
-  pre-claims the first free franchise as a fallback.
-- The league commissioner can pause, resume or advance the shared clock from
-  Settings → League & Cloud. The first GM to issue a command becomes the
-  commissioner; commands apply on the next clock tick (about a minute) and
-  expire after 30 minutes.
+- The league creator automatically becomes the commissioner. Only the
+  commissioner sees league-wide controls in Settings → League & Cloud (clock
+  commands, draft timer, auto-pilot window, share league code); league rule
+  changes are also rejected in the engine for non-commissioner GMs. On leagues
+  created before this rule, the first GM to claim a team can still manage
+  rules until a commissioner is set, and the first clock-command issuer
+  becomes commissioner.
+- The commissioner shares the league from Settings → League & Cloud → Share
+  league code, or from the main menu's Multiplayer → Join League flow on the
+  other device. Friends paste the invite message (or just the `league-...`
+  id) into Join league on the main menu; the id is extracted from the pasted
+  text. After joining, the franchise picker opens so the new GM chooses their
+  team — the join flow pre-claims the first free franchise as a fallback.
+- The league commissioner can pause, resume, advance or fast-forward the
+  shared clock from Settings → League & Cloud. Commands apply on the next
+  clock tick (about a minute) and expire after 30 minutes. Fast-forward runs
+  offseason steps back-to-back until the live draft or the new season starts —
+  use it to skip waiting through free agency.
+- Offseason clock steps (phase transitions and each free-agency day) tick once
+  per hour; the regular season keeps the league's sim interval. The live draft
+  pauses the clock while GMs pick.
 - The shared simulation uses a repeatable random stream per league tick.
   Devices refresh every minute, or every 15 seconds during the draft.
 
@@ -51,8 +64,41 @@ The runner activates the server-managed clock for each dealt league it processes
 The app then reads shared progression and disables manual simulation. Each run
 handles up to five due days per league and advances draft slots as needed.
 A concurrent revision change is retried on the next invocation. The latest
-120 box scores are shared in the league snapshot and cached on devices that
-refresh. Older scores remain available on devices that already saved them.
+120 box scores are shared per league and cached on devices that refresh. Older
+scores remain available on devices that already saved them.
+
+### Cloud data layout (2026-12-28)
+
+- `leagues.state_json` no longer carries `sharedBoxScores` — it holds only
+  league state (~hundreds of KB), so every clock tick, CAS push and pull is
+  cheap. Legacy rows with inline `sharedBoxScores` still read correctly and
+  migrate to the side table on the next clock write.
+- `league_shared_box_scores` (one row per league: `box_ids` + a legacy
+  `payload` fallback column) stores the id list of the last ~120 game sims.
+  The actual sims live in `league_box_scores` — one row per game
+  (`league_id`, `game_id`, `payload`, ~20 KB each) — so clients fetch a
+  single game on demand instead of a ~2.4 MB blob, and the clock only
+  writes the games it just simulated. The clock runners are the only
+  writers in normal operation; they load the payload lazily (only when a
+  game day may sim, or before a write that must preserve/migrate it),
+  upsert just the new game rows, and prune rows that fell out of the
+  last-120 window. Legacy `league_shared_box_scores.payload` rows still
+  read correctly and migrate on the next write.
+- Poll loops first `select rev` (~200 B) and skip the full pull when the
+  cloud revision hasn't moved.
+- The per-minute clock scan only fetches leagues that can need work:
+  `clock_command_pending` (commissioner commands, including resume on a
+  paused league), or unpaused leagues that are due (`next_sim_timestamp`)
+  or in the live draft (`draft_active`). Flag columns are maintained by
+  app pushes and runner writes; a league `updated_at` within the last
+  10 minutes is always scanned so stale clients that don't write the
+  flags still get their clock commands processed.
+- Clients subscribe to Supabase Realtime `postgres_changes` on their
+  league's `league_rev_pings` row — a trigger mirrors `leagues.rev` into a
+  tiny table so change notifications don't broadcast ~400 KB of
+  `state_json` per tick. The 15 s/60 s poll remains as a fallback. Requires
+  `league_rev_pings` in the `supabase_realtime` publication (added by
+  `supabase/schema.sql`; `leagues` itself is removed from the publication).
 
 Without a scheduled host, leagues remain on client-driven catch-up. The
 recommended deployment is the Supabase Edge Function below; the Node runner
@@ -67,9 +113,12 @@ The shared clock runs as a Supabase Edge Function invoked every minute by
 
 Deploy:
 
-1. Apply the clock section of `supabase/schema.sql` (the `clock_kv` /
-   `clock_config` tables and the `league-clock-tick` cron job). If the schema
-   was already applied, run only the appended section.
+1. Apply `supabase/schema.sql` (idempotent — re-running is safe). The
+   2026-12-28 additions are `league_shared_box_scores`, `league_box_scores`,
+   `league_rev_pings` (+ its trigger and the publication swap), the
+   `draft_active`/`clock_command_pending`/`clock_paused` tick-filter
+   columns, and the `next_sim_timestamp` index; all are required for the
+   current cloud layout, realtime pings and the filtered clock scan.
 2. Bundle and deploy the function. With the Supabase CLI:
    `supabase functions deploy league-clock`. Or paste
    `supabase/functions/league-clock/index.ts` into the dashboard function

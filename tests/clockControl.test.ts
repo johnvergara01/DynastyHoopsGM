@@ -1,7 +1,15 @@
 /// <reference types="node" />
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyClockCommand, requestClockCommand, setClockPaused } from '../src/engine/clockControl';
+import {
+  applyClockCommand,
+  ensureLeagueCommissioner,
+  isLeagueCommissioner,
+  requestClockCommand,
+  setClockPaused,
+  setLeagueDraftTimerMinutes,
+  setLeagueInactivitySeasons,
+} from '../src/engine/clockControl';
 import { makeSnapshotShell, makeTeam } from './helpers';
 
 const NOW = Date.parse('2026-12-25T12:00:00.000Z');
@@ -83,6 +91,26 @@ test('applyClockCommand pauses, resumes and advances, then clears the command', 
   assert.equal(appliedAdvance.snapshot.league.clockCommand, undefined);
 });
 
+test('applyClockCommand flags fastForward for the runner without advancing', () => {
+  const base = clocked({ commissionerUserId: 'gm-a' });
+  const commanded = {
+    ...base,
+    league: {
+      ...base.league,
+      clockCommand: {
+        action: 'fastForward' as const,
+        requestedAt: new Date(NOW).toISOString(),
+        requestedBy: 'gm-a',
+      },
+    },
+  };
+  const applied = applyClockCommand(commanded, NOW + 1000);
+  assert.equal(applied.consumed, true);
+  assert.equal(applied.fastForward, true);
+  assert.equal(applied.advance, false);
+  assert.equal(applied.snapshot.league.clockCommand, undefined);
+});
+
 test('applyClockCommand drops stale commands older than 30 minutes', () => {
   const base = clocked({ commissionerUserId: 'gm-a' });
   const stale = {
@@ -100,6 +128,69 @@ test('applyClockCommand drops stale commands older than 30 minutes', () => {
   assert.equal(applied.consumed, true);
   assert.equal(applied.advance, false);
   assert.equal(applied.snapshot.league.clockCommand, undefined);
+});
+
+test('isLeagueCommissioner matches the commissioner or any claimed GM before one is set', () => {
+  const base = clocked();
+  // gm-a owns team A; no commissioner yet.
+  assert.equal(isLeagueCommissioner(base, 'gm-a'), true);
+  assert.equal(isLeagueCommissioner(base, 'gm-b'), false);
+  assert.equal(isLeagueCommissioner(base, null), false);
+
+  const commissioned = {
+    ...base,
+    league: { ...base.league, commissionerUserId: 'gm-a' },
+  };
+  assert.equal(isLeagueCommissioner(commissioned, 'gm-a'), true);
+  // A second claimed GM is not commissioner once one is chosen.
+  commissioned.teams = commissioned.teams.map((t) =>
+    t.id === 'B' ? { ...t, ownerUserId: 'gm-b' } : t
+  );
+  assert.equal(isLeagueCommissioner(commissioned, 'gm-b'), false);
+});
+
+test('ensureLeagueCommissioner stamps the creator on deal, once', () => {
+  const base = clocked();
+  const stamped = ensureLeagueCommissioner(base, 'gm-a');
+  assert.equal(stamped.league.commissionerUserId, 'gm-a');
+  assert.equal(base.league.commissionerUserId, undefined);
+
+  // Idempotent and ignores single-player leagues, unclaimed GMs and empty ids.
+  assert.equal(ensureLeagueCommissioner(stamped, 'gm-b'), stamped);
+  const singlePlayer = {
+    ...base,
+    league: { ...base.league, multiplayer: false },
+  };
+  assert.equal(ensureLeagueCommissioner(singlePlayer, 'gm-a'), singlePlayer);
+  assert.equal(ensureLeagueCommissioner(base, 'gm-nobody'), base);
+  assert.equal(ensureLeagueCommissioner(base, null), base);
+});
+
+test('league rule setters require the commissioner and validate values', () => {
+  const base = clocked();
+  const commissioned = {
+    ...base,
+    league: { ...base.league, commissionerUserId: 'gm-a' },
+  };
+  commissioned.teams = commissioned.teams.map((t) =>
+    t.id === 'B' ? { ...t, ownerUserId: 'gm-b' } : t
+  );
+
+  const denied = setLeagueDraftTimerMinutes(commissioned, 10, 'gm-b');
+  assert.equal(denied.ok, false);
+  assert.match(denied.error ?? '', /commissioner/i);
+  assert.equal(setLeagueInactivitySeasons(commissioned, 2, 'gm-b').ok, false);
+
+  const timer = setLeagueDraftTimerMinutes(commissioned, 10, 'gm-a');
+  assert.equal(timer.ok, true);
+  assert.equal(timer.snapshot?.league.draftTimerMinutes, 10);
+  const seasons = setLeagueInactivitySeasons(commissioned, 3, 'gm-a');
+  assert.equal(seasons.ok, true);
+  assert.equal(seasons.snapshot?.league.inactivitySeasons, 3);
+
+  assert.equal(setLeagueDraftTimerMinutes(commissioned, 0, 'gm-a').ok, false);
+  assert.equal(setLeagueDraftTimerMinutes(commissioned, 2.5, 'gm-a').ok, false);
+  assert.equal(setLeagueInactivitySeasons(commissioned, 0, 'gm-a').ok, false);
 });
 
 test('applyClockCommand drops unauthorized commands without effect', () => {

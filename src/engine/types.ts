@@ -66,7 +66,7 @@ export interface LeagueState {
 
 /** An in-app commissioner request the league clock runner applies on its next tick. */
 export interface LeagueClockCommand {
-  action: 'pause' | 'resume' | 'advance';
+  action: 'pause' | 'resume' | 'advance' | 'fastForward';
   /** ISO time the command was requested. */
   requestedAt: string;
   /** GM id that issued the command (must match commissionerUserId). */

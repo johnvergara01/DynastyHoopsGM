@@ -152,14 +152,17 @@ export function OffseasonTab({
       }}
       onDraftPlayer={(prospectId) => {
         if (cloudLeague) {
-          void (async () => {
+          return (async () => {
             const time = await fetchServerTime();
             const ready = startDraftClock(snapshot, time.ms);
             const res = submitLiveDraftPick(ready, prospectId, time.ms);
-            if (res.ok && res.data) await persist(res.data);
-            else if (res.error) Alert.alert('Draft', res.error);
+            if (res.ok && res.data) {
+              await persist(res.data);
+              return true;
+            }
+            if (res.error) Alert.alert('Draft', res.error);
+            return false;
           })();
-          return;
         }
         const res = draftProspect(snapshot, prospectId);
         if (res.ok && res.data) {
@@ -171,7 +174,10 @@ export function OffseasonTab({
             : 'Drafted prospect';
           offerUndo?.(snapshot, label);
           persist(res.data);
-        } else if (res.error) Alert.alert('Draft', res.error);
+          return true;
+        }
+        if (res.error) Alert.alert('Draft', res.error);
+        return false;
       }}
       onSimDraft={(mode) => {
         if (snapshot.league.serverManagedClock) return;

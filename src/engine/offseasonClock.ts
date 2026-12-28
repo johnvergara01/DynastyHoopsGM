@@ -28,9 +28,20 @@ export interface OffseasonClockResult {
   simulated: boolean;
 }
 
+/**
+ * Offseason clock steps (phase transitions and each free-agency day) tick once
+ * per hour instead of the regular-season `simIntervalHours` — 14 free-agency
+ * days at the game-day cadence would take days of real time.
+ */
+export const OFFSEASON_STEP_MS = 60 * 60 * 1000;
+
 function stampNextSim(snapshot: LeagueSnapshot, advanceTimestamp: boolean): LeagueSnapshot {
   if (!advanceTimestamp) return snapshot;
-  const intervalMs = Math.max(1, snapshot.league.simIntervalHours) * 60 * 60 * 1000;
+  // Once the new season starts (`offseason` cleared) the regular-season
+  // interval applies again.
+  const intervalMs = snapshot.offseason
+    ? OFFSEASON_STEP_MS
+    : Math.max(1, snapshot.league.simIntervalHours) * 60 * 60 * 1000;
   return {
     ...snapshot,
     league: {

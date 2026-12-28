@@ -615,7 +615,6 @@ test('buildCloudStateJson: includes every snapshot field in the cloud payload', 
     'schemaVersion',
     'seasonGoals',
     'serverManagedClock',
-    'sharedBoxScores',
     'teams',
     'tradeHistory',
     'waivers',
@@ -762,6 +761,39 @@ test('snapshotFromCloudRow: missing optional fields get safe defaults', () => {
     assert.equal(typeof p.secondaryPosition, 'object');
     assert.equal(p.peakOverall, p.ratings.overall);
   }
+});
+
+test('shared box scores travel in the side table, not state_json', () => {
+  const snap = syncedSnapshot();
+  snap.sharedBoxScores = { g1: { gameId: 'g1' } as never };
+
+  // Payloads stay out of state_json so the blob stays small.
+  const stateJson = buildCloudStateJson(snap);
+  assert.equal('sharedBoxScores' in stateJson, false);
+
+  const row: CloudLeagueRow = {
+    id: 'league-box',
+    name: 'Box League',
+    season_year: 2026,
+    current_game_day: 1,
+    next_sim_timestamp: '2026-12-26T00:00:00.000Z',
+    sim_interval_hours: 8,
+    salary_cap: 140_000_000,
+    state_json: stateJson,
+  };
+
+  // Side-table payload wins when provided.
+  const sidePayload = { g2: { gameId: 'g2' } as never };
+  const pulled = snapshotFromCloudRow(row, 'W1', '2026-12-26T00:00:00.000Z', sidePayload);
+  assert.deepEqual(pulled.sharedBoxScores, sidePayload);
+
+  // Legacy inline payloads still load for rows written before the split.
+  const legacyRow: CloudLeagueRow = {
+    ...row,
+    state_json: { ...stateJson, sharedBoxScores: snap.sharedBoxScores },
+  };
+  const legacy = snapshotFromCloudRow(legacyRow, 'W1', '2026-12-26T00:00:00.000Z');
+  assert.deepEqual(legacy.sharedBoxScores, snap.sharedBoxScores);
 });
 
 test('league multiplayer flag round-trips through cloud state', () => {

@@ -4,6 +4,7 @@ import {
   AppState,
   Platform,
   StyleSheet,
+  useColorScheme,
   View,
 } from 'react-native';
 import { useFonts, BebasNeue_400Regular } from '@expo-google-fonts/bebas-neue';
@@ -28,7 +29,12 @@ import {
 } from './src/engine/gmActions';
 import type { TradeFinderPackage } from './src/engine/gmActions';
 import { getTradeableDraftPicks, syncDraftOrderWithPicks } from './src/engine/draft';
-import { requestClockCommand } from './src/engine/clockControl';
+import {
+  ensureLeagueCommissioner,
+  requestClockCommand,
+  setLeagueDraftTimerMinutes,
+  setLeagueInactivitySeasons,
+} from './src/engine/clockControl';
 import { isHumanTeam, recordTeamAction } from './src/engine/teamControl';
 import { executeThreeTeamTrade } from './src/engine/threeTeamTrades';
 import { submitThreeTeamProposal, respondThreeTeamProposal, withdrawThreeTeamProposal } from './src/engine/pendingThreeTeamTrades';
@@ -84,7 +90,11 @@ import {
   createLeagueShellSnapshot,
   dealLeagueSnapshot,
   deleteLeagueSlotData,
+  fetchLeagueRev,
   fetchServerTime,
+  fetchLeagueBoxScore,
+  fetchSharedBoxScoreIds,
+  fetchSharedBoxScores,
   forcePushSnapshotToCloud,
   getOrCreatePlayerId,
   isSlotOccupied,
@@ -102,6 +112,7 @@ import {
   nsForSlot,
   onlyLocalPrefsDiffer,
   pullLeagueFromCloud,
+  pushSharedBoxScores,
   pushSnapshotToCloud,
   recordLeagueSlotMeta,
   saveLocalBoxScores,
@@ -110,9 +121,14 @@ import {
   ServerTimeResult,
   setActiveSlot,
   setActiveStorageNamespace,
+  subscribeLeagueUpdates,
   type LeagueSlotInfo,
 } from './src/storage/hybridStore';
-import { isSupabaseConfigured, leagueSyncsToCloud } from './src/storage/supabaseClient';
+import {
+  getSupabaseClient,
+  isSupabaseConfigured,
+  leagueSyncsToCloud,
+} from './src/storage/supabaseClient';
 import { appAlert, alertSaveFailed } from './src/app/alertAdapter';
 import {
   DEFAULT_APP_SETTINGS,
@@ -170,6 +186,9 @@ export default function App() {
   const boxScoresRef = useRef<Record<string, GameSimulationResult>>({});
   const [playerId, setPlayerId] = useState<string | null>(null);
   const [boxScores, setBoxScores] = useState<Record<string, GameSimulationResult>>({});
+  // Game ids of the cloud league's shared box scores (side table). Payloads
+  // are lazy-loaded on demand, so ids can be known before the sims are.
+  const [cloudBoxScoreIds, setCloudBoxScoreIds] = useState<ReadonlySet<string>>(new Set());
   // Latest values for event handlers that should not re-subscribe on every change.
   snapshotRef.current = snapshot;
   boxScoresRef.current = boxScores;
@@ -254,6 +273,10 @@ export default function App() {
     null
   );
   const [themeMode, setThemeModeState] = useState<ThemeMode>('dark');
+  // 'system' follows the OS appearance and re-renders on change.
+  const systemScheme = useColorScheme();
+  const resolvedThemeMode =
+    themeMode === 'system' ? (systemScheme === 'light' ? 'light' : 'dark') : themeMode;
   // App-level preferences (haptics, high contrast, large text); outside the snapshot.
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const appSettingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
@@ -278,7 +301,8 @@ export default function App() {
       saveLocalSnapshot,
       pushSnapshotToCloud,
       forcePushSnapshotToCloud,
-      pullLeagueFromCloud,
+      pullLeagueFromCloud: (leagueId, userTeamId) =>
+        pullLeagueFromCloud(leagueId, userTeamId, true, { includeBoxScores: true }),
       saveLocalBoxScores,
       listStoredBoxScoreIds,
       alert: appAlert,
@@ -346,8 +370,8 @@ export default function App() {
       ? snapshot.teams.find((t) => t.id === snapshot.userTeamId)?.logo
       : undefined;
   const theme = useMemo(
-    () => buildTheme(themeMode, userLogo, appSettings.highContrast),
-    [themeMode, userLogo, appSettings.highContrast]
+    () => buildTheme(resolvedThemeMode, userLogo, appSettings.highContrast),
+    [resolvedThemeMode, userLogo, appSettings.highContrast]
   );
   const styles = useMemo(() => makeStyles(theme), [theme]);
 
@@ -412,18 +436,45 @@ export default function App() {
   // Fetch a single game's box score from local storage on demand. Reads the
   // ref and uses a functional update so the callback identity stays stable.
   const visibleBoxScoreIds = useMemo(
-    () => new Set([...boxScoreIds, ...Object.keys(snapshot?.sharedBoxScores ?? {})]),
-    [boxScoreIds, snapshot?.sharedBoxScores]
+    () =>
+      new Set([
+        ...boxScoreIds,
+        ...cloudBoxScoreIds,
+        ...Object.keys(snapshot?.sharedBoxScores ?? {}),
+      ]),
+    [boxScoreIds, cloudBoxScoreIds, snapshot?.sharedBoxScores]
   );
 
   const handleLoadBoxScore = useCallback(async (gameId: string) => {
     const cached = boxScoresRef.current[gameId];
     if (cached) return cached;
-    const box = snapshotRef.current?.sharedBoxScores?.[gameId] ?? await loadLocalBoxScore(gameId);
+    const snap = snapshotRef.current;
+    const box =
+      snap?.sharedBoxScores?.[gameId] ??
+      (await loadLocalBoxScore(gameId)) ??
+      // Cloud leagues keep recent sims as per-game rows in league_box_scores
+      // (~20KB each) — fetch just this game instead of the whole payload.
+      (leagueSyncsToCloud(snap)
+        ? await (async () => {
+            const client = getSupabaseClient();
+            if (!client || !snap) return undefined;
+            const box = await fetchLeagueBoxScore(
+              client,
+              snap.league.id,
+              gameId
+            ).catch(() => null);
+            if (box) {
+              void saveLocalBoxScores({ [gameId]: box }).then((ids) => {
+                if (ids) setBoxScoreIds(new Set(ids));
+              });
+            }
+            return box ?? undefined;
+          })()
+        : undefined);
     if (box) {
       setBoxScores((prev) => ({ ...prev, [gameId]: box }));
     }
-    return box;
+    return box ?? null;
   }, []);
 
   useEffect(() => {
@@ -442,9 +493,12 @@ export default function App() {
       // resolved slot would strand a cloud league in 'main' while s1/s2/mp
       // are in use. Skipped when 'mp' already has a save (never overwrite).
       const mpNs = nsForSlot(MP_SLOT_ID);
+      // A snapshot row can exceed Android's ~2MB CursorWindow limit (legacy
+      // saves with inline sharedBoxScores): a failed read must not reject the
+      // whole startup — treat it as missing and let the normal load path run.
       const [mainSnapRaw, mpSnapRaw] = await Promise.all([
-        AsyncStorage.getItem(`${MAIN_STORAGE_NS}snapshot:v1`),
-        AsyncStorage.getItem(`${mpNs}snapshot:v1`),
+        AsyncStorage.getItem(`${MAIN_STORAGE_NS}snapshot:v1`).catch(() => null),
+        AsyncStorage.getItem(`${mpNs}snapshot:v1`).catch(() => null),
       ]);
       let mpMigrated = false;
       if (mainSnapRaw && !mpSnapRaw) {
@@ -492,7 +546,7 @@ export default function App() {
       if (slotId !== slotIndex.activeSlotId) void setActiveSlot(slotId);
       const storedSnap = loadResult.snapshot;
       const needsResave = Boolean(loadResult.needsResave);
-      if (storedTheme === 'light' || storedTheme === 'dark') {
+      if (storedTheme === 'light' || storedTheme === 'dark' || storedTheme === 'system') {
         setThemeModeState(storedTheme);
       }
       appSettingsRef.current = storedSettings;
@@ -559,7 +613,23 @@ export default function App() {
           void recordLeagueSlotMeta(slotId, finalSnap);
           setBoxScores(checked.boxScores);
           setServerTime(checked.serverTime);
+          if (checked.sharedBoxScoreIds) {
+            setCloudBoxScoreIds(new Set(checked.sharedBoxScoreIds));
+          }
           if (checked.saveFailed) alertSaveFailed(checked.saveError);
+          // The rev probe can skip the pull entirely (unchanged cloud rev),
+          // leaving cloud box-score ids unloaded — fetch the tiny id list
+          // directly so shared games stay discoverable after a cold start.
+          if (leagueSyncsToCloud(finalSnap)) {
+            const client = getSupabaseClient();
+            if (client && !checked.sharedBoxScoreIds) {
+              void fetchSharedBoxScoreIds(client, finalSnap.league.id)
+                .then((ids) => {
+                  if (ids) setCloudBoxScoreIds(new Set(ids));
+                })
+                .catch(() => {});
+            }
+          }
           if (finalSnap !== checked.snapshot) {
             // Never push an undealt shell to the cloud — deal first, then sync
             if (finalSnap.players.length > 0) {
@@ -673,8 +743,6 @@ export default function App() {
   const handleDebugSkipToOffseason = useCallback(async () => {
     const start = snapshotRef.current;
     if (!start || start.players.length === 0 || simulatingRef.current) return;
-    // Shared leagues advance through the server clock; a local skip would desync them.
-    if (leagueSyncsToCloud(start)) return;
     setSimulatingSafe(true);
     dbg('Debug: skip to offseason started');
     await runWithBusy('Skipping to offseason...', async () => {
@@ -682,7 +750,8 @@ export default function App() {
       const merged = { ...boxScoresRef.current };
       try {
         for (let i = 0; i < 400; i++) {
-          if (getSeasonPhase(current) === 'offseason') break;
+          const phase = getSeasonPhase(current);
+          if (phase === 'offseason' || phase === 'finished') break;
           const step = simulateLeagueDay(current, true);
           if (!step.simulated) {
             current = step.snapshot;
@@ -692,8 +761,62 @@ export default function App() {
           Object.assign(merged, step.results);
           if (i % 5 === 4) await new Promise((r) => setTimeout(r, 0));
         }
+        // A crowned champion still needs the offseason opened (awards, aging,
+        // expiring contracts). beginOffseasonSteps also plays out any playoff
+        // days the loop did not reach.
+        const endedPhase = getSeasonPhase(current);
+        if (endedPhase === 'finished' || endedPhase === 'playoffs') {
+          const gen = beginOffseasonSteps(current);
+          for (;;) {
+            const next = gen.next();
+            if (next.done) {
+              current = next.value.snapshot;
+              break;
+            }
+            setBusyLabel(next.value.label);
+            await new Promise((r) => setTimeout(r, 0));
+          }
+        }
+        // Shared-clock leagues compare nextSimTimestamp against server time;
+        // restamp it so the clock resumes one interval from now instead of
+        // racing through catch-up steps.
+        if (leagueSyncsToCloud(current)) {
+          const time = await fetchServerTime(true);
+          const intervalMs = Math.max(1, current.league.simIntervalHours) * 60 * 60 * 1000;
+          current = {
+            ...current,
+            league: {
+              ...current.league,
+              nextSimTimestamp: new Date(time.ms + intervalMs).toISOString(),
+            },
+          };
+        }
+        // Mirror the shared clock: keep the most recent box scores so other
+        // devices can open them. state_json no longer carries payloads, so
+        // push them to the per-game side tables directly. `merged` only holds
+        // games this device simulated or opened — union with the cloud set
+        // first or the write's prune would delete box scores other devices
+        // (or the clock) produced. Skip the push when the cloud read fails:
+        // a local-only write would prune rows we couldn't see.
+        const recentBoxes = Object.fromEntries(Object.entries(merged).slice(-120));
+        current = { ...current, sharedBoxScores: recentBoxes };
         rememberBoxIds(merged);
         await persist(current, merged);
+        if (leagueSyncsToCloud(current)) {
+          const client = getSupabaseClient();
+          const cloudBoxes = client
+            ? await fetchSharedBoxScores(client, current.league.id).catch(() => null)
+            : null;
+          if (cloudBoxes) {
+            const union = Object.fromEntries(
+              Object.entries({ ...cloudBoxes, ...merged }).slice(-120)
+            );
+            setCloudBoxScoreIds((prev) => new Set([...prev, ...Object.keys(union)]));
+            void pushSharedBoxScores(client!, current.league.id, union).catch(() => {});
+          } else {
+            setCloudBoxScoreIds((prev) => new Set([...prev, ...Object.keys(recentBoxes)]));
+          }
+        }
         dbg(
           `Debug: skip to offseason done (season ${current.league.seasonYear}, phase ${getSeasonPhase(current)})`
         );
@@ -725,6 +848,9 @@ export default function App() {
       setSnapshot(checked.snapshot);
       setBoxScores(checked.boxScores);
       setServerTime(checked.serverTime);
+      if (checked.sharedBoxScoreIds) {
+        setCloudBoxScoreIds(new Set(checked.sharedBoxScoreIds));
+      }
       if (checked.saveFailed) alertSaveFailed(checked.saveError);
       if (checked.serverTime.source === 'local-clock' && leagueSyncsToCloud(snapshot)) {
         Alert.alert(
@@ -760,34 +886,57 @@ export default function App() {
       try {
         await controller.chain;
         if (stopped || seq !== controller.seq) return;
-        const pulled = await pullLeagueFromCloud(before.league.id, before.userTeamId, false);
-        if (stopped || seq !== controller.seq || !pulled.snapshot ||
-            snapshotRef.current?.league.id !== before.league.id) return;
-        const remote = pulled.snapshot;
-        if ((remote.cloudRev ?? 0) < (before.cloudRev ?? 0)) return;
-        const checked = await catchUpServerDays(remote, boxScoresRef.current);
-        if (stopped || seq !== controller.seq) return;
+        // Cheap rev probe: the cloud row is ~400KB, but even that is waste
+        // when nothing changed — skip the pull entirely on a matching rev.
+        const remoteRev = await fetchLeagueRev(before.league.id);
+        if (remoteRev !== null && remoteRev <= (before.cloudRev ?? -1)) return;
+        // Server-managed leagues pull inside catchUpServerDays (once — the old
+        // code pulled here AND inside the hook, doubling every refresh). Local
+        // cloud leagues still pull first so catch-up sims the freshest state.
+        const checked = before.league.serverManagedClock
+          ? await catchUpServerDays(before, boxScoresRef.current)
+          : await (async () => {
+              const pulled = await pullLeagueFromCloud(
+                before.league.id,
+                before.userTeamId,
+                false
+              );
+              if (
+                stopped ||
+                seq !== controller.seq ||
+                !pulled.snapshot ||
+                snapshotRef.current?.league.id !== before.league.id ||
+                (pulled.snapshot.cloudRev ?? 0) < (before.cloudRev ?? 0)
+              ) {
+                return null;
+              }
+              if (pulled.sharedBoxScoreIds) {
+                setCloudBoxScoreIds(new Set(pulled.sharedBoxScoreIds));
+              }
+              return catchUpServerDays(pulled.snapshot, boxScoresRef.current);
+            })();
+        if (!checked || stopped || seq !== controller.seq) return;
+        if (checked.sharedBoxScoreIds) {
+          setCloudBoxScoreIds(new Set(checked.sharedBoxScoreIds));
+        }
         controller.setLatest(checked.snapshot);
         controller.recordCloudRev(checked.snapshot);
-        if (checked.snapshot === remote ||
-            (checked.snapshot.cloudRev ?? 0) > (remote.cloudRev ?? 0)) {
-          controller.markCloudSynced(checked.snapshot);
-        }
         setSnapshot(checked.snapshot);
         setServerTime(checked.serverTime);
-        await saveLocalSnapshot(checked.snapshot);
-        if (Object.keys(checked.snapshot.sharedBoxScores ?? {}).length) {
-          const ids = await saveLocalBoxScores(checked.snapshot.sharedBoxScores ?? {});
-          if (ids) setBoxScoreIds(new Set(ids));
-        }
       } finally {
         polling = false;
       }
     };
     void refresh().catch(() => {});
     const timer = setInterval(() => { void refresh().catch(() => {}); }, draftPhaseActive ? 15000 : 60000);
-    return () => { stopped = true; clearInterval(timer); };
-  }, [liveDraftActive, draftPhaseActive, controller, catchUpServerDays]);
+    // Realtime pushes make cross-device updates near-instant; the interval
+    // above stays as a fallback if the channel drops.
+    const leagueId = snapshot?.league.id;
+    const unsubscribe = leagueId
+      ? subscribeLeagueUpdates(leagueId, () => { void refresh().catch(() => {}); })
+      : null;
+    return () => { stopped = true; clearInterval(timer); unsubscribe?.(); };
+  }, [liveDraftActive, draftPhaseActive, controller, catchUpServerDays, snapshot?.league.id]);
 
   // Single-player sim reminder: keep one local notification scheduled for the
   // league's next sim timestamp while "Sim while away" is on. Cloud leagues
@@ -827,6 +976,9 @@ export default function App() {
             setSnapshot(checked.snapshot);
             setBoxScores(checked.boxScores);
             setServerTime(checked.serverTime);
+            if (checked.sharedBoxScoreIds) {
+              setCloudBoxScoreIds(new Set(checked.sharedBoxScoreIds));
+            }
             if (checked.saveFailed) alertSaveFailed(checked.saveError);
             if (checked.daysSimulated > 0) {
               Alert.alert(
@@ -875,7 +1027,9 @@ export default function App() {
         // The multiplayer league always lives in its own namespace.
         const mpNs = nsForSlot(MP_SLOT_ID);
         setActiveStorageNamespace(mpNs);
-        const res = await pullLeagueFromCloud(leagueId, before?.userTeamId ?? '');
+        const res = await pullLeagueFromCloud(leagueId, before?.userTeamId ?? '', true, {
+          includeBoxScores: true,
+        });
         if (res.error || !res.snapshot) {
           // Restore the previous namespace so the app keeps working on it.
           setActiveStorageNamespace(nsForSlot(activeSlotIdRef.current));
@@ -891,6 +1045,8 @@ export default function App() {
         await clearLocalBoxScores(mpNs);
         setBoxScores({});
         setBoxScoreIds(new Set());
+        setCloudBoxScoreIds(new Set());
+        setCloudBoxScoreIds(new Set(res.sharedBoxScoreIds ?? []));
         let joined = res.snapshot;
         controller.setCloudRev(res.snapshot.cloudRev);
         controller.markCloudSynced(res.snapshot);
@@ -991,19 +1147,20 @@ export default function App() {
   // Commissioner clock controls: queue a command the scheduled runner applies
   // on its next tick (about a minute).
   const handleClockCommand = useCallback(
-    (action: LeagueClockCommand['action']) => {
+    (action: LeagueClockCommand['action']): Promise<boolean> => {
       const snap = snapshotRef.current;
-      if (!snap || !playerId) return;
-      void (async () => {
+      if (!snap || !playerId) return Promise.resolve(false);
+      return (async () => {
         // Server time keeps the runner's staleness check honest across devices.
         const time = await fetchServerTime(leagueSyncsToCloud(snap));
         const res = requestClockCommand(snap, action, playerId, time.ms);
         if (res.ok && res.snapshot) {
           void persist(res.snapshot);
-        } else if (res.error) {
-          Alert.alert('League Clock', res.error);
+          return true;
         }
-      })();
+        if (res.error) Alert.alert('League Clock', res.error);
+        return false;
+      })().catch(() => false);
     },
     [persist, playerId]
   );
@@ -1029,6 +1186,7 @@ export default function App() {
         setSnapshot(restored);
         setBoxScores({});
         setBoxScoreIds(new Set());
+        setCloudBoxScoreIds(new Set());
         setUndoOffer(null);
         setSimSplash(null);
         setSimMilestone(null);
@@ -1060,6 +1218,10 @@ export default function App() {
       const ids = await listStoredBoxScoreIds(ns);
       setBoxScores({});
       setBoxScoreIds(new Set(ids));
+      // Cloud box-score ids belong to the previous league — the next pull
+      // repopulates them for cloud leagues; leaving them would show phantom
+      // "box score available" entries on local leagues.
+      setCloudBoxScoreIds(new Set());
       controller.resetCloudState();
       controller.setLatest(res.snapshot);
       controller.recordCloudRev(res.snapshot);
@@ -1074,6 +1236,19 @@ export default function App() {
       void refreshSlotInfos();
       const time = await fetchServerTime(leagueSyncsToCloud(res.snapshot));
       setServerTime(time);
+      // Cloud box-score ids are tiny (~1KB) — fetch once per activation so
+      // shared games are discoverable even when the rev probe skips pulls
+      // (ids only arrive inside pull results, which unchanged revs skip).
+      if (leagueSyncsToCloud(res.snapshot)) {
+        const client = getSupabaseClient();
+        if (client) {
+          void fetchSharedBoxScoreIds(client, res.snapshot.league.id)
+            .then((ids) => {
+              if (ids) setCloudBoxScoreIds(new Set(ids));
+            })
+            .catch(() => {});
+        }
+      }
       // An undealt shell can't sim — land on the franchise picker instead.
       if (res.snapshot.players.length === 0) {
         setShowOnboarding(true);
@@ -1130,7 +1305,8 @@ export default function App() {
     [runWithBusy, persist, controller, activateSlot]
   );
 
-  /** Creates an undealt league shell in a free local slot (post-delete fallback). */
+  /** Creates an undealt league shell in a free local slot and returns to the
+   *  main menu (post-delete fallback — never auto-starts onboarding). */
   const startFreshShellInFreeSlot = useCallback(async () => {
     const index = await loadSlotIndex();
     const target = nextFreeLocalSlot(index) ?? MAIN_SLOT_ID;
@@ -1149,8 +1325,8 @@ export default function App() {
     await setActiveSlot(target);
     void recordLeagueSlotMeta(target, fresh);
     void refreshSlotInfos();
-    setShowOnboarding(true);
-    setShowMainMenu(false);
+    setShowOnboarding(false);
+    setShowMainMenu(true);
     setActiveTab('hub');
   }, [controller, refreshSlotInfos]);
 
@@ -1173,9 +1349,10 @@ export default function App() {
                 await deleteLeagueSlotData(slotId);
                 void refreshSlotInfos();
                 if (slotId !== activeSlotIdRef.current) return;
-                // The open league was deleted: load another save or start fresh.
+                // The open league was deleted: load another dealt save, or
+                // fall back to a fresh shell on the main menu (no auto-start).
                 const index = await loadSlotIndex();
-                const fallback = index.slots.find((s) => s.dealt) ?? index.slots[0];
+                const fallback = index.slots.find((s) => s.dealt);
                 if (fallback && (await activateSlot(fallback.slotId, { catchUp: true }))) return;
                 await startFreshShellInFreeSlot();
               }),
@@ -1468,15 +1645,18 @@ export default function App() {
         withTeam.league.currentGameDay <= 1
           ? applyDayOneTeamSetup(next0, teamId)
           : next0;
+      // The GM who deals a new multiplayer league becomes its commissioner.
+      const stamped = undealt ? ensureLeagueCommissioner(next, playerId) : next;
       if (undealt) {
         // Game ids are not league-scoped: drop the old league's box scores so
         // the new season's games do not collide with them.
         await clearLocalBoxScores();
-        await persist(next, {});
+        await persist(stamped, {});
         setBoxScoreIds(new Set());
+        setCloudBoxScoreIds(new Set());
         setBoxScores({});
       } else {
-        await persist(next);
+        await persist(stamped);
       }
     },
     [snapshot, persist, playerId, setBoxScoreIds]
@@ -1531,11 +1711,14 @@ export default function App() {
       });
       await clearLocalBoxScores();
       const picked = { ...dealt, teams, userTeamId: teamId };
+      // The GM who deals a new multiplayer league becomes its commissioner.
+      const stamped = undealt ? ensureLeagueCommissioner(picked, playerId) : picked;
       await persist(
-        ensureSeasonGoals(applyDayOneTeamSetup(picked, teamId)),
+        ensureSeasonGoals(applyDayOneTeamSetup(stamped, teamId)),
         {}
       );
       setBoxScoreIds(new Set());
+      setCloudBoxScoreIds(new Set());
       setBoxScores({});
     },
     [snapshot, teamQuality, playerId, handleSelectUserTeam, persist]
@@ -1878,12 +2061,13 @@ export default function App() {
         : dealt.teams;
       void (async () => {
         await clearLocalBoxScores();
-        const claimed = { ...dealt, teams };
+        const claimed = ensureLeagueCommissioner({ ...dealt, teams }, playerId);
         await persist(
           ensureSeasonGoals(applyDayOneTeamSetup(claimed, dealt.userTeamId)),
           {}
         );
         setBoxScoreIds(new Set());
+        setCloudBoxScoreIds(new Set());
         setBoxScores({});
       })();
     }
@@ -2403,7 +2587,6 @@ export default function App() {
       isSyncing={simulating}
       onSyncServer={() => void handleSyncServer()}
       onJoinCloudLeague={showMainMenu ? handleJoinLeagueFromMenu : handleJoinCloudLeague}
-      onNewLeague={handleNewLeagueFromMenu}
       onSelectUserTeam={handleSelectUserTeam}
       teamPickerSignal={teamPickerNonce}
       playerId={playerId}
@@ -2411,18 +2594,16 @@ export default function App() {
       onClockCommand={handleClockCommand}
       onDraftTimerMinutes={leagueSyncsToCloud(snapshot)
         ? (minutes) => {
-            void persist({
-              ...snapshot,
-              league: { ...snapshot.league, draftTimerMinutes: minutes },
-            });
+            const res = setLeagueDraftTimerMinutes(snapshot, minutes, playerId);
+            if (res.ok && res.snapshot) void persist(res.snapshot);
+            else if (res.error) Alert.alert('League Settings', res.error);
           }
         : undefined}
       onInactivitySeasons={leagueSyncsToCloud(snapshot)
         ? (seasons) => {
-            void persist({
-              ...snapshot,
-              league: { ...snapshot.league, inactivitySeasons: seasons },
-            });
+            const res = setLeagueInactivitySeasons(snapshot, seasons, playerId);
+            if (res.ok && res.snapshot) void persist(res.snapshot);
+            else if (res.error) Alert.alert('League Settings', res.error);
           }
         : undefined}
       stopOnEvents={appSettings.stopSimOnEvents}
@@ -2456,7 +2637,7 @@ export default function App() {
       <ThemeContext.Provider value={themeCtx}>
         <SafeAreaProvider>
           <SafeAreaView style={styles.safeArea}>
-            <StatusBar style={themeMode === 'dark' ? 'light' : 'dark'} />
+            <StatusBar style={resolvedThemeMode === 'dark' ? 'light' : 'dark'} />
             <MainMenuScreen
               snapshot={snapshot}
               hasLeague={snapshot.players.length > 0}
@@ -2482,7 +2663,7 @@ export default function App() {
     <ThemeContext.Provider value={themeCtx}>
     <SafeAreaProvider>
       <SafeAreaView style={styles.safeArea}>
-        <StatusBar style={themeMode === 'dark' ? 'light' : 'dark'} />
+        <StatusBar style={resolvedThemeMode === 'dark' ? 'light' : 'dark'} />
         <View style={styles.body}>
           {activeTab === 'hub' && (
             <MultiplayerActionInbox

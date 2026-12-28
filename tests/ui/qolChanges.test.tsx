@@ -137,7 +137,6 @@ describe('Settings sim interval', () => {
         isSyncing={false}
         onSyncServer={jest.fn()}
         onJoinCloudLeague={jest.fn()}
-        onNewLeague={jest.fn()}
         onSimIntervalHours={onSimIntervalHours}
       />
     );
