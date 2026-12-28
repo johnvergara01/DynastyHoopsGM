@@ -6,6 +6,7 @@ import {
   rookieSalary,
 } from './generateLeague';
 import { ActionResult, buildContract } from './gmActions';
+import { addRotationMinutes } from './rotation';
 import {
   DraftPick,
   FutureDraftPick,
@@ -550,7 +551,11 @@ function makePick(ctx: DraftContext, slot: DraftPick, prospect: Player): void {
   ctx.players.push({
     ...prospect,
     teamId: slot.teamId,
-    rotationMinutes: slot.pick <= 14 ? 14 : 6,
+    rotationMinutes: addRotationMinutes(
+      ctx.players,
+      slot.teamId,
+      slot.pick <= 14 ? 14 : 6
+    ),
     // First-round picks sign rookie deals with a team option on the final season.
     contract: {
       ...buildContract(

@@ -94,6 +94,12 @@ test('submit, accept: the receiving GM accepting executes the trade', () => {
   assert.equal(accepted.snapshot?.players.find((p) => p.id === 'u2star')?.teamId, 'U1');
   assert.equal(accepted.snapshot?.tradeHistory?.[0]?.kind, 'two-team');
   assert.ok((accepted.snapshot?.news ?? []).some((n) => n.text.startsWith('Trade agreed:')));
+  // Accepting queues a push alert for the proposing team.
+  const alert = accepted.snapshot?.leagueAlerts?.[0];
+  assert.equal(alert?.teamId, 'U1');
+  assert.equal(alert?.kind, 'trade-accepted');
+  assert.equal(alert?.title, 'Trade accepted');
+  assert.match(alert?.body ?? '', /Trade agreed:/);
 });
 
 test('reject removes the offer without moving players', () => {
@@ -106,6 +112,12 @@ test('reject removes the offer without moving players', () => {
   assert.equal(rejected.snapshot?.pendingUserTrades?.length, 0);
   assert.equal(rejected.snapshot?.players.find((p) => p.id === 'u1star')?.teamId, 'U1');
   assert.equal(rejected.snapshot?.players.find((p) => p.id === 'u2star')?.teamId, 'U2');
+  // Declining queues a push alert for the proposing team.
+  const alert = rejected.snapshot?.leagueAlerts?.[0];
+  assert.equal(alert?.teamId, 'U1');
+  assert.equal(alert?.kind, 'trade-declined');
+  assert.equal(alert?.title, 'Trade declined');
+  assert.match(alert?.body ?? '', /declined your trade/i);
 });
 
 test('withdraw: only the proposing team can withdraw its offer', () => {
@@ -125,6 +137,25 @@ test('submitting to a non-user team is rejected', () => {
   const res = submitUserTrade(snap, { ...offerInput, toTeamId: 'CPU' });
   assert.equal(res.ok, false);
   assert.match(res.error ?? '', /not controlled by another GM/i);
+});
+
+test('a trade proposal from a previous season is expired and cannot be accepted', () => {
+  const snap = makeWorld();
+  const submitted = submitUserTrade(snap, offerInput);
+  const nextYear: LeagueSnapshot = {
+    ...submitted.snapshot!,
+    league: { ...submitted.snapshot!.league, seasonYear: submitted.snapshot!.league.seasonYear + 1 },
+  };
+
+  const accept = respondUserTrade(nextYear, 'gm-1', 'U2', true);
+  assert.equal(accept.ok, false);
+  assert.match(accept.error ?? '', /expired/i);
+  assert.equal(accept.snapshot, undefined);
+  assert.equal(nextYear.players.find((p) => p.id === 'u1star')?.teamId, 'U1');
+
+  const decline = respondUserTrade(nextYear, 'gm-1', 'U2', false);
+  assert.equal(decline.ok, false);
+  assert.match(decline.error ?? '', /expired/i);
 });
 
 test('deadline blocks submit and accept', () => {

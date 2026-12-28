@@ -3,6 +3,7 @@
  * contrast and large text. Theme mode keeps its own existing storage key.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { normalizeStarterDone } from './checklistState';
 
 export interface AppSettings {
   haptics: boolean;
@@ -36,6 +37,14 @@ export interface AppSettings {
   debugActionLog: boolean;
   /** Last trade partner picked per user team id (Trade screen remembers context). */
   tradePartners?: Record<string, string>;
+  /** Local Hub checklist progress and dismissals keyed by league id. */
+  onboardingChecklists?: Record<string, ChecklistState>;
+}
+
+export interface ChecklistState {
+  starterDone?: string[];
+  starterDismissed?: boolean;
+  multiplayerDismissed?: boolean;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -56,6 +65,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   showStorageInfo: false,
   debugActionLog: false,
   tradePartners: {},
+  onboardingChecklists: {},
 };
 
 export const SETTINGS_STORAGE_KEY = 'dynastyhoopsgm-settings';
@@ -66,6 +76,29 @@ function parseTradePartners(raw: unknown): Record<string, string> {
   if (!raw || typeof raw !== 'object') return out;
   for (const [teamId, partnerId] of Object.entries(raw as Record<string, unknown>)) {
     if (typeof partnerId === 'string' && partnerId) out[teamId] = partnerId;
+  }
+  return out;
+}
+
+/** Keeps valid per-league Hub checklist state; bad entries are dropped. */
+function parseOnboardingChecklists(raw: unknown): Record<string, ChecklistState> {
+  const out: Record<string, ChecklistState> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [leagueId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!leagueId || !value || typeof value !== 'object') continue;
+    const source = value as Record<string, unknown>;
+    const entry: ChecklistState = {};
+    if (Array.isArray(source.starterDone)) {
+      const done = normalizeStarterDone(source.starterDone);
+      if (done.length > 0) entry.starterDone = done;
+    }
+    if (typeof source.starterDismissed === 'boolean') {
+      entry.starterDismissed = source.starterDismissed;
+    }
+    if (typeof source.multiplayerDismissed === 'boolean') {
+      entry.multiplayerDismissed = source.multiplayerDismissed;
+    }
+    if (Object.keys(entry).length > 0) out[leagueId] = entry;
   }
   return out;
 }
@@ -135,6 +168,7 @@ export function parseAppSettings(raw: string | null): AppSettings {
           ? parsed.debugActionLog
           : DEFAULT_APP_SETTINGS.debugActionLog,
       tradePartners: parseTradePartners(parsed.tradePartners),
+      onboardingChecklists: parseOnboardingChecklists(parsed.onboardingChecklists),
     };
   } catch {
     return DEFAULT_APP_SETTINGS;

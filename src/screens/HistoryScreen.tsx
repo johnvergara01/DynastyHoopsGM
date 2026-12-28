@@ -2,8 +2,8 @@ import React, { useMemo } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { DisplayText, Text } from '../components/AppText';
 import { Card, EmptyState, Icon, type IconName } from '../components/ui';
-import { computeAchievements } from '../engine/achievements';
 import { computeHistoryRecords } from '../engine/records';
+import { buildFinalsHistoryEntry } from '../engine/playoffs';
 import { LeagueSnapshot } from '../engine/types';
 import { Theme, TYPE, useTheme } from '../theme';
 
@@ -58,22 +58,34 @@ function topLeaders(players: LeagueSnapshot['hallOfFame'], pick: (p: NonNullable
 export function HistoryScreen({ snapshot }: HistoryScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
-  const history = useMemo(
-    () => [...(snapshot.history ?? [])].sort((a, b) => b.seasonYear - a.seasonYear),
-    [snapshot.history]
-  );
+  const history = useMemo(() => {
+    const entries = [...(snapshot.history ?? [])];
+    const playoffs = snapshot.playoffs;
+    // Finished seasons saved before the champion history entry was written still
+    // show the champion immediately (until beginOffseason saves the full entry).
+    if (
+      playoffs?.championId &&
+      !entries.some((h) => h.seasonYear === playoffs.seasonYear)
+    ) {
+      const provisional = buildFinalsHistoryEntry(
+        playoffs,
+        snapshot.teams,
+        snapshot.userTeamId
+      );
+      if (provisional) entries.push(provisional);
+    }
+    return entries.sort((a, b) => b.seasonYear - a.seasonYear);
+  }, [snapshot.history, snapshot.playoffs, snapshot.teams, snapshot.userTeamId]);
   const hof = useMemo(
     () => [...(snapshot.hallOfFame ?? [])].sort((a, b) => b.retiredYear - a.retiredYear),
     [snapshot.hallOfFame]
   );
   const records = useMemo(
-    () => computeHistoryRecords(snapshot.history ?? []),
-    [snapshot.history]
+    () => computeHistoryRecords(history),
+    [history]
   );
-  const achievements = useMemo(() => computeAchievements(snapshot), [snapshot]);
-  const unlockedCount = achievements.filter((a) => a.unlocked).length;
   const awardCounts = useMemo(() => {
-    const entries = snapshot.history ?? [];
+    const entries = history;
     return {
       finalsMvps: countAwards(entries.map((h) => h.finalsMvpName)),
       dpoy: countAwards(entries.map((h) => h.dpoyName)),
@@ -86,7 +98,7 @@ export function HistoryScreen({ snapshot }: HistoryScreenProps) {
         )
       ),
     };
-  }, [snapshot.history]);
+  }, [history]);
   const careerLeaders = useMemo(
     () => ({
       points: topLeaders(snapshot.hallOfFame, (p) => p.careerPoints),
@@ -99,62 +111,6 @@ export function HistoryScreen({ snapshot }: HistoryScreenProps) {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <View style={styles.achievementHead}>
-        <Text style={styles.sectionTitle}>ACHIEVEMENTS</Text>
-        <Text style={styles.achievementCount}>
-          {unlockedCount}/{achievements.length}
-        </Text>
-      </View>
-      <View style={styles.achievementList}>
-        {achievements.map((a) => (
-          <View
-            key={a.id}
-            style={[styles.achievementRow, !a.unlocked && styles.achievementRowLocked]}
-            accessible
-            accessibilityLabel={`${a.title}: ${a.unlocked ? 'unlocked' : 'locked'}${a.progress ? `, ${a.progress.current} of ${a.progress.target}` : ''}`}
-          >
-            <Text style={styles.achievementIcon}>{a.icon}</Text>
-            <View style={styles.achievementBody}>
-              <View style={styles.achievementTitleRow}>
-                <Text
-                  style={[
-                    styles.achievementTitle,
-                    !a.unlocked && styles.achievementTextLocked,
-                  ]}
-                >
-                  {a.title}
-                </Text>
-                {a.detail ? (
-                  <Text style={styles.achievementDetail}>{a.detail}</Text>
-                ) : null}
-              </View>
-              <Text
-                style={[
-                  styles.achievementDesc,
-                  !a.unlocked && styles.achievementTextLocked,
-                ]}
-              >
-                {a.description}
-              </Text>
-              {a.progress && a.progress.current < a.progress.target ? (
-                <View style={styles.achievementBarTrack}>
-                  <View
-                    style={[
-                      styles.achievementBarFill,
-                      {
-                        width: `${Math.round(
-                          (a.progress.current / a.progress.target) * 100
-                        )}%`,
-                      },
-                    ]}
-                  />
-                </View>
-              ) : null}
-            </View>
-          </View>
-        ))}
-      </View>
-
       <Text style={styles.sectionTitle}>SEASON HISTORY</Text>
       {history.length === 0 ? (
         <EmptyState icon="info" title="No completed seasons yet." />
@@ -619,43 +575,4 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   recordName: { color: t.textBody, fontSize: 13, flex: 1 },
   recordValue: { color: t.accentText, fontSize: 13, fontWeight: '800' },
   recordEmpty: { color: t.textMuted, fontSize: 12 },
-  achievementHead: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-    marginTop: 6,
-  },
-  achievementCount: { ...TYPE.small, color: t.textMuted, letterSpacing: 0.4 },
-  achievementList: { gap: 6 },
-  achievementRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-    backgroundColor: t.card,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: t.border,
-    padding: 12,
-  },
-  achievementRowLocked: { opacity: 0.55 },
-  achievementIcon: { fontSize: 20, lineHeight: 24 },
-  achievementBody: { flex: 1, gap: 3 },
-  achievementTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  achievementTitle: { color: t.text, fontSize: 13, fontWeight: '800', flexShrink: 1 },
-  achievementDetail: { color: t.textMuted, fontSize: 11, fontWeight: '600' },
-  achievementDesc: { color: t.textBody, fontSize: 12, fontWeight: '400' },
-  achievementTextLocked: { color: t.textMuted },
-  achievementBarTrack: {
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: t.inset,
-    marginTop: 4,
-    overflow: 'hidden',
-  },
-  achievementBarFill: { height: 4, borderRadius: 2, backgroundColor: t.accent },
 });

@@ -28,6 +28,8 @@ export interface SimHandlerDeps {
   onSimStopped?: (reason: SimStopReason, simulatedDays: number) => void;
   /** Called after a sim that advanced at least one day/playoff step. */
   onSimComplete?: (before: LeagueSnapshot, after: LeagueSnapshot) => void;
+  /** False hides manual sim controls (shared leagues: commissioner only). */
+  canAdvanceTime?: boolean;
 }
 
 export function useSimHandlers({
@@ -41,10 +43,11 @@ export function useSimHandlers({
   stopOnEvents = true,
   onSimStopped,
   onSimComplete,
+  canAdvanceTime = true,
 }: SimHandlerDeps) {
   const handleSimDays = useCallback(
     async (days: number) => {
-      if (!snapshot || snapshot.league.serverManagedClock || snapshot.players.length === 0 || simulating) return;
+      if (!snapshot || snapshot.league.serverManagedClock || !canAdvanceTime || snapshot.players.length === 0 || simulating) return;
       const startingSnapshot = snapshot;
       setSimulating(true);
       setBusyLabel(`Simulating ${days === 1 ? 'game day' : `${days} game days`}...`);
@@ -98,12 +101,13 @@ export function useSimHandlers({
       stopOnEvents,
       onSimStopped,
       onSimComplete,
+      canAdvanceTime,
     ]
   );
 
   const handleSimPlayoffs = useCallback(
     async (mode: PlayoffSimMode) => {
-      if (!snapshot || snapshot.league.serverManagedClock || snapshot.players.length === 0 || simulating) return;
+      if (!snapshot || snapshot.league.serverManagedClock || !canAdvanceTime || snapshot.players.length === 0 || simulating) return;
       const startingSnapshot = snapshot;
       setSimulating(true);
       setBusyLabel('Simulating playoffs...');
@@ -148,6 +152,7 @@ export function useSimHandlers({
       persist,
       rememberBoxIds,
       onSimComplete,
+      canAdvanceTime,
     ]
   );
 

@@ -5,6 +5,7 @@ import { moraleAskFactor, refusesContract } from './morale';
 import { ntcAdjustedSalary, ntcVetoedPlayers } from './noTradeClause';
 import { isTwoWayPlayer } from './twoWayRules';
 import { sanitizeTradeBlock } from './tradeBlock';
+import { addRotationMinutes, clampTeamRotationMinutes } from './rotation';
 
 /**
  * Minimum overall a player needs at each age to keep his career going. Bad
@@ -619,7 +620,7 @@ export function signFreeAgent(
       ? {
           ...p,
           teamId,
-          rotationMinutes: 8,
+          rotationMinutes: addRotationMinutes(players, teamId, 8),
           contract: {
             ...buildContract(target.age, contractSalary, contractYears),
             ...(noTrade ? { noTrade: true } : {}),
@@ -2813,11 +2814,15 @@ export function executeTrade(
   const outASet = new Set(outgoingFromAIds);
   const outBSet = new Set(outgoingFromBIds);
 
-  const updatedPlayers = players.map((p) => {
+  const movedPlayers = players.map((p) => {
     if (outASet.has(p.id)) return { ...p, teamId: teamBId };
     if (outBSet.has(p.id)) return { ...p, teamId: teamAId };
     return p;
   });
+  const updatedPlayers = clampTeamRotationMinutes(
+    clampTeamRotationMinutes(movedPlayers, teamAId),
+    teamBId
+  );
 
   // Traded player exceptions: a team that sends out more salary than it takes
   // back (and receives a player) earns an exception up to the mid-level amount.

@@ -9,6 +9,7 @@ import { executeTrade, validateTrade } from './gmActions';
 import { getSeasonPhase } from './playoffs';
 import { isPastTradeDeadline } from './schedule';
 import type {
+  LeagueAlert,
   LeagueSnapshot,
   PendingUserTrade,
   PickProtection,
@@ -129,6 +130,9 @@ export function respondUserTrade(
 ): UserTradeActionResult {
   const offer = (snapshot.pendingUserTrades ?? []).find((o) => o.id === offerId);
   if (!offer) return { ok: false, error: 'Trade offer not found.' };
+  if (offer.seasonYear !== snapshot.league.seasonYear) {
+    return { ok: false, error: 'This trade proposal has expired.' };
+  }
   if (offer.toTeamId !== responderTeamId) {
     return { ok: false, error: 'That trade offer is for another GM.' };
   }
@@ -137,7 +141,24 @@ export function respondUserTrade(
     pendingUserTrades: (snapshot.pendingUserTrades ?? []).filter((o) => o.id !== offerId),
   };
   if (!accept) {
-    return { ok: true, executed: false, snapshot: withoutOffer };
+    const responder = snapshot.teams.find((t) => t.id === offer.toTeamId);
+    const responderName = responder ? `${responder.city} ${responder.name}` : offer.toTeamId;
+    const alert: LeagueAlert = {
+      id: `${offer.id}-declined`,
+      teamId: offer.fromTeamId,
+      kind: 'trade-declined',
+      title: 'Trade declined',
+      body: `${responderName} declined your trade proposal.`,
+      createdAt: new Date().toISOString(),
+    };
+    return {
+      ok: true,
+      executed: false,
+      snapshot: {
+        ...withoutOffer,
+        leagueAlerts: [alert, ...(snapshot.leagueAlerts ?? [])].slice(0, 20),
+      },
+    };
   }
   if (tradeWindowClosed(snapshot)) {
     return { ok: false, error: 'The trade deadline has passed.' };
@@ -179,11 +200,20 @@ export function respondUserTrade(
     summary,
     kind: 'two-team',
   };
+  const alert: LeagueAlert = {
+    id: `${offer.id}-accepted`,
+    teamId: offer.fromTeamId,
+    kind: 'trade-accepted',
+    title: 'Trade accepted',
+    body: summary,
+    createdAt: new Date().toISOString(),
+  };
   const synced = syncDraftOrderWithPicks({
     ...withoutOffer,
     players: res.data.players,
     teams: res.data.teams,
     futurePicks: res.data.futurePicks,
+    leagueAlerts: [alert, ...(snapshot.leagueAlerts ?? [])].slice(0, 20),
     tradeHistory: [entry, ...(snapshot.tradeHistory ?? [])].slice(0, 30),
     news: [
       {

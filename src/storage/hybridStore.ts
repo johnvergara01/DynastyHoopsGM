@@ -15,6 +15,8 @@ export {
   saveLocalSnapshot,
   getOrCreatePlayerId,
   clearLocalData,
+  setUnsyncedCloudFlag,
+  getUnsyncedCloudFlag,
 } from './localStore';
 export type { LoadLocalSnapshotResult, SaveSnapshotResult } from './localStore';
 

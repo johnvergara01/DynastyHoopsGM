@@ -7,6 +7,7 @@ import type {
   DraftPreview,
   FutureDraftPick,
   HallOfFameEntry,
+  LeagueAlert,
   LeagueClockCommand,
   LeagueNewsItem,
   LeagueSnapshot,
@@ -49,6 +50,7 @@ export interface CloudStateJson {
   pendingCpuTrades: PendingCpuTrade[];
   pendingUserTrades: PendingUserTrade[];
   pendingThreeTeamTrades: NonNullable<LeagueSnapshot['pendingThreeTeamTrades']>;
+  leagueAlerts: LeagueAlert[];
   draftTimerMinutes: number;
   inactivitySeasons: number;
   serverManagedClock: boolean;
@@ -87,6 +89,7 @@ export function buildCloudStateJson(snapshot: LeagueSnapshot): CloudStateJson {
     pendingCpuTrades: snapshot.pendingCpuTrades ?? [],
     pendingUserTrades: snapshot.pendingUserTrades ?? [],
     pendingThreeTeamTrades: snapshot.pendingThreeTeamTrades ?? [],
+    leagueAlerts: snapshot.leagueAlerts ?? [],
     draftTimerMinutes: snapshot.league.draftTimerMinutes ?? 5,
     inactivitySeasons: snapshot.league.inactivitySeasons ?? 1,
     serverManagedClock: snapshot.league.serverManagedClock ?? false,
@@ -163,6 +166,7 @@ export function snapshotFromCloudRow(
     pendingCpuTrades: stateJson.pendingCpuTrades ?? [],
     pendingUserTrades: stateJson.pendingUserTrades ?? [],
     pendingThreeTeamTrades: stateJson.pendingThreeTeamTrades ?? [],
+    leagueAlerts: stateJson.leagueAlerts ?? [],
     userTeamId,
     lastSyncedAt,
     cloudRev: row.rev ?? 0,

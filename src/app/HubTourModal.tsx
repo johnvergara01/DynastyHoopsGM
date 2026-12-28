@@ -1,49 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import { Modal, Pressable, StyleSheet, View } from 'react-native';
 import { DisplayText, Text } from '../components/AppText';
-import { Icon, type IconName } from '../components/ui';
+import { Icon } from '../components/ui';
+import { hubTourSteps } from './helpCopy';
 import { textOn, withAlpha, type Theme } from '../theme';
-
-interface TourStep {
-  title: string;
-  body: string;
-  icon: IconName;
-}
-
-const STEPS: TourStep[] = [
-  {
-    title: 'Advance one day',
-    body: 'Use the main button on the Hub to play the next game day. Your latest result appears right after the sim.',
-    icon: 'bolt',
-  },
-  {
-    title: 'Sim several days',
-    body: 'Open the extra sim choices to play a block of days at once. The sim stops early on key events when that option is on.',
-    icon: 'chevron-right',
-  },
-  {
-    title: 'Your season at a glance',
-    body: 'The season header shows your goals, recent form and scoring trend. Recent scores and news sit below it.',
-    icon: 'trophy',
-  },
-  {
-    title: 'The rest of the league',
-    body: 'The bottom tabs hold your roster, trades, standings, news and playoffs. Settings live in the gear button.',
-    icon: 'league',
-  },
-];
 
 interface HubTourModalProps {
   onFinish: () => void;
   theme: Theme;
+  /** True for a Multiplayer league; false for Single Player. */
+  multiplayer?: boolean;
 }
 
 /** Short first-run walkthrough of the Hub. Mounted only while it is shown. */
-export function HubTourModal({ onFinish, theme }: HubTourModalProps) {
+export function HubTourModal({ onFinish, theme, multiplayer = false }: HubTourModalProps) {
   const styles = useMemo(() => makeStyles(theme), [theme]);
+  const steps = useMemo(() => hubTourSteps(multiplayer), [multiplayer]);
   const [step, setStep] = useState(0);
-  const current = STEPS[step];
-  const isLast = step === STEPS.length - 1;
+  const current = steps[step];
+  const isLast = step === steps.length - 1;
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onFinish}>
@@ -58,11 +33,11 @@ export function HubTourModal({ onFinish, theme }: HubTourModalProps) {
           <View style={styles.headerRow}>
             <Text style={styles.eyebrow}>HUB TOUR</Text>
             <Text style={styles.stepCount}>
-              {step + 1} of {STEPS.length}
+              {step + 1} of {steps.length}
             </Text>
           </View>
           <View style={styles.dots} accessible={false}>
-            {STEPS.map((s, index) => (
+            {steps.map((s, index) => (
               <View
                 key={s.title}
                 style={[styles.dot, index === step ? styles.dotActive : styles.dotIdle]}
@@ -97,7 +72,7 @@ export function HubTourModal({ onFinish, theme }: HubTourModalProps) {
               <Pressable
                 onPress={() => {
                   if (isLast) onFinish();
-                  else setStep((s) => Math.min(STEPS.length - 1, s + 1));
+                  else setStep((s) => Math.min(steps.length - 1, s + 1));
                 }}
                 accessibilityRole="button"
                 accessibilityLabel={isLast ? 'Finish Hub tour' : 'Next tour step'}

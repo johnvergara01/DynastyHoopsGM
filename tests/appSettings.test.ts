@@ -13,3 +13,28 @@ test('parseAppSettings keeps valid trade partner memory and drops bad values', (
   assert.deepEqual(parseAppSettings(null).tradePartners, DEFAULT_APP_SETTINGS.tradePartners);
   assert.deepEqual(parseAppSettings(JSON.stringify({ tradePartners: 'nope' })).tradePartners, {});
 });
+
+test('parseAppSettings keeps valid per-league checklist state and drops bad values', () => {
+  const parsed = parseAppSettings(
+    JSON.stringify({
+      onboardingChecklists: {
+        L1: {
+          starterDone: ['lineup', 7, '', 'player'],
+          starterDismissed: true,
+          multiplayerDismissed: 'no',
+        },
+        L2: 'bad',
+        L3: { starterDone: 'nope', multiplayerDismissed: true },
+      },
+    })
+  );
+  assert.deepEqual(parsed.onboardingChecklists, {
+    L1: { starterDone: ['lineup', 'player'], starterDismissed: true },
+    L3: { multiplayerDismissed: true },
+  });
+  assert.deepEqual(parseAppSettings(null).onboardingChecklists, {});
+  assert.deepEqual(
+    parseAppSettings(JSON.stringify({ onboardingChecklists: [] })).onboardingChecklists,
+    {}
+  );
+});

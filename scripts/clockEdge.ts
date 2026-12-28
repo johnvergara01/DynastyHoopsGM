@@ -13,7 +13,12 @@
  * CLOCK_CRON_SECRET function secret so the public endpoint can't be spammed.
  */
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { applyClockCommand } from '../src/engine/clockControl';
+import { applyClockCommand, FAST_FORWARD_GAME_DAYS } from '../src/engine/clockControl';
+import {
+  CLOCK_TICK_BUDGET_MS,
+  advanceDraftPicks,
+  runClockCatchUp,
+} from '../src/engine/clockCatchUp';
 import {
   checkDraftPushReceipts,
   deliverLeaguePushes,
@@ -29,7 +34,7 @@ import {
   pushSharedBoxScores,
 } from '../src/storage/cloudBoxScores';
 import type { GameSimulationResult } from '../src/engine/simulateGame';
-import { stepSharedDraft, stepSharedLeague } from '../src/engine/sharedLeagueStep';
+import { stepSharedLeague } from '../src/engine/sharedLeagueStep';
 import { getSeasonPhase } from '../src/engine/playoffs';
 import { OFFSEASON_STEP_MS } from '../src/engine/offseasonClock';
 
@@ -79,6 +84,8 @@ function pgError(error: unknown): string {
 }
 
 async function tick(client: SupabaseClient, now: number): Promise<string[]> {
+  // Shared deadline so several idle leagues cannot overrun one invocation.
+  const tickDeadlineMs = Date.now() + CLOCK_TICK_BUDGET_MS;
   const logs: string[] = [];
   const pushStore = kvPushStore(client);
   try {
@@ -141,13 +148,6 @@ async function tick(client: SupabaseClient, now: number): Promise<string[]> {
       if (rowsExist === false) payloadMigration = true;
       return sharedBoxes;
     };
-    const injectSharedBoxes = async () => {
-      const boxes = await loadSharedBoxes();
-      if (boxesUnavailable) return;
-      if (boxes !== snapshot.sharedBoxScores) {
-        snapshot = { ...snapshot, sharedBoxScores: boxes };
-      }
-    };
     // Writes strip box scores from state_json; if the side table is empty but
     // a legacy inline payload exists, flag it for migration (the payload is
     // already on the snapshot — no extra read needed).
@@ -172,20 +172,20 @@ async function tick(client: SupabaseClient, now: number): Promise<string[]> {
       fastForward = applied.fastForward;
     }
     const advanceDraft = () => {
-      for (let i = 0; i < 100; i++) {
-        const step = stepSharedDraft(snapshot, now);
-        if (!step.changed) break;
-        snapshot = step.snapshot;
-        changed = true;
-      }
+      const draft = advanceDraftPicks(snapshot, now);
+      snapshot = draft.snapshot;
+      if (draft.changed) changed = true;
     };
     if (snapshot.league.clockPausedAt && !changed) return;
     if (!snapshot.league.clockPausedAt) {
       advanceDraft();
-      // Commissioner fast-forward: run offseason steps back-to-back until the
-      // live draft (GMs pick) or the new season starts. Regular/playoff phases
-      // are untouched — use the skip-to-offseason debug tool for those.
-      if (fastForward) {
+      // Commissioner fast-forward: in the offseason, run offseason steps
+      // back-to-back until the live draft (GMs pick) or the new season starts.
+      // In the regular season and playoffs, simulate FAST_FORWARD_GAME_DAYS
+      // game days in one tick below.
+      const ffPhase = getSeasonPhase(snapshot);
+      const ffOffseason = ffPhase === 'offseason' || ffPhase === 'finished';
+      if (fastForward && ffOffseason) {
         for (let i = 0; i < 40; i++) {
           const phase = getSeasonPhase(snapshot);
           if (phase !== 'offseason' && phase !== 'finished') break;
@@ -203,33 +203,35 @@ async function tick(client: SupabaseClient, now: number): Promise<string[]> {
           league: { ...snapshot.league, nextSimTimestamp: new Date(now + interval).toISOString() },
         };
       }
-      for (let i = 0; i < 5; i++) {
-        const forced = forceAdvance && i === 0;
-        const due = forced ? now : Date.parse(snapshot.league.nextSimTimestamp);
-        if (!Number.isFinite(due) || due > now || snapshot.offseason?.phase === 'draft') break;
-        // Game-day steps merge new results into the last-120 shared box
-        // scores, so the payload must be loaded before stepping. Checked per
-        // step because an offseason step can start a new season mid-loop.
-        const phase = getSeasonPhase(snapshot);
-        if (phase === 'regular' || phase === 'playoffs') {
-          await injectSharedBoxes();
-          if (boxesUnavailable) {
-            logs.push(`${row.id}: shared box scores unreadable; retry next tick`);
-            return;
-          }
-        }
-        const step = stepSharedLeague(snapshot, due);
-        if (!step.simulated) break;
-        if ('results' in step && step.results && Object.keys(step.results).length) {
-          boxesChanged = true;
-          newBoxIds.push(...Object.keys(step.results));
-        }
-        const interval = step.snapshot.offseason
-          ? OFFSEASON_STEP_MS
-          : Math.max(1, snapshot.league.simIntervalHours) * 3600000;
-        snapshot = { ...step.snapshot, league: { ...step.snapshot.league, nextSimTimestamp: new Date(due + interval).toISOString() } };
-        changed = true;
-        advanceDraft();
+      const forcedSteps = fastForward && !ffOffseason
+        ? FAST_FORWARD_GAME_DAYS
+        : forceAdvance ? 1 : 0;
+      const catchUp = await runClockCatchUp(snapshot, {
+        nowMs: now,
+        forcedSteps,
+        deadlineMs: tickDeadlineMs,
+        loadBoxes: async () => {
+          const boxes = await loadSharedBoxes();
+          return boxesUnavailable ? null : boxes;
+        },
+        afterStep: (next) => {
+          const draft = advanceDraftPicks(next, now);
+          if (draft.changed) changed = true;
+          return draft.snapshot;
+        },
+      });
+      if (catchUp.aborted) {
+        logs.push(`${row.id}: shared box scores unreadable; retry next tick`);
+        return;
+      }
+      snapshot = catchUp.snapshot;
+      if (catchUp.steps > 0) changed = true;
+      if (catchUp.newBoxIds.length) {
+        boxesChanged = true;
+        newBoxIds.push(...catchUp.newBoxIds);
+      }
+      if (catchUp.timedOut) {
+        logs.push(`${row.id}: catch-up time budget reached; resumes next tick`);
       }
     }
     if (!changed) {

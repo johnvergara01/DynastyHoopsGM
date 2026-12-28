@@ -146,7 +146,7 @@ test('migrateSnapshot: a legacy v0 save gets every backfill and the current sche
   const migrated = migrateSnapshot(before);
 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(CURRENT_SCHEMA_VERSION, 24);
+  assert.equal(CURRENT_SCHEMA_VERSION, 25);
   // v6 -> v7: in-season saves get a preview of the next draft class.
   assert.equal(migrated.draftPreview?.draftYear, 2027);
   assert.equal(migrated.draftPreview?.prospects.length, draftClassSizeFor(16));
@@ -598,6 +598,7 @@ test('buildCloudStateJson: includes every snapshot field in the cloud payload', 
     'hallOfFame',
     'history',
     'inactivitySeasons',
+    'leagueAlerts',
     'lotteryHistory',
     'multiplayer',
     'news',

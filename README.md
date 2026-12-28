@@ -7,12 +7,15 @@ A basketball general manager simulation for Android, iOS and the web, built with
 - Possession-based game simulation with a real game clock (4 × 12:00 plus 5:00 overtimes), two-for-one and clock management, intentional fouls, box scores, play-by-play, fatigue, injuries and fouls
 - 30-team league with an 82-game schedule, Play-In and 16-team playoffs, awards, Hall of Fame and record book
 - GM tools: lineups, team styles and training, contracts, extensions, free agency, waivers, two-way deals and buyouts
-- Two-team and three-team trades with players and 7 years of draft picks, protections, swaps, a fairness meter, CPU offers, Trade Finder and trade history
+- Two-team and three-team trades with players and 7 years of draft picks, protections, swaps, accept/decline verdicts, CPU offers, Trade Finder and trade history
 - Draft scouting, mock draft board (shortlist, targets, sort, filters, comparison) and lottery reveal
 - Offseason loop: re-sign, draft lottery, draft, free agency and next season
-- Single-player advances at your own pace (optional "Sim while away" clock in Settings); cloud and multiplayer leagues always sim every 8 hours
-- Light and dark themes, large text, high contrast, color-blind labels, undo, Hub tour and backup/restore
-- Optional Supabase cloud sync and multiplayer leagues
+- Single-player advances at your own pace; an optional "Sim while away" clock in Settings can tick every 4, 8, 12 or 24 hours (off by default)
+- Multiplayer leagues run on a server clock: regular-season game days tick every 8 hours, offseason steps tick hourly, the live draft pauses the clock, and idle leagues catch up to 30 due days per clock tick
+- Commissioner controls (pause, resume, advance one day, fast-forward, draft pick timer, CPU auto-pilot window), League Alerts push notices, and up to 3 saved single-player leagues plus one shared league slot per device
+- League history, Hall of Fame, record book, GM achievements and All-Star results
+- Light, dark and System themes (System is the default), large text, high contrast, color-blind labels, undo, Hub tour, mode-aware How to Play guide (also on the main menu), dismissible Hub checklists for new players and Multiplayer leagues, and backup/restore
+- Optional Supabase cloud sync and multiplayer leagues (League ID invites, per-device GM claims, offline retry)
 - Web preview support
 
 ## Requirements
@@ -36,8 +39,8 @@ npm run ios        # local iOS development build
 ```bash
 npx tsc --noEmit              # typecheck
 npx expo lint                 # lint
-npm test                      # unit tests (356 tests across engine + storage)
-npm run test:ui               # screen component tests (39 tests, Jest + jest-expo)
+npm test                      # unit tests (507 tests across engine + storage)
+npm run test:ui               # screen component tests (81 tests in 7 files, Jest + jest-expo)
 npm run verify:engine         # 5-season headless simulation check
 npm run analyze:engine        # scheme diagnostics
 npm run analyze:styles        # multi-roster style sweep
@@ -58,7 +61,7 @@ EXPO_PUBLIC_SUPABASE_ANON_KEY=your-anon-key
 
 See `supabase/README.md` for the full setup steps.
 
-The main menu offers two modes. **Single Player** leagues stay entirely on the device — they never connect to Supabase. **Multiplayer** creates a shared league or joins one with a League ID (the host shares it from Settings → League & Cloud → Share league code; invite text can be pasted straight into Join league). Multiplayer leagues sync every 8 hours and support multiple GMs claiming franchises — see `MULTIPLAYER.md`.
+The main menu offers two modes. **Single Player** leagues stay entirely on the device — they never connect to Supabase, and you advance at your own pace. **Multiplayer** creates a shared league or joins one with a League ID or invite text (from the main menu: MULTIPLAYER → CREATE LEAGUE or JOIN LEAGUE; the creator shares the code from Settings → League & Cloud → Share league code). Shared leagues sync through Supabase and run on the server clock: regular-season game days tick every 8 hours, offseason phases tick hourly, and the live draft pauses the clock until picks are made or the pick timer runs out. Multiple GMs can claim franchises, the creator is commissioner (clock controls, draft timer, CPU auto-pilot window), and League Alerts send push notices for draft picks, trade offers and proposals, three-team approvals and the trade deadline — see `MULTIPLAYER.md`.
 
 ## Project structure
 

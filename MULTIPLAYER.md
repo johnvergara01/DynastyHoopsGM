@@ -17,7 +17,10 @@ with one claimed franchise per GM and CPU management for unclaimed teams.
   receiving GM's response. Three-team proposals require every participating
   GM's approval and resolve on a tick after revalidation. A proposer can withdraw.
 - Free-agency offers belong to each GM's team. Players compare competing offers
-  using salary and team preference.
+  using salary and team preference. Shared-league news names the team
+  ("BOS signs ...") instead of writing "you" for another GM's offer. Trade
+  proposals from an old league year expire at season rollover, and accepted or
+  declined GM trade proposals push an alert to the proposer.
 - Live drafts use a shared deadline, immediate CPU picks, and ordered team
   watchlists for expired picks. GMs can pick immediately or select Auto-Pick Me.
 - New leagues offer a 1, 3, 5, 10 or 15 minute draft timer. Five is the default.
@@ -43,12 +46,32 @@ with one claimed franchise per GM and CPU management for unclaimed teams.
   shared clock from Settings → League & Cloud. Commands apply on the next
   clock tick (about a minute) and expire after 30 minutes. Fast-forward runs
   offseason steps back-to-back until the live draft or the new season starts —
-  use it to skip waiting through free agency.
+  use it to skip waiting through free agency. In the regular season and
+  playoffs it simulates 5 game days in one tick; every simulated game's box
+  score is stored (a multi-day tick no longer keeps only the last day).
 - Offseason clock steps (phase transitions and each free-agency day) tick once
   per hour; the regular season keeps the league's sim interval. The live draft
   pauses the clock while GMs pick.
 - The shared simulation uses a repeatable random stream per league tick.
-  Devices refresh every minute, or every 15 seconds during the draft.
+  Devices refresh every minute, or every 15 seconds during the draft. The
+  live draft countdown uses the server clock offset rather than raw device time.
+
+## Sync and offline behavior
+
+- Compare-and-swap conflicts first try a silent three-way rebase
+  (`snapshotMerge.ts`): disjoint changes merge and re-push. Concurrent prepends
+  to `news` and `tradeHistory` (for example a local trade plus a clock recap)
+  keep both new items instead of conflicting on index 0.
+- If a cloud push fails (offline), the latest local change stays queued in
+  `PersistController` and is retried on the next poll, on app foreground, or
+  when Sync is pressed. A per-namespace `snapshot:unsynced` marker keeps the
+  change queued across app restarts, so startup catch-up retries it before a
+  remote pull can replace it; local-clock catch-up simulations whose push
+  failed are queued the same way. Polling and pulls pause while a change is
+  pending or the Sync Conflict prompt is open, so a remote pull cannot
+  overwrite an unsynced local change or the user's conflict choice.
+- Joining a league fetches without caching first, then clears the old
+  multiplayer slot and saves the claimed snapshot once.
 
 ## Scheduled clock
 
@@ -62,8 +85,11 @@ npm run clock:league -- <league-id>
 
 The runner activates the server-managed clock for each dealt league it processes.
 The app then reads shared progression and disables manual simulation. Each run
-handles up to five due days per league and advances draft slots as needed.
-A concurrent revision change is retried on the next invocation. The latest
+handles up to 30 due clock steps per league (with a 15 s per-league soft budget
+and a 20 s tick budget shared by all leagues) and advances draft slots as
+needed. Leftover due steps stay due and resume on the next invocation, so a
+league idle for weeks catches up in a few minutes instead of one game day per
+minute. A concurrent revision change is retried on the next invocation. The latest
 120 box scores are shared per league and cached on devices that refresh. Older
 scores remain available on devices that already saved them.
 
@@ -78,7 +104,9 @@ scores remain available on devices that already saved them.
   The actual sims live in `league_box_scores` — one row per game
   (`league_id`, `game_id`, `payload`, ~20 KB each) — so clients fetch a
   single game on demand instead of a ~2.4 MB blob, and the clock only
-  writes the games it just simulated. The clock runners are the only
+  writes the games it just simulated. A multi-day tick injects the stored
+  payload once and merges each day's results onto it, so all days in the batch
+  are upserted. The clock runners are the only
   writers in normal operation; they load the payload lazily (only when a
   game day may sim, or before a write that must preserve/migrate it),
   upsert just the new game rows, and prune rows that fell out of the
@@ -178,7 +206,7 @@ alerts automatically. One opt-in covers every actionable event:
 
 - **Draft pick** — your selection is on the clock (channel `draft`).
 - **Trade offer** — a CPU team offered your franchise a trade.
-- **Trade proposal** — another GM proposed a trade awaiting your answer.
+- **Trade result** — the other GM accepted or declined your trade proposal.
 - **Three-team trade** — a proposal needs your approval.
 - **Trade deadline** — reminders at ~7 days, 3 days and the final day out.
 

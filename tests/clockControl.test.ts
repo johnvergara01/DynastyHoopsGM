@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyClockCommand,
+  canAdvanceLeagueTime,
   ensureLeagueCommissioner,
   isLeagueCommissioner,
   requestClockCommand,
@@ -191,6 +192,39 @@ test('league rule setters require the commissioner and validate values', () => {
   assert.equal(setLeagueDraftTimerMinutes(commissioned, 0, 'gm-a').ok, false);
   assert.equal(setLeagueDraftTimerMinutes(commissioned, 2.5, 'gm-a').ok, false);
   assert.equal(setLeagueInactivitySeasons(commissioned, 0, 'gm-a').ok, false);
+});
+
+test('canAdvanceLeagueTime: single-player always, shared leagues commissioner-only', () => {
+  const single = makeSnapshotShell([makeTeam('A')], []);
+  single.league.multiplayer = false;
+  assert.equal(canAdvanceLeagueTime(single, null), true);
+  assert.equal(canAdvanceLeagueTime(single, 'gm-nobody'), true);
+
+  // A shared league with no claimed GMs is effectively single-player.
+  const unclaimed = clocked();
+  unclaimed.league.serverManagedClock = false;
+  unclaimed.teams = unclaimed.teams.map((t) => ({ ...t, ownerUserId: null }));
+  assert.equal(canAdvanceLeagueTime(unclaimed, 'gm-nobody'), true);
+
+  // Shared league without a server clock: claimed GMs may advance until a
+  // commissioner is set, then only the commissioner.
+  const shared = clocked();
+  shared.league.serverManagedClock = false;
+  assert.equal(canAdvanceLeagueTime(shared, 'gm-a'), true);
+  assert.equal(canAdvanceLeagueTime(shared, 'gm-nobody'), false);
+  const commissioned = {
+    ...shared,
+    league: { ...shared.league, commissionerUserId: 'gm-a' },
+  };
+  commissioned.teams = commissioned.teams.map((t) =>
+    t.id === 'B' ? { ...t, ownerUserId: 'gm-b' } : t
+  );
+  assert.equal(canAdvanceLeagueTime(commissioned, 'gm-a'), true);
+  assert.equal(canAdvanceLeagueTime(commissioned, 'gm-b'), false);
+
+  // A managed clock advances itself — nobody sims by hand.
+  const managed = clocked({ commissionerUserId: 'gm-a' });
+  assert.equal(canAdvanceLeagueTime(managed, 'gm-a'), false);
 });
 
 test('applyClockCommand drops unauthorized commands without effect', () => {

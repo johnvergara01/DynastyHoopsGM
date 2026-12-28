@@ -617,6 +617,32 @@ export async function saveLocalSnapshot(
   }
 }
 
+/**
+ * Durable dirty marker for a cloud league whose last local change has not
+ * reached the cloud yet. Scoped to the active storage namespace so startup
+ * can retry the push before pulling a newer remote row over it.
+ */
+function unsyncedFlagKey(ns: string = getActiveStorageNamespace()): string {
+  return `${ns}snapshot:unsynced`;
+}
+
+export async function setUnsyncedCloudFlag(leagueId: string | null): Promise<void> {
+  try {
+    if (leagueId) await AsyncStorage.setItem(unsyncedFlagKey(), leagueId);
+    else await AsyncStorage.removeItem(unsyncedFlagKey());
+  } catch (err) {
+    console.warn('[storage] failed to save unsynced marker:', err);
+  }
+}
+
+export async function getUnsyncedCloudFlag(): Promise<string | null> {
+  try {
+    return await AsyncStorage.getItem(unsyncedFlagKey());
+  } catch {
+    return null;
+  }
+}
+
 /** Stable per-install multiplayer identity, created on first use. */
 export async function getOrCreatePlayerId(): Promise<string> {
   try {
@@ -656,5 +682,6 @@ export async function clearLocalData(
     keys.prefs,
     keys.cloudRev,
     `${keys.snapshot}:corrupt-backup`,
+    `${keys.snapshot}:unsynced`,
   ]);
 }

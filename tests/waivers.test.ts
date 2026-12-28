@@ -94,7 +94,11 @@ function makeWorld(
   });
   const players: Player[] = [];
   for (const id of ['USR', 'BAD', 'MID', 'GOOD']) {
-    players.push(...roster(id, opts.rosterSizes?.[id] ?? 10));
+    // Keep the fixture rotations under the 240-minute limit so new claims can
+    // take their normal 8-minute default.
+    players.push(
+      ...roster(id, opts.rosterSizes?.[id] ?? 10).map((p) => ({ ...p, rotationMinutes: 0 }))
+    );
   }
   players.push(...(opts.waivees ?? []));
   const base = makeSnapshotShell(teams, players, {

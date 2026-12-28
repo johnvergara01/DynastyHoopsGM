@@ -1,6 +1,7 @@
 import { isHumanTeam } from './teamControl';
 import { generateCpuTradeOffer, runCpuRosterManagement, runCpuTrades } from './cpuAI';
 import {
+  buildFinalsHistoryEntry,
   getSeasonPhase,
   maybeStartPlayoffs,
   simulatePlayoffDay,
@@ -508,6 +509,21 @@ export function simulateLeagueDay(
       }
     }
 
+    // Write a provisional history entry as soon as the Finals end so the
+    // champion shows in League → History before the offseason begins.
+    const finalsHistory =
+      out.playoffs.championId && !current.playoffs?.championId
+        ? buildFinalsHistoryEntry(out.playoffs, nextTeams, current.userTeamId)
+        : null;
+    const history = finalsHistory
+      ? [
+          finalsHistory,
+          ...(current.history ?? []).filter(
+            (h) => h.seasonYear !== finalsHistory.seasonYear
+          ),
+        ]
+      : current.history;
+
     return {
       snapshot: applyMoraleDay({
         ...current,
@@ -515,6 +531,7 @@ export function simulateLeagueDay(
         teams: nextTeams,
         players: recoverInjuriesOneDay(nextPlayers),
         playoffs: out.playoffs,
+        history,
         news: prependNews(current, playoffNews),
         lastSyncedAt: new Date().toISOString(),
       }),

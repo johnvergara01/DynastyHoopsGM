@@ -16,6 +16,7 @@ import { runCpuRosterManagement } from '../src/engine/cpuAI';
 import { generateFutureDraftPicks } from '../src/engine/draft';
 import { generateBellCurveLeague } from '../src/engine/generateLeague';
 import { autoCompletePlayoffs, newsFromResults, simulateLeagueDay } from '../src/engine/leagueDay';
+import { beginOffseason } from '../src/engine/offseason';
 import type { GameSimulationResult, PlayerBoxScore } from '../src/engine/simulateGame';
 import { createPlayoffState, getSeasonPhase } from '../src/engine/playoffs';
 import { generateSeasonSchedule } from '../src/engine/schedule';
@@ -825,4 +826,27 @@ test('autoCompletePlayoffs: plays out the bracket to a champion', () => {
   assert.ok(final.league.currentGameDay > 50);
   // No regular-season games were fabricated along the way.
   assert.deepEqual(final.schedule, []);
+
+  // The Finals write a provisional history entry so League → History shows the
+  // champion before the offseason begins.
+  const provisional = (final.history ?? []).find((h) => h.seasonYear === 2026);
+  assert.ok(provisional, 'champion history entry exists as soon as the Finals end');
+  assert.equal(provisional.championTeamId, championId);
+  const runnerUpId = finals.winnerId === finals.highSeedId ? finals.lowSeedId : finals.highSeedId;
+  const runnerUp = teams.find((t) => t.id === runnerUpId);
+  assert.equal(provisional.runnerUpName, runnerUp ? `${runnerUp.city} ${runnerUp.name}` : 'N/A');
+  const expectedScore =
+    finals.winnerId === finals.highSeedId
+      ? `${finals.highWins}-${finals.lowWins}`
+      : `${finals.lowWins}-${finals.highWins}`;
+  assert.equal(provisional.finalsScore, expectedScore);
+  assert.equal(provisional.finalsMvpName, final.playoffs?.finalsMvp?.name);
+  assert.ok(provisional.userPlayoffResult);
+
+  // beginOffseason replaces the provisional entry with the full awards record.
+  const opened = withSeededRandom(22, () => beginOffseason(final));
+  const entries = (opened.snapshot.history ?? []).filter((h) => h.seasonYear === 2026);
+  assert.equal(entries.length, 1, 'no duplicate history entries');
+  assert.equal(entries[0].championTeamId, championId);
+  assert.ok(entries[0].mvpName.length > 0, 'full season awards fill the history entry');
 });

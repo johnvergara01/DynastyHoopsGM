@@ -71,6 +71,11 @@ import {
 import { TYPE, textOn, Theme, useTheme, withAlpha } from '../theme';
 import { hapticSelection, hapticSuccess } from '../app/haptics';
 import {
+  clampRotationMinutes,
+  GAME_TEAM_MINUTES,
+  MAX_PLAYER_MINUTES,
+} from '../app/lineupRules';
+import {
   AttributeFilterKey,
   countActiveFilters,
   DEFAULT_PLAYER_FILTERS,
@@ -463,7 +468,11 @@ interface RosterScreenProps {
   onUpdateTrainingFocus?: (focus: TrainingFocus) => void;
   onUpdateTrainingIntensity?: (intensity: TrainingIntensity) => void;
   onUpdateMinutes?: (playerId: string, minutes: number) => void;
+  /** Applies several minutes targets at once (bulk starter tweak, 240-minute team budget). */
+  onUpdateMinutesBulk?: (targets: Record<string, number>) => void;
   onToggleStarter?: (playerId: string) => { ok: boolean; error?: string } | void;
+  /** Called when a player card opens (Getting started checklist). */
+  onPlayerOpened?: () => void;
   /** Runs a heavy search behind the global busy overlay. */
   onRunBusy?: (label: string, work: () => void | Promise<void>) => Promise<void>;
   onExtendPlayer?: (
@@ -516,7 +525,9 @@ export function RosterScreen({
   onUpdateTrainingFocus,
   onUpdateTrainingIntensity,
   onUpdateMinutes,
+  onUpdateMinutesBulk,
   onToggleStarter,
+  onPlayerOpened,
   onExtendPlayer,
   onAutoOptimizeTeam,
   onUpdateStrategy,
@@ -820,20 +831,58 @@ export function RosterScreen({
     () => userRosterSorted.reduce((sum, p) => sum + p.rotationMinutes, 0),
     [userRosterSorted]
   );
+  const canAddStarterMinutes = useMemo(
+    () =>
+      totalRotationMinutes < GAME_TEAM_MINUTES &&
+      userRosterSorted.some(
+        (p) => starterSet.has(p.id) && p.rotationMinutes < MAX_PLAYER_MINUTES
+      ),
+    [totalRotationMinutes, userRosterSorted, starterSet]
+  );
+  const canRemoveStarterMinutes = useMemo(
+    () =>
+      userRosterSorted.some((p) => starterSet.has(p.id) && p.rotationMinutes > 0),
+    [userRosterSorted, starterSet]
+  );
+  const inspectedMinusMinutes = inspectedPlayer
+    ? clampRotationMinutes(inspectedPlayer.rotationMinutes - 2)
+    : 0;
+  const inspectedPlusMinutes = inspectedPlayer
+    ? clampRotationMinutes(inspectedPlayer.rotationMinutes + 2)
+    : 0;
+  const canDecreaseInspected =
+    inspectedPlayer !== null &&
+    inspectedPlayer.teamId === userTeamId &&
+    inspectedMinusMinutes !== inspectedPlayer.rotationMinutes;
+  const canIncreaseInspected =
+    inspectedPlayer !== null &&
+    inspectedPlayer.teamId === userTeamId &&
+    inspectedPlusMinutes > inspectedPlayer.rotationMinutes &&
+    totalRotationMinutes +
+      (inspectedPlusMinutes - inspectedPlayer.rotationMinutes) <=
+      GAME_TEAM_MINUTES;
 
   // Bulk rotation tweak: add or subtract minutes for every starter at once.
-  // Clamped to the same 0-42 range the engine enforces; unchanged players are skipped.
+  // Clamped to 0-42 per player and the 240-minute team budget; unchanged
+  // players are skipped.
   const adjustStarterMinutes = useCallback(
     (delta: number) => {
-      if (!onUpdateMinutes) return;
-      hapticSelection();
+      const targets: Record<string, number> = {};
       for (const p of userRosterSorted) {
         if (!starterSet.has(p.id)) continue;
-        const next = Math.max(0, Math.min(42, p.rotationMinutes + delta));
-        if (next !== p.rotationMinutes) onUpdateMinutes(p.id, next);
+        const next = clampRotationMinutes(p.rotationMinutes + delta);
+        if (next !== p.rotationMinutes) targets[p.id] = next;
       }
+      if (Object.keys(targets).length === 0) return;
+      hapticSelection();
+      if (onUpdateMinutesBulk) {
+        onUpdateMinutesBulk(targets);
+        return;
+      }
+      if (!onUpdateMinutes) return;
+      for (const [id, next] of Object.entries(targets)) onUpdateMinutes(id, next);
     },
-    [onUpdateMinutes, userRosterSorted, starterSet]
+    [onUpdateMinutes, onUpdateMinutesBulk, userRosterSorted, starterSet]
   );
 
   const suggestedTeamStyle = useMemo(
@@ -1200,6 +1249,7 @@ export function RosterScreen({
                 hapticSelection();
                 setInspectedPlayerId(item.id);
                 setExtendOpen(false);
+                onPlayerOpened?.();
               }}
             >
               <View style={styles.playerNameRow}>
@@ -1281,6 +1331,7 @@ export function RosterScreen({
       colStyles,
       styles,
       recordRowHeight,
+      onPlayerOpened,
       theme.goldLight,
       showExactRatings,
     ]
@@ -1294,7 +1345,7 @@ export function RosterScreen({
 
   const cycleTeam = (dir: -1 | 1) => {
     const scopes = [
-      ...teams.map((t) => t.id),
+      ...sortedTeams.map((t) => t.id),
       'FREE_AGENTS',
       'ALL_PLAYERS',
       'WATCHLIST',
@@ -2372,28 +2423,26 @@ export function RosterScreen({
                     </Text>
                     <View style={styles.minBtns}>
                       <TouchableOpacity
-                        style={styles.minBtn}
+                        style={[styles.minBtn, !canDecreaseInspected && styles.btnDisabled]}
+                        disabled={!canDecreaseInspected}
                         onPress={() =>
-                          onUpdateMinutes?.(
-                            inspectedPlayer.id,
-                            inspectedPlayer.rotationMinutes - 2
-                          )
+                          onUpdateMinutes?.(inspectedPlayer.id, inspectedMinusMinutes)
                         }
                         accessibilityRole="button"
                         accessibilityLabel="Decrease rotation minutes by 2"
+                        accessibilityState={{ disabled: !canDecreaseInspected }}
                       >
                         <Text style={styles.minBtnText}>-2</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
-                        style={styles.minBtn}
+                        style={[styles.minBtn, !canIncreaseInspected && styles.btnDisabled]}
+                        disabled={!canIncreaseInspected}
                         onPress={() =>
-                          onUpdateMinutes?.(
-                            inspectedPlayer.id,
-                            inspectedPlayer.rotationMinutes + 2
-                          )
+                          onUpdateMinutes?.(inspectedPlayer.id, inspectedPlusMinutes)
                         }
                         accessibilityRole="button"
                         accessibilityLabel="Increase rotation minutes by 2"
+                        accessibilityState={{ disabled: !canIncreaseInspected }}
                       >
                         <Text style={styles.minBtnText}>+2</Text>
                       </TouchableOpacity>
@@ -2691,12 +2740,28 @@ export function RosterScreen({
                     <TouchableOpacity
                       style={[styles.gmActionBtn, styles.gmDangerBtn]}
                       onPress={() => {
-                        const res = onWaivePlayer?.(inspectedPlayer.id);
-                        if (res && !res.ok) {
-                          Alert.alert('Waivers', res.error ?? 'Could not waive the player.');
-                          return;
-                        }
-                        setInspectedPlayerId(null);
+                        Alert.alert(
+                          'Waive player?',
+                          `Waive ${inspectedPlayer.firstName} ${inspectedPlayer.lastName}? He leaves your roster and his salary stays on your cap. You can tap Undo right after.`,
+                          [
+                            { text: 'Cancel', style: 'cancel' },
+                            {
+                              text: 'Waive',
+                              style: 'destructive',
+                              onPress: () => {
+                                const res = onWaivePlayer?.(inspectedPlayer.id);
+                                if (res && !res.ok) {
+                                  Alert.alert(
+                                    'Waivers',
+                                    res.error ?? 'Could not waive the player.'
+                                  );
+                                  return;
+                                }
+                                setInspectedPlayerId(null);
+                              },
+                            },
+                          ]
+                        );
                       }}
                     >
                       <Text style={[styles.gmActionText, styles.gmDangerText]}>
@@ -3227,16 +3292,24 @@ export function RosterScreen({
             <Text
               style={[
                 styles.posMinHint,
-                totalRotationMinutes === 240 && { color: theme.success },
+                totalRotationMinutes === GAME_TEAM_MINUTES && { color: theme.success },
+                totalRotationMinutes > GAME_TEAM_MINUTES && { color: theme.danger },
               ]}
             >
-              Rotation minutes by position — {totalRotationMinutes}′ allocated,{' '}
-              {240 - totalRotationMinutes}′ remaining of a 240′ game.
+              {totalRotationMinutes > GAME_TEAM_MINUTES
+                ? `Rotation minutes by position — ${totalRotationMinutes}′ allocated, ${
+                    totalRotationMinutes - GAME_TEAM_MINUTES
+                  }′ over the ${GAME_TEAM_MINUTES}′ game limit. Reduce minutes to add more.`
+                : `Rotation minutes by position — ${totalRotationMinutes}′ allocated, ${
+                    GAME_TEAM_MINUTES - totalRotationMinutes
+                  }′ remaining of a ${GAME_TEAM_MINUTES}′ game.`}
             </Text>
             {onAutoOptimizeTeam && (
               <TouchableOpacity
                 style={styles.autoLineupBtn}
                 onPress={onAutoOptimizeTeam}
+                accessibilityRole="button"
+                accessibilityLabel="Auto-Set Lineup"
               >
                 <Text style={styles.autoLineupBtnText}>Auto-Set Lineup</Text>
               </TouchableOpacity>
@@ -3245,18 +3318,22 @@ export function RosterScreen({
               <View style={styles.bulkMinRow}>
                 <Text style={styles.bulkMinLabel}>ALL STARTERS</Text>
                 <TouchableOpacity
-                  style={styles.bulkMinBtn}
+                  style={[styles.bulkMinBtn, !canRemoveStarterMinutes && styles.btnDisabled]}
+                  disabled={!canRemoveStarterMinutes}
                   onPress={() => adjustStarterMinutes(-2)}
                   accessibilityRole="button"
                   accessibilityLabel="Remove 2 minutes from every starter"
+                  accessibilityState={{ disabled: !canRemoveStarterMinutes }}
                 >
                   <Text style={styles.bulkMinBtnText}>−2 Starters</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  style={styles.bulkMinBtn}
+                  style={[styles.bulkMinBtn, !canAddStarterMinutes && styles.btnDisabled]}
+                  disabled={!canAddStarterMinutes}
                   onPress={() => adjustStarterMinutes(2)}
                   accessibilityRole="button"
                   accessibilityLabel="Add 2 minutes to every starter"
+                  accessibilityState={{ disabled: !canAddStarterMinutes }}
                 >
                   <Text style={styles.bulkMinBtnText}>+2 Starters</Text>
                 </TouchableOpacity>
@@ -3301,25 +3378,36 @@ export function RosterScreen({
                     </View>
                     <View style={styles.lineupMinCol}>
                       <View style={styles.lineupMinBtns}>
-                        {[-5, -1, 1, 5].map((d) => (
-                          <TouchableOpacity
-                            key={d}
-                            style={styles.lineupMinBtn}
-                            onPress={() =>
-                              onUpdateMinutes?.(p.id, p.rotationMinutes + d)
-                            }
-                            accessibilityRole="button"
-                            accessibilityLabel={
-                              d > 0
-                                ? `Increase ${p.firstName} ${p.lastName} minutes by ${d}`
-                                : `Decrease ${p.firstName} ${p.lastName} minutes by ${-d}`
-                            }
-                          >
-                            <Text style={styles.lineupMinBtnText}>
-                              {d > 0 ? `+${d}` : d}
-                            </Text>
-                          </TouchableOpacity>
-                        ))}
+                        {[-5, -1, 1, 5].map((d) => {
+                          const next = clampRotationMinutes(p.rotationMinutes + d);
+                          const delta = next - p.rotationMinutes;
+                          const blockedByBudget =
+                            delta > 0 &&
+                            totalRotationMinutes + delta > GAME_TEAM_MINUTES;
+                          const disabled = delta === 0 || blockedByBudget;
+                          return (
+                            <TouchableOpacity
+                              key={d}
+                              style={[
+                                styles.lineupMinBtn,
+                                disabled && styles.btnDisabled,
+                              ]}
+                              disabled={disabled}
+                              onPress={() => onUpdateMinutes?.(p.id, next)}
+                              accessibilityRole="button"
+                              accessibilityLabel={
+                                d > 0
+                                  ? `Increase ${p.firstName} ${p.lastName} minutes by ${d}`
+                                  : `Decrease ${p.firstName} ${p.lastName} minutes by ${-d}`
+                              }
+                              accessibilityState={{ disabled }}
+                            >
+                              <Text style={styles.lineupMinBtnText}>
+                                {d > 0 ? `+${d}` : d}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
                       </View>
                       <Text style={styles.lineupMinValue}>{p.rotationMinutes}′</Text>
                     </View>
@@ -4488,6 +4576,9 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     color: t.text,
     fontWeight: '800',
     fontSize: 13,
+  },
+  btnDisabled: {
+    opacity: 0.35,
   },
   lineupMinValue: {
     color: t.accentText,

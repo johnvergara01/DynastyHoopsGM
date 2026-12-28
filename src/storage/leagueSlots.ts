@@ -119,11 +119,18 @@ export async function recordLeagueSlotMeta(
   snapshot: LeagueSnapshot
 ): Promise<void> {
   try {
-    const team = snapshot.teams.find((t) => t.id === snapshot.userTeamId);
+    const dealt = snapshot.players.length > 0;
+    // Undealt shells have no franchise yet — userTeamId is just a random
+    // picker highlight, so don't stamp a team identity onto the slot meta
+    // (otherwise the picker shows a phantom "saved league" with a random
+    // team name after e.g. deleting the last league).
+    const team = dealt
+      ? snapshot.teams.find((t) => t.id === snapshot.userTeamId)
+      : undefined;
     const info: LeagueSlotInfo = {
       slotId,
       kind: snapshot.league.multiplayer === false ? 'local' : 'multiplayer',
-      dealt: snapshot.players.length > 0,
+      dealt,
       leagueId: snapshot.league.id,
       leagueName: snapshot.league.name,
       ...(team

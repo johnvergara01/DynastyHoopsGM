@@ -48,6 +48,10 @@ interface OffseasonScreenProps {
   onScout?: (id: string) => void;
   liveDraft?: boolean;
   clockManaged?: boolean;
+  /** Server clock offset in ms so the live draft countdown ignores device clock skew. */
+  serverOffsetMs?: number;
+  /** False in shared leagues for non-commissioner GMs: hide time-advance controls. */
+  canAdvanceTime?: boolean;
   onToggleDraftWatchlist?: (id: string) => void;
   snapshot: LeagueSnapshot;
   isBusy: boolean;
@@ -153,6 +157,8 @@ export function OffseasonScreen({
   onScout,
   liveDraft = false,
   clockManaged = false,
+  serverOffsetMs = 0,
+  canAdvanceTime = true,
   onToggleDraftWatchlist,
   snapshot,
   isBusy,
@@ -189,7 +195,9 @@ export function OffseasonScreen({
     const timer = setInterval(() => setDraftNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [draftDeadline]);
-  const timerNow = snapshot.league.clockPausedAt ? Date.parse(snapshot.league.clockPausedAt) : draftNow;
+  const timerNow = snapshot.league.clockPausedAt
+    ? Date.parse(snapshot.league.clockPausedAt)
+    : draftNow + serverOffsetMs;
   const secondsLeft = draftDeadline ? Math.max(0, Math.ceil((Date.parse(draftDeadline) - timerNow) / 1000)) : null;
   const draftWatchlist = teams.find((t) => t.id === userTeamId)?.draftWatchlistIds ?? [];
 
@@ -364,6 +372,9 @@ export function OffseasonScreen({
   }
 
   const phaseIndex = PHASES.findIndex((p) => p.id === off.phase);
+  // Time-advance controls hide for the server clock and for non-commissioner
+  // GMs in shared leagues; roster moves and offers stay available to everyone.
+  const timeAdvanceLocked = clockManaged || !canAdvanceTime;
   const clock = getOnTheClock(off);
   const userOnClock = Boolean(clock && clock.teamId === userTeamId);
   // Prefer the user's highest remaining pick; fall back to any pick of his
@@ -725,7 +736,7 @@ export function OffseasonScreen({
         )}
       </View>
 
-      {!clockManaged && (
+      {!timeAdvanceLocked && (
       <Button
         label="Continue to the Lottery"
         disabled={isBusy}
@@ -858,7 +869,7 @@ export function OffseasonScreen({
           )}
         </View>
 
-        {!clockManaged && <Button
+        {!timeAdvanceLocked && <Button
           label="Continue to the Draft"
           disabled={isBusy}
           onPress={() => {
@@ -1121,7 +1132,7 @@ export function OffseasonScreen({
           </>
         )}
 
-        {(!liveDraft || !clock) && !clockManaged && <Button
+        {(!liveDraft || !clock) && !timeAdvanceLocked && <Button
           label="Continue to Free Agency"
           variant="secondary"
           disabled={isBusy}
@@ -1173,7 +1184,7 @@ export function OffseasonScreen({
           <Text style={styles.mutedText}>
             Make an offer; he weighs it against rival offers.
           </Text>
-          {!clockManaged && (
+          {!timeAdvanceLocked && (
           <View style={styles.btnRow}>
             <Button
               label="Sim 1 Day"
@@ -1460,13 +1471,15 @@ export function OffseasonScreen({
 
       {snapshot.league.clockPausedAt
         ? <Text style={styles.mutedText}>The league clock is paused.</Text>
-        : clockManaged && <Text style={styles.mutedText}>The league clock advances offseason phases automatically.</Text>}
+        : clockManaged
+          ? <Text style={styles.mutedText}>The league clock advances offseason phases automatically.</Text>
+          : !canAdvanceTime && <Text style={styles.mutedText}>Only the league commissioner can advance the offseason.</Text>}
       {off.phase === 'resign' && renderResign()}
       {off.phase === 'lottery' && renderLottery()}
       {off.phase === 'draft' && renderDraft()}
       {off.phase === 'freeAgency' && renderFreeAgency()}
 
-      {!clockManaged && (
+      {!timeAdvanceLocked && (
       <View style={styles.actionRow}>
         {off.phase === 'freeAgency' && (
           <Button

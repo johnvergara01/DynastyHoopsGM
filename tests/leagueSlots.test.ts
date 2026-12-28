@@ -136,6 +136,10 @@ test('undealt shells do not occupy a local slot', async () => {
   await recordLeagueSlotMeta(MAIN_SLOT_ID, shell);
   const index = await loadSlotIndex();
   assert.equal(index.slots[0].dealt, false);
+  // No franchise picked yet: the slot must not claim a team identity, or the
+  // picker shows a phantom league named after the random userTeamId highlight.
+  assert.equal(index.slots[0].teamName, undefined);
+  assert.equal(index.slots[0].logo, undefined);
   assert.equal(nextFreeLocalSlot(index), MAIN_SLOT_ID);
 });
 

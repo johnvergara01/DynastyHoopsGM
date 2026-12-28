@@ -2025,6 +2025,12 @@ test('startNextSeason: simulates the remaining FA days and resets for the new se
       ...(room.offseason as NonNullable<LeagueSnapshot['offseason']>),
       userOffers: [{ playerId: carry.id, salary: carryAsk, years: carryPref.preferredYears }],
     },
+    // Stale proposals from the old league year must not carry into the new one.
+    pendingTradeOffer: { id: 'old-cpu' } as never,
+    pendingTradeOffers: [{ id: 'old-cpu' } as never],
+    pendingCpuTrades: [{ id: 'old-cpu' } as never],
+    pendingUserTrades: [{ id: 'old-gm' } as never],
+    pendingThreeTeamTrades: [{ id: 'old-3' } as never],
   };
   const res = withSeededRandom(SEED + 3, () => startNextSeason(withOffer));
   assert.ok(res.ok && res.data);
@@ -2035,6 +2041,11 @@ test('startNextSeason: simulates the remaining FA days and resets for the new se
   assert.equal(next.league.salaryCap, Math.round(CAP * 1.03));
   assert.equal(next.offseason, null);
   assert.equal(next.playoffs, null);
+  assert.equal(next.pendingTradeOffer, null);
+  assert.deepEqual(next.pendingTradeOffers, []);
+  assert.deepEqual(next.pendingCpuTrades, []);
+  assert.deepEqual(next.pendingUserTrades, []);
+  assert.deepEqual(next.pendingThreeTeamTrades, []);
   assert.equal(getSeasonPhase(next), 'regular');
   assert.equal(next.userTeamId, w.userTeamId);
   assert.deepEqual(next.history, room.history);

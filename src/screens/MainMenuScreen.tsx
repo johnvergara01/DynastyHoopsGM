@@ -3,7 +3,10 @@ import { Image, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TextInpu
 import { DisplayText, Text } from '../components/AppText';
 import { TeamLogo } from '../components/TeamLogo';
 import { Button, Icon, IconButton, SectionLabel } from '../components/ui';
+import { HowToPlayModal } from '../components/HowToPlayModal';
+import { MODE_COPY } from '../app/helpCopy';
 import { hapticSelection } from '../app/haptics';
+import { tradeDeadlineDay } from '../engine/schedule';
 import type { LeagueSnapshot } from '../engine/types';
 import type { LeagueSlotInfo } from '../storage/leagueSlots';
 import { withAlpha, TYPE, type Theme, useTheme } from '../theme';
@@ -73,11 +76,17 @@ export function MainMenuScreen({
   const [mpOpen, setMpOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
   const [joinInput, setJoinInput] = useState('');
+  const [helpOpen, setHelpOpen] = useState(false);
   const userTeam =
     snapshot.teams.find((t) => t.id === snapshot.userTeamId) ?? snapshot.teams[0];
   const heroColor = userTeam && hasLeague ? userTeam.logo.primaryColor : theme.accent;
   const isMultiplayer = snapshot.league.multiplayer !== false;
   const trimmedJoinId = extractLeagueId(joinInput);
+  const deadlineDay = hasLeague && snapshot.schedule.length > 0
+    ? tradeDeadlineDay(snapshot.schedule)
+    : undefined;
+  const leagueIsMultiplayer =
+    cloudConfigured && snapshot.league.multiplayer !== false && hasLeague;
 
   // Active league first, then most recently saved.
   const sortedLeagues = useMemo(() => {
@@ -152,7 +161,9 @@ export function MainMenuScreen({
           </>
         ) : (
           <Text style={styles.emptyText}>
-            No league yet. Pick a mode, then choose your franchise.
+            {cloudConfigured
+              ? 'No league yet. Pick Single Player or Multiplayer, then choose your franchise.'
+              : 'No league yet. Start a Single Player league and choose your franchise.'}
           </Text>
         )}
 
@@ -183,6 +194,22 @@ export function MainMenuScreen({
             />
           )}
         </View>
+        <Text style={styles.hint}>
+          {cloudConfigured
+            ? `${MODE_COPY.singleHint}\n${MODE_COPY.multiplayerHint}`
+            : MODE_COPY.singleHint}
+        </Text>
+        <Button
+          label="HOW TO PLAY"
+          variant="secondary"
+          onPress={() => {
+            hapticSelection();
+            setHelpOpen(true);
+          }}
+          accessibilityLabel="Open How to Play guide"
+          style={styles.blockBtn}
+          textStyle={styles.actionBtnText}
+        />
 
         {mpOpen && (
           <View style={styles.mpPanel}>
@@ -198,7 +225,7 @@ export function MainMenuScreen({
               textStyle={styles.actionBtnText}
             />
             <Text style={styles.hint}>
-              Host a shared league — friends join with your League ID.
+              {MODE_COPY.createLeagueHint}
             </Text>
             <Button
               label={joinOpen ? 'HIDE JOIN' : 'JOIN LEAGUE'}
@@ -233,6 +260,11 @@ export function MainMenuScreen({
                   textStyle={styles.joinBtnText}
                 />
               </View>
+            )}
+            {joinOpen && (
+              <Text style={styles.hint}>
+                {MODE_COPY.joinLeagueHint}
+              </Text>
             )}
           </View>
         )}
@@ -312,6 +344,18 @@ export function MainMenuScreen({
     </KeyboardAvoidingView>
   );
 
+  const helpModal = (
+    <HowToPlayModal
+      visible={helpOpen}
+      onClose={() => setHelpOpen(false)}
+      theme={theme}
+      tradeDeadlineDay={deadlineDay}
+      cloudConfigured={cloudConfigured}
+      multiplayer={leagueIsMultiplayer}
+      bothModes={!hasLeague && cloudConfigured}
+    />
+  );
+
   if (theme.mode === 'dark') {
     return (
       <View style={styles.screen}>
@@ -320,6 +364,7 @@ export function MainMenuScreen({
         </View>
         {body}
         {settingsButton}
+        {helpModal}
       </View>
     );
   }
@@ -348,6 +393,7 @@ export function MainMenuScreen({
       />
       {body}
       {settingsButton}
+      {helpModal}
     </View>
   );
 }

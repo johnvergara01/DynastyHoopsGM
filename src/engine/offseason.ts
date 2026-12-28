@@ -23,6 +23,7 @@ import {
 } from './awardRace';
 import { refusesContract } from './morale';
 import { isTwoWayPlayer } from './twoWayRules';
+import { clampTeamRotationMinutes } from './rotation';
 import { FREE_AGENCY_DAYS, simulateFreeAgencyDay } from './freeAgency';
 import { emptyStats, recalculateOverall } from './generateLeague';
 import {
@@ -471,8 +472,10 @@ export function* beginOffseasonSteps(
   if (input.offseason) {
     // Already begun: never run awards, aging or the floor penalty twice.
     yield { label: 'Offseason already started', snapshot: input };
-    const existing = input.history?.[0] as SeasonHistoryEntry;
-    return { snapshot: input, summary: existing };
+    const existing = (input.history ?? []).find(
+      (h) => h.seasonYear === input.league.seasonYear
+    ) ?? input.history?.[0];
+    return { snapshot: input, summary: existing as SeasonHistoryEntry };
   }
   yield { label: 'Offseason: awards and season recap...', snapshot: input };
   // Make sure a champion exists (plays out anything the GM skipped)
@@ -990,7 +993,10 @@ export function* beginOffseasonSteps(
       }),
       players: finalPlayers,
       seasonGoals: goalResults.length > 0 ? goalResults : snapshot.seasonGoals,
-      history: [summary, ...(snapshot.history ?? [])],
+      history: [
+        summary,
+        ...(snapshot.history ?? []).filter((h) => h.seasonYear !== summary.seasonYear),
+      ],
       hallOfFame: [...newHofEntries, ...(snapshot.hallOfFame ?? [])],
       news: [
         ...newHofEntries.map((h) => ({
@@ -1643,8 +1649,12 @@ export function* startNextSeasonSteps(
   // Remove unsigned players below the hard floor, including newly generated
   // undrafted rookies. The annual voluntary roll already happened at season end.
   // Buyout blocks only last one season, so the new league year clears them.
+  const rotationSafePlayers = cpuDeals.teams.reduce(
+    (list, t) => clampTeamRotationMinutes(list, t.id),
+    cpuDeals.players
+  );
   const keptPlayers = clearBuyoutBlocks(
-    cpuDeals.players.filter(
+    rotationSafePlayers.filter(
       (p) => p.teamId !== null || !shouldRetire(p.age, p.ratings.overall)
     )
   );
@@ -1698,7 +1708,13 @@ export function* startNextSeasonSteps(
     futurePicks: cpuDeals.futurePicks,
     playoffs: null,
     offseason: null,
+    // Offers and proposals from the old league year expire at rollover: a
+    // proposal accepted after the year ends would use stale player/pick terms.
     pendingTradeOffer: null,
+    pendingTradeOffers: [],
+    pendingCpuTrades: [],
+    pendingUserTrades: [],
+    pendingThreeTeamTrades: [],
     waivers: [],
     prospectScouting: {},
     // Preview the next rookie class for the new season (the draft after this one).

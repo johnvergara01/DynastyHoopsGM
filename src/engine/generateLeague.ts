@@ -15,98 +15,13 @@ import {
   TRADE_STAR_OVR,
   VETERAN_MINIMUM_YEARS,
 } from './gmActions';
+import { FIRST_NAME_POOL as POOL_FIRST_NAMES, LAST_NAME_POOL as POOL_LAST_NAMES } from './names';
 
 const POSITIONS: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
 
-const FIRST_NAMES = [
-  'Marcus', 'Devon', 'Julian', 'Tariq', 'Nikola', 'Isaiah', 'Caleb', 'Malik', 'Lukas', 'Darius',
-  'Jalen', 'Andre', 'Kobe', 'Mateo', 'Rami', 'Soren', 'Trevon', 'Dante', 'Kieran', 'Gavin',
-  'Zion', 'Eli', 'Miles', 'Coby', 'Cam', 'Jaden', 'Tyrese', 'Cole', 'Evan', 'Lamar',
-  'Noah', 'Owen', 'Grant', 'Cedric', 'Benoit', 'Tomas', 'Kenji', 'Declan', 'Rory', 'Hector',
-  'Amari', 'Deandre', 'Jabari', 'Keegan', 'Moussa', 'Yves', 'Felix', 'Osman', 'Rayan', 'Zayd',
-  'Anthony', 'Bam', 'Brandin', 'CJ', 'Chet', 'Derrick', 'Domantas', 'Dray', 'Dylan', 'Fred',
-  'Gabe', 'Giannis', 'Ja', 'Jarrett', 'Jaylen', 'Jock', 'Jonas', 'Josh', 'Keldon', 'Klay',
-  'Kyrie', 'Lauri', 'LeBron', 'Luka', 'Mikal', 'Monte', 'Myles', 'Pascal', 'Peyton', 'RJ',
-  'Rudy', 'Santi', 'Scottie', 'Stephon', 'Tay', 'Trae', 'Tyler', 'Victor', 'Wendell', 'Xavier',
-  'Yanis', 'Zach', 'Aaron', 'Adrian', 'Alex', 'Alperen', 'Anfernee', 'Austin', 'Bennedict', 'Bo',
-  'Brandon', 'Brook', 'Cade', 'Caris', 'Chimezie', 'Collin', 'Conley', 'Day\'Ron', 'Deni', 'Devin',
-  'Dom', 'Drake', 'Eric', 'Franz', 'Gary', 'Grayson', 'Herbert', 'Immanuel', 'Jabari', 'Jaren',
-];
-
-const LAST_NAMES = [
-  'Vance', 'Brooks', 'Mercer', 'Alvarez', 'Kovac', 'Sterling', 'Thornton', 'Okafor', 'Lindqvist', 'Gobert',
-  'Hayes', 'Keller', 'Bautista', 'Morales', 'Sato', 'Reyes', 'Walsh', 'Patel', 'Bennett', 'Kowalski',
-  'Bauer', 'Diaz', 'Foster', 'Gomez', 'Howard', 'Jenkins', 'Kim', 'Lopez', 'Miller', 'Nelson',
-  'Ortiz', 'Park', 'Quinn', 'Ross', 'Santos', 'Turner', 'Vega', 'Walker', 'Young', 'Ziegler',
-  'Abdul', 'Acheampong', 'Adams', 'Agbaje', 'Aiyuk', 'Anderson', 'Antetokounmpo', 'Armstrong', 'Asik',
-  'Atkins', 'Avery', 'Bach', 'Baker', 'Banks', 'Barrett', 'Bass', 'Battle', 'Baxley', 'Bean',
-  'Beasley', 'Beck', 'Bell', 'Bello', 'Bey', 'Bibbs', 'Bird', 'Black', 'Blake', 'Bolivar',
-  'Bone', 'Booker', 'Boone', 'Boswell', 'Bowen', 'Boyd', 'Bradley', 'Bragg', 'Branch', 'Briscoe',
-  'Broome', 'Brown', 'Bryant', 'Buckley', 'Bullock', 'Burns', 'Burton', 'Butler', 'Byrd', 'Caldwell',
-  'Calhoun', 'Calloway', 'Camacho', 'Cameron', 'Campbell', 'Cane', 'Carter', 'Cash', 'Castillo',
-  'Chandler', 'Chapman', 'Chase', 'Chen', 'Cher', 'Chevalier', 'Chisolm', 'Christie', 'Clarke', 'Clay',
-  'Clifford', 'Coffey', 'Cohen', 'Coleman', 'Collier', 'Compton', 'Conley', 'Cook', 'Copeland', 'Corrigan',
-  'Cortez', 'Cousins', 'Craig', 'Cross', 'Cruz', 'Cunningham', 'Curley', 'Curry', 'Curtis', 'Cutler',
-  'Dailey', 'Dame', 'Dantley', 'Davis', 'Dawson', 'De Araujo', 'De La Cruz', 'Decker', 'Delgado', 'Dempsey',
-  'Denton', 'Desrosiers', 'Devine', 'Dixon', 'Dobbins', 'Dockery', 'Dolan', 'Donovan', 'Dorsey', 'Douglas',
-  'Drummond', 'Dudley', 'Duncan', 'Dunbar', 'Durant', 'Duval', 'Dwyer', 'Eagles', 'Easton',
-  'Edwards', 'Egan', 'Ekeler', 'Ellison', 'Ellis', 'Emery', 'Emeka', 'Ennis', 'Enyiocha', 'Ervin',
-  'Esposito', 'Ewing', 'Ezell', 'Fairchild', 'Falk', 'Farmer', 'Faulkner', 'Fernandez', 'Ferris', 'Fielder',
-  'Finch', 'Fischer', 'Fitzgerald', 'Fleming', 'Flores', 'Flynn', 'Foreman', 'Forrest', 'Fountain', 'Fox',
-  'Frances', 'Franklin', 'Frazier', 'Freeman', 'Frost', 'Frye', 'Fuller', 'Funches', 'Furman', 'Gaines',
-  'Gallagher', 'Galloway', 'Gant', 'Garcia', 'Gardner', 'Garrett', 'Garrison', 'Gauthier', 'Gearhart', 'George',
-  'Gibbs', 'Gibson', 'Gilbert', 'Giles', 'Gill', 'Gillespie', 'Glenn', 'Godfrey', 'Goldman', 'Goodman',
-  'Gordon', 'Graham', 'Grant', 'Graves', 'Grayson', 'Green', 'Greene', 'Griffin', 'Griffith', 'Groves',
-  'Guerrero', 'Guilfoyle', 'Gunter', 'Gutierrez', 'Haines', 'Haley', 'Hamilton', 'Hampton', 'Han', 'Hardaway',
-  'Harding', 'Hargrove', 'Harmon', 'Harris', 'Harrison', 'Hart', 'Harvey', 'Hawkins', 'Hayden', 'Henderson',
-  'Hendrix', 'Herrera', 'Hickman', 'Higgins', 'Hill', 'Hines', 'Hobbs', 'Hoffman', 'Hogan', 'Holland',
-  'Holloway', 'Holmes', 'Holt', 'Hook', 'Hoover', 'Hornsby', 'Houck', 'Hubbard', 'Hudson', 'Hughes',
-  'Hull', 'Hunt', 'Huntley', 'Huskins', 'Hutchinson', 'Hyde', 'Iglesias', 'Ingram', 'Ireland', 'Irving',
-  'Isbell', 'Izzo', 'Jackson', 'Jacobs', 'Jaffe', 'James', 'Jarvis', 'Jean-Baptiste', 'Jefferson', 'Jennings',
-  'Jimenez', 'Johnson', 'Johnston', 'Jones', 'Jordan', 'Joseph', 'Joyce', 'Judge', 'Kane',
-  'Kavanagh', 'Kemp', 'Kendrick', 'Kennedy', 'Kerr', 'Keys', 'Kidd', 'Kilmer',
-  'King', 'Kinney', 'Kirk', 'Kirkland', 'Kissel', 'Knight', 'Kobe', 'Koch', 'Kruger', 'Kucharski',
-  'LaBella', 'Lambert', 'Lane', 'Lang', 'Langford', 'Larkin', 'Larson', 'Lawrence', 'Lawson', 'Leach',
-  'Lee', 'Leonard', 'Lester', 'Lewis', 'Lindberg', 'Lindsey', 'Little', 'Livingston', 'Lloyd', 'Logan',
-  'Long', 'Love', 'Lowery', 'Lucas', 'Lynch', 'Mabee', 'MacDonald', 'Mack', 'Madison',
-  'Mahoney', 'Major', 'Malone', 'Mann', 'Manning', 'Marquez', 'Marsh', 'Marshall', 'Martin', 'Martinez',
-  'Maslin', 'Massie', 'Mathis', 'Matthews', 'Maxwell', 'May', 'McAllister', 'McBride', 'McCall', 'McCarthy',
-  'McClain', 'McConnell', 'McCoy', 'McDermott', 'McDonald', 'McGee', 'McGrath', 'McKay', 'McKinney', 'McLean',
-  'McLeod', 'McMahon', 'McNeil', 'Meadows', 'Means', 'Medina', 'Meeks', 'Mejia', 'Melton',   'Mendoza', 'Merritt', 'Meyer', 'Miles', 'Mills', 'Molina', 'Monroe', 'Montgomery', 'Moore', 'Mora',
-  'Moreland', 'Morrison', 'Morrissey', 'Moses', 'Mosley', 'Moss', 'Muller', 'Munoz', 'Murphy', 'Murray',
-  'Musselman', 'Nabors', 'Nakamura', 'Napier', 'Nash', 'Navarro', 'Neal', 'Neely', 'Newman',
-  'Newton', 'Nguyen', 'Nichols', 'Nightingale', 'Niles', 'Noble', 'Nolan', 'Norris', 'North', 'Nunn',
-  'Obi', 'Obrien', 'Odell', 'Ogden', 'O\'Brien', 'Olson', 'Olsen', 'Omar',
-  'Oneal', 'Opala', 'Ortega', 'Osborne', 'Osei', 'Owen', 'Pace', 'Packer', 'Page',
-  'Palmer', 'Parker', 'Parsons', 'Patterson', 'Patton', 'Pauley', 'Payne', 'Pearson', 'Peebles', 'Pena',
-  'Pennington', 'Perkins', 'Perrin', 'Perry', 'Person', 'Peterson', 'Phelps', 'Pickett', 'Pierce', 'Pike',
-  'Pinckney', 'Pinto', 'Pittman', 'Plummer', 'Poole', 'Porter', 'Posey', 'Potter', 'Powell', 'Pratt',
-  'Preston', 'Prince', 'Prior', 'Pruitt', 'Puckett', 'Pulley', 'Quintero', 'Ramirez', 'Randolph', 'Ransom',
-  'Ratliff', 'Ray', 'Raymond', 'Redmond', 'Reed', 'Reeves', 'Reid', 'Rhodes', 'Rice', 'Richards',
-  'Richardson', 'Riddle', 'Riggins', 'Riley', 'Rios', 'Ripley', 'Rivera', 'Robbins', 'Roberson', 'Roberts',
-  'Robertson', 'Robinson', 'Rogers', 'Rojas', 'Rollins', 'Romano', 'Rooker', 'Rooney', 'Rosario', 'Rosen',
-  'Roth', 'Rowe', 'Rowland', 'Royce', 'Ruiz', 'Runyon', 'Russell', 'Ryan', 'Sampson',
-  'Sanchez', 'Sanders', 'Sanford', 'Santana', 'Santiago', 'Sarmiento', 'Savage', 'Sawyer', 'Schmidt',
-  'Schneider', 'Scott', 'Scruggs', 'Seabrook', 'Sears', 'Sellers', 'Settles', 'Shade', 'Shannon', 'Sharp',
-  'Shaw', 'Shea', 'Sheffield', 'Shepard', 'Shephard', 'Sheridan', 'Sherman', 'Shields', 'Short', 'Shuler',
-  'Sikes', 'Silva', 'Simmons', 'Simpson', 'Singleton', 'Slater', 'Slayton', 'Smart', 'Smith', 'Snipes',
-  'Snow', 'Snyder', 'Solis', 'Soto', 'South', 'Spencer', 'St. John', 'Stallworth', 'Stanley',
-  'Stanton', 'Starks', 'Starr', 'Steele', 'Stephens', 'Stevens', 'Stewart', 'Stone', 'Stout', 'Strickland',
-  'Strong', 'Stuart', 'Styles', 'Suggs', 'Sumner', 'Sutton', 'Sweeney', 'Swift', 'Sykes', 'Talley',
-  'Tanner', 'Tapley', 'Taylor', 'Temple', 'Tennant', 'Terrell', 'Thompson', 'Thorne', 'Thorpe', 'Tiller',
-  'Todd', 'Townsend', 'Travis', 'Trevino', 'Trice', 'Triplett', 'Trujillo', 'Trull', 'Tucker', 'Turpin',
-  'Tyler', 'Tyson', 'Underwood', 'Valdez', 'Valentine', 'Valerio', 'VanDyke',
-  'Venable', 'Ventura', 'Verdugo', 'Vickers', 'Vincent', 'Volpe', 'Wade', 'Wagner', 'Wainwright', 'Wakefield',
-  'Wallace', 'Walls', 'Walters', 'Walton', 'Warfield', 'Warner', 'Warren', 'Washington', 'Watkins',
-  'Watson', 'Watts', 'Wayne', 'Webb', 'Webster', 'Weeks', 'Weiss', 'Welch', 'Wells', 'West',
-  'Westbrook', 'Wheeler', 'Whitaker', 'White', 'Whitfield', 'Whitley', 'Whittaker', 'Wiggins', 'Wilcox', 'Wiley',
-  'Wilkerson', 'Will', 'Williams', 'Willis', 'Wilson', 'Winters', 'Wirth', 'Wise', 'Witherspoon', 'Wolf',
-  'Wolfe', 'Womack', 'Wood', 'Woodard', 'Woodson', 'Woods', 'Wright', 'Wyatt', 'Yates',
-  'Zamora', 'Zanders', 'Zell', 'Zepeda', 'Zhang', 'Zimmerman', 'Zorn', 'Zuniga',
-];
-
-const FIRST_NAME_POOL = [...new Set(FIRST_NAMES)];
-const LAST_NAME_POOL = [...new Set(LAST_NAMES)];
+// Name pools live in names.ts with heritage hints for portraits.
+const FIRST_NAME_POOL: string[] = [...POOL_FIRST_NAMES];
+const LAST_NAME_POOL: string[] = [...POOL_LAST_NAMES];
 
 /** Draw a first+last name pair that hasn't been used this league. */
 function drawName(usedNames: Set<string>): { firstName: string; lastName: string } {

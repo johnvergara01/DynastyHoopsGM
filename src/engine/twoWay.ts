@@ -8,6 +8,7 @@ import {
 } from './gmActions';
 import { refusesContract } from './morale';
 import { isTwoWayPlayer } from './twoWayRules';
+import { addRotationMinutes } from './rotation';
 import type { Player, Team } from './types';
 
 export { isTwoWayPlayer };
@@ -98,7 +99,7 @@ export function signTwoWayContract(
       ? {
           ...p,
           teamId,
-          rotationMinutes: 8,
+          rotationMinutes: addRotationMinutes(players, teamId, 8),
           fatigue: 0,
           contract: {
             ...buildContract(p.age, salary, 1),

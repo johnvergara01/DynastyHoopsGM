@@ -38,6 +38,10 @@ describe('OnboardingModal', () => {
     expect(screen.getByText('Welcome to Dynasty Hoops GM')).toBeTruthy();
     expect(screen.getByText('TEAM QUALITY')).toBeTruthy();
     expect(screen.getByText('CHOOSE YOUR FRANCHISE')).toBeTruthy();
+    expect(screen.getByText('Team quality sets how strong your starting roster is.')).toBeTruthy();
+    expect(
+      screen.getByText('Open How to Play on the main menu or in Settings anytime for the full guide.')
+    ).toBeTruthy();
 
     await fireEvent.press(screen.getByText('Contender'));
     expect(onSelectQuality).toHaveBeenCalledWith('contender');
@@ -47,6 +51,34 @@ describe('OnboardingModal', () => {
 
     await fireEvent.press(screen.getByText('Start Managing'));
     expect(onDismiss).toHaveBeenCalled();
+  });
+
+  test('locks Start until a team is picked and offers Cancel without dealing', async () => {
+    const onDismiss = jest.fn();
+    const onCancel = jest.fn();
+    await render(
+      <OnboardingModal
+        visible
+        teams={makeTestTeams()}
+        userTeamId={USER_TEAM_ID}
+        teamQuality="random"
+        picked={false}
+        onSelectQuality={jest.fn()}
+        onPickTeam={jest.fn()}
+        onDismiss={onDismiss}
+        onCancel={onCancel}
+        theme={theme}
+      />
+    );
+
+    expect(screen.queryByText('Start Managing')).toBeNull();
+    expect(screen.getByLabelText('Pick a Team to Start')).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('Pick a Team to Start'));
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    await fireEvent.press(screen.getByLabelText('Cancel team selection'));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onDismiss).not.toHaveBeenCalled();
   });
 });
 
@@ -66,6 +98,36 @@ test('multiplayer onboarding hides team quality', async () => {
   );
   expect(screen.queryByText('TEAM QUALITY')).toBeNull();
   expect(screen.getByText('CHOOSE YOUR FRANCHISE')).toBeTruthy();
+});
+
+test('multiplayer onboarding marks teams claimed by another GM and blocks them', async () => {
+  const onPickTeam = jest.fn();
+  const teams = makeTestTeams().map((t) =>
+    t.id === 'T2' ? { ...t, ownerUserId: 'gm-other' } : t
+  );
+  await render(
+    <OnboardingModal
+      visible
+      teams={teams}
+      userTeamId={USER_TEAM_ID}
+      teamQuality="random"
+      multiplayer
+      playerId="gm-me"
+      onSelectQuality={jest.fn()}
+      onPickTeam={onPickTeam}
+      onDismiss={jest.fn()}
+      theme={theme}
+    />
+  );
+
+  expect(screen.getByText('OTHER GM')).toBeTruthy();
+  const claimed = screen.getByLabelText('Harbor Comets, managed by another GM');
+  expect(claimed.props.accessibilityState).toMatchObject({ disabled: true });
+  await fireEvent.press(claimed);
+  expect(onPickTeam).not.toHaveBeenCalled();
+
+  await fireEvent.press(screen.getByLabelText('Metro Dynamos'));
+  expect(onPickTeam).toHaveBeenCalledWith(USER_TEAM_ID);
 });
 
 describe('SettingsModal', () => {
@@ -97,6 +159,60 @@ describe('SettingsModal', () => {
     await fireEvent.press(screen.getByText('Harbor Comets (9-8)'));
     expect(onSelectUserTeam).toHaveBeenCalledWith('T2');
     expect(onClose).toHaveBeenCalled();
+  });
+
+  test('settings opened from the main menu shows app preferences and help only', async () => {
+    await render(
+      <SettingsModal
+        visible
+        onClose={jest.fn()}
+        snapshot={makeTestLeague()}
+        hasLeague={false}
+        fromMainMenu
+        isCloudConfigured
+        cloudOffline={false}
+        isSyncing={false}
+        onSyncServer={jest.fn()}
+        onJoinCloudLeague={jest.fn()}
+        onSelectUserTeam={jest.fn()}
+        playerId="mp-test"
+        onBackToMainMenu={undefined}
+      />
+    );
+
+    expect(screen.getByText('APPEARANCE')).toBeTruthy();
+    expect(screen.getByText('FEEDBACK')).toBeTruthy();
+    expect(screen.getByText('HELP')).toBeTruthy();
+    expect(screen.getByText('How to Play')).toBeTruthy();
+    expect(screen.queryByText('Metro Dynamos')).toBeNull();
+    expect(screen.queryByText('FRANCHISE')).toBeNull();
+    expect(screen.queryByText('LEAGUE & CLOUD')).toBeNull();
+    expect(screen.queryByText('SIMULATION')).toBeNull();
+    expect(screen.queryByLabelText('Change team')).toBeNull();
+    expect(screen.queryByLabelText('Show debug options')).toBeNull();
+    expect(screen.queryByText('Sync server')).toBeNull();
+  });
+
+  test('How to Play hides multiplayer guidance when cloud is not configured', async () => {
+    await render(
+      <SettingsModal
+        visible
+        onClose={jest.fn()}
+        snapshot={makeTestLeague()}
+        hasLeague={false}
+        isCloudConfigured={false}
+        cloudOffline={false}
+        isSyncing={false}
+        onSyncServer={jest.fn()}
+        onJoinCloudLeague={jest.fn()}
+      />
+    );
+
+    await fireEvent.press(screen.getByLabelText('How to Play'));
+    expect(screen.getByText('THE LOOP')).toBeTruthy();
+    expect(screen.getByText(/In Single Player you advance at your own pace/)).toBeTruthy();
+    expect(screen.queryByText('PLAYING WITH FRIENDS')).toBeNull();
+    expect(screen.queryByText(/Multiplayer leagues run on the server clock/)).toBeNull();
   });
 
   test('auto-stop long sims toggle lives in settings', async () => {
@@ -335,7 +451,7 @@ describe('SettingsModal', () => {
       screen.getByPlaceholderText('Paste league code or ID'),
       'Join my league! League ID: league-abc123 — see you there'
     );
-    await fireEvent.press(screen.getByLabelText('Pull league'));
+    await fireEvent.press(screen.getByLabelText('Join league'));
     expect(onJoinCloudLeague).toHaveBeenCalledWith('league-abc123');
   });
 
@@ -384,6 +500,52 @@ describe('SettingsModal', () => {
     expect(screen.queryByLabelText('Auto-stop long sims on')).toBeNull();
     expect(screen.queryByText('SIMULATION')).toBeNull();
   });
+
+  test('single-player settings shows Backup & restore, not Sync server, with the current tour and hint copy', async () => {
+    const local = makeTestLeague();
+    local.league.multiplayer = false;
+    await render(
+      <SettingsModal
+        visible
+        onClose={jest.fn()}
+        snapshot={local}
+        hasLeague
+        isCloudConfigured
+        cloudOffline={false}
+        isSyncing={false}
+        onSyncServer={jest.fn()}
+        onJoinCloudLeague={jest.fn()}
+        onReplayHubTour={jest.fn()}
+        playerId="mp-test"
+      />
+    );
+
+    expect(screen.getByText('Backup & restore')).toBeTruthy();
+    expect(screen.queryByText('Sync server')).toBeNull();
+    expect(screen.getByText('Replay hub tour')).toBeTruthy();
+    expect(screen.getByLabelText('Replay Hub tour')).toBeTruthy();
+    expect(screen.getByText('Adds text labels and borders to win/loss results.')).toBeTruthy();
+  });
+
+  test('shared-league settings shows Sync server and hides Backup & restore', async () => {
+    await render(
+      <SettingsModal
+        visible
+        onClose={jest.fn()}
+        snapshot={makeTestLeague()}
+        hasLeague
+        isCloudConfigured
+        cloudOffline={false}
+        isSyncing={false}
+        onSyncServer={jest.fn()}
+        onJoinCloudLeague={jest.fn()}
+        playerId="mp-test"
+      />
+    );
+
+    expect(screen.getByText('Sync server')).toBeTruthy();
+    expect(screen.queryByText('Backup & restore')).toBeNull();
+  });
 });
 
 describe('MainMenuScreen', () => {
@@ -405,6 +567,8 @@ describe('MainMenuScreen', () => {
     const onNewLeague = jest.fn();
     await render(<MainMenuScreen {...menuProps} onNewLeague={onNewLeague} />);
 
+    expect(screen.getByText(/Single Player: offline on this device/)).toBeTruthy();
+    expect(screen.getByText(/Multiplayer: shared league on a server clock/)).toBeTruthy();
     await fireEvent.press(screen.getByLabelText('Start single player league'));
     expect(onNewLeague).toHaveBeenCalledWith('single');
 
@@ -444,6 +608,31 @@ describe('MainMenuScreen', () => {
     );
     expect(screen.getByText('MULTIPLAYER LEAGUE')).toBeTruthy();
     expect(screen.getByLabelText('Continue season')).toBeTruthy();
+  });
+
+  test('opens How to Play from the main menu and shows both modes before a league exists', async () => {
+    await render(<MainMenuScreen {...menuProps} />);
+    await fireEvent.press(screen.getByLabelText('Open How to Play guide'));
+    expect(screen.getByText('How to Play')).toBeTruthy();
+    expect(screen.getByText('THE LOOP')).toBeTruthy();
+    expect(screen.getByText(/In Single Player you advance at your own pace/)).toBeTruthy();
+    expect(screen.getByText(/Multiplayer leagues run on the server clock/)).toBeTruthy();
+    expect(screen.getByText('PLAYING WITH FRIENDS')).toBeTruthy();
+  });
+
+  test('single-player league guide hides Multiplayer guidance on the main menu', async () => {
+    const snap = makeTestLeague();
+    await render(
+      <MainMenuScreen
+        {...menuProps}
+        snapshot={{ ...snap, league: { ...snap.league, multiplayer: false } }}
+        hasLeague
+      />
+    );
+    await fireEvent.press(screen.getByLabelText('Open How to Play guide'));
+    expect(screen.getByText(/In Single Player you advance at your own pace/)).toBeTruthy();
+    expect(screen.queryByText('PLAYING WITH FRIENDS')).toBeNull();
+    expect(screen.queryByText(/Multiplayer leagues run on the server clock/)).toBeNull();
   });
 });
 

@@ -61,6 +61,32 @@ export function useCatchUpServerDays(controller: PersistController) {
       // Single-player leagues (`multiplayer === false`) stay fully local.
       const leagueCloud = isSupabaseConfigured && snap.league.multiplayer !== false;
       let serverTime = await fetchServerTime(leagueCloud);
+      if (leagueCloud) {
+        await controller.chain;
+        if (controller.conflictPromptOpen) {
+          return { snapshot: cur, boxScores: curBoxes, daysSimulated, serverTime, saveFailed, saveError };
+        }
+        if (controller.hasPendingPush()) {
+          // An offline change (from this session or a previous launch) must
+          // be pushed / rebased before any pull or simulation can replace it.
+          await controller.retryPendingPush();
+          const latest =
+            controller.latest && controller.latest.league.id === snap.league.id
+              ? controller.latest
+              : cur;
+          if (latest !== cur) {
+            cur = latest;
+            curBoxes = { ...curBoxes, ...(cur.sharedBoxScores ?? {}) };
+          }
+          if (controller.conflictPromptOpen || controller.hasPendingPush()) {
+            return { snapshot: cur, boxScores: curBoxes, daysSimulated, serverTime, saveFailed, saveError };
+          }
+          if (snap.league.serverManagedClock) {
+            // retryPendingPush already synced / merged the newest snapshot.
+            return { snapshot: cur, boxScores: curBoxes, daysSimulated, serverTime, saveFailed, saveError };
+          }
+        }
+      }
       if (leagueCloud && snap.league.serverManagedClock) {
         const seq = controller.seq;
         await controller.chain;
@@ -97,6 +123,7 @@ export function useCatchUpServerDays(controller: PersistController) {
           }
           controller.recordCloudRev(cur);
           controller.markCloudSynced(cur);
+          controller.clearPendingPush();
           return {
             snapshot: cur,
             boxScores: curBoxes,
@@ -137,11 +164,21 @@ export function useCatchUpServerDays(controller: PersistController) {
         if (leagueCloud) {
           if (res.conflict) controller.setOffline(false);
           else if (res.cloudSynced !== undefined) controller.setOffline(!res.cloudSynced);
+          if (!res.conflict && res.cloudSynced === false && res.daysSimulated > 0) {
+            // Simulated locally but the cloud push failed: keep it queued so a
+            // later pull cannot silently replace those days.
+            controller.markPendingPush(cur);
+          }
         }
         // Keep the cloud revision and synced snapshot in step with catch-up
         // (push, pull-on-conflict, or an unchanged local mode snapshot).
         controller.recordCloudRev(cur);
         if (res.cloudSynced === true || res.conflict) {
+          controller.clearPendingPush();
+          controller.markCloudSynced(cur);
+        } else if (leagueCloud && res.cloudSynced === undefined && res.daysSimulated === 0) {
+          // Nothing was pushed or simulated: cur is the freshly pulled cloud row
+          // (or the already-synced local copy), so it is the new merge base.
           controller.markCloudSynced(cur);
         }
         if (res.daysSimulated === 0) break;

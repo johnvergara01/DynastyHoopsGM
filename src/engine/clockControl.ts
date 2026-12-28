@@ -58,6 +58,25 @@ export function ensureLeagueCommissioner(
   };
 }
 
+/**
+ * True when this device may advance league time by hand (sim game days,
+ * sim playoffs, advance offseason phases, start the season). Single-player
+ * leagues always can; shared leagues only the commissioner, and only while
+ * the league is not on the server clock — a managed clock advances itself
+ * and the commissioner uses clock commands instead.
+ */
+export function canAdvanceLeagueTime(
+  snapshot: LeagueSnapshot,
+  userId: string | null | undefined
+): boolean {
+  if (snapshot.league.multiplayer === false) return true;
+  if (snapshot.league.serverManagedClock) return false;
+  // A shared league with no claimed GMs is effectively single-player — the
+  // local user must still be able to sim it.
+  if (!snapshot.teams.some((t) => t.ownerUserId)) return true;
+  return isLeagueCommissioner(snapshot, userId);
+}
+
 export interface LeagueRuleResult {
   ok: boolean;
   error?: string;
@@ -160,11 +179,14 @@ export function requestClockCommand(
   };
 }
 
+/** Fast-forward simulates this many game days in the regular season and playoffs. */
+export const FAST_FORWARD_GAME_DAYS = 5;
+
 export interface AppliedClockCommand {
   snapshot: LeagueSnapshot;
   /** True when an authorized 'advance' command should force one league step. */
   advance: boolean;
-  /** True when an authorized 'fastForward' command should run offseason steps until the draft or new season. */
+  /** True when an authorized 'fastForward' command should run offseason steps until the draft or new season, or simulate FAST_FORWARD_GAME_DAYS game days. */
   fastForward: boolean;
   /** True when a pending command was present (and cleared). */
   consumed: boolean;

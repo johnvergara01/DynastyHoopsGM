@@ -6,11 +6,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  FALLBACK_HERITAGE_WEIGHTS,
   getPlayerPortrait,
   heritageForLastName,
   mixHex,
+  surnameHeritageWeights,
   type PortraitAccessories,
 } from '../src/engine/portrait';
+import { LAST_NAMES } from '../src/engine/names';
 
 function subject(lastName: string, id = 'p1', age = 27) {
   return { id, firstName: 'Test', lastName, age, position: 'SG' as const };
@@ -30,6 +33,12 @@ test('heritageForLastName: Asian, South Asian, Black, Hispanic and European name
   assert.equal(heritageForLastName('Abdul'), 'middleEastern');
   assert.equal(heritageForLastName('Kowalski'), 'white');
   assert.equal(heritageForLastName('Lindqvist'), 'white');
+  // Shared surnames lean one way but keep weights for the other groups.
+  assert.equal(heritageForLastName('Brown'), 'black');
+  assert.equal(heritageForLastName('Jackson'), 'black');
+  assert.equal(heritageForLastName('Lee'), 'eastAsian');
+  assert.equal(heritageForLastName('Khan'), 'southAsian');
+  assert.equal(heritageForLastName('Omar'), 'middleEastern');
   // Case, spaces, apostrophes and hyphens are ignored.
   assert.equal(heritageForLastName("  o'brien "), 'white');
   assert.equal(heritageForLastName('de la cruz'), 'hispanic');
@@ -77,6 +86,60 @@ test('getPlayerPortrait: different players get varied looks and accessories', ()
   assert.ok(skins.size >= 3, 'skin tones vary between players');
   assert.ok(hairs.size >= 4, 'hair styles vary between players');
   assert.ok(withAccessory > 5, 'some players wear accessories');
+});
+
+test('getPlayerPortrait: shared surnames use seeded, weighted heritage', () => {
+  assert.deepEqual(surnameHeritageWeights('Brown'), { black: 0.55, white: 0.4, hispanic: 0.05 });
+  assert.deepEqual(surnameHeritageWeights('Lee'), { eastAsian: 0.7, white: 0.25, black: 0.05 });
+  assert.deepEqual(surnameHeritageWeights('Kowalski'), { white: 1 });
+  assert.deepEqual(surnameHeritageWeights('Not-A-Real-Surname'), FALLBACK_HERITAGE_WEIGHTS);
+
+  // Same surname, different players: the seed splits Brown across Black and White.
+  const brownHeritages = new Set(
+    Array.from(
+      { length: 60 },
+      (_, i) =>
+        getPlayerPortrait({ id: `brown-${i}`, firstName: 'A', lastName: 'Brown', age: 26, position: 'SG' })
+          .heritage
+    )
+  );
+  assert.ok(brownHeritages.has('black'));
+  assert.ok(brownHeritages.has('white'));
+
+  // A fixed surname group stays fixed for every seed.
+  for (let i = 0; i < 20; i++) {
+    const p = getPlayerPortrait({ id: `kow-${i}`, firstName: 'A', lastName: 'Kowalski', age: 26, position: 'SG' });
+    assert.equal(p.heritage, 'white');
+  }
+
+  // Unknown surnames no longer default to only one look.
+  const unknown = new Set(
+    Array.from(
+      { length: 60 },
+      (_, i) =>
+        getPlayerPortrait({ id: `unknown-${i}`, firstName: 'A', lastName: 'Xyzzy', age: 26, position: 'SG' })
+          .heritage
+    )
+  );
+  assert.ok(unknown.size >= 3, `fallback spread ${[...unknown].join(', ')}`);
+});
+
+test('surname pool has heritage weights and a balanced spread', () => {
+  assert.ok(LAST_NAMES.length >= 1000, `pool is ${LAST_NAMES.length}`);
+  const totals: Record<string, number> = {};
+  for (const entry of LAST_NAMES) {
+    const values = Object.values(entry.heritage);
+    assert.ok(values.length > 0, `${entry.name} needs heritage weights`);
+    assert.ok(values.every((w) => (w ?? 0) > 0), `${entry.name} weights must be positive`);
+    for (const [h, w] of Object.entries(entry.heritage)) totals[h] = (totals[h] ?? 0) + (w ?? 0);
+  }
+  const share = (h: string) => (totals[h] ?? 0) / LAST_NAMES.length;
+  assert.ok(share('white') < 0.4, `white share ${share('white').toFixed(3)}`);
+  assert.ok(share('black') > 0.25, `black share ${share('black').toFixed(3)}`);
+  assert.ok(share('hispanic') > 0.15, `hispanic share ${share('hispanic').toFixed(3)}`);
+  assert.ok(share('eastAsian') > 0.05, `eastAsian share ${share('eastAsian').toFixed(3)}`);
+  assert.ok(share('southAsian') > 0.03, `southAsian share ${share('southAsian').toFixed(3)}`);
+  assert.ok(share('middleEastern') > 0.03, `middleEastern share ${share('middleEastern').toFixed(3)}`);
 });
 
 test('getPlayerPortrait: older players can go gray or bald, and mixHex blends colors', () => {

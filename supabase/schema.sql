@@ -49,6 +49,7 @@ $$;
 grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on public.leagues to anon, authenticated;
 grant select, insert on public.league_members to anon, authenticated;
+grant select, insert, update, delete on public.league_members to service_role;
 grant execute on function public.get_server_time() to anon, authenticated;
 
 -- Enable Row Level Security (adjust policies for your auth model)
@@ -104,7 +105,7 @@ create policy "Shared box score access"
   using ((select auth.role()) in ('anon', 'authenticated'))
   with check ((select auth.role()) in ('anon', 'authenticated'));
 
-grant select, insert, update, delete on public.league_shared_box_scores to anon, authenticated;
+grant select, insert, update, delete on public.league_shared_box_scores to anon, authenticated, service_role;
 
 -- Tick-scheduling columns: the per-minute clock only fetches leagues that can
 -- actually need work — a due sim step (next_sim_timestamp), the live draft
@@ -148,7 +149,7 @@ create policy "Shared box score game access"
   using ((select auth.role()) in ('anon', 'authenticated'))
   with check ((select auth.role()) in ('anon', 'authenticated'));
 
-grant select, insert, update, delete on public.league_box_scores to anon, authenticated;
+grant select, insert, update, delete on public.league_box_scores to anon, authenticated, service_role;
 
 -- Realtime pings: postgres_changes broadcasts the FULL row, which for leagues
 -- means ~400KB of state_json per tick per subscriber — the client only needs
@@ -169,7 +170,7 @@ create policy "Shared rev ping access"
   using ((select auth.role()) in ('anon', 'authenticated'))
   with check ((select auth.role()) in ('anon', 'authenticated'));
 
-grant select, insert, update, delete on public.league_rev_pings to anon, authenticated;
+grant select, insert, update, delete on public.league_rev_pings to anon, authenticated, service_role;
 
 create or replace function public.league_rev_ping()
 returns trigger
@@ -237,6 +238,7 @@ create table if not exists public.clock_config (
 );
 
 alter table public.clock_config enable row level security;
+grant select, insert, update, delete on public.clock_config to service_role;
 
 -- Schedule the edge function every minute via pg_cron + pg_net. The job reads
 -- its endpoint and headers from clock_config at run time, so re-pointing the

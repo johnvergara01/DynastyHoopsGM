@@ -258,6 +258,8 @@ export interface LeagueSnapshot {
   pendingCpuTrades?: PendingCpuTrade[];
   /** User-to-user trade proposals waiting for the receiving GM's answer. */
   pendingUserTrades?: PendingUserTrade[];
+  /** One-time alerts for push delivery (e.g. a proposed trade was accepted). */
+  leagueAlerts?: LeagueAlert[];
   pendingThreeTeamTrades?: PendingThreeTeamTrade[];
   /** Recent shared game results for leagues advanced by the scheduled clock. */
   sharedBoxScores?: Record<string, import('./simulateGame').GameSimulationResult>;
@@ -274,6 +276,17 @@ export interface PendingThreeTeamTrade {
   approvedTeamIds: string[];
   submittedAt: string;
   seasonYear: number;
+}
+
+/** A one-time league alert queued for the recipient team's device push. */
+export interface LeagueAlert {
+  id: string;
+  /** Team that should receive the notification (the trade proposer). */
+  teamId: string;
+  kind: 'trade-accepted' | 'trade-declined';
+  title: string;
+  body: string;
+  createdAt: string;
 }
 
 /** A trade offer from one user-controlled team to another, pending accept/reject. */

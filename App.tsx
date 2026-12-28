@@ -25,11 +25,11 @@ import {
   extendPlayerContract,
   signFreeAgent,
   toggleStarter,
-  updatePlayerMinutes,
 } from './src/engine/gmActions';
 import type { TradeFinderPackage } from './src/engine/gmActions';
 import { getTradeableDraftPicks, syncDraftOrderWithPicks } from './src/engine/draft';
 import {
+  canAdvanceLeagueTime,
   ensureLeagueCommissioner,
   requestClockCommand,
   setLeagueDraftTimerMinutes,
@@ -73,6 +73,7 @@ import {
   LeagueNewsItem,
   LeagueSnapshot,
   PickProtection,
+  Team,
   TeamStrategy,
   TradeHistoryEntry,
   TrainingFocus,
@@ -97,6 +98,7 @@ import {
   fetchSharedBoxScores,
   forcePushSnapshotToCloud,
   getOrCreatePlayerId,
+  getUnsyncedCloudFlag,
   isSlotOccupied,
   listStoredBoxScoreIds,
   loadLocalBoxScore,
@@ -121,6 +123,7 @@ import {
   ServerTimeResult,
   setActiveSlot,
   setActiveStorageNamespace,
+  setUnsyncedCloudFlag,
   subscribeLeagueUpdates,
   type LeagueSlotInfo,
 } from './src/storage/hybridStore';
@@ -135,7 +138,14 @@ import {
   loadAppSettings,
   saveAppSettings,
   type AppSettings,
+  type ChecklistState,
 } from './src/app/appSettings';
+import {
+  isStarterChecklistComplete,
+  normalizeStarterDone,
+  type StarterChecklistId,
+} from './src/app/checklistState';
+import { applyMinutesChange, applyMinutesChanges } from './src/app/lineupRules';
 import { hapticSelection, setHapticsEnabled } from './src/app/haptics';
 import { requestSimReminderPermission, syncSimReminder } from './src/app/localNotifications';
 import { BusyOverlay } from './src/app/BusyOverlay';
@@ -174,6 +184,25 @@ import {
 
 /** Stable empty defaults so memoized screens do not rebuild on every render. */
 const EMPTY_IDS: string[] = [];
+
+/** Removes an alerts token from a team (the device that registered it no longer manages it). */
+function dropPushToken(team: Team): Team {
+  if (!team.draftPushToken) return team;
+  const copy = { ...team };
+  delete copy.draftPushToken;
+  return copy;
+}
+
+/** Claims a team for this GM; a stale alerts token from an earlier owner is cleared. */
+function claimTeamForGm(team: Team, gmId: string): Team {
+  if (team.ownerUserId === gmId) return team;
+  return { ...dropPushToken(team), ownerUserId: gmId };
+}
+
+/** Releases a GM's claim and clears the alerts token tied to the old device. */
+function releaseTeamClaim(team: Team): Team {
+  return { ...dropPushToken(team), ownerUserId: null };
+}
 
 export default function App() {
   const [fontsLoaded, fontError] = useFonts({ BebasNeue_400Regular });
@@ -227,7 +256,7 @@ export default function App() {
           setActiveTab('league');
           setShowMainMenu(false);
           setLeagueDraftSignal((n) => n + 1);
-        } else if (kind === 'trade-offer' || kind === 'trade-proposal' || kind === 'three-team' || kind === 'deadline') {
+        } else if (kind === 'trade-offer' || kind === 'trade-proposal' || kind === 'three-team' || kind === 'deadline' || kind === 'trade-accepted' || kind === 'trade-declined') {
           setActiveTab('trade');
           setShowMainMenu(false);
         } else {
@@ -272,7 +301,7 @@ export default function App() {
   const [undoOffer, setUndoOffer] = useState<{ snapshot: LeagueSnapshot; label: string } | null>(
     null
   );
-  const [themeMode, setThemeModeState] = useState<ThemeMode>('dark');
+  const [themeMode, setThemeModeState] = useState<ThemeMode>('system');
   // 'system' follows the OS appearance and re-renders on change.
   const systemScheme = useColorScheme();
   const resolvedThemeMode =
@@ -296,7 +325,8 @@ export default function App() {
   const controllerRef = useRef<PersistController | null>(null);
   if (!controllerRef.current) {
     controllerRef.current = new PersistController({
-      isCloudEnabled: () => leagueSyncsToCloud(snapshotRef.current),
+      isCloudEnabled: () =>
+        leagueSyncsToCloud(snapshotRef.current ?? controllerRef.current?.latest ?? null),
       maxBoxScores: MAX_STORED_BOX_SCORES,
       saveLocalSnapshot,
       pushSnapshotToCloud,
@@ -310,6 +340,7 @@ export default function App() {
       onBoxScores: (boxes) => setBoxScores(boxes),
       onBoxScoreIds: (ids) => setBoxScoreIds(ids),
       onOfflineChange: setCloudOffline,
+      setUnsyncedFlag: (leagueId) => setUnsyncedCloudFlag(leagueId),
       onLocalSaved: (saved) => {
         void recordLeagueSlotMeta(activeSlotIdRef.current, saved);
       },
@@ -353,6 +384,25 @@ export default function App() {
     if (key === 'haptics') setHapticsEnabled(next.haptics);
     void saveAppSettings(next);
   }, []);
+
+  // Marks a Getting started step only after the real action happens (lineup
+  // change, player card opened, goals acknowledged, League tab opened).
+  const markStarterStep = useCallback(
+    (id: StarterChecklistId) => {
+      const snap = snapshotRef.current;
+      if (!snap) return;
+      const map = appSettingsRef.current.onboardingChecklists ?? {};
+      const current = map[snap.league.id] ?? {};
+      const done = normalizeStarterDone(current.starterDone);
+      if (done.includes(id)) return;
+      updateAppSetting('onboardingChecklists', {
+        ...map,
+        [snap.league.id]: { ...current, starterDone: [...done, id] },
+      });
+    },
+    [updateAppSetting]
+  );
+  const handlePlayerOpened = useCallback(() => markStarterStep('player'), [markStarterStep]);
 
   // Debug action log: records recent actions while the debug toggle is on.
   const dbg = useCallback((message: string) => {
@@ -536,7 +586,10 @@ export default function App() {
       let ns = nsForSlot(slotId);
       setActiveStorageNamespace(ns);
       let loadResult = await loadLocalSnapshot(ns);
-      const [storedBoxIds] = await Promise.all([listStoredBoxScoreIds(ns)]);
+      const [storedBoxIds, unsyncedLeagueId] = await Promise.all([
+        listStoredBoxScoreIds(ns),
+        getUnsyncedCloudFlag(),
+      ]);
       if (!mounted) return;
       activeSlotIdRef.current = slotId;
       setActiveSlotId(slotId);
@@ -583,6 +636,15 @@ export default function App() {
       controller.setLatest(initial);
       setSnapshot(initial);
       setLoading(false);
+      // A previous session left an unsynced change for this cloud league:
+      // queue it so catch-up retries the push before pulling a newer remote row.
+      if (
+        unsyncedLeagueId &&
+        unsyncedLeagueId === initial.league.id &&
+        leagueSyncsToCloud(initial)
+      ) {
+        controller.markPendingPush(initial);
+      }
       // Single-player/local mode with "Sim while away" off: never catch up on
       // the clock. Cloud/multiplayer leagues always catch up so every device
       // stays in sync.
@@ -715,6 +777,10 @@ export default function App() {
   const dismissSplash = useCallback(() => setSimSplash(null), []);
   const dismissMilestone = useCallback(() => setSimMilestone(null), []);
 
+  // Shared leagues: only the commissioner advances time by hand (the server
+  // clock does it automatically once serverManagedClock flips on).
+  const canAdvanceTime = snapshot ? canAdvanceLeagueTime(snapshot, playerId) : false;
+
   const { handleSimDays, handleSimPlayoffs } = useSimHandlers({
     snapshot,
     boxScores,
@@ -724,6 +790,7 @@ export default function App() {
     persist,
     rememberBoxIds,
     stopOnEvents: appSettings.stopSimOnEvents,
+    canAdvanceTime,
     onSimComplete: handleSimComplete,
     onSimStopped: (reason, simulatedDays) => {
       appAlert(
@@ -742,7 +809,7 @@ export default function App() {
 
   const handleDebugSkipToOffseason = useCallback(async () => {
     const start = snapshotRef.current;
-    if (!start || start.players.length === 0 || simulatingRef.current) return;
+    if (!start || start.players.length === 0 || simulatingRef.current || !canAdvanceTime) return;
     setSimulatingSafe(true);
     dbg('Debug: skip to offseason started');
     await runWithBusy('Skipping to offseason...', async () => {
@@ -824,7 +891,7 @@ export default function App() {
         setSimulatingSafe(false);
       }
     });
-  }, [runWithBusy, persist, rememberBoxIds, dbg, setSimulatingSafe]);
+  }, [runWithBusy, persist, rememberBoxIds, dbg, setSimulatingSafe, canAdvanceTime]);
 
   const handleSyncServer = useCallback(async () => {
     if (
@@ -843,7 +910,27 @@ export default function App() {
     catchingUpRef.current = true;
     try {
       await runWithBusy('Syncing with server...', async () => {
-      const checked = await catchUpServerDays(snapshot, boxScores, (label) => setBusyLabel(label));
+      if (controller.conflictPromptOpen) return;
+      // Push an offline change before pulling: a server-managed pull would
+      // otherwise overwrite the local change with the cloud row.
+      if (controller.hasPendingPush()) {
+        await controller.retryPendingPush();
+        // A conflict open here already shows Keep Mine / Load Latest; do not
+        // put an Offline alert on top of it.
+        if (controller.conflictPromptOpen) return;
+        if (controller.hasPendingPush()) {
+          Alert.alert(
+            'Offline',
+            'Could not reach the cloud — your change is saved on this device and will sync when you are back online.'
+          );
+          return;
+        }
+      }
+      const checked = await catchUpServerDays(
+        controller.latest ?? snapshotRef.current ?? snapshot,
+        boxScoresRef.current ?? boxScores,
+        (label) => setBusyLabel(label)
+      );
       controller.setLatest(checked.snapshot);
       setSnapshot(checked.snapshot);
       setBoxScores(checked.boxScores);
@@ -886,6 +973,13 @@ export default function App() {
       try {
         await controller.chain;
         if (stopped || seq !== controller.seq) return;
+        // Do not pull over an open conflict choice or an offline change that
+        // hasn't reached the cloud yet: try to push it first.
+        if (controller.conflictPromptOpen) return;
+        if (controller.hasPendingPush()) {
+          await controller.retryPendingPush();
+          return;
+        }
         // Cheap rev probe: the cloud row is ~400KB, but even that is waste
         // when nothing changed — skip the pull entirely on a matching rev.
         const remoteRev = await fetchLeagueRev(before.league.id);
@@ -967,6 +1061,18 @@ export default function App() {
         return;
       // Single-player/local mode with "Sim while away" off: do not advance on foreground.
       if (!leagueSyncsToCloud(snap) && !appSettingsRef.current.autoSimWhileAway) return;
+      if (controller.conflictPromptOpen) return;
+      // A change saved while offline is pushed before any remote pull/catch-up.
+      if (controller.hasPendingPush()) {
+        catchingUpRef.current = true;
+        void controller
+          .retryPendingPush()
+          .catch(() => {})
+          .finally(() => {
+            catchingUpRef.current = false;
+          });
+        return;
+      }
       catchingUpRef.current = true;
       void (async () => {
         try {
@@ -1016,8 +1122,9 @@ export default function App() {
   }, [catchUpServerDays, runWithBusy, controller]);
 
   const handleJoinCloudLeague = useCallback(
-    async (leagueId: string) => {
-      if (!leagueId) return;
+    async (leagueId: string): Promise<boolean> => {
+      if (!leagueId) return false;
+      let joinedOk = false;
       await runWithBusy('Joining league...', async () => {
         // Flush + invalidate the current league before switching namespaces so
         // queued saves cannot write old league data into the mp slot.
@@ -1027,7 +1134,10 @@ export default function App() {
         // The multiplayer league always lives in its own namespace.
         const mpNs = nsForSlot(MP_SLOT_ID);
         setActiveStorageNamespace(mpNs);
-        const res = await pullLeagueFromCloud(leagueId, before?.userTeamId ?? '', true, {
+        // Fetch first without caching: only clear the old multiplayer slot
+        // after the join succeeds, and let the claimed snapshot be cached by
+        // the persist below instead of writing and immediately deleting it.
+        const res = await pullLeagueFromCloud(leagueId, before?.userTeamId ?? '', false, {
           includeBoxScores: true,
         });
         if (res.error || !res.snapshot) {
@@ -1036,7 +1146,6 @@ export default function App() {
           Alert.alert('Join League Failed', res.error ?? 'Could not load league.');
           return;
         }
-        if (res.saveFailed) alertSaveFailed(res.saveError);
         // Game ids aren't league-scoped — drop the old league's box scores
         // so they can't collide with the joined league's games. Wipe the rest
         // of the slot too: a different cloud league's per-season history keys
@@ -1099,7 +1208,9 @@ export default function App() {
         // instead of silently keeping the auto-assigned one.
         setSettingsOpen(true);
         setTeamPickerNonce((n) => n + 1);
+        joinedOk = true;
       });
+      return joinedOk;
     },
     [runWithBusy, persist, playerId, controller, refreshSlotInfos]
   );
@@ -1177,6 +1288,15 @@ export default function App() {
 
   const handleRestoreSnapshot = useCallback(
     (restored: LeagueSnapshot) => {
+      // Restoring only rewrites this device; a shared league would be replaced
+      // again by the next cloud refresh, so keep backups single-player only.
+      if (snapshot && leagueSyncsToCloud(snapshot)) {
+        Alert.alert(
+          'Backup & restore',
+          'Restore is only available for Single Player leagues. Shared leagues sync from the cloud.'
+        );
+        return;
+      }
       void runWithBusy('Restoring backup...', async () => {
         await controller.prepareForReplace();
         await clearLocalBoxScores();
@@ -1200,7 +1320,7 @@ export default function App() {
         Alert.alert('Backup restored', 'The league on this device now matches the backup.');
       });
     },
-    [runWithBusy, controller, setBoxScoreIds, refreshSlotInfos]
+    [snapshot, runWithBusy, controller, setBoxScoreIds, refreshSlotInfos]
   );
 
   // ---- Saved-league slots -------------------------------------------------
@@ -1215,7 +1335,10 @@ export default function App() {
       setActiveStorageNamespace(ns);
       const res = await loadLocalSnapshot(ns);
       if (!res.snapshot) return false;
-      const ids = await listStoredBoxScoreIds(ns);
+      const [ids, unsyncedLeagueId] = await Promise.all([
+        listStoredBoxScoreIds(ns),
+        getUnsyncedCloudFlag(),
+      ]);
       setBoxScores({});
       setBoxScoreIds(new Set(ids));
       // Cloud box-score ids belong to the previous league — the next pull
@@ -1225,6 +1348,15 @@ export default function App() {
       controller.resetCloudState();
       controller.setLatest(res.snapshot);
       controller.recordCloudRev(res.snapshot);
+      // Returning to a cloud league that still has an offline change queued:
+      // retry it before any catch-up pull can replace it.
+      if (
+        unsyncedLeagueId &&
+        unsyncedLeagueId === res.snapshot.league.id &&
+        leagueSyncsToCloud(res.snapshot)
+      ) {
+        controller.markPendingPush(res.snapshot);
+      }
       activeSlotIdRef.current = slotId;
       setActiveSlotId(slotId);
       await setActiveSlot(slotId);
@@ -1403,9 +1535,16 @@ export default function App() {
   // Main menu "New League" / "Join League". Existing leagues are preserved in
   // their slots; only an occupied target slot asks for confirmation.
   const handleJoinLeagueFromMenu = useCallback(
-    (leagueId: string) => {
-      setShowMainMenu(false);
-      void handleJoinCloudLeague(leagueId);
+    async (leagueId: string) => {
+      let ok = false;
+      try {
+        ok = await handleJoinCloudLeague(leagueId);
+      } catch {
+        ok = false;
+      }
+      // Stay on the title screen while joining; on success the joined league
+      // opens the franchise picker. On failure the menu stays usable (gap fix).
+      setShowMainMenu(!ok);
     },
     [handleJoinCloudLeague]
   );
@@ -1516,7 +1655,8 @@ export default function App() {
       nonce: (prev?.nonce ?? 0) + 1,
     }));
     setActiveTab('league');
-  }, []);
+    markStarterStep('league');
+  }, [markStarterStep]);
 
   // Local leagues: change the real-time sim interval. When Sim while away is
   // on, restart the countdown from now with the new interval.
@@ -1617,11 +1757,11 @@ export default function App() {
       // team) so it does not keep the old GM's training program.
       const teams = base.teams.map((t) => {
         if (t.id === teamId) {
-          return playerId ? { ...t, ownerUserId: playerId } : t;
+          return playerId ? claimTeamForGm(t, playerId) : t;
         }
         let next = t;
         if (playerId && t.ownerUserId === playerId) {
-          next = { ...next, ownerUserId: null };
+          next = releaseTeamClaim(next);
         }
         if (!undealt && prevTeamId !== teamId && next.id === prevTeamId) {
           const rest = { ...next };
@@ -1703,11 +1843,9 @@ export default function App() {
       // Release any prior claim, claim the picked franchise
       const teams = dealt.teams.map((t) => {
         if (t.id === teamId) {
-          return playerId ? { ...t, ownerUserId: playerId } : t;
+          return playerId ? claimTeamForGm(t, playerId) : t;
         }
-        return playerId && t.ownerUserId === playerId
-          ? { ...t, ownerUserId: null }
-          : t;
+        return playerId && t.ownerUserId === playerId ? releaseTeamClaim(t) : t;
       });
       await clearLocalBoxScores();
       const picked = { ...dealt, teams, userTeamId: teamId };
@@ -2016,13 +2154,37 @@ export default function App() {
     [snapshot, persist]
   );
 
+  // Rotation edits respect the 0-42 per-player range and the 240-minute team
+  // budget. Only a real change persists and ticks the Getting started step.
   const handleUpdateMinutes = useCallback(
     (playerId: string, minutes: number) => {
       if (!snapshot) return;
-      const updated = updatePlayerMinutes(playerId, minutes, snapshot.players);
+      const updated = applyMinutesChange(
+        snapshot.players,
+        snapshot.userTeamId,
+        playerId,
+        minutes
+      );
+      if (!updated) return;
       persist({ ...snapshot, players: updated });
+      markStarterStep('lineup');
     },
-    [snapshot, persist]
+    [snapshot, persist, markStarterStep]
+  );
+
+  const handleUpdateMinutesBulk = useCallback(
+    (targets: Record<string, number>) => {
+      if (!snapshot) return;
+      const updated = applyMinutesChanges(
+        snapshot.players,
+        snapshot.userTeamId,
+        targets
+      );
+      if (!updated) return;
+      persist({ ...snapshot, players: updated });
+      markStarterStep('lineup');
+    },
+    [snapshot, persist, markStarterStep]
   );
 
   const handleToggleWatchlist = useCallback(
@@ -2043,10 +2205,11 @@ export default function App() {
       const res = toggleStarter(playerId, snapshot.userTeamId, snapshot.teams);
       if (res.ok && res.data) {
         persist({ ...snapshot, teams: res.data });
+        markStarterStep('lineup');
       }
       return { ok: res.ok, error: res.error };
     },
-    [snapshot, persist]
+    [snapshot, persist, markStarterStep]
   );
 
   const handleDismissOnboarding = useCallback(() => {
@@ -2074,6 +2237,12 @@ export default function App() {
     setShowOnboarding(false);
   }, [snapshot, persist, playerId, setBoxScoreIds]);
 
+  /** Picker Cancel/back: return to the menu without dealing (a prior pick stays saved). */
+  const handleCancelOnboarding = useCallback(() => {
+    setShowOnboarding(false);
+    setShowMainMenu(true);
+  }, []);
+
   const handleAutoLineup = useCallback(() => {
     if (!snapshot) return;
     const userTeam = snapshot.teams.find((t) => t.id === snapshot.userTeamId);
@@ -2086,7 +2255,8 @@ export default function App() {
       ),
       players: optimized.players,
     });
-  }, [snapshot, persist]);
+    markStarterStep('lineup');
+  }, [snapshot, persist, markStarterStep]);
 
   const handleUpdateTeamStrategy = useCallback(
     (patch: Partial<TeamStrategy>) => {
@@ -2309,11 +2479,12 @@ export default function App() {
       if (!res.ok || !res.snapshot) {
         return { ok: false, error: res.error ?? 'Could not answer the trade offer.' };
       }
-      if (res.executed) offerUndo(snapshot, 'Trade completed');
+      // No one-sided undo for a two-GM deal: reverting it locally would erase
+      // the other GM's accepted trade without their consent.
       void persist(res.snapshot);
       return { ok: true };
     },
-    [snapshot, persist, offerUndo]
+    [snapshot, persist]
   );
 
   const handleWithdrawUserTrade = useCallback(
@@ -2576,6 +2747,36 @@ export default function App() {
       phase !== 'offseason' &&
       !appSettings.hubTourSeen);
 
+  const currentLeagueChecklist =
+    appSettings.onboardingChecklists?.[snapshot.league.id];
+  const starterChecklistDone = normalizeStarterDone(currentLeagueChecklist?.starterDone);
+  const isMultiplayerLeague = leagueSyncsToCloud(snapshot);
+  const showStarterChecklist =
+    snapshot.players.length > 0 &&
+    !currentLeagueChecklist?.starterDismissed &&
+    !isStarterChecklistComplete(starterChecklistDone) &&
+    (snapshot.league.currentGameDay <= 5 || starterChecklistDone.length > 0);
+  const checklistUserTeam = snapshot.teams.find((t) => t.id === snapshot.userTeamId);
+  const multiplayerChecklistComplete = Boolean(
+    playerId &&
+      checklistUserTeam?.ownerUserId === playerId &&
+      checklistUserTeam?.draftPushToken &&
+      snapshot.league.serverManagedClock
+  );
+  const showMultiplayerChecklist =
+    isMultiplayerLeague &&
+    snapshot.players.length > 0 &&
+    !currentLeagueChecklist?.multiplayerDismissed &&
+    !multiplayerChecklistComplete;
+  const updateLeagueChecklist = (patch: Partial<ChecklistState>) => {
+    const currentMap = appSettingsRef.current.onboardingChecklists ?? {};
+    const current = currentMap[snapshot.league.id] ?? {};
+    updateAppSetting('onboardingChecklists', {
+      ...currentMap,
+      [snapshot.league.id]: { ...current, ...patch },
+    });
+  };
+
   const settingsModal = (
     <SettingsModal
       visible={settingsOpen}
@@ -2629,6 +2830,7 @@ export default function App() {
               setShowMainMenu(true);
             }
       }
+      fromMainMenu={showMainMenu}
     />
   );
 
@@ -2676,6 +2878,7 @@ export default function App() {
             <OffseasonTab
               snapshot={snapshot}
               simulating={simulating}
+              canAdvanceTime={canAdvanceTime}
               runWithBusy={runWithBusy}
               setBusyLabel={setBusyLabel}
               persist={persist}
@@ -2684,6 +2887,7 @@ export default function App() {
               onSignTwoWay={handleSignTwoWay}
               onOpenSettings={() => setSettingsOpen(true)}
               offerUndo={offerUndo}
+              serverOffsetMs={serverTime.ms - Date.now()}
             />
           ) : activeTab === 'hub' ? (
             <DashboardScreen
@@ -2699,8 +2903,9 @@ export default function App() {
               isSyncing={simulating}
               onSimulateDays={handleSimDays}
               onSimulatePlayoffs={handleSimPlayoffs}
+              canAdvanceTime={canAdvanceTime}
               onBeginOffseason={() => {
-                if (snapshot.league.serverManagedClock) return;
+                if (snapshot.league.serverManagedClock || !canAdvanceTime) return;
                 void runWithBusy('Starting the offseason...', async () => {
                   let current = snapshot;
                   // Finish any unplayed playoff days here so the UI can yield and show progress
@@ -2730,6 +2935,15 @@ export default function App() {
               onResumeControl={() => { void persist(snapshot); }}
               onOpenSettings={() => setSettingsOpen(true)}
               onOpenTrade={() => setActiveTab('trade')}
+              onOpenRoster={() => setActiveTab('roster')}
+              onOpenLeague={() => setActiveTab('league')}
+              showStarterChecklist={showStarterChecklist}
+              starterChecklistDone={starterChecklistDone}
+              onStarterChecklistStep={markStarterStep}
+              onDismissStarterChecklist={() => updateLeagueChecklist({ starterDismissed: true })}
+              showMultiplayerChecklist={showMultiplayerChecklist}
+              onDismissMultiplayerChecklist={() => updateLeagueChecklist({ multiplayerDismissed: true })}
+              playerId={playerId}
             />
           ) : null}
 
@@ -2747,7 +2961,9 @@ export default function App() {
               onUpdateTrainingFocus={handleUpdateTrainingFocus}
               onUpdateTrainingIntensity={handleUpdateTrainingIntensity}
               onUpdateMinutes={handleUpdateMinutes}
+              onUpdateMinutesBulk={handleUpdateMinutesBulk}
               onToggleStarter={handleToggleStarter}
+              onPlayerOpened={handlePlayerOpened}
               onExtendPlayer={handleExtendPlayer}
               onAutoOptimizeTeam={handleAutoLineup}
               onUpdateStrategy={handleUpdateTeamStrategy}
@@ -2849,6 +3065,7 @@ export default function App() {
             if (key !== 'trade') setTradeTarget(null);
             setLeagueJump(undefined);
             setActiveTab(key);
+            if (key === 'league') markStarterStep('league');
             hapticSelection();
           }}
           theme={theme}
@@ -2874,6 +3091,7 @@ export default function App() {
         {showHubTour && (
           <HubTourModal
             theme={theme}
+            multiplayer={leagueSyncsToCloud(snapshot)}
             onFinish={() => {
               setHubTourForceOpen(false);
               updateAppSetting('hubTourSeen', true);
@@ -2887,9 +3105,12 @@ export default function App() {
           userTeamId={snapshot.userTeamId}
           teamQuality={teamQuality}
           multiplayer={leagueSyncsToCloud(snapshot)}
+          playerId={playerId}
+          picked={snapshot.players.length > 0}
           onSelectQuality={setTeamQuality}
           onPickTeam={(teamId) => void handlePickTeamWithQuality(teamId)}
           onDismiss={handleDismissOnboarding}
+          onCancel={handleCancelOnboarding}
           theme={theme}
         />
 

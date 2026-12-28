@@ -1344,9 +1344,9 @@ test('pick swaps: acquired firsts can carry swap rights and a granted swap is an
 });
 
 test('findTradePackages: returns realistic valid packages and keeps ripoffs out', () => {
-  // Seed 424242 no longer yields a protected CPU first with the age-based
-  // overall distribution; 424243 covers every selling and buying shape.
-  const world = withSeededRandom(424243, () => {
+  // The expanded name pool changes generated player order; 424244 covers
+  // every selling and buying shape, including a protected CPU first.
+  const world = withSeededRandom(424244, () => {
     const gen = generateBellCurveLeague(30, 9, 24);
     const ai = runCpuRosterManagement(
       gen.teams.map((t) => ({ ...t, ownerUserId: null })),
@@ -1639,9 +1639,9 @@ test('three-team trade: a CPU team declines a lopsided deal', () => {
 });
 
 test('three-team Trade Finder: packages are legal, accepted by both CPU teams and fair', () => {
-  // Seed 424242 no longer produces a three-asset package with the star-salary
-  // scale (all 86+ OVR vets near the max); 424246 exercises every package shape.
-  const world = withSeededRandom(424246, () => {
+  // The expanded name pool changes generated player order; 424245 exercises
+  // every three-team package shape, including a three-asset leg.
+  const world = withSeededRandom(424245, () => {
     const gen = generateBellCurveLeague(30, 9, 24);
     const ai = runCpuRosterManagement(
       gen.teams.map((t) => ({ ...t, ownerUserId: null })),

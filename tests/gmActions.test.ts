@@ -284,7 +284,7 @@ test('star salaries: 86+ OVR all get max or close-to-max contracts', () => {
 test('signFreeAgent: rejects invalid targets and full rosters; signs a priced deal without mutating inputs', () => {
   const teams: Team[] = [makeTeam('AA'), makeTeam('BB')];
   const players: Player[] = [
-    ...makeRoster('AA', 10),
+    ...makeRoster('AA', 10).map((p) => ({ ...p, rotationMinutes: 0 })),
     makePlayer({ id: 'owned', teamId: 'BB', pos: 'SG', ovr: 75, salaryM: 5, years: 2 }),
     { ...makePlayer({ id: 'wired', teamId: null, ovr: 75, salaryM: 0, years: 0 }), onWaivers: true },
     makePlayer({ id: 'fa1', teamId: null, pos: 'SG', ovr: 75, age: 27, salaryM: 0, years: 0 }),

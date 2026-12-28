@@ -160,6 +160,63 @@ test('rebase: no local cloud-visible changes adopts the remote snapshot', () => 
   assert.equal(result.kind, 'adopt-remote');
 });
 
+test('rebase: concurrent news and trade-history prepends merge without conflict', () => {
+  const base = makeLeague();
+  base.news = [{ id: 'n1', text: 'tip-off', day: 1 } as never];
+  base.tradeHistory = [{ id: 't1', kind: 'two-team' } as never];
+  const local = clone(base);
+  local.news = [{ id: 'n-local', text: 'Trade agreed', day: 2 } as never, ...(base.news ?? [])];
+  local.tradeHistory = [{ id: 't-local', kind: 'two-team' } as never, ...(base.tradeHistory ?? [])];
+  local.watchlistIds = ['p1'];
+
+  const remote = clone(base);
+  remote.cloudRev = 9;
+  remote.news = [{ id: 'n-remote', text: 'Recap', day: 2 } as never, ...(base.news ?? [])];
+  remote.tradeHistory = [{ id: 't-remote', kind: 'two-team' } as never, ...(base.tradeHistory ?? [])];
+  remote.players = remote.players.map((p) =>
+    p.id === 'p2' ? { ...p, ratings: { ...p.ratings, overall: 77 } } : p
+  );
+
+  const result = rebaseSnapshot(base, local, remote);
+  assert.equal(result.kind, 'merged');
+  if (result.kind !== 'merged') return;
+  const newsIds = (result.snapshot.news ?? []).map((n) => (n as { id?: string }).id);
+  assert.deepEqual(newsIds, ['n-local', 'n-remote', 'n1']);
+  const tradeIds = (result.snapshot.tradeHistory ?? []).map((t) => (t as { id?: string }).id);
+  assert.deepEqual(tradeIds, ['t-local', 't-remote', 't1']);
+  assert.equal(result.snapshot.watchlistIds?.[0], 'p1');
+  assert.equal(result.snapshot.players.find((p) => p.id === 'p2')?.ratings.overall, 77);
+});
+
+test('rebase: concurrent prepends onto a capped news feed keep both new items', () => {
+  const base = makeLeague();
+  const baseNews = Array.from({ length: 100 }, (_, i) => ({
+    id: `n${i}`,
+    text: `story ${i}`,
+    day: i,
+  })) as unknown as NonNullable<LeagueSnapshot['news']>;
+  base.news = baseNews;
+  // Each side prepends one item and trims the oldest to stay at the 100-item cap.
+  const local = clone(base);
+  local.news = [{ id: 'n-local', text: 'Trade agreed', day: 101 } as never, ...baseNews.slice(0, 99)];
+  local.watchlistIds = ['p1'];
+  const remote = clone(base);
+  remote.cloudRev = 9;
+  remote.news = [{ id: 'n-remote', text: 'Recap', day: 101 } as never, ...baseNews.slice(0, 99)];
+
+  const result = rebaseSnapshot(base, local, remote);
+  assert.equal(result.kind, 'merged');
+  if (result.kind !== 'merged') return;
+  const news = result.snapshot.news ?? [];
+  assert.equal(news.length, 100);
+  assert.deepEqual(
+    news.slice(0, 2).map((n) => (n as { id?: string }).id),
+    ['n-local', 'n-remote']
+  );
+  assert.equal((news[2] as { id?: string }).id, 'n0');
+  assert.ok(!news.some((n) => (n as { id?: string }).id === 'n99'));
+});
+
 test('rebase: shared box scores union with remote winning duplicate ids', () => {
   const base = makeLeague();
   const local = clone(base);

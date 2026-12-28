@@ -142,8 +142,8 @@ test('two-way helpers: salary is half the cap-scaled minimum; eligibility is you
 test('signTwoWayContract: validation, contract terms, slot limits, no input mutation', () => {
   const teams: Team[] = [makeTeam('AA'), makeTeam('BB')];
   const players: Player[] = [
-    ...makeRoster('AA', 10),
-    ...makeRoster('BB', 10),
+    ...makeRoster('AA', 10).map((p) => ({ ...p, rotationMinutes: 0 })),
+    ...makeRoster('BB', 10).map((p) => ({ ...p, rotationMinutes: 0 })),
     youngFreeAgent('fa1'),
     youngFreeAgent('fa2', { age: 23, yearsPro: 2 }),
     youngFreeAgent('fa3'),

@@ -6,6 +6,7 @@ import { GameSimulationResult } from '../engine/simulateGame';
 import { LeagueSnapshot } from '../engine/types';
 import { Theme, useTheme } from '../theme';
 import type { NewsDestination } from '../utils/newsLinks';
+import { AchievementsScreen } from './AchievementsScreen';
 import { DraftScreen } from './DraftScreen';
 import { HistoryScreen } from './HistoryScreen';
 import { NewsScreen } from './NewsScreen';
@@ -34,7 +35,7 @@ interface LeagueScreenProps {
   jump?: { seg: 'news' | 'draft' | 'standings' | 'playoffs' | 'schedule'; nonce: number };
 }
 
-type Seg = 'news' | 'draft' | 'standings' | 'playoffs' | 'schedule';
+type Seg = 'news' | 'draft' | 'standings' | 'playoffs' | 'schedule' | 'achievements';
 type NewsTab = 'news' | 'history';
 
 const SEGMENTS: { id: Seg; label: string }[] = [
@@ -43,6 +44,7 @@ const SEGMENTS: { id: Seg; label: string }[] = [
   { id: 'standings', label: 'Standings' },
   { id: 'playoffs', label: 'Playoffs' },
   { id: 'schedule', label: 'Schedule' },
+  { id: 'achievements', label: 'Achievements' },
 ];
 
 /** League tab: news wire (with history/HoF), draft scouting, standings, playoffs, and schedule. */
@@ -168,6 +170,7 @@ export function LeagueScreen({
             onLoadBoxScore={onLoadBoxScore}
           />
         )}
+        {seg === 'achievements' && <AchievementsScreen snapshot={snapshot} />}
       </View>
     </View>
   );

@@ -42,7 +42,7 @@ export function DraftPushSetup({ registered, token, onRegister, onUnregister }: 
     setMessage('');
     try {
       onRegister(await getDraftPushToken());
-      setMessage('League alerts enabled. You will be notified about draft picks, trade offers and the trade deadline.');
+      setMessage('League alerts enabled. You will be notified about draft picks, trade offers and proposals, trade responses, three-team approvals and the trade deadline.');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Could not enable notifications.');
     } finally {

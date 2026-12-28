@@ -14,6 +14,7 @@ import {
   waivePlayer,
 } from './gmActions';
 import { isTwoWayPlayer } from './twoWayRules';
+import { addRotationMinutes } from './rotation';
 import { LeagueSnapshot, Player, Team, WaiverEntry } from './types';
 
 /** Days a waived player stays on the wire before clearing (3 game days). */
@@ -208,6 +209,7 @@ export function claimWaiverPlayer(
     gameDay: snapshot.league.currentGameDay,
   };
 
+  const defaultMinutes = addRotationMinutes(snapshot.players, snapshot.userTeamId, 8);
   return {
     ok: true,
     data: {
@@ -217,7 +219,7 @@ export function claimWaiverPlayer(
           ? {
               ...p,
               teamId: snapshot.userTeamId,
-              rotationMinutes: 8,
+              rotationMinutes: defaultMinutes,
               onWaivers: false,
               contract,
             }

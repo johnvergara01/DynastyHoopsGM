@@ -215,6 +215,28 @@ describe('HistoryScreen', () => {
     expect(screen.getByText('HALL OF FAME')).toBeTruthy();
     expect(screen.getByText(/Legacy Legend/)).toBeTruthy();
   });
+
+  test('shows a provisional champion entry before season awards are saved', async () => {
+    const base = makeTestLeague();
+    const snapshot: LeagueSnapshot = {
+      ...base,
+      history: [
+        {
+          ...historyEntry,
+          mvpPlayerId: '',
+          mvpName: '',
+          mvpStatsLine: '',
+          finalsMvpName: 'Khari Fitzpatrick',
+          finalsMvpStatsLine: '26.3 PPG / 4.0 RPG / 1.3 APG',
+        },
+      ],
+    };
+    await render(<HistoryScreen snapshot={snapshot} />);
+
+    expect(screen.getByText(/Metro Dynamos def\. Harbor Comets/)).toBeTruthy();
+    expect(screen.getByText('FMVP')).toBeTruthy();
+    expect(screen.getAllByText('Khari Fitzpatrick').length).toBeGreaterThan(0);
+  });
 });
 
 describe('PlayoffsScreen', () => {

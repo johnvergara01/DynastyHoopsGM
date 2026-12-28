@@ -87,13 +87,17 @@ function diffInto(
 }
 
 /** Leaf-level changes between two snapshots, ignoring per-device fields. */
-function snapshotDiffs(base: LeagueSnapshot, next: LeagueSnapshot): DiffOp[] {
+function snapshotDiffs(
+  base: LeagueSnapshot,
+  next: LeagueSnapshot,
+  skipKeys: ReadonlySet<string> = new Set()
+): DiffOp[] {
   const out: DiffOp[] = [];
   const b = base as unknown as Record<string, unknown>;
   const n = next as unknown as Record<string, unknown>;
   const keys = new Set([...Object.keys(b), ...Object.keys(n)]);
   for (const key of keys) {
-    if (SKIP_ROOT_KEYS.has(key)) continue;
+    if (SKIP_ROOT_KEYS.has(key) || skipKeys.has(key)) continue;
     const p: Path = [key];
     const inBase = has(b, key);
     const inNext = has(n, key);
@@ -116,6 +120,47 @@ const jsonEqual = (a: unknown, b: unknown): boolean => {
     return false;
   }
 };
+
+/**
+ * Prepend-only feeds that both a clock tick and a local GM action routinely
+ * change at index 0 (news, trade history). They merge by keeping both sides'
+ * new head items instead of conflicting on index 0.
+ */
+const PREPEND_LIST_KEYS = ['news', 'tradeHistory'] as const;
+
+function prependedItems(
+  base: unknown[],
+  next: unknown[]
+): { pure: boolean; added: unknown[] } {
+  // Pure prepend with an optional tail trim (the fixed-length cap drops the
+  // oldest entries): next = [...added, ...base.slice(0, retained)].
+  if (base.length === 0) return { pure: true, added: next };
+  for (let added = 0; added <= next.length - 1; added++) {
+    const retained = next.length - added;
+    if (retained > base.length) continue;
+    let matches = true;
+    for (let i = 0; i < retained; i++) {
+      if (!jsonEqual(next[added + i], base[i])) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) return { pure: true, added: next.slice(0, added) };
+  }
+  return { pure: false, added: [] };
+}
+
+function listItemKey(key: string, item: unknown): string {
+  if (isPlainObject(item)) {
+    if (typeof item.id === 'string' || typeof item.id === 'number') {
+      return `id:${item.id}`;
+    }
+    if (key === 'news') {
+      return `news:${String(item.seasonYear ?? '')}:${String(item.gameDay ?? '')}:${String(item.text ?? JSON.stringify(item))}`;
+    }
+  }
+  return JSON.stringify(item);
+}
 
 /**
  * True when two diff ops cannot coexist in a merge:
@@ -223,13 +268,52 @@ export function rebaseSnapshot(
   if (base.league.id !== local.league.id || base.league.id !== remote.league.id) {
     return { kind: 'conflict' };
   }
-  const localOps = snapshotDiffs(base, local);
-  if (localOps.length === 0) return { kind: 'adopt-remote' };
-  const remoteOps = snapshotDiffs(base, remote);
+  // Merge concurrent prepends into shared feeds (local trade news vs. a clock
+  // tick's recap, both trade histories) so they do not collide on index 0.
+  const handled = new Set<string>();
+  const listMerges: { key: string; value: unknown[] }[] = [];
+  const baseObj = base as unknown as Record<string, unknown>;
+  const localObj = local as unknown as Record<string, unknown>;
+  const remoteObj = remote as unknown as Record<string, unknown>;
+  for (const key of PREPEND_LIST_KEYS) {
+    const b = baseObj[key];
+    const l = localObj[key];
+    const r = remoteObj[key];
+    if (!Array.isArray(b) || !Array.isArray(l) || !Array.isArray(r)) continue;
+    const lp = prependedItems(b, l);
+    const rp = prependedItems(b, r);
+    if (!lp.pure || !rp.pure) continue;
+    const seen = new Set<string>();
+    const added: unknown[] = [];
+    for (const item of [...lp.added, ...rp.added]) {
+      const itemKey = listItemKey(key, item);
+      if (seen.has(itemKey)) continue;
+      seen.add(itemKey);
+      added.push(item);
+    }
+    // If either side trimmed the tail (fixed-length cap), keep that same window
+    // size; otherwise the feed was below its cap and both prepends fit.
+    const localTrimmed = l.length - lp.added.length < b.length;
+    const remoteTrimmed = r.length - rp.added.length < b.length;
+    const cap = localTrimmed || remoteTrimmed
+      ? Math.max(l.length, r.length)
+      : b.length + lp.added.length + rp.added.length;
+    listMerges.push({ key, value: [...added, ...b].slice(0, cap) });
+    handled.add(key);
+  }
+
+  const localOps = snapshotDiffs(base, local, handled);
+  if (localOps.length === 0 && listMerges.every((m) => jsonEqual(baseObj[m.key], localObj[m.key]))) {
+    return { kind: 'adopt-remote' };
+  }
+  const remoteOps = snapshotDiffs(base, remote, handled);
   if (opsConflict(localOps, remoteOps)) return { kind: 'conflict' };
 
   const merged = JSON.parse(JSON.stringify(remote)) as LeagueSnapshot;
   applyOps(merged, localOps);
+  for (const m of listMerges) {
+    (merged as unknown as Record<string, unknown>)[m.key] = m.value;
+  }
   // Per-device fields come from the local side; sync bookkeeping from remote.
   merged.userTeamId = local.userTeamId;
   merged.sharedBoxScores = {

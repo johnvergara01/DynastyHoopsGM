@@ -3,6 +3,8 @@ import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { hapticSelection, hapticSuccess } from '../app/haptics';
 import { DisplayText, Text } from '../components/AppText';
 import { BoxScoreModal } from '../components/BoxScoreModal';
+import { HubChecklists } from '../components/HubChecklists';
+import type { StarterChecklistId } from '../app/checklistState';
 import { Sparkline } from '../components/charts';
 import { SeasonRecapModal } from '../components/SeasonRecapModal';
 import { TeamLogo } from '../components/TeamLogo';
@@ -39,6 +41,8 @@ interface DashboardScreenProps {
   isSyncing: boolean;
   onSimulateDays: (days: number) => void;
   onSimulatePlayoffs: (mode: PlayoffSimMode) => void;
+  /** False in shared leagues for non-commissioner GMs: hide manual sim controls. */
+  canAdvanceTime?: boolean;
   onBeginOffseason: () => void;
   onOpenOffseason: () => void;
   onSyncServerTime: () => void;
@@ -47,6 +51,21 @@ interface DashboardScreenProps {
   onOpenSettings: () => void;
   /** Opens the Trade tab (Hub trade-offer banner). */
   onOpenTrade?: () => void;
+  /** Opens the Roster tab (Getting started checklist). */
+  onOpenRoster?: () => void;
+  /** Opens the League tab (Getting started checklist). */
+  onOpenLeague?: () => void;
+  /** Shows the first-week Getting started checklist on the Hub. */
+  showStarterChecklist?: boolean;
+  /** Starter step ids already completed on this device for this league. */
+  starterChecklistDone?: string[];
+  onStarterChecklistStep?: (id: StarterChecklistId) => void;
+  onDismissStarterChecklist?: () => void;
+  /** Shows the Multiplayer league-start checklist on the Hub. */
+  showMultiplayerChecklist?: boolean;
+  onDismissMultiplayerChecklist?: () => void;
+  /** This device's GM id; team claims must match it to count as yours. */
+  playerId?: string | null;
   /** Session cache of box scores (full history loads on demand) */
   boxScores?: Record<string, GameSimulationResult>;
   /** Ids of all stored box scores, for "has box" checks */
@@ -102,12 +121,22 @@ export function DashboardScreen({
   isSyncing,
   onSimulateDays,
   onSimulatePlayoffs,
+  canAdvanceTime = true,
   onBeginOffseason,
   onOpenOffseason,
   onSyncServerTime,
   onResumeControl,
   onOpenSettings,
   onOpenTrade,
+  onOpenRoster,
+  onOpenLeague,
+  showStarterChecklist = false,
+  starterChecklistDone,
+  onStarterChecklistStep,
+  onDismissStarterChecklist,
+  showMultiplayerChecklist = false,
+  onDismissMultiplayerChecklist,
+  playerId,
   boxScores = EMPTY_BOX_SCORES,
   onLoadBoxScore,
 }: DashboardScreenProps) {
@@ -662,6 +691,11 @@ export function DashboardScreen({
               ? 'League clock is paused. The commissioner can resume it in Settings.'
               : 'League clock is running. Sync to refresh the league.'}
           </Text>
+        ) : !canAdvanceTime ? (
+          <Text style={styles.statusText}>
+            Only the league commissioner can advance the schedule. Sync to
+            refresh the league.
+          </Text>
         ) : phase === 'finished' ? (
           <Button
             variant="success"
@@ -822,6 +856,27 @@ export function DashboardScreen({
           </View>
         </TouchableOpacity>
       )}
+
+      <HubChecklists
+        snapshot={snapshot}
+        showStarter={showStarterChecklist}
+        showMultiplayer={showMultiplayerChecklist}
+        playerId={playerId}
+        starterDone={starterChecklistDone}
+        onStarterStep={onStarterChecklistStep}
+        onDismissStarter={onDismissStarterChecklist}
+        onDismissMultiplayer={onDismissMultiplayerChecklist}
+        onOpenRoster={onOpenRoster}
+        onOpenLeague={onOpenLeague}
+        onOpenSettings={onOpenSettings}
+        onSyncServerTime={onSyncServerTime}
+        isSyncing={isSyncing}
+        nextSimLabel={
+          autoSimEnabled && !league.clockPausedAt && !Number.isNaN(msToNextSim)
+            ? formatCountdown(msToNextSim)
+            : undefined
+        }
+      />
 
       {showSimDetails && (
         <View style={styles.card}>

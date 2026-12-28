@@ -5,7 +5,8 @@
  * engine/storage suite stays on `npm test`.
  */
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { Alert } from 'react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
 
 import type { LeagueSnapshot } from '../../src/engine/types';
 import { DashboardScreen } from '../../src/screens/DashboardScreen';
@@ -114,6 +115,108 @@ describe('DashboardScreen', () => {
     expect(screen.queryByText('Eli Vance')).toBeNull();
     await fireEvent.press(screen.getByText('Comets'));
     expect(screen.getByText('Eli Vance')).toBeTruthy();
+  });
+
+  test('shows the getting started checklist with progress, actions and hide', async () => {
+    const onOpenRoster = jest.fn();
+    const onStarterChecklistStep = jest.fn();
+    const onDismissStarterChecklist = jest.fn();
+    const { props } = renderDashboard({
+      showStarterChecklist: true,
+      starterChecklistDone: ['lineup'],
+      onOpenRoster,
+      onOpenLeague: jest.fn(),
+      onStarterChecklistStep,
+      onDismissStarterChecklist,
+    });
+    await render(<DashboardScreen {...props} />);
+
+    expect(screen.getByText('GETTING STARTED')).toBeTruthy();
+    expect(screen.getByText('1 of 4 done')).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('Open Roster: Open a player card'));
+    expect(onOpenRoster).toHaveBeenCalledTimes(1);
+    // Visiting Roster does not tick the step; opening a card or changing the
+    // lineup does that from the real screen action.
+    expect(onStarterChecklistStep).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByLabelText('Got it: Check your season goals'));
+    expect(onStarterChecklistStep).toHaveBeenCalledWith('goals');
+    await fireEvent.press(screen.getByLabelText('Hide getting started checklist'));
+    expect(onDismissStarterChecklist).toHaveBeenCalledTimes(1);
+  });
+
+  test('multiplayer starter checklist uses the Explore League step and leaves alerts to Multiplayer Start', async () => {
+    const base = makeTestLeague();
+    const snapshot: LeagueSnapshot = {
+      ...base,
+      teams: base.teams.map((t) =>
+        t.id === USER_TEAM_ID ? { ...t, ownerUserId: 'gm-me' } : t
+      ),
+      league: { ...base.league, multiplayer: true },
+    };
+    const onOpenLeague = jest.fn();
+    const onStarterChecklistStep = jest.fn();
+    await render(
+      <DashboardScreen
+        {...renderDashboard().props}
+        snapshot={snapshot}
+        isCloudConfigured
+        playerId="gm-me"
+        showStarterChecklist
+        starterChecklistDone={['lineup', 'goals', 'player']}
+        onOpenLeague={onOpenLeague}
+        onStarterChecklistStep={onStarterChecklistStep}
+      />
+    );
+
+    expect(screen.getByText('GETTING STARTED')).toBeTruthy();
+    expect(screen.getByText('3 of 4 done')).toBeTruthy();
+    expect(screen.getByText('Explore the League tab')).toBeTruthy();
+    expect(screen.queryByText('Turn on League Alerts')).toBeNull();
+    await fireEvent.press(screen.getByLabelText('Open League: Explore the League tab'));
+    expect(onOpenLeague).toHaveBeenCalledTimes(1);
+    expect(onStarterChecklistStep).toHaveBeenCalledWith('league');
+  });
+
+  test('shows the Multiplayer league-start checklist with claim, alerts, clock and commissioner copy', async () => {
+    const base = makeTestLeague();
+    const snapshot: LeagueSnapshot = {
+      ...base,
+      teams: base.teams.map((t) =>
+        t.id === USER_TEAM_ID ? { ...t, ownerUserId: 'gm-me' } : t
+      ),
+      league: {
+        ...base.league,
+        multiplayer: true,
+        serverManagedClock: true,
+      },
+    };
+    const onOpenSettings = jest.fn();
+    const onDismissMultiplayerChecklist = jest.fn();
+    await render(
+      <DashboardScreen
+        {...renderDashboard().props}
+        snapshot={snapshot}
+        isCloudConfigured
+        autoSimEnabled
+        showMultiplayerChecklist
+        playerId="gm-me"
+        onOpenSettings={onOpenSettings}
+        onDismissMultiplayerChecklist={onDismissMultiplayerChecklist}
+      />
+    );
+
+    expect(screen.getByText('MULTIPLAYER START')).toBeTruthy();
+    expect(screen.getByText('2 of 3 done')).toBeTruthy();
+    expect(screen.getByText(/Game days tick every \d+h/)).toBeTruthy();
+    expect(screen.getByText(/You are the commissioner/)).toBeTruthy();
+    expect(screen.getByText('Turn on League Alerts')).toBeTruthy();
+
+    await fireEvent.press(screen.getByLabelText('Open Settings: Turn on League Alerts'));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    await fireEvent.press(screen.getByLabelText('Open clock settings'));
+    expect(onOpenSettings).toHaveBeenCalledTimes(2);
+    await fireEvent.press(screen.getByLabelText('Hide multiplayer checklist'));
+    expect(onDismissMultiplayerChecklist).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -259,6 +362,34 @@ describe('RosterScreen', () => {
     await fireEvent.press(screen.getByLabelText('Open style guide'));
     expect(screen.getByText('Team Style & Training Guide')).toBeTruthy();
     expect(screen.getByText(/Standard practice: every player takes \+7 fatigue/)).toBeTruthy();
+  });
+
+  test('waiving a player asks for confirmation first', async () => {
+    const onWaivePlayer = jest.fn().mockReturnValue({ ok: true });
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    const { props } = renderRoster({ onWaivePlayer });
+    await render(<RosterScreen {...props} />);
+
+    await fireEvent.press(screen.getByText(/Marcus Reed/));
+    await fireEvent.press(screen.getByLabelText('Player actions'));
+    await fireEvent.press(screen.getByText('Waive Player'));
+
+    expect(onWaivePlayer).not.toHaveBeenCalled();
+    expect(alertSpy).toHaveBeenCalledTimes(1);
+    const call = alertSpy.mock.calls[0] as unknown as [
+      string,
+      string,
+      { text?: string; onPress?: () => void }[],
+    ];
+    expect(call[0]).toBe('Waive player?');
+    expect(call[1]).toContain('Marcus Reed');
+    const waiveButton = call[2]?.find((button) => button.text === 'Waive');
+    expect(waiveButton).toBeTruthy();
+    await act(async () => {
+      waiveButton?.onPress?.();
+    });
+    expect(onWaivePlayer).toHaveBeenCalledWith(`${USER_TEAM_ID}-p1`);
+    alertSpy.mockRestore();
   });
 });
 

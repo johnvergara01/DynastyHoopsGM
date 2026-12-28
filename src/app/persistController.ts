@@ -58,6 +58,8 @@ export interface PersistControllerDeps {
   onOfflineChange: (offline: boolean) => void;
   /** Called after each successful local snapshot save (slot metadata refresh). */
   onLocalSaved?: (snapshot: LeagueSnapshot) => void;
+  /** Persists/clears the unsynced marker for the active league namespace. */
+  setUnsyncedFlag?: (leagueId: string | null) => Promise<void> | void;
   setTimeoutFn?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimeoutFn?: (handle: ReturnType<typeof setTimeout>) => void;
   /** Debounce for prefs-only cloud pushes (default 1200 ms). */
@@ -78,6 +80,12 @@ export class PersistController {
   lastSynced: LeagueSnapshot | null = null;
   /** Save Failed / Storage Nearly Full alert already shown this session. */
   storageAlerted = false;
+  /** Local cloud-visible changes not yet accepted by the cloud (retried on reconnect). */
+  pendingPush: LeagueSnapshot | null = null;
+  /** True while the Sync Conflict alert waits for the user's choice. */
+  conflictPromptOpen = false;
+  /** The pending push must force-overwrite (after Keep Mine failed offline). */
+  private pendingForce = false;
 
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly deps: PersistControllerDeps;
@@ -114,9 +122,47 @@ export class PersistController {
     this.lastSynced = snapshot;
   }
 
+  hasPendingPush(): boolean {
+    return this.pendingPush !== null;
+  }
+
+  /**
+   * Sets the in-memory pending push and mirrors a durable dirty marker for
+   * the active namespace, so an offline edit survives an app restart and is
+   * retried before startup catch-up can pull a newer remote row over it.
+   */
+  private setPendingPush(snapshot: LeagueSnapshot | null, force = false): void {
+    this.pendingPush = snapshot;
+    this.pendingForce = snapshot !== null && force;
+    try {
+      const result = this.deps.setUnsyncedFlag?.(snapshot ? snapshot.league.id : null);
+      if (result && typeof (result as Promise<void>).catch === 'function') {
+        (result as Promise<void>).catch(() => {});
+      }
+    } catch {
+      // The in-memory queue still retries while this session is open.
+    }
+  }
+
+  /** Queues a snapshot whose cloud push failed outside persist (e.g. catch-up sim). */
+  markPendingPush(snapshot: LeagueSnapshot, force = false): void {
+    this.latest = snapshot;
+    this.setPendingPush(snapshot, force);
+  }
+
+  /** Clears the pending marker after a successful remote pull. */
+  clearPendingPush(): void {
+    this.setPendingPush(null);
+  }
+
   resetCloudState(): void {
     this.cloudRev = undefined;
     this.lastSynced = null;
+    // In-memory only: another namespace's durable dirty marker stays on disk
+    // so switching back to that league later can still recover its change.
+    this.pendingPush = null;
+    this.pendingForce = false;
+    this.conflictPromptOpen = false;
   }
 
   /** Reports the cloud offline/online badge state (delegates to the App setter). */
@@ -138,6 +184,11 @@ export class PersistController {
    */
   async prepareForReplace(): Promise<void> {
     this.cancelScheduledPush();
+    // Keep the namespace's durable dirty marker: it may belong to a league we
+    // are switching away from, and deleting the slot clears it when needed.
+    this.pendingPush = null;
+    this.pendingForce = false;
+    this.conflictPromptOpen = false;
     this.seq += 1;
     await this.chain.catch(() => {});
   }
@@ -199,16 +250,26 @@ export class PersistController {
         }
         // Single-player leagues never reach the cloud: skip the push entirely.
         if (!this.deps.isCloudEnabled()) return;
+        this.setPendingPush(effective);
         const push = await this.deps.pushSnapshotToCloud(effective);
         if (push.conflict) {
           // Cloud state is newer: try a silent three-way rebase first (remote
           // sim progress + local team action usually touch disjoint fields),
           // and only prompt when the changes genuinely overlap.
           const resolved = await this.resolveConflict(effective, seq);
-          if (!resolved) this.promptSyncConflict(effective, seq);
+          if (!resolved) {
+            this.setPendingPush(effective);
+            this.promptSyncConflict(effective, seq);
+          }
           return;
         }
         this.deps.onOfflineChange(!push.synced);
+        if (!push.synced) {
+          // Stay marked unsynced so the next poll / foreground retries it.
+          this.setPendingPush(effective);
+          return;
+        }
+        this.setPendingPush(null);
         // Record the new cloud rev so the next push CASes correctly
         if (push.synced) {
           const syncedSnap =
@@ -257,13 +318,22 @@ export class PersistController {
             ? { ...snap, cloudRev: this.cloudRev }
             : snap;
         if (!this.deps.isCloudEnabled()) return;
+        this.setPendingPush(effective);
         const push = await this.deps.pushSnapshotToCloud(effective);
         if (push.conflict) {
           const resolved = await this.resolveConflict(effective, this.seq);
-          if (!resolved) this.promptSyncConflict(effective, this.seq);
+          if (!resolved) {
+            this.setPendingPush(effective);
+            this.promptSyncConflict(effective, this.seq);
+          }
           return;
         }
         this.deps.onOfflineChange(!push.synced);
+        if (!push.synced) {
+          this.setPendingPush(effective);
+          return;
+        }
+        this.setPendingPush(null);
         if (push.synced) {
           const syncedSnap =
             push.rev !== undefined ? { ...effective, cloudRev: push.rev } : effective;
@@ -290,6 +360,75 @@ export class PersistController {
         this.warn('[app] cloud push failed:', err);
       });
     }, this.localPushDelayMs);
+  }
+
+  // ---- Offline recovery ----------------------------------------------------
+
+  /**
+   * Retries a cloud push that failed while offline. Runs on the save/push
+   * queue, uses the newest local snapshot, and falls back to the normal
+   * conflict rebase / prompt path when the cloud rev moved in the meantime.
+   * Returns true when the pending change reached the cloud (or was replaced
+   * by a conflict choice), false when it is still unsynced.
+   */
+  async retryPendingPush(): Promise<boolean> {
+    if (!this.pendingPush || !this.deps.isCloudEnabled()) return false;
+    const run = async (): Promise<boolean> => {
+      const pending = this.pendingPush;
+      if (!pending || !this.deps.isCloudEnabled()) return false;
+      const baseSnap =
+        this.latest && this.latest.league.id === pending.league.id ? this.latest : pending;
+      const seq = this.seq;
+      const effective: LeagueSnapshot =
+        this.cloudRev !== undefined && this.cloudRev !== baseSnap.cloudRev
+          ? { ...baseSnap, cloudRev: this.cloudRev }
+          : baseSnap;
+      const force = this.pendingForce;
+      const push = force
+        ? await this.deps.forcePushSnapshotToCloud(effective)
+        : await this.deps.pushSnapshotToCloud(effective);
+      if (!force && push.conflict) {
+        const resolved = await this.resolveConflict(effective, seq);
+        if (!resolved) {
+          this.setPendingPush(effective);
+          this.promptSyncConflict(effective, seq);
+        }
+        return resolved;
+      }
+      this.deps.onOfflineChange(!push.synced);
+      if (!push.synced) {
+        this.setPendingPush(effective, force);
+        return false;
+      }
+      this.setPendingPush(null);
+      const syncedSnap =
+        push.rev !== undefined ? { ...effective, cloudRev: push.rev } : effective;
+      this.lastSynced = syncedSnap;
+      if (push.rev !== undefined) this.cloudRev = push.rev;
+      if (seq === this.seq) {
+        this.latest = syncedSnap;
+        this.deps.onSnapshot((cur) => (cur === baseSnap ? syncedSnap : cur));
+        const saved = await this.deps.saveLocalSnapshot(syncedSnap);
+        if (saved.ok) this.deps.onLocalSaved?.(syncedSnap);
+        if (!this.storageAlerted && (!saved.ok || saved.warning)) {
+          this.storageAlerted = true;
+          alertPersistSaveIssue(this.deps.alert, saved);
+        }
+      }
+      return true;
+    };
+    const job = this.chain.then(run);
+    this.chain = job.then(
+      () => undefined,
+      (err) => {
+        this.warn('[app] retry pending push failed:', err);
+      }
+    );
+    try {
+      return await job;
+    } catch {
+      return false;
+    }
   }
 
   // ---- Conflict resolution -------------------------------------------------
@@ -319,6 +458,7 @@ export class PersistController {
 
     if (rebase.kind === 'adopt-remote') {
       // No cloud-visible local changes — the remote state is strictly newer.
+      this.clearPendingPush();
       this.recordPulledCloudState(remote);
       if (seq === this.seq) {
         this.latest = remote;
@@ -331,12 +471,13 @@ export class PersistController {
     const push = await this.deps.pushSnapshotToCloud(merged);
     if (push.conflict) return false;
     if (!push.synced) {
-      // Couldn't reach the cloud — keep the local change and stay quiet; the
-      // next persist retries the push.
+      // Couldn't reach the cloud — keep the merged change and retry on reconnect.
       this.deps.onOfflineChange(true);
+      this.setPendingPush(merged);
       return true;
     }
     this.deps.onOfflineChange(false);
+    this.setPendingPush(null);
     const syncedSnap =
       push.rev !== undefined ? { ...merged, cloudRev: push.rev } : merged;
     this.lastSynced = syncedSnap;
@@ -370,6 +511,7 @@ export class PersistController {
    * that lost the cloud compare-and-swap.
    */
   promptSyncConflict(effective: LeagueSnapshot, seq: number): void {
+    this.conflictPromptOpen = true;
     this.deps.onOfflineChange(false);
     this.deps.alert(
       'Sync Conflict',
@@ -392,6 +534,8 @@ export class PersistController {
   private async loadLatestAfterConflict(effective: LeagueSnapshot): Promise<void> {
     // Run on the save/push queue so a save queued after the prompt cannot
     // interleave with the pull and overwrite it with old-league data.
+    this.conflictPromptOpen = false;
+    this.setPendingPush(null);
     const job = this.chain.then(async () => {
       const pulled = await this.deps.pullLeagueFromCloud(
         effective.league.id,
@@ -427,6 +571,7 @@ export class PersistController {
     // Enqueued after any in-flight save/push (and after a newer change that was
     // queued after the prompt) so the force push uses the newest snapshot and
     // does not race a normal persist.
+    this.conflictPromptOpen = false;
     const job = this.chain.then(async () => {
       const latest = this.latest;
       const latestSeq = this.seq;
@@ -439,6 +584,8 @@ export class PersistController {
       const forced = await this.deps.forcePushSnapshotToCloud(toPush);
       if (!forced.synced) {
         this.deps.onOfflineChange(true);
+        // Keep it queued as a force push so reconnecting finishes the overwrite.
+        this.setPendingPush(toPush, true);
         this.deps.alert(
           'Sync Failed',
           `${forced.error ?? 'Could not overwrite the cloud league.'} Your change is saved on this device.`
@@ -446,6 +593,7 @@ export class PersistController {
         return;
       }
       this.deps.onOfflineChange(false);
+      this.setPendingPush(null);
       if (forced.rev !== undefined) {
         this.cloudRev = forced.rev;
         const withRev = { ...toPush, cloudRev: forced.rev };

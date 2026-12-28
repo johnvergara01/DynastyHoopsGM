@@ -151,6 +151,26 @@ test('leaguePushEvents detects trade offers, proposals, three-team approvals and
   assert.equal(threeTeam?.data.tradeId, 'tt-1');
 });
 
+test('leaguePushEvents routes accepted-trade alerts to the proposer', () => {
+  const proposer = { ...makeTeam('A'), ownerUserId: 'gm-a' };
+  const responder = { ...makeTeam('B'), ownerUserId: 'gm-b' };
+  const s = makeSnapshotShell([proposer, responder], [], {
+    leagueAlerts: [{
+      id: 'ut-1-accepted', teamId: 'A', kind: 'trade-accepted',
+      title: 'Trade accepted', body: 'Trade agreed: A send X to B for Y',
+      createdAt: new Date(0).toISOString(),
+    }],
+  });
+  const event = leaguePushEvents(s).find((e) => e.data.kind === 'trade-accepted');
+  assert.equal(event?.route, `${s.league.id}:A`);
+  assert.equal(event?.event, `alert:${s.league.id}:ut-1-accepted`);
+  assert.equal(event?.title, 'Trade accepted');
+  assert.equal(event?.data.teamId, 'A');
+  // Unclaimed teams never receive alerts.
+  const unclaimed = { ...s, teams: [makeTeam('A'), responder] };
+  assert.equal(leaguePushEvents(unclaimed).filter((e) => e.data.kind === 'trade-accepted').length, 0);
+});
+
 test('leaguePushEvents deadline reminder fires once per bucket window', () => {
   const games: ScheduledGame[] = [];
   for (let day = 1; day <= 82; day++) {

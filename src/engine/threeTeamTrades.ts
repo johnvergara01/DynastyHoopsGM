@@ -27,6 +27,7 @@ import type { FutureDraftPick, PickProtection, Player, Team } from './types';
 import { pickStateKey } from './pickStateKey';
 import { sanitizeTradeBlock } from './tradeBlock';
 import { isTwoWayPlayer } from './twoWayRules';
+import { clampTeamRotationMinutes } from './rotation';
 
 const CAP = 140_000_000;
 
@@ -387,10 +388,14 @@ export function executeThreeTeamTrade(
     for (const pid of leg.playerIds) playerDest.set(pid, leg.toTeamId);
     for (const pk of leg.pickIds) pickDest.set(pk, leg.toTeamId);
   }
-  const updatedPlayers = players.map((p) => {
+  const movedPlayers = players.map((p) => {
     const dest = playerDest.get(p.id);
     return dest ? { ...p, teamId: dest } : p;
   });
+  const updatedPlayers = teamIds.reduce(
+    (list, teamId) => clampTeamRotationMinutes(list, teamId),
+    movedPlayers
+  );
   const updatedFuturePicks = futurePicks.map((fp) => {
     const dest = pickDest.get(fp.id);
     if (dest) {

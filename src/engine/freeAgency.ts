@@ -348,6 +348,11 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
   const floor = getSalaryFloor(cap);
   const mle = midLevelExceptionAmount(cap);
   const userTeamId = snapshot.userTeamId;
+  // In shared leagues the news feed is read by every GM, so name the team
+  // instead of writing "you" for another GM's offer. Single-player leagues
+  // also store an ownerUserId for the local GM, so gate on the league mode.
+  const sharedLeague =
+    snapshot.league.multiplayer !== false && teams.some((t) => Boolean(t.ownerUserId));
   // Rival-offer lookup maps are reused across user offers until a signing
   // changes the player pool or team state.
   let rivalOfferContext: RivalOfferContext | null = null;
@@ -396,6 +401,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       rival !== null &&
       acceptsContractOffer(player, rival.salary, rival.years, capScale, off.freeAgencyDay);
     const userTeam = teams.find((t) => t.id === offerTeamId);
+    const teamTag = userTeam?.abbreviation ?? offerTeamId;
     const rivalClub = rival && teams.find((t) => t.id === rival.teamId);
     const userScore = offer.salary * (1 + (userTeam ? freeAgentTeamPreference(player, userTeam, players, offer.years) : 0));
     const rivalScore = rival ? rival.salary * (1 + (rivalClub ? freeAgentTeamPreference(player, rivalClub, players, rival.years) : 0)) : 0;
@@ -442,7 +448,9 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
         rivalOfferContext = null;
         if (player.ratings.overall >= FA_SIGNING_NEWS_MIN_OVR) {
           news.unshift(
-            `FA Day ${day} - You sign ${name} (${player.position}, ${player.ratings.overall} OVR)${usedMle ? ' (MLE)' : ''}: ${offer.years}y, $${(offer.salary / 1e6).toFixed(1)}M`
+            sharedLeague
+              ? `FA Day ${day} - ${teamTag} signs ${name} (${player.position}, ${player.ratings.overall} OVR)${usedMle ? ' (MLE)' : ''}: ${offer.years}y, $${(offer.salary / 1e6).toFixed(1)}M`
+              : `FA Day ${day} - You sign ${name} (${player.position}, ${player.ratings.overall} OVR)${usedMle ? ' (MLE)' : ''}: ${offer.years}y, $${(offer.salary / 1e6).toFixed(1)}M`
           );
         }
         continue;
@@ -450,7 +458,9 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       userSignError = result.error ?? 'not possible';
       if (!rival || !rivalAccepted) {
         news.unshift(
-          `FA Day ${day} - Your offer for ${name} fell through: ${userSignError} (your offer: ${userTerms})`
+          sharedLeague
+            ? `FA Day ${day} - ${teamTag}'s offer for ${name} fell through: ${userSignError} (offer: ${userTerms})`
+            : `FA Day ${day} - Your offer for ${name} fell through: ${userSignError} (your offer: ${userTerms})`
         );
         continue;
       }
@@ -521,13 +531,14 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
         );
       }
       const tag = usedException === 'mle' ? ' (MLE)' : usedException === 'tpe' ? ' (TPE)' : '';
+      const offerLabel = sharedLeague ? `${teamTag} offer` : 'your offer';
       const userNote = !userAccepted
-        ? `your offer: ${userTerms} — he wanted about $${(demand / 1e6).toFixed(1)}M/yr for ${pref.preferredYears}y`
+        ? `${offerLabel}: ${userTerms} — he wanted about $${(demand / 1e6).toFixed(1)}M/yr for ${pref.preferredYears}y`
         : userScore < rivalScore
-          ? `your offer: ${userTerms} — ${rival.salary > offer.salary ? 'the rival paid more' : 'the rival offered a better fit'}`
-          : `your offer: ${userTerms} could not be completed${userSignError ? `: ${userSignError}` : ''}`;
-      // The user's better offer was accepted by the player but could not be
-      // completed (roster full, cap, ...), so the rival signs him — not an outbid.
+          ? `${offerLabel}: ${userTerms} — ${rival.salary > offer.salary ? 'the rival paid more' : 'the rival offered a better fit'}`
+          : `${offerLabel}: ${userTerms} could not be completed${userSignError ? `: ${userSignError}` : ''}`;
+      // The better offer was accepted by the player but could not be completed
+      // (roster full, cap, ...), so the rival signs him — not an outbid.
       const signedAfterUserFailed =
         userAccepted && userScore >= rivalScore && Boolean(userSignError);
       // Every offer in this loop came from a human GM, so the outcome is
@@ -535,15 +546,23 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       news.unshift(
         signedAfterUserFailed
           ? `FA Day ${day} - ${rivalTeam.abbreviation} signs ${name} (${player.position}, ${player.ratings.overall} OVR)${tag}: ${rival.years}y, $${(sal / 1e6).toFixed(1)}M (${userNote})`
-          : `FA Day ${day} - ${rivalTeam.abbreviation} ${rival.salary > offer.salary ? 'outbids you for' : 'signs'} ${name} (${player.position}, ${player.ratings.overall} OVR)${tag}: ${rival.years}y, $${(sal / 1e6).toFixed(1)}M (${userNote})`
+          : `FA Day ${day} - ${rivalTeam.abbreviation} ${
+              rival.salary > offer.salary
+                ? sharedLeague
+                  ? `outbids ${teamTag} for`
+                  : 'outbids you for'
+                : 'signs'
+            } ${name} (${player.position}, ${player.ratings.overall} OVR)${tag}: ${rival.years}y, $${(sal / 1e6).toFixed(1)}M (${userNote})`
       );
       continue;
     }
 
-    // Nobody signed him: tell the user when his offer was rejected.
+    // Nobody signed him: tell the GM when the offer was rejected.
     if (!userAccepted) {
       news.unshift(
-        `FA Day ${day} - ${name} rejected your offer (your offer: ${userTerms} — he wants about $${(demand / 1e6).toFixed(1)}M/yr for ${pref.preferredYears}y)`
+        sharedLeague
+          ? `FA Day ${day} - ${name} rejected ${teamTag}'s offer (${teamTag} offer: ${userTerms} — he wants about $${(demand / 1e6).toFixed(1)}M/yr for ${pref.preferredYears}y)`
+          : `FA Day ${day} - ${name} rejected your offer (your offer: ${userTerms} — he wants about $${(demand / 1e6).toFixed(1)}M/yr for ${pref.preferredYears}y)`
       );
     }
   }

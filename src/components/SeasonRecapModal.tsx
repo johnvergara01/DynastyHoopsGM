@@ -153,7 +153,7 @@ export function SeasonRecapModal({ visible, onClose, snapshot }: SeasonRecapModa
       allNbaGroups.push({ label: 'All-League', names: historyEntry.allNbaNames });
     }
 
-    const hasFullAwards = Boolean(historyEntry);
+    const hasFullAwards = Boolean(historyEntry?.mvpName);
 
     return {
       seasonYear,

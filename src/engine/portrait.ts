@@ -2,20 +2,16 @@
  * Deterministic 2D player portraits. No new snapshot fields: the look comes
  * from the player's id and name, so old saves get portraits too.
  *
- * Heritage comes from the last name (for example Sato, Kim, Chen -> East
- * Asian; Patel -> South Asian; Okafor -> Black; Alvarez -> Hispanic), then
- * seeded choices fill in skin tone, hair, facial hair, eyes, mouth and
+ * Heritage comes from the last name's entry in names.ts: fixed groups plus
+ * seeded weights for shared surnames (for example Brown or Jackson). Seeded
+ * choices then fill in skin tone, hair, facial hair, eyes, mouth and
  * accessories. The same player always gets the same portrait.
  */
 import type { Player } from './types';
+import { pickHeritage, surnameHeritageWeights, type Heritage } from './names';
 
-export type Heritage =
-  | 'eastAsian'
-  | 'southAsian'
-  | 'middleEastern'
-  | 'black'
-  | 'hispanic'
-  | 'white';
+export { FALLBACK_HERITAGE_WEIGHTS, heritageForLastName, surnameHeritageWeights } from './names';
+export type { Heritage, HeritageWeights, SurnameEntry } from './names';
 
 export type HairStyle =
   | 'short'
@@ -55,79 +51,6 @@ export interface PlayerPortrait {
   headHeight: number;
   backdrop: [string, string];
   outline: string;
-}
-
-// ---------------------------------------------------------------------------
-// Last-name heritage groups (drawn from the generateLeague name pools)
-// ---------------------------------------------------------------------------
-
-const EAST_ASIAN = new Set([
-  'sato', 'kim', 'park', 'chen', 'cher', 'han', 'lee', 'nakamura', 'nguyen', 'zhang',
-  'suzuki', 'tanaka', 'watanabe', 'takahashi', 'kobayashi', 'yamamoto', 'choi', 'jung',
-  'kang', 'cho', 'yoon', 'jang', 'lim', 'oh', 'seo', 'shin', 'song', 'wang', 'li', 'liu',
-  'yang', 'huang', 'wu', 'zhou', 'xu', 'sun', 'ma', 'zhu', 'guo', 'lin', 'chang', 'chiang',
-  'tran', 'pham', 'vu', 'dang', 'bui', 'ngo', 'do', 'hoang', 'vo', 'duong', 'yoon', 'won',
-]);
-
-const SOUTH_ASIAN = new Set([
-  'patel', 'singh', 'kaur', 'kumar', 'sharma', 'gupta', 'verma', 'reddy', 'rao', 'nair',
-  'menon', 'iyer', 'desai', 'shah', 'mehta', 'chacko', 'chopra', 'kapoor', 'bhatia', 'khan',
-  'malik', 'syed', 'hussain', 'iqbal', 'farooq', 'banerjee', 'chatterjee', 'mukherjee',
-]);
-
-const MIDDLE_EASTERN = new Set([
-  'abdul', 'asik', 'osman', 'haddad', 'hassan', 'hussein', 'ali', 'ahmed', 'ahmet',
-  'mohammed', 'mohamed', 'khalil', 'saleh', 'farah', 'rahman', 'aziz', 'karim', 'rashid',
-  'said', 'mansour', 'nasser', 'yilmaz', 'demir', 'kaya', 'celik', 'sahin', 'ozdemir',
-  'persian', 'farsi', 'jafari', 'karimi', 'moradi', 'rahimi', 'rezaei', 'soltan',
-]);
-
-const BLACK = new Set([
-  'okafor', 'acheampong', 'agbaje', 'aiyuk', 'antetokounmpo', 'bello', 'bey', 'bibbs',
-  'emeka', 'enyiocha', 'osei', 'opala', 'obi', 'adebayo', 'okonkwo', 'diallo', 'mensah',
-  'owusu', 'kamara', 'toure', 'mbaye', 'ndiaye', 'eze', 'okeke', 'chukwu', 'abubakar',
-  'onyeka', 'nwosu', 'balogun', 'adeyemi', 'mwangi', 'otieno', 'koffi', 'kone', 'diop',
-  'gueye', 'sarr', 'cisse', 'traore', 'keita', 'conde', 'jallow', 'sowe', 'jobe', 'bojang',
-  'boateng', 'danso', 'appiah', 'asante', 'mensah', 'quaye', 'tagoe', 'adjei', 'essien',
-  'olawale', 'adeyinka', 'olumide', 'chidi', 'nnamdi', 'ifeanyi', 'seyi', 'tunde',
-]);
-
-const HISPANIC = new Set([
-  'alvarez', 'bautista', 'morales', 'reyes', 'diaz', 'gomez', 'lopez', 'ortiz', 'santos',
-  'vega', 'bolivar', 'camacho', 'castillo', 'cortez', 'cruz', 'de araujo', 'de la cruz',
-  'delgado', 'fernandez', 'flores', 'garcia', 'guerrero', 'gutierrez', 'herrera', 'iglesias',
-  'jimenez', 'marquez', 'martinez', 'medina', 'mejia', 'mendoza', 'molina', 'mora', 'munoz',
-  'navarro', 'ortega', 'pena', 'pinto', 'quintero', 'ramirez', 'rios', 'rivera', 'rojas',
-  'rosario', 'ruiz', 'sanchez', 'santana', 'santiago', 'sarmiento', 'silva', 'solis', 'soto',
-  'trevino', 'trujillo', 'valdez', 'valerio', 'ventura', 'verdugo', 'zamora', 'zepeda',
-  'zuniga', 'hernandez', 'gonzalez', 'rodriguez', 'perez', 'torres', 'vasquez', 'velasquez',
-  'colon', 'padilla', 'marin', 'mendez', 'carrillo', 'dominguez', 'estrada', 'fuentes',
-  'guzman', 'leon', 'luna', 'maldonado', 'moreno', 'nunez', 'pacheco', 'peralta', 'pineda',
-  'ponce', 'salazar', 'sepulveda', 'tapia', 'tellez', 'ulloa', 'urbina', 'valencia', 'vargas',
-  'villanueva', 'yanez', 'ybarra', 'benitez', 'cabrera', 'calderon', 'cordero', 'cuevas',
-  'duarte', 'escobar', 'figueroa', 'galvez', 'ibarra', 'lara', 'leal', 'lucero', 'mata',
-  'montoya', 'olvera', 'palacios', 'paz', 'quiroz', 'rangel', 'rendon', 'robledo', 'rubio',
-  'salinas', 'sedillo', 'tamayo', 'tejada', 'toledo', 'valles', 'vera', 'zavala', 'zelaya',
-]);
-
-export function heritageForLastName(lastName: string): Heritage {
-  const key = lastName.trim().toLowerCase().replace(/[.'’]/g, '').replace(/-/g, ' ').replace(/\s+/g, ' ');
-  if (EAST_ASIAN.has(key)) return 'eastAsian';
-  if (SOUTH_ASIAN.has(key)) return 'southAsian';
-  if (MIDDLE_EASTERN.has(key)) return 'middleEastern';
-  if (BLACK.has(key)) return 'black';
-  if (HISPANIC.has(key)) return 'hispanic';
-  // Compound names like "De La Cruz" -> check the last word too.
-  const parts = key.split(' ');
-  if (parts.length > 1) {
-    const last = parts[parts.length - 1];
-    if (EAST_ASIAN.has(last)) return 'eastAsian';
-    if (SOUTH_ASIAN.has(last)) return 'southAsian';
-    if (MIDDLE_EASTERN.has(last)) return 'middleEastern';
-    if (BLACK.has(last)) return 'black';
-    if (HISPANIC.has(last)) return 'hispanic';
-  }
-  return 'white';
 }
 
 // ---------------------------------------------------------------------------
@@ -183,12 +106,12 @@ function darken(hex: string, factor: number): string {
 // ---------------------------------------------------------------------------
 
 const SKIN: Record<Heritage, readonly string[]> = {
-  eastAsian: ['#F2C9A0', '#E8B88A', '#D9A576', '#C99264'],
-  southAsian: ['#C68E5E', '#B87D50', '#A66B42', '#D19A6A'],
-  black: ['#5B3826', '#70492F', '#4A2C1E', '#8A5A3C', '#3E2518', '#6B4429'],
-  hispanic: ['#D9A576', '#C68E5E', '#B87D50', '#E3B58B', '#A66B42'],
-  middleEastern: ['#D2A074', '#C08B5F', '#B07A50', '#DDB088'],
-  white: ['#F5D3B3', '#EDC4A0', '#E3B58B', '#D9A576', '#F8DCC2'],
+  eastAsian: ['#F2C9A0', '#E8B88A', '#D9A576', '#C99264', '#B9825A'],
+  southAsian: ['#C68E5E', '#B87D50', '#A66B42', '#D19A6A', '#9A6A42'],
+  black: ['#5B3826', '#70492F', '#4A2C1E', '#8A5A3C', '#3E2518', '#6B4429', '#9A6844', '#7E5236'],
+  hispanic: ['#D9A576', '#C68E5E', '#B87D50', '#E3B58B', '#A66B42', '#8C5A36'],
+  middleEastern: ['#D2A074', '#C08B5F', '#B07A50', '#DDB088', '#9C6B45'],
+  white: ['#F5D3B3', '#EDC4A0', '#E3B58B', '#D9A576', '#F8DCC2', '#C99264', '#B9825A'],
 };
 
 const HAIR: Record<Heritage, readonly string[]> = {
@@ -230,8 +153,8 @@ const OUTLINE = '#221A20';
 export function getPlayerPortrait(
   player: Pick<Player, 'id' | 'firstName' | 'lastName' | 'age' | 'position'>
 ): PlayerPortrait {
-  const heritage = heritageForLastName(player.lastName);
   const rng = makeRng(hashString(`${player.id}|${player.firstName}|${player.lastName}`));
+  const heritage = pickHeritage(rng, surnameHeritageWeights(player.lastName));
 
   const skin = pick(rng, SKIN[heritage]);
   const skinShadow = darken(skin, 0.18);

@@ -299,6 +299,110 @@ test('persist: a failed cloud push sets offline; a later success clears it and r
   assert.equal(h.getSnapshot()?.cloudRev, 4);
 });
 
+test('offline retry: retryPendingPush sends the saved change and clears offline', async () => {
+  let pushOk = false;
+  const h = createHarness({
+    pushSnapshotToCloud: async (snap) => {
+      h.calls.push.push(snap);
+      return pushOk
+        ? { synced: true, rev: (snap.cloudRev ?? 0) + 1 }
+        : { synced: false, error: 'offline' };
+    },
+  });
+
+  await h.controller.persist(makeLeague(3));
+  assert.equal(h.isOffline(), true);
+  assert.equal(h.controller.hasPendingPush(), true);
+  assert.equal(await h.controller.retryPendingPush(), false, 'still offline');
+  assert.equal(h.calls.push.length, 2);
+
+  pushOk = true;
+  assert.equal(await h.controller.retryPendingPush(), true);
+  assert.equal(h.isOffline(), false);
+  assert.equal(h.controller.hasPendingPush(), false);
+  assert.equal(h.controller.cloudRev, 4);
+  assert.equal(h.controller.lastSynced?.cloudRev, 4);
+  assert.equal(h.getSnapshot()?.cloudRev, 4);
+});
+
+test('offline retry: pending pushes mirror a durable unsynced flag and clear it on sync', async () => {
+  let flag: string | null = null;
+  let pushOk = false;
+  const h = createHarness({
+    setUnsyncedFlag: (leagueId) => {
+      flag = leagueId;
+    },
+    pushSnapshotToCloud: async (snap) => {
+      h.calls.push.push(snap);
+      return pushOk
+        ? { synced: true, rev: (snap.cloudRev ?? 0) + 1 }
+        : { synced: false, error: 'offline' };
+    },
+  });
+
+  await h.controller.persist(makeLeague(3));
+  assert.equal(flag, 'test-league');
+  assert.equal(h.controller.hasPendingPush(), true);
+  pushOk = true;
+  assert.equal(await h.controller.retryPendingPush(), true);
+  assert.equal(flag, null);
+  assert.equal(h.controller.hasPendingPush(), false);
+
+  // A catch-up simulation whose cloud push failed queues the same marker and
+  // pushes that snapshot (not an older tracked latest) on retry.
+  const catchUpSnap: LeagueSnapshot = { ...makeLeague(4), watchlistIds: ['p7'] };
+  h.controller.markPendingPush(catchUpSnap);
+  assert.equal(flag, 'test-league');
+  const beforeRetry = h.calls.push.length;
+  assert.equal(await h.controller.retryPendingPush(), true);
+  assert.equal(flag, null);
+  assert.equal(h.calls.push[beforeRetry].watchlistIds?.[0], 'p7');
+});
+
+test('offline retry: a pending change that now conflicts rebases silently', async () => {
+  const remote = makeLeague(9);
+  remote.players = remote.players.map((p) =>
+    p.id === 'p1' ? { ...p, ratings: { ...p.ratings, overall: 81 } } : p
+  );
+  let pushes = 0;
+  const h = createHarness({
+    pushSnapshotToCloud: async (snap) => {
+      h.calls.push.push(snap);
+      pushes += 1;
+      if (pushes === 1) return { synced: true, rev: 4 };
+      if (pushes === 2) return { synced: false, error: 'offline' };
+      if (pushes === 3) return { synced: false, conflict: true };
+      return { synced: true, rev: (snap.cloudRev ?? 0) + 1 };
+    },
+    pullLeagueFromCloud: async (leagueId, userTeamId) => ({
+      snapshot: { ...remote, userTeamId },
+    }),
+  });
+
+  await h.controller.persist(makeLeague(3));
+  const next: LeagueSnapshot = {
+    ...h.controller.latest!,
+    teams: h.controller.latest!.teams.map((t) =>
+      t.id === 'E1' ? { ...t, startingLineupIds: ['p1'] } : t
+    ),
+  };
+  await h.controller.persist(next);
+  assert.equal(h.controller.hasPendingPush(), true);
+
+  assert.equal(await h.controller.retryPendingPush(), true);
+  assert.equal(h.alerts.length, 0, 'disjoint changes merge without prompting');
+  assert.equal(h.isOffline(), false);
+  assert.equal(h.controller.hasPendingPush(), false);
+  assert.equal(h.controller.cloudRev, 10);
+  const merged = h.calls.push[h.calls.push.length - 1];
+  assert.equal(merged.cloudRev, 9);
+  assert.equal(
+    merged.teams.find((t) => t.id === 'E1')?.startingLineupIds?.[0],
+    'p1'
+  );
+  assert.equal(merged.players.find((p) => p.id === 'p1')?.ratings.overall, 81);
+});
+
 test('persist: prefs-only changes use the debounced local-only push', async () => {
   const h = createHarness();
   const snap = makeLeague(3);
@@ -348,6 +452,8 @@ test('conflict: push conflict shows the Sync Conflict choice with Load Latest / 
   assert.equal(h.alerts[0].buttons?.[0].style, 'destructive');
   assert.deepEqual(h.alerts[0].options, { cancelable: false });
   assert.equal(h.isOffline(), false);
+  assert.equal(h.controller.conflictPromptOpen, true);
+  assert.equal(h.controller.hasPendingPush(), true);
 });
 
 test('conflict: Load Latest pulls the cloud league and replaces the local snapshot', async () => {
@@ -373,6 +479,8 @@ test('conflict: Load Latest pulls the cloud league and replaces the local snapsh
   assert.equal(h.controller.lastSynced, pulled);
   assert.equal(h.controller.cloudRev, 9);
   assert.equal(h.getSnapshot(), pulled);
+  assert.equal(h.controller.conflictPromptOpen, false);
+  assert.equal(h.controller.hasPendingPush(), false);
   await flush();
   assert.deepEqual([...h.getBoxScoreIds()], ['g-1']);
   assert.equal(h.isOffline(), false);
@@ -484,6 +592,36 @@ test('conflict: a failed Keep Mine shows Sync Failed and marks the cloud offline
   const failed = h.alerts.find((a) => a.title === 'Sync Failed');
   assert.ok(failed);
   assert.match(failed.message ?? '', /^Network down Your change is saved on this device\./);
+  // The failed force push stays queued and retries with force once online.
+  assert.equal(h.controller.hasPendingPush(), true);
+});
+
+test('offline retry: a failed Keep Mine force-pushes the newest snapshot on retry', async () => {
+  let forceOk = false;
+  const h = createHarness({
+    pushSnapshotToCloud: async (snap) => {
+      h.calls.push.push(snap);
+      return { synced: false, conflict: true };
+    },
+    forcePushSnapshotToCloud: async (snap) => {
+      h.calls.force.push(snap);
+      return forceOk
+        ? { synced: true, rev: 12 }
+        : { synced: false, error: 'Network down' };
+    },
+  });
+
+  await h.controller.persist(makeLeague(3));
+  await h.alerts[0].buttons?.[1].onPress?.();
+  assert.equal(h.controller.hasPendingPush(), true);
+  assert.equal(h.controller.conflictPromptOpen, false);
+
+  forceOk = true;
+  assert.equal(await h.controller.retryPendingPush(), true);
+  assert.equal(h.calls.force.length, 2, 'retry uses force, not a normal CAS push');
+  assert.equal(h.controller.hasPendingPush(), false);
+  assert.equal(h.controller.cloudRev, 12);
+  assert.equal(h.isOffline(), false);
 });
 
 // ---------------------------------------------------------------------------

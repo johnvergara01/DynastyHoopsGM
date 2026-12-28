@@ -201,8 +201,20 @@ export function leaguePushEvents(snapshot: LeagueSnapshot): LeaguePushEvent[] {
       event: `user-trade:${leagueId}:${seasonYear}:${trade.id}`,
       channel: 'league',
       title: 'Trade proposal',
-      body: `${teamName(trade.fromTeamId)} proposed a trade — answer before the next league tick.`,
+      body: `${teamName(trade.fromTeamId)} proposed a trade — open the Trade tab to accept or decline.`,
       data: { kind: 'trade-proposal', leagueId, teamId: trade.toTeamId, tradeId: trade.id },
+    });
+  }
+
+  for (const alert of snapshot.leagueAlerts ?? []) {
+    if (!humanTeam(alert.teamId)) continue;
+    events.push({
+      route: `${leagueId}:${alert.teamId}`,
+      event: `alert:${leagueId}:${alert.id}`,
+      channel: 'league',
+      title: alert.title,
+      body: alert.body,
+      data: { kind: alert.kind, leagueId, teamId: alert.teamId },
     });
   }
 

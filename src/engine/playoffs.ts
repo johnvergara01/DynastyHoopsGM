@@ -15,6 +15,7 @@ import {
   PlayoffState,
   PlayoffStatLine,
   ScheduledGame,
+  SeasonHistoryEntry,
   Team,
 } from './types';
 
@@ -682,6 +683,50 @@ export function describeSeasonResult(
   if (mine.length === 0) return 'Missed the playoffs';
   const last = mine[mine.length - 1];
   return `Lost in the ${roundName(last.round)}`;
+}
+
+/**
+ * Provisional history entry written the moment the Finals end, so League →
+ * History shows the champion right away. Season awards (MVP, ROY, DPOY,
+ * All-NBA, All-Star) are filled in when beginOffseason replaces this entry
+ * with the full summary.
+ */
+export function buildFinalsHistoryEntry(
+  playoffs: PlayoffState,
+  teams: Team[],
+  userTeamId: string
+): SeasonHistoryEntry | null {
+  if (!playoffs.championId) return null;
+  const champion = teams.find((t) => t.id === playoffs.championId);
+  if (!champion) return null;
+  const finals = playoffs.series.find((s) => s.round === 4 && s.winnerId);
+  const runnerUpId = finals
+    ? finals.winnerId === finals.highSeedId
+      ? finals.lowSeedId
+      : finals.highSeedId
+    : undefined;
+  const runnerUp = teams.find((t) => t.id === runnerUpId);
+  const champIsHigh = finals?.winnerId === finals?.highSeedId;
+  const finalsScore = finals
+    ? champIsHigh
+      ? `${finals.highWins}-${finals.lowWins}`
+      : `${finals.lowWins}-${finals.highWins}`
+    : '-';
+  const userTeam = teams.find((t) => t.id === userTeamId) ?? teams[0];
+  return {
+    seasonYear: playoffs.seasonYear,
+    championTeamId: champion.id,
+    championName: `${champion.city} ${champion.name}`,
+    runnerUpName: runnerUp ? `${runnerUp.city} ${runnerUp.name}` : 'N/A',
+    finalsScore,
+    mvpPlayerId: '',
+    mvpName: '',
+    mvpStatsLine: '',
+    userRecord: userTeam ? `${userTeam.wins}-${userTeam.losses}` : '-',
+    finalsMvpName: playoffs.finalsMvp?.name,
+    finalsMvpStatsLine: playoffs.finalsMvp?.statsLine,
+    userPlayoffResult: userTeam ? describeSeasonResult(playoffs, userTeam.id) : undefined,
+  };
 }
 
 export type PlayoffLeaderStat = 'PPG' | 'RPG' | 'APG';

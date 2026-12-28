@@ -4,6 +4,7 @@
  * vars are unset (local-only mode).
  */
 import { stepSharedLeague, stepSharedDraft } from '../engine/sharedLeagueStep';
+import { OFFSEASON_STEP_MS } from '../engine/offseasonClock';
 import { GameSimulationResult } from '../engine/simulateGame';
 import { LeagueSnapshot } from '../engine/types';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
@@ -382,7 +383,9 @@ export async function checkAndAdvanceServerDays(
       break;
     }
 
-    const nextDueIso = new Date(dueMs + intervalMs).toISOString();
+    // Offseason days advance on the hourly offseason clock, not the game-day interval.
+    const stepIntervalMs = step.snapshot.offseason ? OFFSEASON_STEP_MS : intervalMs;
+    const nextDueIso = new Date(dueMs + stepIntervalMs).toISOString();
     current = {
       ...step.snapshot,
       league: {

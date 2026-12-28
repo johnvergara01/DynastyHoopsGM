@@ -6,18 +6,10 @@ import { Button, Chip, Icon, ModalShell } from '../components/ui';
 import type { Team } from '../engine/types';
 import { TYPE } from '../theme';
 import type { Theme } from '../theme';
+import { MODE_COPY } from './helpCopy';
 import { hapticSelection, hapticSuccess } from './haptics';
 
 export type TeamQuality = 'random' | 'contender' | 'average' | 'rebuilding';
-
-export const ONBOARDING_LINES = [
-  'Hub — sim game days with Sim Day, or open More sims for 7 days, 30 days or the rest of the season.',
-  'Roster — set rotation minutes and starters (Edit Lineup), set a style that fits your roster, star trade targets on your Watchlist.',
-  'Trade — deals close at the deadline (~75% through the season). Salaries must match within 125% + $100K.',
-  'League — standings, schedule, playoff bracket, news (watch for CPU trade offers), history and the Hall of Fame.',
-  'Offseason — re-sign expiring contracts, survive the draft lottery, and work the free-agent market.',
-  'Open Settings → How to Play anytime for the full guide.',
-];
 
 const CONFERENCES = [
   ['East', 'EASTERN CONFERENCE'],
@@ -31,9 +23,15 @@ interface OnboardingModalProps {
   teamQuality: TeamQuality;
   /** Multiplayer leagues deal every franchise at random — no quality pick. */
   multiplayer?: boolean;
+  /** This device's GM id; teams owned by another GM show as OTHER GM. */
+  playerId?: string | null;
+  /** True once a team is picked (rosters dealt). Start is locked until then. */
+  picked?: boolean;
   onSelectQuality: (quality: TeamQuality) => void;
   onPickTeam: (teamId: string) => void;
   onDismiss: () => void;
+  /** Cancel, backdrop and Android back: return to the menu without dealing a team. */
+  onCancel?: () => void;
   theme: Theme;
 }
 
@@ -44,9 +42,12 @@ export function OnboardingModal({
   userTeamId,
   teamQuality,
   multiplayer = false,
+  playerId,
+  picked = true,
   onSelectQuality,
   onPickTeam,
   onDismiss,
+  onCancel,
   theme,
 }: OnboardingModalProps) {
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -62,7 +63,7 @@ export function OnboardingModal({
           <DisplayText style={styles.onboardingTitle}>Welcome to Dynasty Hoops GM</DisplayText>
         </View>
       }
-      onClose={onDismiss}
+      onClose={onCancel ?? onDismiss}
       closeLabel="Close team selection"
       animationType="fade"
       maxHeight="94%"
@@ -70,8 +71,8 @@ export function OnboardingModal({
     >
       <Text style={styles.onboardingSub}>
         {multiplayer
-          ? 'Choose your franchise.'
-          : 'Pick a team quality, then choose your franchise.'}
+          ? MODE_COPY.teamPickerShared
+          : `${MODE_COPY.teamPickerLocal} Pick a team quality first; you can change teams later in Settings.`}
       </Text>
       <View style={styles.brandRule} />
       {!multiplayer && (
@@ -100,6 +101,9 @@ export function OnboardingModal({
               />
             ))}
           </View>
+          <Text style={styles.qualityHint}>
+            Team quality sets how strong your starting roster is.
+          </Text>
         </>
       )}
       <Text style={styles.pickerLabel}>CHOOSE YOUR FRANCHISE</Text>
@@ -123,33 +127,45 @@ export function OnboardingModal({
               <Text style={styles.conferenceLabel}>{label}</Text>
               <View style={styles.teamGrid}>
                 {confTeams.map((t) => {
-                  const selected = t.id === userTeamId;
+                  const selected = picked && t.id === userTeamId;
+                  const claimedByOther =
+                    multiplayer && Boolean(playerId) && Boolean(t.ownerUserId) && t.ownerUserId !== playerId;
                   return (
                     <Pressable
                       key={t.id}
+                      disabled={claimedByOther}
                       style={({ pressed }) => [
                         styles.teamCard,
                         selected && styles.teamCardActive,
-                        pressed && styles.pressed,
+                        claimedByOther && styles.teamCardClaimed,
+                        pressed && !claimedByOther && styles.pressed,
                       ]}
                       onPress={() => {
+                        if (claimedByOther) return;
                         hapticSelection();
                         onPickTeam(t.id);
                       }}
                       accessibilityRole="button"
-                      accessibilityLabel={`${t.city} ${t.name}`}
-                      accessibilityState={{ selected }}
+                      accessibilityLabel={`${t.city} ${t.name}${
+                        claimedByOther ? ', managed by another GM' : ''
+                      }`}
+                      accessibilityState={{ selected, disabled: claimedByOther }}
                     >
                       <TeamLogo logo={t.logo} size={28} />
-                      <Text
-                        style={[
-                          styles.teamCardText,
-                          selected && styles.teamCardTextActive,
-                        ]}
-                        numberOfLines={2}
-                      >
-                        {t.city} {t.name}
-                      </Text>
+                      <View style={styles.teamCardTextCol}>
+                        <Text
+                          style={[
+                            styles.teamCardText,
+                            selected && styles.teamCardTextActive,
+                          ]}
+                          numberOfLines={2}
+                        >
+                          {t.city} {t.name}
+                        </Text>
+                        {claimedByOther && (
+                          <Text style={styles.claimedTag}>OTHER GM</Text>
+                        )}
+                      </View>
                     </Pressable>
                   );
                 })}
@@ -158,12 +174,29 @@ export function OnboardingModal({
           );
         })}
       </ScrollView>
-      <Button
-        label="Start Managing"
-        onPress={onDismiss}
-        style={styles.onboardingBtn}
-        textStyle={styles.onboardingBtnText}
-      />
+      <Text style={styles.helpHint}>
+        Open How to Play on the main menu or in Settings anytime for the full guide.
+      </Text>
+      <View style={styles.footerRow}>
+        {onCancel && (
+          <Button
+            label="Cancel"
+            variant="secondary"
+            onPress={onCancel}
+            accessibilityLabel="Cancel team selection"
+            style={[styles.onboardingBtn, styles.footerBtn]}
+            textStyle={styles.onboardingBtnText}
+          />
+        )}
+        <Button
+          label={picked ? 'Start Managing' : 'Pick a Team to Start'}
+          onPress={onDismiss}
+          disabled={!picked}
+          accessibilityLabel={picked ? 'Start Managing' : 'Pick a Team to Start'}
+          style={[styles.onboardingBtn, styles.footerBtn]}
+          textStyle={styles.onboardingBtnText}
+        />
+      </View>
     </ModalShell>
   );
 }
@@ -209,6 +242,14 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   onboardingBtn: {
     marginTop: 6,
   },
+  footerRow: {
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'stretch',
+  },
+  footerBtn: {
+    flex: 1,
+  },
   onboardingBtnText: {
     fontWeight: '900',
   },
@@ -235,6 +276,19 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   qualityChipText: {
     fontSize: 11,
     letterSpacing: 0.4,
+  },
+  qualityHint: {
+    color: t.textMuted,
+    ...TYPE.small,
+    lineHeight: 15,
+    marginTop: 6,
+  },
+  helpHint: {
+    color: t.textMuted,
+    ...TYPE.small,
+    lineHeight: 15,
+    textAlign: 'center',
+    marginTop: 2,
   },
   teamPicker: {
     flexShrink: 1,
@@ -279,8 +333,17 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderColor: t.accentBorder,
     backgroundColor: t.accentSoft,
   },
-  teamCardText: {
+  teamCardClaimed: {
+    opacity: 0.55,
+    backgroundColor: t.inset,
+    borderColor: t.border,
+  },
+  teamCardTextCol: {
     flex: 1,
+    gap: 1,
+  },
+  teamCardText: {
+    flexShrink: 1,
     color: t.textBody,
     ...TYPE.meta,
     fontWeight: '700',
@@ -288,6 +351,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   teamCardTextActive: {
     color: t.accentText,
+  },
+  claimedTag: {
+    color: t.danger,
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.5,
   },
   pressed: { opacity: 0.7 },
 });
