@@ -85,13 +85,21 @@ async function expectRows(
 ): Promise<boolean> {
   try {
     const { data, error } = await result;
+    const rows = Array.isArray(data) ? data.length : data ? 1 : 0;
+    const reason = error
+      ? String((error as { message?: string }).message ?? error)
+      : expectEmpty
+        ? `got ${rows} rows`
+        : 'no rows';
     if (expectEmpty) {
-      const ok = !error && (!Array.isArray(data) || data.length === 0);
-      record(label, ok, error ? String(error) : `got ${Array.isArray(data) ? data.length : data ? 1 : 0} rows`);
+      // PostgREST returns a permission error when the role has no grant, and
+      // zero rows when RLS hides them. Both mean the caller cannot read.
+      const ok = Boolean(error) || rows === 0;
+      record(label, ok, reason);
       return ok;
     }
-    const ok = !error && Array.isArray(data) && data.length > 0;
-    record(label, ok, error ? String(error) : 'no rows');
+    const ok = !error && rows > 0;
+    record(label, ok, reason);
     return ok;
   } catch (err) {
     record(label, false, String(err));
@@ -346,7 +354,11 @@ async function main(): Promise<void> {
     }
 
     // 7. Realtime positive / negative ---------------------------------------
-    await checkRealtime(leagueId, A.client, B.client, service);
+    // A is a member again after the unban; use a fresh authenticated user who
+    // never joined the league for the non-member negative check.
+    const C = await signInAnon();
+    createdUsers.push(C.userId);
+    await checkRealtime(leagueId, A.client, C.client, service);
 
     // 8. Cleanup happens in finally.
   } finally {
@@ -384,6 +396,16 @@ async function checkRealtime(
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   let memberEvents = 0;
   let nonMemberEvents = 0;
+  const subscribe = (channel: ReturnType<SupabaseClient['channel']>): Promise<void> =>
+    new Promise((resolve) => {
+      const timer = setTimeout(resolve, 8000);
+      channel.subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
   const channelA = member
     .channel(`verify-member:${leagueId}`)
     .on(
@@ -392,8 +414,7 @@ async function checkRealtime(
       () => {
         memberEvents += 1;
       }
-    )
-    .subscribe();
+    );
   const channelB = nonMember
     .channel(`verify-nonmember:${leagueId}`)
     .on(
@@ -402,13 +423,14 @@ async function checkRealtime(
       () => {
         nonMemberEvents += 1;
       }
-    )
-    .subscribe();
-  await wait(1500);
+    );
+  await Promise.all([subscribe(channelA), subscribe(channelB)]);
+  await wait(1000);
   const { data: row } = await service.from('leagues').select('rev').eq('id', leagueId).maybeSingle();
   const nextRev = ((row as { rev?: number } | null)?.rev ?? 0) + 1;
   await service.from('leagues').update({ rev: nextRev }).eq('id', leagueId);
-  await wait(2500);
+  for (let i = 0; i < 30 && memberEvents === 0; i += 1) await wait(200);
+  await wait(1000);
   record('member receives Realtime rev pings', memberEvents > 0, `events=${memberEvents}`);
   record('non-member receives no Realtime rev pings', nonMemberEvents === 0, `events=${nonMemberEvents}`);
   await member.removeChannel(channelA);

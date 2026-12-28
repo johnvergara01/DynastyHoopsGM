@@ -1,6 +1,6 @@
 # Supabase Security Hardening Plan
 
-**Status:** Implemented in code (2026-12-28); live deployment/cutover pending
+**Status:** Implemented in code and applied to the live project (2026-12-28); live verification 39/39 passed. Remaining: ship/install the new app build, announce the update, close the legacy window later.
 **Created:** 2026-12-28
 **Scope:** Supabase schema, Edge Functions, and cloud client code. No change to local/single-player play.
 
@@ -9,11 +9,14 @@
 > settings password/member controls, saved-league rejoin prompt, pending
 > creation retry, docs and `scripts/verifySupabaseSecurity.ts` are in the repo
 > and pass local checks (`tsc`, lint, unit + UI tests, both Edge bundles).
-> Remaining deployment steps: enable anonymous sign-ins, apply
-> `supabase/schema.sql` to staging/live, deploy `league-admin` + hardened
-> `league-clock`, run `npm run verify:supabase-security` on staging/live, ship
-> the new app build, then complete the live cutover (§5). Old builds cannot
-> sync cloud leagues after the RLS lock.
+> Live deployment done 2026-12-28 (project `hxxhgupffausmdggwxbp`): anonymous
+> sign-ins enabled, `supabase/schema.sql` applied (RLS lock live, legacy join
+> window open until 2027-01-27), `league-admin` + hardened `league-clock`
+> deployed, `CLOCK_CRON_SECRET` matches `clock_config`, and
+> `npm run verify:supabase-security` passed 39/39 checks. The deployed
+> `league-clock` keeps ticking. Remaining: install the new app build on the
+> player devices, announce the update, and close the legacy window later.
+> Old builds cannot sync cloud leagues after the RLS lock.
 
 ## 1. Goal
 
