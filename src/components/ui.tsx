@@ -24,6 +24,8 @@ import { Text } from './AppText';
 export type IconName =
   | 'home'
   | 'roster'
+  | 'user'
+  | 'users'
   | 'trade'
   | 'league'
   | 'settings'
@@ -88,6 +90,24 @@ export function Icon({ name, size = 20, color }: IconProps) {
         </>
       );
       break;
+    case 'user':
+      body = (
+        <>
+          <Circle cx="12" cy="8" r="3.4" {...common} />
+          <Path d="M5 20c0-3.4 3.1-5.6 7-5.6s7 2.2 7 5.6" {...common} />
+        </>
+      );
+      break;
+    case 'users':
+      body = (
+        <>
+          <Circle cx="9" cy="8.5" r="3" {...common} />
+          <Path d="M3 19.5c0-3 2.5-4.9 6-4.9s6 1.9 6 4.9" {...common} />
+          <Circle cx="17" cy="9.5" r="2.4" {...common} />
+          <Path d="M16.6 14.9c2.6.3 4.4 2 4.4 4.6" {...common} />
+        </>
+      );
+      break;
     case 'trade':
       body = (
         <>
@@ -113,15 +133,11 @@ export function Icon({ name, size = 20, color }: IconProps) {
     case 'settings':
       body = (
         <>
-          <Circle cx="12" cy="12" r="3.2" {...common} />
-          <Path d="M12 2.8v3" {...common} />
-          <Path d="M12 18.2v3" {...common} />
-          <Path d="M2.8 12h3" {...common} />
-          <Path d="M18.2 12h3" {...common} />
-          <Path d="m5.5 5.5 2.1 2.1" {...common} />
-          <Path d="m16.4 16.4 2.1 2.1" {...common} />
-          <Path d="m18.5 5.5-2.1 2.1" {...common} />
-          <Path d="m7.6 16.4-2.1 2.1" {...common} />
+          <Path
+            d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"
+            {...common}
+          />
+          <Circle cx="12" cy="12" r="3" {...common} />
         </>
       );
       break;
@@ -477,6 +493,8 @@ interface IconButtonProps {
   accessibilityLabel: string;
   size?: number;
   color?: string;
+  /** Icon color while pressed; keeps a quiet default color until pressed. */
+  pressedColor?: string;
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
 }
@@ -488,6 +506,7 @@ export function IconButton({
   accessibilityLabel,
   size = 20,
   color,
+  pressedColor,
   disabled = false,
   style,
 }: IconButtonProps) {
@@ -507,7 +526,15 @@ export function IconButton({
       accessibilityLabel={accessibilityLabel}
       hitSlop={4}
     >
-      <Icon name={icon} size={size} color={color ?? theme.textBody} />
+      {({ pressed }) => (
+        <Icon
+          name={icon}
+          size={size}
+          color={
+            pressed && pressedColor ? pressedColor : color ?? theme.textBody
+          }
+        />
+      )}
     </Pressable>
   );
 }

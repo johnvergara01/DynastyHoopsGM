@@ -318,7 +318,9 @@ export default function App() {
   const [slotInfos, setSlotInfos] = useState<LeagueSlotInfo[]>([]);
   const refreshSlotInfos = useCallback(async () => {
     const index = await loadSlotIndex();
-    setSlotInfos(index.slots);
+    // Only dealt leagues belong in the saved-league picker; undealt shells are
+    // placeholders and must not appear as phantom saved leagues.
+    setSlotInfos(index.slots.filter((s) => s.dealt));
   }, []);
 
   // Persist queue + cloud sync orchestration (saves, pushes, conflict choice).
@@ -384,6 +386,15 @@ export default function App() {
     if (key === 'haptics') setHapticsEnabled(next.haptics);
     void saveAppSettings(next);
   }, []);
+
+  // Remember that the user has had a league at least once. This hides the
+  // fresh-install How to Play button for good, even after deleting all leagues.
+  const hasEverHadLeague = !!snapshot && snapshot.players.length > 0;
+  useEffect(() => {
+    if (hasEverHadLeague && !appSettingsRef.current.hasCreatedLeague) {
+      updateAppSetting('hasCreatedLeague', true);
+    }
+  }, [hasEverHadLeague, updateAppSetting]);
 
   // Marks a Getting started step only after the real action happens (lineup
   // change, player card opened, goals acknowledged, League tab opened).
@@ -2843,6 +2854,7 @@ export default function App() {
             <MainMenuScreen
               snapshot={snapshot}
               hasLeague={snapshot.players.length > 0}
+              showHowToPlay={!appSettings.hasCreatedLeague && snapshot.players.length === 0}
               cloudConfigured={isSupabaseConfigured}
               leagues={slotInfos}
               activeSlotId={activeSlotId}

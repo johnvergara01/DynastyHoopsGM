@@ -1,18 +1,24 @@
 import React, { useMemo, useState } from 'react';
-import { Image, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import {
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import { DisplayText, Text } from '../components/AppText';
+import { HowToPlayModal } from '../components/HowToPlayModal';
+import { MenuBackground } from '../components/MenuBackgrounds';
 import { TeamLogo } from '../components/TeamLogo';
 import { Button, Icon, IconButton, SectionLabel } from '../components/ui';
-import { HowToPlayModal } from '../components/HowToPlayModal';
 import { MODE_COPY } from '../app/helpCopy';
 import { hapticSelection } from '../app/haptics';
-import { tradeDeadlineDay } from '../engine/schedule';
 import type { LeagueSnapshot } from '../engine/types';
 import type { LeagueSlotInfo } from '../storage/leagueSlots';
 import { withAlpha, TYPE, type Theme, useTheme } from '../theme';
 import { extractLeagueId } from '../utils/leagueId';
-
-const MAIN_MENU_BG = require('../../assets/main-menu-bg.jpg');
 
 /** 'single' = local-only league (never touches cloud); 'multi' = shared league. */
 export type NewLeagueMode = 'single' | 'multi';
@@ -21,6 +27,8 @@ interface MainMenuScreenProps {
   snapshot: LeagueSnapshot;
   /** True once a league exists (rosters dealt). False on a fresh shell. */
   hasLeague: boolean;
+  /** True only before the user has ever created a league (fresh install). */
+  showHowToPlay: boolean;
   /** Supabase env vars present — multiplayer needs cloud sync. */
   cloudConfigured: boolean;
   /** Saved-league slots for the picker (empty on first run). */
@@ -61,6 +69,7 @@ function slotSubtitle(info: LeagueSlotInfo): string {
 export function MainMenuScreen({
   snapshot,
   hasLeague,
+  showHowToPlay,
   cloudConfigured,
   leagues,
   activeSlotId,
@@ -73,24 +82,21 @@ export function MainMenuScreen({
 }: MainMenuScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
+  const { height: screenHeight } = useWindowDimensions();
   const [mpOpen, setMpOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
-  const [joinInput, setJoinInput] = useState('');
   const [helpOpen, setHelpOpen] = useState(false);
+  const [joinInput, setJoinInput] = useState('');
   const userTeam =
     snapshot.teams.find((t) => t.id === snapshot.userTeamId) ?? snapshot.teams[0];
   const heroColor = userTeam && hasLeague ? userTeam.logo.primaryColor : theme.accent;
   const isMultiplayer = snapshot.league.multiplayer !== false;
   const trimmedJoinId = extractLeagueId(joinInput);
-  const deadlineDay = hasLeague && snapshot.schedule.length > 0
-    ? tradeDeadlineDay(snapshot.schedule)
-    : undefined;
-  const leagueIsMultiplayer =
-    cloudConfigured && snapshot.league.multiplayer !== false && hasLeague;
 
-  // Active league first, then most recently saved.
+  // Active league first, then most recently saved. Undealt shells are never
+  // saved leagues, so ignore anything still marked as not dealt.
   const sortedLeagues = useMemo(() => {
-    return [...leagues].sort((a, b) => {
+    return [...leagues].filter((info) => info.dealt).sort((a, b) => {
       if (a.slotId === activeSlotId) return -1;
       if (b.slotId === activeSlotId) return 1;
       return (b.lastSavedAt ?? '').localeCompare(a.lastSavedAt ?? '');
@@ -109,32 +115,16 @@ export function MainMenuScreen({
     onJoinLeague(trimmedJoinId);
   };
 
-  const settingsButton = (
-    <IconButton
-      icon="settings"
-      onPress={onOpenSettings}
-      accessibilityLabel="Open settings"
-      color={theme.brand}
-      style={styles.settingsBtn}
-    />
-  );
-
   const content = (
     <>
-      <View style={styles.hero}>
-        <View style={styles.heroBadge}>
-          <Icon name="trophy" size={36} color={theme.goldLight} />
-        </View>
+      <View style={styles.heroZone}>
         <DisplayText style={styles.title}>DYNASTY HOOPS GM</DisplayText>
-        <View style={styles.heroRule} />
-        <Text style={styles.subtitle}>
-          Build your dynasty one game day at a time.
-        </Text>
       </View>
 
-      <View style={styles.card}>
-        <View style={[styles.cardStripe, { backgroundColor: heroColor }]} />
-        {hasLeague && userTeam ? (
+      <View style={styles.cardShadow}>
+        <View style={styles.card}>
+          <View style={[styles.cardStripe, { backgroundColor: heroColor }]} />
+        {hasLeague && userTeam && (
           <>
             <View style={styles.teamRow}>
               <TeamLogo logo={userTeam.logo} size={48} />
@@ -159,17 +149,12 @@ export function MainMenuScreen({
               textStyle={styles.primaryBtnText}
             />
           </>
-        ) : (
-          <Text style={styles.emptyText}>
-            {cloudConfigured
-              ? 'No league yet. Pick Single Player or Multiplayer, then choose your franchise.'
-              : 'No league yet. Start a Single Player league and choose your franchise.'}
-          </Text>
         )}
 
         <View style={styles.modeRow}>
           <Button
             label="SINGLE PLAYER"
+            icon="user"
             variant="secondary"
             onPress={() => {
               hapticSelection();
@@ -182,6 +167,7 @@ export function MainMenuScreen({
           {cloudConfigured && (
             <Button
               label="MULTIPLAYER"
+              icon="users"
               variant="secondary"
               onPress={() => {
                 hapticSelection();
@@ -194,21 +180,28 @@ export function MainMenuScreen({
             />
           )}
         </View>
-        <Text style={styles.hint}>
-          {cloudConfigured
-            ? `${MODE_COPY.singleHint}\n${MODE_COPY.multiplayerHint}`
-            : MODE_COPY.singleHint}
-        </Text>
+        {showHowToPlay && (
+          <Button
+            label="HOW TO PLAY"
+            icon="help"
+            variant="secondary"
+            onPress={() => {
+              hapticSelection();
+              setHelpOpen(true);
+            }}
+            accessibilityLabel="Open How to Play guide"
+            style={styles.blockBtn}
+            textStyle={styles.actionBtnText}
+          />
+        )}
         <Button
-          label="HOW TO PLAY"
-          variant="secondary"
-          onPress={() => {
-            hapticSelection();
-            setHelpOpen(true);
-          }}
-          accessibilityLabel="Open How to Play guide"
-          style={styles.blockBtn}
-          textStyle={styles.actionBtnText}
+          label="SETTINGS"
+          icon="settings"
+          variant="ghost"
+          onPress={onOpenSettings}
+          accessibilityLabel="Open settings"
+          style={styles.settingsMiniBtn}
+          textStyle={styles.settingsMiniText}
         />
 
         {mpOpen && (
@@ -268,6 +261,7 @@ export function MainMenuScreen({
             )}
           </View>
         )}
+        </View>
       </View>
 
       {sortedLeagues.length > 0 && (
@@ -316,13 +310,15 @@ export function MainMenuScreen({
                   icon="trash"
                   onPress={() => onDeleteLeague(info.slotId)}
                   accessibilityLabel={`Delete ${info.teamName ?? info.leagueName ?? 'league'}`}
-                  color={theme.danger}
+                  color={theme.textMuted}
+                  pressedColor={theme.danger}
                 />
               </View>
             );
           })}
         </View>
       )}
+      <View style={styles.tailZone} />
     </>
   );
 
@@ -335,7 +331,7 @@ export function MainMenuScreen({
     >
       <ScrollView
         style={styles.bodyScroll}
-        contentContainerStyle={styles.bodyContent}
+        contentContainerStyle={[styles.bodyContent, { paddingTop: screenHeight * 0.26 }]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
@@ -344,56 +340,23 @@ export function MainMenuScreen({
     </KeyboardAvoidingView>
   );
 
-  const helpModal = (
-    <HowToPlayModal
-      visible={helpOpen}
-      onClose={() => setHelpOpen(false)}
-      theme={theme}
-      tradeDeadlineDay={deadlineDay}
-      cloudConfigured={cloudConfigured}
-      multiplayer={leagueIsMultiplayer}
-      bothModes={!hasLeague && cloudConfigured}
-    />
-  );
-
-  if (theme.mode === 'dark') {
-    return (
-      <View style={styles.screen}>
-        <View style={StyleSheet.absoluteFill} pointerEvents="none">
-          <Image source={MAIN_MENU_BG} resizeMode="cover" style={styles.menuBgImage} />
-        </View>
-        {body}
-        {settingsButton}
-        {helpModal}
-      </View>
-    );
-  }
-
   return (
     <View style={styles.screen}>
-      <View style={StyleSheet.absoluteFill} pointerEvents="none">
-        <Image
-          source={MAIN_MENU_BG}
-          resizeMode="cover"
-          style={[styles.menuBgImage, styles.lightBgImage]}
-        />
-      </View>
-      <View style={styles.lightOverlay} pointerEvents="none" />
-      <View
-        style={[styles.lightOrb, styles.lightOrbTop, { backgroundColor: withAlpha(heroColor, 0.14) }]}
-        pointerEvents="none"
-      />
-      <View
-        style={[
-          styles.lightOrb,
-          styles.lightOrbBottom,
-          { backgroundColor: withAlpha(theme.goldLight, 0.16) },
-        ]}
-        pointerEvents="none"
+      <MenuBackground
+        theme={theme}
+        accent={heroColor}
+        secondary={hasLeague && userTeam ? userTeam.logo.secondaryColor : undefined}
       />
       {body}
-      {settingsButton}
-      {helpModal}
+      {showHowToPlay && (
+        <HowToPlayModal
+          visible={helpOpen}
+          onClose={() => setHelpOpen(false)}
+          theme={theme}
+          cloudConfigured={cloudConfigured}
+          bothModes={cloudConfigured}
+        />
+      )}
     </View>
   );
 }
@@ -403,9 +366,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   bodyScroll: { flex: 1 },
   bodyContent: {
     flexGrow: 1,
-    justifyContent: 'center',
-    gap: 20,
-    paddingVertical: 12,
+    gap: 16,
+    paddingBottom: 12,
   },
   screen: {
     flex: 1,
@@ -414,31 +376,27 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     paddingHorizontal: 20,
     gap: 20,
   },
-  settingsBtn: {
-    position: 'absolute',
-    top: 12,
-    right: 16,
-    zIndex: 2,
-  },
-  hero: {
-    alignItems: 'center',
-    gap: 6,
-  },
-  heroBadge: {
-    width: 76,
-    height: 76,
-    borderRadius: 38,
+  heroZone: {
+    flex: 1,
+    minHeight: 140,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: withAlpha(t.goldLight, 0.16),
-    borderWidth: 1.5,
-    borderColor: withAlpha(t.goldLight, 0.5),
-    marginBottom: 6,
-    shadowColor: t.goldLight,
-    shadowOpacity: 0.35,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 6,
+  },
+  tailZone: {
+    flex: 1,
+    minHeight: 0,
+  },
+  settingsMiniBtn: {
+    alignSelf: 'center',
+    minHeight: 32,
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+  },
+  settingsMiniText: {
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.8,
   },
   title: {
     color: t.brand,
@@ -447,43 +405,14 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     letterSpacing: 2.2,
     textAlign: 'center',
   },
-  menuBgImage: { width: '100%', height: '100%' },
-  lightBgImage: { opacity: 0.16 },
-  lightOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: withAlpha(t.bg, 0.55),
-  },
-  lightOrb: {
-    position: 'absolute',
-    borderRadius: 999,
-  },
-  lightOrbTop: {
-    width: 260,
-    height: 260,
-    top: -90,
-    right: -80,
-  },
-  lightOrbBottom: {
-    width: 320,
-    height: 320,
-    bottom: -120,
-    left: -110,
-  },
-  heroRule: {
-    width: 48,
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: t.accent,
-    marginVertical: 2,
-  },
-  subtitle: {
-    color: t.textMuted,
-    fontSize: 14,
-    textAlign: 'center',
+  cardShadow: {
+    borderRadius: 16,
+    backgroundColor: t.card,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
   },
   card: {
     position: 'relative',
@@ -496,18 +425,15 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     paddingBottom: 16,
     paddingHorizontal: 16,
     gap: 10,
-    shadowColor: t.cardShadow.color,
-    shadowOpacity: t.cardShadow.opacity,
-    shadowRadius: t.cardShadow.radius,
-    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
-    elevation: t.cardShadow.elevation,
   },
   cardStripe: {
     position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 5,
+    top: 1,
+    left: 1,
+    right: 1,
+    height: 4,
+    borderTopLeftRadius: 15,
+    borderTopRightRadius: 15,
   },
   teamRow: {
     flexDirection: 'row',
@@ -557,13 +483,6 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   joinBtn: { borderRadius: 10, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 },
   joinBtnText: { fontSize: 13, fontWeight: '900', color: t.textBody },
-  emptyText: {
-    color: t.textBody,
-    fontSize: 14,
-    lineHeight: 19,
-    textAlign: 'center',
-    marginBottom: 2,
-  },
   primaryBtn: {
     borderRadius: 12,
     paddingVertical: 14,

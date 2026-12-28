@@ -14,7 +14,7 @@ A basketball general manager simulation for Android, iOS and the web, built with
 - Multiplayer leagues run on a server clock: regular-season game days tick every 8 hours, offseason steps tick hourly, the live draft pauses the clock, and idle leagues catch up to 30 due days per clock tick
 - Commissioner controls (pause, resume, advance one day, fast-forward, draft pick timer, CPU auto-pilot window), League Alerts push notices, and up to 3 saved single-player leagues plus one shared league slot per device
 - League history, Hall of Fame, record book, GM achievements and All-Star results
-- Light, dark and System themes (System is the default), large text, high contrast, color-blind labels, undo, Hub tour, mode-aware How to Play guide (also on the main menu), dismissible Hub checklists for new players and Multiplayer leagues, and backup/restore
+- Light, dark and System themes (System is the default), large text, high contrast, color-blind labels, undo, Hub tour, mode-aware How to Play guide (also on the main menu before the first league is created), dismissible Hub checklists for new players and Multiplayer leagues, and backup/restore
 - Optional Supabase cloud sync and multiplayer leagues (League ID invites, per-device GM claims, offline retry)
 - Web preview support
 
@@ -39,8 +39,8 @@ npm run ios        # local iOS development build
 ```bash
 npx tsc --noEmit              # typecheck
 npx expo lint                 # lint
-npm test                      # unit tests (507 tests across engine + storage)
-npm run test:ui               # screen component tests (81 tests in 7 files, Jest + jest-expo)
+npm test                      # unit tests (512 tests across engine + storage)
+npm run test:ui               # screen component tests (84 tests in 7 files, Jest + jest-expo)
 npm run verify:engine         # 5-season headless simulation check
 npm run analyze:engine        # scheme diagnostics
 npm run analyze:styles        # multi-roster style sweep

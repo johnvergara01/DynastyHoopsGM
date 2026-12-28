@@ -38,3 +38,15 @@ test('parseAppSettings keeps valid per-league checklist state and drops bad valu
     {}
   );
 });
+
+test('parseAppSettings keeps the hasCreatedLeague flag and defaults it to false', () => {
+  assert.equal(parseAppSettings(null).hasCreatedLeague, false);
+  assert.equal(
+    parseAppSettings(JSON.stringify({ hasCreatedLeague: 'yes' })).hasCreatedLeague,
+    false
+  );
+  assert.equal(
+    parseAppSettings(JSON.stringify({ hasCreatedLeague: true })).hasCreatedLeague,
+    true
+  );
+});

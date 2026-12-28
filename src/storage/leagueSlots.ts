@@ -120,17 +120,25 @@ export async function recordLeagueSlotMeta(
 ): Promise<void> {
   try {
     const dealt = snapshot.players.length > 0;
-    // Undealt shells have no franchise yet — userTeamId is just a random
-    // picker highlight, so don't stamp a team identity onto the slot meta
-    // (otherwise the picker shows a phantom "saved league" with a random
-    // team name after e.g. deleting the last league).
-    const team = dealt
-      ? snapshot.teams.find((t) => t.id === snapshot.userTeamId)
-      : undefined;
+    // Undealt shells (no franchise picked yet) are never saved leagues. Keep
+    // them out of the picker index entirely, and drop any stale entry left by
+    // older builds, so no phantom "Dynasty Hoops GM" row shows up.
+    if (!dealt) {
+      lastMetaJson.delete(slotId);
+      const index = await loadSlotIndex();
+      if (index.slots.some((s) => s.slotId === slotId)) {
+        await writeSlotIndex({
+          ...index,
+          slots: index.slots.filter((s) => s.slotId !== slotId),
+        });
+      }
+      return;
+    }
+    const team = snapshot.teams.find((t) => t.id === snapshot.userTeamId);
     const info: LeagueSlotInfo = {
       slotId,
       kind: snapshot.league.multiplayer === false ? 'local' : 'multiplayer',
-      dealt,
+      dealt: true,
       leagueId: snapshot.league.id,
       leagueName: snapshot.league.name,
       ...(team

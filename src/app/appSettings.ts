@@ -15,6 +15,8 @@ export interface AppSettings {
   autoSimWhileAway: boolean;
   /** True once the first-run Hub tour has been finished or skipped. */
   hubTourSeen: boolean;
+  /** True once the user has ever created or joined a league; hides the fresh-install How to Play button for good. */
+  hasCreatedLeague: boolean;
   /** Adds text labels and borders so win/loss and goal results do not rely on color. */
   colorBlind: boolean;
   /** Debug: shows player and pick valuation numbers in the UI. */
@@ -54,6 +56,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   stopSimOnEvents: true,
   autoSimWhileAway: false,
   hubTourSeen: false,
+  hasCreatedLeague: false,
   colorBlind: false,
   showValuations: false,
   showExactRatings: false,
@@ -129,6 +132,10 @@ export function parseAppSettings(raw: string | null): AppSettings {
         typeof parsed.hubTourSeen === 'boolean'
           ? parsed.hubTourSeen
           : DEFAULT_APP_SETTINGS.hubTourSeen,
+      hasCreatedLeague:
+        typeof parsed.hasCreatedLeague === 'boolean'
+          ? parsed.hasCreatedLeague
+          : DEFAULT_APP_SETTINGS.hasCreatedLeague,
       colorBlind:
         typeof parsed.colorBlind === 'boolean'
           ? parsed.colorBlind

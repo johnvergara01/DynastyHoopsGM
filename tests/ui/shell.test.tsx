@@ -552,6 +552,7 @@ describe('MainMenuScreen', () => {
   const menuProps = {
     snapshot: makeTestLeague(),
     hasLeague: false,
+    showHowToPlay: true,
     cloudConfigured: true,
     leagues: [],
     activeSlotId: 'main',
@@ -567,8 +568,9 @@ describe('MainMenuScreen', () => {
     const onNewLeague = jest.fn();
     await render(<MainMenuScreen {...menuProps} onNewLeague={onNewLeague} />);
 
-    expect(screen.getByText(/Single Player: offline on this device/)).toBeTruthy();
-    expect(screen.getByText(/Multiplayer: shared league on a server clock/)).toBeTruthy();
+    expect(screen.queryByText(/Single Player: offline on this device/)).toBeNull();
+    expect(screen.queryByText(/No league yet/)).toBeNull();
+    expect(screen.queryByText(/Build your dynasty/)).toBeNull();
     await fireEvent.press(screen.getByLabelText('Start single player league'));
     expect(onNewLeague).toHaveBeenCalledWith('single');
 
@@ -610,29 +612,50 @@ describe('MainMenuScreen', () => {
     expect(screen.getByLabelText('Continue season')).toBeTruthy();
   });
 
-  test('opens How to Play from the main menu and shows both modes before a league exists', async () => {
-    await render(<MainMenuScreen {...menuProps} />);
+  test('shows How to Play on a fresh install and opens the guide from the card', async () => {
+    const onOpenSettings = jest.fn();
+    await render(<MainMenuScreen {...menuProps} onOpenSettings={onOpenSettings} />);
+
+    expect(screen.getByLabelText('Open How to Play guide')).toBeTruthy();
     await fireEvent.press(screen.getByLabelText('Open How to Play guide'));
-    expect(screen.getByText('How to Play')).toBeTruthy();
     expect(screen.getByText('THE LOOP')).toBeTruthy();
-    expect(screen.getByText(/In Single Player you advance at your own pace/)).toBeTruthy();
-    expect(screen.getByText(/Multiplayer leagues run on the server clock/)).toBeTruthy();
-    expect(screen.getByText('PLAYING WITH FRIENDS')).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('Close How to Play'));
+    expect(screen.queryByText('THE LOOP')).toBeNull();
+    await fireEvent.press(screen.getByLabelText('Open settings'));
+    expect(onOpenSettings).toHaveBeenCalled();
   });
 
-  test('single-player league guide hides Multiplayer guidance on the main menu', async () => {
-    const snap = makeTestLeague();
+  test('does not show undealt shells as saved leagues', async () => {
     await render(
       <MainMenuScreen
         {...menuProps}
-        snapshot={{ ...snap, league: { ...snap.league, multiplayer: false } }}
-        hasLeague
+        showHowToPlay={false}
+        leagues={[
+          {
+            slotId: 'main',
+            kind: 'local',
+            dealt: false,
+            leagueName: 'Dynasty Hoops GM',
+          },
+          {
+            slotId: 's1',
+            kind: 'local',
+            dealt: true,
+            teamName: 'Metro Dynamos',
+          },
+        ]}
       />
     );
-    await fireEvent.press(screen.getByLabelText('Open How to Play guide'));
-    expect(screen.getByText(/In Single Player you advance at your own pace/)).toBeTruthy();
-    expect(screen.queryByText('PLAYING WITH FRIENDS')).toBeNull();
-    expect(screen.queryByText(/Multiplayer leagues run on the server clock/)).toBeNull();
+
+    expect(screen.getByText('Metro Dynamos')).toBeTruthy();
+    expect(screen.queryByText('Dynasty Hoops GM')).toBeNull();
+  });
+
+  test('hides How to Play after the user has created a league, even with no saved leagues', async () => {
+    await render(<MainMenuScreen {...menuProps} showHowToPlay={false} />);
+
+    expect(screen.queryByLabelText('Open How to Play guide')).toBeNull();
+    expect(screen.queryByText('HOW TO PLAY')).toBeNull();
   });
 });
 

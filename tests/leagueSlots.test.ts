@@ -129,18 +129,23 @@ test('slot index records meta, tracks active slot and allocates free local slots
   assert.equal(index.activeSlotId, 's1');
 });
 
-test('undealt shells do not occupy a local slot', async () => {
+test('undealt shells stay out of the slot index and clear stale entries', async () => {
   const shell = makeSnapshotShell([makeTeam('T1')], [], {
     schemaVersion: CURRENT_SCHEMA_VERSION,
   });
   await recordLeagueSlotMeta(MAIN_SLOT_ID, shell);
-  const index = await loadSlotIndex();
-  assert.equal(index.slots[0].dealt, false);
-  // No franchise picked yet: the slot must not claim a team identity, or the
-  // picker shows a phantom league named after the random userTeamId highlight.
-  assert.equal(index.slots[0].teamName, undefined);
-  assert.equal(index.slots[0].logo, undefined);
+  let index = await loadSlotIndex();
+  // Undealt shells are not saved leagues: no phantom row in the picker.
+  assert.equal(index.slots.length, 0);
   assert.equal(nextFreeLocalSlot(index), MAIN_SLOT_ID);
+
+  // A previously saved league keeps its slot, and an undealt shell clears a
+  // stale entry that older builds wrote for the same slot.
+  await recordLeagueSlotMeta(MAIN_SLOT_ID, makeLeague('Keep'));
+  assert.equal((await loadSlotIndex()).slots.length, 1);
+  await recordLeagueSlotMeta(MAIN_SLOT_ID, shell);
+  index = await loadSlotIndex();
+  assert.equal(index.slots.length, 0);
 });
 
 test('deleteLeagueSlotData removes only that namespace and its index entry', async () => {
