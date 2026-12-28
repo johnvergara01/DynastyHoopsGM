@@ -87,10 +87,23 @@ import { TradeScreen } from './src/screens/TradeScreen';
 import {
   applyDayOneTeamSetup,
   clearLocalBoxScores,
+  clearPendingLeagueCreation,
   createFreshLeagueSnapshot,
+  createLeagueInCloud,
   createLeagueShellSnapshot,
   dealLeagueSnapshot,
   deleteLeagueSlotData,
+  ensureLeagueMembership,
+  getPendingLeagueCreation,
+  invalidateLocalCaches,
+  joinLeagueInCloud,
+  joinSavedLeague,
+  listLeagueMembers,
+  promoteLeagueMemberInCloud,
+  removeLeagueMemberInCloud,
+  setLeaguePasswordInCloud,
+  setPendingLeagueCreation,
+  unbanLeagueMemberInCloud,
   fetchLeagueRev,
   fetchServerTime,
   fetchLeagueBoxScore,
@@ -105,6 +118,7 @@ import {
   loadLocalSnapshot,
   loadSlotIndex,
   LOCAL_SLOT_IDS,
+  makeTempLeagueId,
   MAIN_SLOT_ID,
   MAIN_STORAGE_NS,
   MAX_LOCAL_LEAGUES,
@@ -128,10 +142,12 @@ import {
   type LeagueSlotInfo,
 } from './src/storage/hybridStore';
 import {
+  ensureCloudSession,
   getSupabaseClient,
   isSupabaseConfigured,
   leagueSyncsToCloud,
 } from './src/storage/supabaseClient';
+import { RejoinLeagueModal } from './src/components/RejoinLeagueModal';
 import { appAlert, alertSaveFailed } from './src/app/alertAdapter';
 import {
   DEFAULT_APP_SETTINGS,
@@ -208,12 +224,17 @@ export default function App() {
   const [fontsLoaded, fontError] = useFonts({ BebasNeue_400Regular });
   const [snapshot, setSnapshot] = useState<LeagueSnapshot | null>(null);
   const [cloudOffline, setCloudOffline] = useState(false);
+  const [pendingCloudCreation, setPendingCloudCreation] = useState(false);
+  const pendingCreationRef = useRef(false);
+  const [rejoinPrompt, setRejoinPrompt] = useState<{ leagueId: string; error?: string } | null>(null);
+  const rejoinSuppressedRef = useRef<string | null>(null);
   const catchingUpRef = useRef(false);
   const busyRef = useRef(false);
   const simulatingRef = useRef(false);
   const snapshotRef = useRef<LeagueSnapshot | null>(null);
   const boxScoresRef = useRef<Record<string, GameSimulationResult>>({});
   const [playerId, setPlayerId] = useState<string | null>(null);
+  const playerIdRef = useRef<string | null>(null);
   const [boxScores, setBoxScores] = useState<Record<string, GameSimulationResult>>({});
   // Game ids of the cloud league's shared box scores (side table). Payloads
   // are lazy-loaded on demand, so ids can be known before the sims are.
@@ -221,6 +242,7 @@ export default function App() {
   // Latest values for event handlers that should not re-subscribe on every change.
   snapshotRef.current = snapshot;
   boxScoresRef.current = boxScores;
+  playerIdRef.current = playerId;
   // Ids of every box score in local storage (full history isn't held in
   // memory — individual games are fetched on demand via handleLoadBoxScore)
   const [serverTime, setServerTime] = useState<ServerTimeResult>({
@@ -342,6 +364,7 @@ export default function App() {
       onBoxScores: (boxes) => setBoxScores(boxes),
       onBoxScoreIds: (ids) => setBoxScoreIds(ids),
       onOfflineChange: setCloudOffline,
+      onAccessError: (message) => appAlert('League Unavailable', message),
       setUnsyncedFlag: (leagueId) => setUnsyncedCloudFlag(leagueId),
       onLocalSaved: (saved) => {
         void recordLeagueSlotMeta(activeSlotIdRef.current, saved);
@@ -350,22 +373,157 @@ export default function App() {
   }
   const controller = controllerRef.current as PersistController;
 
+  const setPendingCreationState = useCallback((value: boolean) => {
+    pendingCreationRef.current = value;
+    setPendingCloudCreation(value);
+  }, []);
+
+  /**
+   * Retries the pending league-admin `create-league` call for a new multiplayer
+   * league. On success the temporary `pending-...` id is replaced with the
+   * returned invite code in the snapshot, storage, slot metadata and cloud rev.
+   */
+  const retryPendingLeagueCreation = useCallback(
+    async (
+      snap: LeagueSnapshot
+    ): Promise<{
+      snapshot: LeagueSnapshot;
+      pending: boolean;
+      created: boolean;
+      terminal?: boolean;
+      error?: string;
+    }> => {
+      if (!leagueSyncsToCloud(snap) || snap.players.length === 0) {
+        return { snapshot: snap, pending: pendingCreationRef.current, created: false };
+      }
+      const marker = await getPendingLeagueCreation();
+      if (!marker || marker.leagueId !== snap.league.id) {
+        if (pendingCreationRef.current) setPendingCreationState(false);
+        return { snapshot: snap, pending: false, created: false };
+      }
+      const gmId = playerIdRef.current ?? (await getOrCreatePlayerId());
+      const created = await createLeagueInCloud(snap, {
+        gmId,
+        password: marker.password,
+      });
+      if (!created.ok || !created.leagueId) {
+        if (created.offline) setCloudOffline(true);
+        return {
+          snapshot: snap,
+          pending: true,
+          created: false,
+          terminal: created.terminal,
+          error: created.error,
+        };
+      }
+      await clearPendingLeagueCreation();
+      setPendingCreationState(false);
+      setCloudOffline(false);
+      const replaced: LeagueSnapshot = {
+        ...snap,
+        league: { ...snap.league, id: created.leagueId },
+        cloudRev: 0,
+      };
+      invalidateLocalCaches(nsForSlot(activeSlotIdRef.current));
+      controller.resetCloudState();
+      controller.setLatest(replaced);
+      controller.recordCloudRev(replaced);
+      controller.markCloudSynced(replaced);
+      setSnapshot(replaced);
+      await saveLocalSnapshot(replaced);
+      void recordLeagueSlotMeta(activeSlotIdRef.current, replaced);
+      void refreshSlotInfos();
+      return { snapshot: replaced, pending: false, created: true };
+    },
+    [controller, refreshSlotInfos, setPendingCreationState]
+  );
+
+  /**
+   * Ensures a cloud league can sync: finishes any pending server creation and
+   * checks membership (auto-rejoining legacy saves; prompting for a password
+   * when the league requires one).
+   */
+  const ensureCloudAccess = useCallback(
+    async (
+      snap: LeagueSnapshot
+    ): Promise<{ ok: boolean; snapshot: LeagueSnapshot; reason?: string; message?: string }> => {
+      if (!leagueSyncsToCloud(snap) || snap.players.length === 0) {
+        return { ok: true, snapshot: snap };
+      }
+      let cur = snap;
+      if (pendingCreationRef.current || cur.league.id.startsWith('pending-')) {
+        const retried = await retryPendingLeagueCreation(cur);
+        cur = retried.snapshot;
+        if (retried.pending) {
+          return { ok: false, snapshot: cur, reason: 'pending', message: retried.error };
+        }
+      }
+      const gmId = playerIdRef.current ?? (await getOrCreatePlayerId());
+      const membership = await ensureLeagueMembership(cur.league.id, gmId);
+      if (!membership.ok) {
+        if (membership.code === 'needs_password') {
+          if (rejoinSuppressedRef.current !== cur.league.id) {
+            setRejoinPrompt({ leagueId: cur.league.id });
+          }
+        } else if (
+          membership.code === 'access_removed' ||
+          membership.code === 'access_denied' ||
+          membership.code === 'not_found'
+        ) {
+          appAlert('League Access', membership.message);
+        } else if (membership.code === 'offline' || membership.code === 'session_failed') {
+          setCloudOffline(true);
+        }
+        return { ok: false, snapshot: cur, reason: membership.code, message: membership.message };
+      }
+      return { ok: true, snapshot: cur };
+    },
+    [retryPendingLeagueCreation]
+  );
+
   // Server-day catch-up, known box-score ids and the box-score id setter.
   const { boxScoreIds, setBoxScoreIds, rememberBoxIds, catchUpServerDays: rawCatchUpServerDays } =
     useCatchUpServerDays(controller);
-  // Catch-up saves bypass the persist controller, so refresh slot metadata here.
+  // Catch-up saves bypass the persist controller, so refresh slot metadata and
+  // check cloud access/pending creation before any cloud hook work.
   const catchUpServerDays = useCallback(
     async (
       snap: LeagueSnapshot,
       boxes: Record<string, GameSimulationResult>,
       onProgress?: (label: string) => void
     ) => {
-      const res = await rawCatchUpServerDays(snap, boxes, onProgress);
+      let startSnap = snap;
+      if (leagueSyncsToCloud(startSnap) && startSnap.players.length > 0) {
+        const access = await ensureCloudAccess(startSnap);
+        startSnap = access.snapshot;
+        if (!access.ok) {
+          const time = await fetchServerTime(false);
+          return {
+            snapshot: startSnap,
+            boxScores: boxes,
+            daysSimulated: 0,
+            serverTime: time,
+            saveFailed: false,
+          };
+        }
+      }
+      const res = await rawCatchUpServerDays(startSnap, boxes, onProgress);
       void recordLeagueSlotMeta(activeSlotIdRef.current, res.snapshot);
       return res;
     },
-    [rawCatchUpServerDays]
+    [rawCatchUpServerDays, ensureCloudAccess]
   );
+
+  // Retry a pending league creation periodically while the app is open.
+  useEffect(() => {
+    if (!pendingCloudCreation) return;
+    const timer = setInterval(() => {
+      const cur = snapshotRef.current;
+      if (!cur || cur.players.length === 0 || busyRef.current || catchingUpRef.current) return;
+      void retryPendingLeagueCreation(cur);
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [pendingCloudCreation, retryPendingLeagueCreation]);
 
   // Keeping simulating in a ref lets the AppState listener (subscribed once)
   // skip foreground catch-up while a Sim Day/Week/Playoffs run is still going.
@@ -456,17 +614,47 @@ export default function App() {
     []
   );
 
-  // Persists the snapshot (local first, then cloud). The newest-wins queue,
-  // prefs-only debounce and Sync Conflict choice live in the controller.
+  // Persists the snapshot (local first, then cloud). New multiplayer leagues
+  // are created through league-admin before the first cloud UPDATE; the
+  // temporary `pending-...` id never reaches cloud tables. The newest-wins
+  // queue, prefs-only debounce and Sync Conflict choice live in the controller.
   const persist = useCallback(
-    (next: LeagueSnapshot, nextBoxes?: Record<string, GameSimulationResult>) => {
+    async (next: LeagueSnapshot, nextBoxes?: Record<string, GameSimulationResult>) => {
       setLastLocalSaveAt(new Date().toISOString());
       dbg(
         `Save: ${next.league.seasonYear} season, day ${next.league.currentGameDay} (${next.players.length} players)`
       );
-      return controller.persist(leagueSyncsToCloud(next) ? recordTeamAction(next, Date.now()) : next, nextBoxes);
+      let effective = next;
+      if (leagueSyncsToCloud(effective)) {
+        const marker = await getPendingLeagueCreation();
+        if (marker && marker.leagueId === effective.league.id) {
+          if (effective.players.length === 0) {
+            controller.setLatest(effective);
+            setSnapshot(effective);
+            await saveLocalSnapshot(effective);
+            return;
+          }
+          const retried = await retryPendingLeagueCreation(effective);
+          if (retried.pending) {
+            // Offline or failed creation: stay local; retried later without
+            // pushing the temporary id to the cloud.
+            controller.setLatest(retried.snapshot);
+            setSnapshot(retried.snapshot);
+            await saveLocalSnapshot(retried.snapshot);
+            if (nextBoxes) await saveLocalBoxScores(nextBoxes);
+            void recordLeagueSlotMeta(activeSlotIdRef.current, retried.snapshot);
+            if (retried.terminal && retried.error) {
+              appAlert('League Creation Failed', retried.error);
+            }
+            return;
+          }
+          effective = retried.snapshot;
+        }
+        effective = recordTeamAction(effective, Date.now());
+      }
+      return controller.persist(effective, nextBoxes);
     },
-    [controller, dbg]
+    [controller, dbg, retryPendingLeagueCreation]
   );
 
   // One-step undo for roster moves: keep the snapshot from before the action.
@@ -515,12 +703,12 @@ export default function App() {
       (await loadLocalBoxScore(gameId)) ??
       // Cloud leagues keep recent sims as per-game rows in league_box_scores
       // (~20KB each) — fetch just this game instead of the whole payload.
-      (leagueSyncsToCloud(snap)
+      (leagueSyncsToCloud(snap) && snap && !snap.league.id.startsWith('pending-')
         ? await (async () => {
-            const client = getSupabaseClient();
-            if (!client || !snap) return undefined;
+            const session = await ensureCloudSession();
+            if (!session.ok) return undefined;
             const box = await fetchLeagueBoxScore(
-              client,
+              session.client,
               snap.league.id,
               gameId
             ).catch(() => null);
@@ -597,9 +785,10 @@ export default function App() {
       let ns = nsForSlot(slotId);
       setActiveStorageNamespace(ns);
       let loadResult = await loadLocalSnapshot(ns);
-      const [storedBoxIds, unsyncedLeagueId] = await Promise.all([
+      const [storedBoxIds, unsyncedLeagueId, pendingCreation] = await Promise.all([
         listStoredBoxScoreIds(ns),
         getUnsyncedCloudFlag(),
+        getPendingLeagueCreation(),
       ]);
       if (!mounted) return;
       activeSlotIdRef.current = slotId;
@@ -626,6 +815,11 @@ export default function App() {
       );
       // First run opens the main menu; the franchise picker opens from there.
       if (showOnboardingNow && saveInitial) await saveLocalSnapshot(initial);
+      const pendingCreationMatches =
+        Boolean(pendingCreation) &&
+        pendingCreation?.leagueId === initial.league.id &&
+        leagueSyncsToCloud(initial);
+      if (pendingCreationMatches) setPendingCreationState(true);
       // An undealt shell (players: []) can't sim — show it and skip server
       // catch-up until the GM picks a franchise and rosters are dealt.
       if (initial.players.length === 0) {
@@ -638,29 +832,48 @@ export default function App() {
         void recordLeagueSlotMeta(slotId, shell);
         if (shell !== initial) await saveLocalSnapshot(shell);
         else if (needsResave && storedSnap) await saveLocalSnapshot(initial);
-        void fetchServerTime(leagueSyncsToCloud(shell)).then((time) => {
+        void fetchServerTime(leagueSyncsToCloud(shell) && !pendingCreationMatches).then((time) => {
           if (mounted) setServerTime(time);
         });
         return;
       }
+      let startSnap = initial;
+      if (pendingCreationMatches) {
+        const retried = await retryPendingLeagueCreation(initial);
+        startSnap = retried.snapshot;
+        if (retried.pending) {
+          // Still waiting on server creation: stay local until it succeeds.
+          if (!mounted) return;
+          const finalSnap = applyStartupState(startSnap, pid);
+          controller.setLatest(finalSnap);
+          setSnapshot(finalSnap);
+          setLoading(false);
+          void recordLeagueSlotMeta(slotId, finalSnap);
+          await saveLocalSnapshot(finalSnap);
+          void fetchServerTime(false).then((time) => {
+            if (mounted) setServerTime(time);
+          });
+          return;
+        }
+      }
       // Show the loaded league first; network catch-up must not hold the splash.
-      controller.setLatest(initial);
-      setSnapshot(initial);
+      controller.setLatest(startSnap);
+      setSnapshot(startSnap);
       setLoading(false);
       // A previous session left an unsynced change for this cloud league:
       // queue it so catch-up retries the push before pulling a newer remote row.
       if (
         unsyncedLeagueId &&
-        unsyncedLeagueId === initial.league.id &&
-        leagueSyncsToCloud(initial)
+        unsyncedLeagueId === startSnap.league.id &&
+        leagueSyncsToCloud(startSnap)
       ) {
-        controller.markPendingPush(initial);
+        controller.markPendingPush(startSnap);
       }
       // Single-player/local mode with "Sim while away" off: never catch up on
       // the clock. Cloud/multiplayer leagues always catch up so every device
       // stays in sync.
-      if (!leagueSyncsToCloud(initial) && !storedSettings.autoSimWhileAway) {
-        const finalSnap = applyStartupState(initial, pid);
+      if (!leagueSyncsToCloud(startSnap) && !storedSettings.autoSimWhileAway) {
+        const finalSnap = applyStartupState(startSnap, pid);
         controller.setLatest(finalSnap);
         controller.recordCloudRev(finalSnap);
         setSnapshot(finalSnap);
@@ -668,15 +881,15 @@ export default function App() {
         void fetchServerTime(false).then((time) => {
           if (mounted) setServerTime(time);
         });
-        if (finalSnap !== initial) await saveLocalSnapshot(finalSnap);
-        else if (needsResave && storedSnap) await saveLocalSnapshot(initial);
+        if (finalSnap !== startSnap) await saveLocalSnapshot(finalSnap);
+        else if (needsResave && storedSnap) await saveLocalSnapshot(startSnap);
         return;
       }
       catchingUpRef.current = true;
       try {
         if (!mounted) return;
         await runWithBusy('Catching up on game days...', async () => {
-          const checked = await catchUpServerDays(initial, {}, (label) => setBusyLabel(label));
+          const checked = await catchUpServerDays(startSnap, {}, (label) => setBusyLabel(label));
           if (!mounted) return;
           // Auto-claim your franchise + add missing season goals.
           const finalSnap = applyStartupState(checked.snapshot, pid);
@@ -693,10 +906,14 @@ export default function App() {
           // The rev probe can skip the pull entirely (unchanged cloud rev),
           // leaving cloud box-score ids unloaded — fetch the tiny id list
           // directly so shared games stay discoverable after a cold start.
-          if (leagueSyncsToCloud(finalSnap)) {
-            const client = getSupabaseClient();
-            if (client && !checked.sharedBoxScoreIds) {
-              void fetchSharedBoxScoreIds(client, finalSnap.league.id)
+          if (leagueSyncsToCloud(finalSnap) && !finalSnap.league.id.startsWith('pending-')) {
+            if (!checked.sharedBoxScoreIds) {
+              void ensureCloudSession()
+                .then((session) =>
+                  session.ok
+                    ? fetchSharedBoxScoreIds(session.client, finalSnap.league.id)
+                    : null
+                )
                 .then((ids) => {
                   if (ids) setCloudBoxScoreIds(new Set(ids));
                 })
@@ -726,7 +943,7 @@ export default function App() {
     return () => {
       mounted = false;
     };
-  }, [catchUpServerDays, persist, runWithBusy, controller, refreshSlotInfos]);
+  }, [catchUpServerDays, persist, runWithBusy, controller, refreshSlotInfos, retryPendingLeagueCreation, setPendingCreationState]);
 
   const handleSimComplete = useCallback(
     (before: LeagueSnapshot, after: LeagueSnapshot) => {
@@ -880,17 +1097,17 @@ export default function App() {
         current = { ...current, sharedBoxScores: recentBoxes };
         rememberBoxIds(merged);
         await persist(current, merged);
-        if (leagueSyncsToCloud(current)) {
-          const client = getSupabaseClient();
-          const cloudBoxes = client
-            ? await fetchSharedBoxScores(client, current.league.id).catch(() => null)
+        if (leagueSyncsToCloud(current) && !current.league.id.startsWith('pending-')) {
+          const session = await ensureCloudSession();
+          const cloudBoxes = session.ok
+            ? await fetchSharedBoxScores(session.client, current.league.id).catch(() => null)
             : null;
-          if (cloudBoxes) {
+          if (session.ok && cloudBoxes) {
             const union = Object.fromEntries(
               Object.entries({ ...cloudBoxes, ...merged }).slice(-120)
             );
             setCloudBoxScoreIds((prev) => new Set([...prev, ...Object.keys(union)]));
-            void pushSharedBoxScores(client!, current.league.id, union).catch(() => {});
+            void pushSharedBoxScores(session.client, current.league.id, union).catch(() => {});
           } else {
             setCloudBoxScoreIds((prev) => new Set([...prev, ...Object.keys(recentBoxes)]));
           }
@@ -919,6 +1136,7 @@ export default function App() {
       return;
     }
     catchingUpRef.current = true;
+    rejoinSuppressedRef.current = null;
     try {
       await runWithBusy('Syncing with server...', async () => {
       if (controller.conflictPromptOpen) return;
@@ -950,7 +1168,13 @@ export default function App() {
         setCloudBoxScoreIds(new Set(checked.sharedBoxScoreIds));
       }
       if (checked.saveFailed) alertSaveFailed(checked.saveError);
-      if (checked.serverTime.source === 'local-clock' && leagueSyncsToCloud(snapshot)) {
+      if (
+        checked.serverTime.source === 'local-clock' &&
+        leagueSyncsToCloud(snapshot) &&
+        !pendingCreationRef.current &&
+        rejoinPrompt === null &&
+        !controller.hasPendingPush()
+      ) {
         Alert.alert(
           'Offline',
           'Server unreachable — the sim advanced on your local clock and progress is saved on this device. Cloud sync resumes automatically when you\u2019re back online.'
@@ -985,12 +1209,15 @@ export default function App() {
         await controller.chain;
         if (stopped || seq !== controller.seq) return;
         // Do not pull over an open conflict choice or an offline change that
-        // hasn't reached the cloud yet: try to push it first.
+        // hasn't reached the cloud yet: try to push it first. Membership and
+        // pending league creation are checked before any cloud read.
         if (controller.conflictPromptOpen) return;
         if (controller.hasPendingPush()) {
           await controller.retryPendingPush();
           return;
         }
+        const access = await ensureCloudAccess(before);
+        if (!access.ok || access.snapshot.league.id !== before.league.id) return;
         // Cheap rev probe: the cloud row is ~400KB, but even that is waste
         // when nothing changed — skip the pull entirely on a matching rev.
         const remoteRev = await fetchLeagueRev(before.league.id);
@@ -1037,11 +1264,23 @@ export default function App() {
     // Realtime pushes make cross-device updates near-instant; the interval
     // above stays as a fallback if the channel drops.
     const leagueId = snapshot?.league.id;
-    const unsubscribe = leagueId
-      ? subscribeLeagueUpdates(leagueId, () => { void refresh().catch(() => {}); })
-      : null;
-    return () => { stopped = true; clearInterval(timer); unsubscribe?.(); };
-  }, [liveDraftActive, draftPhaseActive, controller, catchUpServerDays, snapshot?.league.id]);
+    let cancelledSub = false;
+    let unsubscribe: (() => void) | null = null;
+    if (leagueId && !leagueId.startsWith('pending-')) {
+      void subscribeLeagueUpdates(leagueId, () => { void refresh().catch(() => {}); })
+        .then((fn) => {
+          if (cancelledSub) fn?.();
+          else unsubscribe = fn;
+        })
+        .catch(() => {});
+    }
+    return () => {
+      stopped = true;
+      cancelledSub = true;
+      clearInterval(timer);
+      unsubscribe?.();
+    };
+  }, [liveDraftActive, draftPhaseActive, controller, catchUpServerDays, ensureCloudAccess, snapshot?.league.id]);
 
   // Single-player sim reminder: keep one local notification scheduled for the
   // league's next sim timestamp while "Sim while away" is on. Cloud leagues
@@ -1133,7 +1372,7 @@ export default function App() {
   }, [catchUpServerDays, runWithBusy, controller]);
 
   const handleJoinCloudLeague = useCallback(
-    async (leagueId: string): Promise<boolean> => {
+    async (leagueId: string, password?: string): Promise<boolean> => {
       if (!leagueId) return false;
       let joinedOk = false;
       await runWithBusy('Joining league...', async () => {
@@ -1145,10 +1384,22 @@ export default function App() {
         // The multiplayer league always lives in its own namespace.
         const mpNs = nsForSlot(MP_SLOT_ID);
         setActiveStorageNamespace(mpNs);
+        // Join through league-admin first (membership is the RLS gate); then
+        // pull the league row as a member. Never pull by id without joining.
+        const gmId = playerIdRef.current ?? (await getOrCreatePlayerId());
+        const joinRes = await joinLeagueInCloud(leagueId, {
+          gmId,
+          ...(password ? { password } : {}),
+        });
+        if (!joinRes.ok || !joinRes.leagueId) {
+          setActiveStorageNamespace(nsForSlot(activeSlotIdRef.current));
+          Alert.alert('Join League Failed', joinRes.error ?? 'Could not join league.');
+          return;
+        }
         // Fetch first without caching: only clear the old multiplayer slot
         // after the join succeeds, and let the claimed snapshot be cached by
         // the persist below instead of writing and immediately deleting it.
-        const res = await pullLeagueFromCloud(leagueId, before?.userTeamId ?? '', false, {
+        const res = await pullLeagueFromCloud(joinRes.leagueId, before?.userTeamId ?? '', false, {
           includeBoxScores: true,
         });
         if (res.error || !res.snapshot) {
@@ -1163,6 +1414,9 @@ export default function App() {
         // would otherwise be orphaned under the mp namespace.
         await deleteLeagueSlotData(MP_SLOT_ID);
         await clearLocalBoxScores(mpNs);
+        setPendingCreationState(false);
+        rejoinSuppressedRef.current = null;
+        setRejoinPrompt(null);
         setBoxScores({});
         setBoxScoreIds(new Set());
         setCloudBoxScoreIds(new Set());
@@ -1223,7 +1477,24 @@ export default function App() {
       });
       return joinedOk;
     },
-    [runWithBusy, persist, playerId, controller, refreshSlotInfos]
+    [runWithBusy, persist, playerId, controller, refreshSlotInfos, setPendingCreationState]
+  );
+
+  const handleRejoinSavedLeague = useCallback(
+    async (password: string) => {
+      const prompt = rejoinPrompt;
+      if (!prompt) return;
+      const gmId = playerIdRef.current ?? (await getOrCreatePlayerId());
+      const res = await joinSavedLeague(prompt.leagueId, gmId, password);
+      if (!res.ok) {
+        setRejoinPrompt({ leagueId: prompt.leagueId, error: res.message });
+        return;
+      }
+      setRejoinPrompt(null);
+      rejoinSuppressedRef.current = null;
+      void handleSyncServer();
+    },
+    [rejoinPrompt, handleSyncServer]
   );
 
   const handleToggleAutoSimAway = useCallback(
@@ -1346,9 +1617,10 @@ export default function App() {
       setActiveStorageNamespace(ns);
       const res = await loadLocalSnapshot(ns);
       if (!res.snapshot) return false;
-      const [ids, unsyncedLeagueId] = await Promise.all([
+      const [ids, unsyncedLeagueId, pendingCreation] = await Promise.all([
         listStoredBoxScoreIds(ns),
         getUnsyncedCloudFlag(),
+        getPendingLeagueCreation(),
       ]);
       setBoxScores({});
       setBoxScoreIds(new Set(ids));
@@ -1357,55 +1629,86 @@ export default function App() {
       // "box score available" entries on local leagues.
       setCloudBoxScoreIds(new Set());
       controller.resetCloudState();
-      controller.setLatest(res.snapshot);
-      controller.recordCloudRev(res.snapshot);
+      let snap = res.snapshot;
+      const pendingMatches =
+        Boolean(pendingCreation) &&
+        pendingCreation?.leagueId === snap.league.id &&
+        leagueSyncsToCloud(snap);
+      setPendingCreationState(pendingMatches);
+      if (pendingMatches && snap.players.length > 0) {
+        const retried = await retryPendingLeagueCreation(snap);
+        snap = retried.snapshot;
+        if (retried.pending) {
+          controller.setLatest(snap);
+          controller.recordCloudRev(snap);
+          activeSlotIdRef.current = slotId;
+          setActiveSlotId(slotId);
+          await setActiveSlot(slotId);
+          setSnapshot(snap);
+          setUndoOffer(null);
+          setSimSplash(null);
+          setSimMilestone(null);
+          void recordLeagueSlotMeta(slotId, snap);
+          void refreshSlotInfos();
+          setServerTime(await fetchServerTime(false));
+          return true;
+        }
+      }
+      controller.setLatest(snap);
+      controller.recordCloudRev(snap);
       // Returning to a cloud league that still has an offline change queued:
       // retry it before any catch-up pull can replace it.
       if (
         unsyncedLeagueId &&
-        unsyncedLeagueId === res.snapshot.league.id &&
-        leagueSyncsToCloud(res.snapshot)
+        unsyncedLeagueId === snap.league.id &&
+        leagueSyncsToCloud(snap)
       ) {
-        controller.markPendingPush(res.snapshot);
+        controller.markPendingPush(snap);
       }
       activeSlotIdRef.current = slotId;
       setActiveSlotId(slotId);
       await setActiveSlot(slotId);
-      setSnapshot(res.snapshot);
+      setSnapshot(snap);
       setUndoOffer(null);
       setSimSplash(null);
       setSimMilestone(null);
-      void recordLeagueSlotMeta(slotId, res.snapshot);
+      void recordLeagueSlotMeta(slotId, snap);
       void refreshSlotInfos();
-      const time = await fetchServerTime(leagueSyncsToCloud(res.snapshot));
+      const time = await fetchServerTime(leagueSyncsToCloud(snap));
       setServerTime(time);
       // Cloud box-score ids are tiny (~1KB) — fetch once per activation so
       // shared games are discoverable even when the rev probe skips pulls
       // (ids only arrive inside pull results, which unchanged revs skip).
-      if (leagueSyncsToCloud(res.snapshot)) {
-        const client = getSupabaseClient();
-        if (client) {
-          void fetchSharedBoxScoreIds(client, res.snapshot.league.id)
-            .then((ids) => {
-              if (ids) setCloudBoxScoreIds(new Set(ids));
+      if (leagueSyncsToCloud(snap) && !snap.league.id.startsWith('pending-')) {
+        const gmId = playerIdRef.current ?? (await getOrCreatePlayerId());
+        const membership = await ensureLeagueMembership(snap.league.id, gmId);
+        if (membership.ok) {
+          void ensureCloudSession()
+            .then((session) =>
+              session.ok
+                ? fetchSharedBoxScoreIds(session.client, snap.league.id)
+                : null
+            )
+            .then((boxIds) => {
+              if (boxIds) setCloudBoxScoreIds(new Set(boxIds));
             })
             .catch(() => {});
         }
       }
       // An undealt shell can't sim — land on the franchise picker instead.
-      if (res.snapshot.players.length === 0) {
+      if (snap.players.length === 0) {
         setShowOnboarding(true);
         setShowMainMenu(false);
         return true;
       }
       if (
         opts?.catchUp &&
-        (leagueSyncsToCloud(res.snapshot) ||
+        (leagueSyncsToCloud(snap) ||
           appSettingsRef.current.autoSimWhileAway)
       ) {
         catchingUpRef.current = true;
         try {
-          const checked = await catchUpServerDays(res.snapshot, {}, (label) =>
+          const checked = await catchUpServerDays(snap, {}, (label) =>
             setBusyLabel(label)
           );
           controller.setLatest(checked.snapshot);
@@ -1420,7 +1723,7 @@ export default function App() {
       }
       return true;
     },
-    [controller, catchUpServerDays, refreshSlotInfos]
+    [controller, catchUpServerDays, refreshSlotInfos, retryPendingLeagueCreation, setPendingCreationState]
   );
 
   /** Main-menu league picker: swap the open league for another saved slot. */
@@ -1458,6 +1761,7 @@ export default function App() {
     await deleteLeagueSlotData(target);
     const fresh = createLeagueShellSnapshot('Dynasty Hoops GM', 8, 5, false);
     controller.resetCloudState();
+    setPendingCreationState(false);
     controller.setLatest(fresh);
     setSnapshot(fresh);
     await saveLocalSnapshot(fresh);
@@ -1471,7 +1775,7 @@ export default function App() {
     setShowOnboarding(false);
     setShowMainMenu(true);
     setActiveTab('hub');
-  }, [controller, refreshSlotInfos]);
+  }, [controller, refreshSlotInfos, setPendingCreationState]);
 
   /** Deletes a saved league's data; reloads a fallback when it was open. */
   const handleDeleteLeague = useCallback(
@@ -1508,7 +1812,7 @@ export default function App() {
 
   /** Creates a new undealt league shell in the given slot (clears it first). */
   const startLeagueInSlot = useCallback(
-    async (target: string, mode: NewLeagueMode) => {
+    async (target: string, mode: NewLeagueMode, password?: string) => {
       await runWithBusy('Creating new league...', async () => {
         // Flush the current league into its own namespace, then switch.
         const cur = snapshotRef.current;
@@ -1525,6 +1829,14 @@ export default function App() {
           mode === 'multi'
         );
         controller.resetCloudState();
+        if (mode === 'multi') {
+          // Durable marker: league-admin create-league runs when rosters are
+          // dealt (or on the next retry after an offline failure).
+          await setPendingLeagueCreation({ leagueId: fresh.league.id, password });
+          setPendingCreationState(true);
+        } else {
+          setPendingCreationState(false);
+        }
         controller.setLatest(fresh);
         setSnapshot(fresh);
         await saveLocalSnapshot(fresh);
@@ -1540,16 +1852,16 @@ export default function App() {
         setActiveTab('hub');
       });
     },
-    [runWithBusy, persist, controller, refreshSlotInfos]
+    [runWithBusy, persist, controller, refreshSlotInfos, setPendingCreationState]
   );
 
   // Main menu "New League" / "Join League". Existing leagues are preserved in
   // their slots; only an occupied target slot asks for confirmation.
   const handleJoinLeagueFromMenu = useCallback(
-    async (leagueId: string) => {
+    async (leagueId: string, password?: string) => {
       let ok = false;
       try {
-        ok = await handleJoinCloudLeague(leagueId);
+        ok = await handleJoinCloudLeague(leagueId, password);
       } catch {
         ok = false;
       }
@@ -1561,7 +1873,7 @@ export default function App() {
   );
 
   const handleNewLeagueFromMenu = useCallback(
-    (mode?: NewLeagueMode) => {
+    (mode?: NewLeagueMode, password?: string) => {
       const snap = snapshotRef.current;
       // Callers that don't pick a mode (Settings "new league") keep the
       // current league's mode so a multiplayer save stays multiplayer.
@@ -1574,8 +1886,21 @@ export default function App() {
         if (snap && snap.league.multiplayer !== (effective === 'multi')) {
           const stamped: LeagueSnapshot = {
             ...snap,
-            league: { ...snap.league, multiplayer: effective === 'multi' },
+            league: {
+              ...snap.league,
+              // A fresh shell may still carry the generic single-player id:
+              // give a new multiplayer league a temporary pending id.
+              id: effective === 'multi' ? makeTempLeagueId() : snap.league.id,
+              multiplayer: effective === 'multi',
+            },
           };
+          if (effective === 'multi') {
+            void setPendingLeagueCreation({ leagueId: stamped.league.id, password });
+            setPendingCreationState(true);
+          } else {
+            void clearPendingLeagueCreation();
+            setPendingCreationState(false);
+          }
           controller.setLatest(stamped);
           setSnapshot(stamped);
           void saveLocalSnapshot(stamped);
@@ -1597,9 +1922,9 @@ export default function App() {
                 {
                   text: 'Replace League',
                   style: 'destructive',
-                  onPress: () => {
+                                      onPress: () => {
                     setShowMainMenu(false);
-                    void startLeagueInSlot(MP_SLOT_ID, 'multi');
+                    void startLeagueInSlot(MP_SLOT_ID, 'multi', password);
                   },
                 },
               ]
@@ -1607,7 +1932,7 @@ export default function App() {
             return;
           }
           setShowMainMenu(false);
-          void startLeagueInSlot(MP_SLOT_ID, 'multi');
+          void startLeagueInSlot(MP_SLOT_ID, 'multi', password);
           return;
         }
         const free = nextFreeLocalSlot(index);
@@ -1648,7 +1973,7 @@ export default function App() {
         );
       })();
     },
-    [snapshot, controller, startLeagueInSlot]
+    [snapshot, controller, startLeagueInSlot, setPendingCreationState]
   );
 
   // News rows with a matching screen open it directly.
@@ -2799,6 +3124,47 @@ export default function App() {
       isSyncing={simulating}
       onSyncServer={() => void handleSyncServer()}
       onJoinCloudLeague={showMainMenu ? handleJoinLeagueFromMenu : handleJoinCloudLeague}
+      pendingCloudCreation={pendingCloudCreation}
+      onSetLeaguePassword={
+        leagueSyncsToCloud(snapshot) && !pendingCloudCreation
+          ? async (password) => {
+              const res = await setLeaguePasswordInCloud(snapshot.league.id, password);
+              return { ok: res.ok, error: res.error };
+            }
+          : undefined
+      }
+      onListLeagueMembers={
+        leagueSyncsToCloud(snapshot) && !pendingCloudCreation
+          ? async () => {
+              const res = await listLeagueMembers(snapshot.league.id);
+              return { ok: res.ok, members: res.members, error: res.error };
+            }
+          : undefined
+      }
+      onRemoveLeagueMember={
+        leagueSyncsToCloud(snapshot) && !pendingCloudCreation
+          ? async (userId) => {
+              const res = await removeLeagueMemberInCloud(snapshot.league.id, userId);
+              return { ok: res.ok, error: res.error };
+            }
+          : undefined
+      }
+      onUnbanLeagueMember={
+        leagueSyncsToCloud(snapshot) && !pendingCloudCreation
+          ? async (userId) => {
+              const res = await unbanLeagueMemberInCloud(snapshot.league.id, userId);
+              return { ok: res.ok, error: res.error };
+            }
+          : undefined
+      }
+      onPromoteLeagueMember={
+        leagueSyncsToCloud(snapshot) && !pendingCloudCreation
+          ? async (userId) => {
+              const res = await promoteLeagueMemberInCloud(snapshot.league.id, userId);
+              return { ok: res.ok, error: res.error };
+            }
+          : undefined
+      }
       onSelectUserTeam={handleSelectUserTeam}
       teamPickerSignal={teamPickerNonce}
       playerId={playerId}
@@ -2866,6 +3232,16 @@ export default function App() {
               onOpenSettings={() => setSettingsOpen(true)}
             />
             {settingsModal}
+            <RejoinLeagueModal
+              visible={rejoinPrompt !== null}
+              leagueId={rejoinPrompt?.leagueId ?? ''}
+              error={rejoinPrompt?.error}
+              onSubmit={(password) => void handleRejoinSavedLeague(password)}
+              onClose={() => {
+                if (rejoinPrompt) rejoinSuppressedRef.current = rejoinPrompt.leagueId;
+                setRejoinPrompt(null);
+              }}
+            />
             <BusyOverlay visible={busyLabel !== null} label={busyLabel} theme={theme} />
           </SafeAreaView>
         </SafeAreaProvider>
@@ -3126,6 +3502,16 @@ export default function App() {
           theme={theme}
         />
 
+        <RejoinLeagueModal
+          visible={rejoinPrompt !== null}
+          leagueId={rejoinPrompt?.leagueId ?? ''}
+          error={rejoinPrompt?.error}
+          onSubmit={(password) => void handleRejoinSavedLeague(password)}
+          onClose={() => {
+            if (rejoinPrompt) rejoinSuppressedRef.current = rejoinPrompt.leagueId;
+            setRejoinPrompt(null);
+          }}
+        />
         {settingsModal}
       </SafeAreaView>
     </SafeAreaProvider>

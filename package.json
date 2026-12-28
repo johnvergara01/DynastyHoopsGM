@@ -56,7 +56,9 @@
     "test": "tsx --test tests/*.test.ts",
     "test:ui": "jest",
     "clock:league": "tsx scripts/runLeagueClock.ts",
-    "build:clock-function": "esbuild scripts/clockEdge.ts --bundle --format=esm --platform=neutral --main-fields=module,main --target=es2022 --outfile=supabase/functions/league-clock/index.ts"
+    "build:clock-function": "esbuild scripts/clockEdge.ts --bundle --format=esm --platform=neutral --main-fields=module,main --target=es2022 --outfile=supabase/functions/league-clock/index.ts",
+    "build:league-admin-function": "esbuild scripts/leagueAdminEdge.ts --bundle --format=esm --platform=neutral --main-fields=module,main --target=es2022 --outfile=supabase/functions/league-admin/index.ts",
+    "verify:supabase-security": "tsx scripts/verifySupabaseSecurity.ts"
   },
   "private": true
 }

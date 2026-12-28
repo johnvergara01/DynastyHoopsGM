@@ -13,6 +13,8 @@ import { hapticSelection } from '../app/haptics';
 import { extractLeagueId } from '../utils/leagueId';
 import { isLeagueCommissioner } from '../engine/clockControl';
 import type { LeagueClockCommand, LeagueSnapshot } from '../engine/types';
+import type { LeagueMemberInfo } from '../storage/cloudSync';
+import { LeagueAccessPanel } from './LeagueAccessPanel';
 import { tradeDeadlineDay } from '../engine/schedule';
 import { Theme, TYPE, useTheme } from '../theme';
 import { Text } from './AppText';
@@ -39,7 +41,15 @@ interface SettingsModalProps {
   cloudOffline: boolean;
   isSyncing: boolean;
   onSyncServer: () => void;
-  onJoinCloudLeague: (leagueId: string) => void;
+  onJoinCloudLeague: (leagueId: string, password?: string) => void;
+  /** New multiplayer league still waiting on its server row. */
+  pendingCloudCreation?: boolean;
+  /** Commissioner: set or clear the optional league password. */
+  onSetLeaguePassword?: (password: string | null) => Promise<{ ok: boolean; error?: string }>;
+  onListLeagueMembers?: () => Promise<{ ok: boolean; members?: LeagueMemberInfo[]; error?: string }>;
+  onRemoveLeagueMember?: (userId: string) => Promise<{ ok: boolean; error?: string }>;
+  onUnbanLeagueMember?: (userId: string) => Promise<{ ok: boolean; error?: string }>;
+  onPromoteLeagueMember?: (userId: string) => Promise<{ ok: boolean; error?: string }>;
   onSelectUserTeam?: (teamId: string) => void;
   /** Increment to open the franchise picker (e.g. right after joining a league). */
   teamPickerSignal?: number;
@@ -119,6 +129,12 @@ export function SettingsModal({
   isSyncing,
   onSyncServer,
   onJoinCloudLeague,
+  pendingCloudCreation = false,
+  onSetLeaguePassword,
+  onListLeagueMembers,
+  onRemoveLeagueMember,
+  onUnbanLeagueMember,
+  onPromoteLeagueMember,
   onSelectUserTeam,
   teamPickerSignal,
   playerId,
@@ -177,6 +193,7 @@ export function SettingsModal({
   const [backupOpen, setBackupOpen] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
   const [leagueIdInput, setLeagueIdInput] = useState('');
+  const [leaguePasswordInput, setLeaguePasswordInput] = useState('');
   const [clockSending, setClockSending] = useState(false);
   const [clockNotice, setClockNotice] = useState<string | null>(null);
   useEffect(() => {
@@ -247,7 +264,9 @@ export function SettingsModal({
   // the league. Before one is chosen, any claimed GM may manage them.
   const canManageLeague = hasLeague && isLeagueCommissioner(snapshot, playerId);
 
-  const syncStatus = isSyncing
+  const syncStatus = pendingCloudCreation && leagueCloud
+    ? 'Not synced yet — waiting to create league'
+    : isSyncing
     ? 'Syncing with server...'
     : cloudOffline
       ? 'Offline — progress saved on this device'
@@ -650,8 +669,10 @@ export function SettingsModal({
               )}
               {hasLeague && (
                 <>
-                  <Text style={styles.syncStatus}>League ID: {snapshot.league.id}</Text>
-                  {canManageLeague && (
+                  <Text style={styles.syncStatus}>
+                    League ID: {pendingCloudCreation ? 'creating…' : snapshot.league.id}
+                  </Text>
+                  {canManageLeague && !pendingCloudCreation && (
                     <>
                       <View style={styles.actionGroup}>
                         {actionItem('share', 'Share league code', handleShareLeague, {
@@ -661,6 +682,18 @@ export function SettingsModal({
                       </View>
                       <Text style={styles.hint}>{MODE_COPY.shareHint}</Text>
                     </>
+                  )}
+                  {leagueCloud && (
+                    <LeagueAccessPanel
+                      leagueId={snapshot.league.id}
+                      isCommissioner={Boolean(canManageLeague)}
+                      pendingCreation={pendingCloudCreation}
+                      onSetPassword={onSetLeaguePassword}
+                      onListMembers={onListLeagueMembers}
+                      onRemoveMember={onRemoveLeagueMember}
+                      onUnbanMember={onUnbanLeagueMember}
+                      onPromoteMember={onPromoteLeagueMember}
+                    />
                   )}
                 </>
               )}
@@ -681,13 +714,25 @@ export function SettingsModal({
                   autoCapitalize="none"
                   autoCorrect={false}
                 />
+                <TextInput
+                  style={styles.input}
+                  value={leaguePasswordInput}
+                  onChangeText={setLeaguePasswordInput}
+                  placeholder="Password (if set)"
+                  placeholderTextColor={theme.textDim}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  secureTextEntry
+                />
                 <Button
                   label="JOIN"
                   variant="primary"
                   onPress={() => {
                     if (!trimmedLeagueId) return;
+                    const password = leaguePasswordInput.trim();
                     handleSettingsClose();
-                    onJoinCloudLeague(trimmedLeagueId);
+                    if (password) onJoinCloudLeague(trimmedLeagueId, password);
+                    else onJoinCloudLeague(trimmedLeagueId);
                   }}
                   disabled={!trimmedLeagueId}
                   accessibilityLabel="Join league"

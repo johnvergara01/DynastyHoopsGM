@@ -17,8 +17,16 @@ export {
   clearLocalData,
   setUnsyncedCloudFlag,
   getUnsyncedCloudFlag,
+  setPendingLeagueCreation,
+  getPendingLeagueCreation,
+  clearPendingLeagueCreation,
+  invalidateLocalCaches,
 } from './localStore';
-export type { LoadLocalSnapshotResult, SaveSnapshotResult } from './localStore';
+export type {
+  LoadLocalSnapshotResult,
+  SaveSnapshotResult,
+  PendingLeagueCreation,
+} from './localStore';
 
 export {
   MAX_STORED_BOX_SCORES,
@@ -53,6 +61,7 @@ export {
   createLeagueShellSnapshot,
   dealLeagueSnapshot,
   createFreshLeagueSnapshot,
+  makeTempLeagueId,
 } from './leagueFactory';
 
 export {
@@ -63,6 +72,25 @@ export {
   pullLeagueFromCloud,
   checkAndAdvanceServerDays,
   subscribeLeagueUpdates,
+  createLeagueInCloud,
+  joinLeagueInCloud,
+  joinSavedLeague,
+  ensureLeagueMembership,
+  listLeagueMembers,
+  setLeaguePasswordInCloud,
+  removeLeagueMemberInCloud,
+  unbanLeagueMemberInCloud,
+  promoteLeagueMemberInCloud,
+} from './cloudSync';
+export type {
+  CloudWriteResult,
+  CloudPullResult,
+  CreateCloudLeagueResult,
+  JoinCloudLeagueResult,
+  MembershipResult,
+  MembershipFailureCode,
+  LeagueMemberInfo,
+  LeagueAdminActionResult,
 } from './cloudSync';
 export {
   fetchSharedBoxScores,

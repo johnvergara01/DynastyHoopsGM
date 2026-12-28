@@ -1,5 +1,14 @@
--- Dynasty Hoops GM Multiplayer & Server-Time Schema for Supabase
--- Run this in your Supabase SQL Editor to enable cloud sync & authoritative server-time day progression.
+-- Dynasty Hoops GM Multiplayer Security Schema for Supabase
+-- Run this in your Supabase SQL Editor to enable cloud sync, authoritative
+-- server-time day progression and member-gated league access.
+--
+-- Access model (SUPABASE_SECURITY_PLAN.md):
+--  * Every install signs in anonymously; auth.uid() identifies the user.
+--  * league_members is the only source of access. Only the league-admin Edge
+--    Function (service role) creates leagues, memberships and roles.
+--  * RLS policies allow authenticated members only; anon gets no league rows.
+--  * league_secrets (password hashes), league_join_attempts and service_config
+--    are service-role only.
 
 create table if not exists public.leagues (
   id text primary key,
@@ -14,26 +23,77 @@ create table if not exists public.leagues (
   -- can't silently overwrite each other. Re-run this file to add the column
   -- to an existing leagues table.
   rev bigint not null default 0,
+  -- 0 = legacy pre-lock league (predictable id, bounded rejoin window);
+  -- 1 = created through league-admin with a random invite code.
+  security_version integer not null default 0,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
--- For leagues tables created before optimistic concurrency existed
+-- For leagues tables created before optimistic concurrency / security version existed
 alter table public.leagues add column if not exists rev bigint not null default 0;
+alter table public.leagues add column if not exists security_version integer not null default 0;
 
--- Tracks which authenticated user owns which team in a multiplayer league
+-- Tracks which authenticated user can access which league. Membership is
+-- access-level; team ownership stays in state_json (gm_id records the local GM
+-- id for legacy mapping and member lists).
 create table if not exists public.league_members (
   league_id text references public.leagues(id) on delete cascade,
   user_id uuid references auth.users(id) on delete cascade,
-  team_id text not null,
+  team_id text,
+  gm_id text,
+  role text not null default 'member' check (role in ('commissioner', 'member')),
   joined_at timestamptz not null default now(),
+  -- null = active; set when a commissioner removes a member (blocks rejoin).
+  removed_at timestamptz,
   primary key (league_id, user_id)
+);
+alter table public.league_members alter column team_id drop not null;
+alter table public.league_members add column if not exists gm_id text;
+alter table public.league_members add column if not exists role text not null default 'member';
+alter table public.league_members add column if not exists removed_at timestamptz;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'league_members_role_check'
+      and conrelid = 'public.league_members'::regclass
+  ) then
+    alter table public.league_members
+      add constraint league_members_role_check check (role in ('commissioner', 'member'));
+  end if;
+end $$;
+
+create index if not exists league_members_user_idx on public.league_members (user_id);
+
+-- Optional league password hashes (bcrypt via pgcrypto). Service-role only.
+create table if not exists public.league_secrets (
+  league_id text primary key references public.leagues(id) on delete cascade,
+  password_hash text not null,
+  updated_at timestamptz not null default now()
+);
+
+-- Rate-limit counters (failed joins, league creations). Service-role only.
+create table if not exists public.league_join_attempts (
+  key text primary key,
+  count integer not null default 0,
+  window_start timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Server-side configuration (for example the legacy rejoin deadline).
+-- Service-role only.
+create table if not exists public.service_config (
+  key text primary key,
+  value jsonb not null,
+  updated_at timestamptz not null default now()
 );
 
 -- Authoritative server clock RPC so clients cannot manipulate local device time.
 -- SECURITY INVOKER (now() needs no elevated rights) and a fixed search_path
 -- keep the Supabase security lints clean while the RPC stays callable by
--- anon/authenticated (see the grant below).
+-- anon/authenticated (single-player OffseasonTab calls it too).
 create or replace function public.get_server_time()
 returns timestamptz
 language sql
@@ -44,50 +104,290 @@ as $$
   select now();
 $$;
 
--- Table privileges for the anon/authenticated API roles (RLS policies
--- below decide what each role can actually do).
-grant usage on schema public to anon, authenticated;
-grant select, insert, update, delete on public.leagues to anon, authenticated;
-grant select, insert on public.league_members to anon, authenticated;
-grant select, insert, update, delete on public.league_members to service_role;
-grant execute on function public.get_server_time() to anon, authenticated;
+-- pgcrypto lives in the extensions schema (avoids extension_in_public lint).
+create schema if not exists extensions;
+create extension if not exists pgcrypto with schema extensions;
 
--- Enable Row Level Security (adjust policies for your auth model)
-alter table public.leagues enable row level security;
-alter table public.league_members enable row level security;
+-- Membership helper used by RLS policies and Realtime. SECURITY DEFINER avoids
+-- recursive RLS lookups on league_members; authenticated callers only.
+create or replace function public.is_league_member(p_league_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, public
+as $$
+  select exists (
+    select 1
+    from public.league_members m
+    where m.league_id = p_league_id
+      and m.user_id = auth.uid()
+      and m.removed_at is null
+  );
+$$;
 
--- One policy per table/action pair: a separate SELECT policy plus a FOR ALL
--- policy made every SELECT run both checks (advisor: multiple_permissive_policies).
--- The role check keeps the same shared-league model (any API caller with the
--- anon key) while avoiding the literal `true` write condition that the
--- rls_policy_always_true lint flags; (select auth.role()) avoids
--- auth_rls_initplan. This does NOT add real per-GM security: the anon key can
--- still write any league until leagues have sign-in or a server-side check.
--- Re-running this section replaces the old policies.
-drop policy if exists "Anyone can read leagues" on public.leagues;
-drop policy if exists "Authenticated users can upsert leagues" on public.leagues;
-drop policy if exists "Shared league access" on public.leagues;
-create policy "Shared league access"
-  on public.leagues for all
-  to anon, authenticated
-  using ((select auth.role()) in ('anon', 'authenticated'))
-  with check ((select auth.role()) in ('anon', 'authenticated'));
+-- Server-side password check (bcrypt). Service-role only.
+create or replace function public.verify_league_password(
+  p_league_id text,
+  p_password text
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = extensions, pg_catalog, public
+as $$
+  select coalesce(
+    (
+      select s.password_hash = extensions.crypt(p_password, s.password_hash)
+      from public.league_secrets s
+      where s.league_id = p_league_id
+    ),
+    false
+  );
+$$;
 
-drop policy if exists "Members can view league_members" on public.league_members;
-create policy "Members can view league_members"
-  on public.league_members for select
-  using (true);
+-- Transactional league creation: league row (security_version 1), creator
+-- commissioner membership and optional password hash. Service-role only.
+create or replace function public.create_league_tx(
+  p_id text,
+  p_name text,
+  p_season_year integer,
+  p_current_game_day integer,
+  p_next_sim_timestamp timestamptz,
+  p_sim_interval_hours integer,
+  p_salary_cap bigint,
+  p_state_json jsonb,
+  p_draft_active boolean,
+  p_clock_command_pending boolean,
+  p_clock_paused boolean,
+  p_gm_id text,
+  p_user_id uuid,
+  p_password text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = extensions, pg_catalog, public
+as $$
+declare
+  v_bytes integer;
+begin
+  if p_id is null or p_id !~ '^league-[A-Za-z0-9]{16,40}$' then
+    raise exception 'invalid_input';
+  end if;
+  if p_name is null or length(p_name) = 0 or length(p_name) > 60 then
+    raise exception 'invalid_input';
+  end if;
+  if p_gm_id is null or length(p_gm_id) = 0 or length(p_gm_id) > 80 then
+    raise exception 'invalid_input';
+  end if;
+  if p_user_id is null then
+    raise exception 'invalid_input';
+  end if;
+  if p_state_json is null or jsonb_typeof(p_state_json) <> 'object' then
+    raise exception 'invalid_input';
+  end if;
+  v_bytes := octet_length(
+    (
+      case
+        when p_state_json ? 'sharedBoxScores' then p_state_json - 'sharedBoxScores'
+        else p_state_json
+      end
+    )::text
+  );
+  if v_bytes > 2097152 then
+    raise exception 'state_too_large';
+  end if;
+  if p_password is not null and p_password <> '' then
+    if octet_length(convert_to(p_password, 'UTF8')) < 8
+       or octet_length(convert_to(p_password, 'UTF8')) > 72 then
+      raise exception 'invalid_input';
+    end if;
+  end if;
 
--- (select auth.uid()) is evaluated once per statement instead of per row.
-drop policy if exists "Users can claim a team" on public.league_members;
-create policy "Users can claim a team"
-  on public.league_members for insert
-  with check ((select auth.uid()) = user_id);
+  insert into public.leagues (
+    id, name, season_year, current_game_day, next_sim_timestamp,
+    sim_interval_hours, salary_cap, state_json, rev, security_version,
+    draft_active, clock_command_pending, clock_paused
+  ) values (
+    p_id, p_name, coalesce(p_season_year, 2026), coalesce(p_current_game_day, 1),
+    coalesce(p_next_sim_timestamp, now() + interval '8 hours'),
+    coalesce(p_sim_interval_hours, 8), coalesce(p_salary_cap, 140000000),
+    p_state_json, 0, 1,
+    coalesce(p_draft_active, false), coalesce(p_clock_command_pending, false),
+    coalesce(p_clock_paused, false)
+  );
+
+  insert into public.league_members (league_id, user_id, gm_id, role)
+  values (p_id, p_user_id, p_gm_id, 'commissioner');
+
+  if p_password is not null and p_password <> '' then
+    insert into public.league_secrets (league_id, password_hash)
+    values (p_id, extensions.crypt(p_password, extensions.gen_salt('bf', 10)));
+  end if;
+end $$;
+
+-- Sets or clears a league password hash. Service-role only (the Edge Function
+-- checks the caller's commissioner membership first).
+create or replace function public.set_league_password_tx(
+  p_league_id text,
+  p_password text
+)
+returns void
+language plpgsql
+security definer
+set search_path = extensions, pg_catalog, public
+as $$
+declare
+  v_bytes integer;
+begin
+  if p_password is null or p_password = '' then
+    delete from public.league_secrets where league_id = p_league_id;
+    return;
+  end if;
+  v_bytes := octet_length(convert_to(p_password, 'UTF8'));
+  if v_bytes < 8 or v_bytes > 72 then
+    raise exception 'invalid_input';
+  end if;
+  insert into public.league_secrets (league_id, password_hash, updated_at)
+  values (p_league_id, extensions.crypt(p_password, extensions.gen_salt('bf', 10)), now())
+  on conflict (league_id) do update
+    set password_hash = excluded.password_hash, updated_at = now();
+end $$;
+
+-- Atomic commissioner transfer: exactly one active commissioner after the call.
+create or replace function public.transfer_league_commissioner_tx(
+  p_league_id text,
+  p_new_user uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_commissioners integer;
+begin
+  select count(*) into v_commissioners
+  from public.league_members
+  where league_id = p_league_id
+    and role = 'commissioner'
+    and removed_at is null;
+  if v_commissioners < 1 then
+    raise exception 'invalid_input';
+  end if;
+  if not exists (
+    select 1 from public.league_members
+    where league_id = p_league_id
+      and user_id = p_new_user
+      and removed_at is null
+  ) then
+    raise exception 'invalid_input';
+  end if;
+  update public.league_members
+    set role = 'member'
+    where league_id = p_league_id and role = 'commissioner' and removed_at is null;
+  update public.league_members
+    set role = 'commissioner'
+    where league_id = p_league_id and user_id = p_new_user and removed_at is null;
+end $$;
+
+-- Rate limiting helpers (service-role only). Windows reset lazily.
+create or replace function public.rate_limit_check(
+  p_key text,
+  p_limit integer,
+  p_window_seconds integer
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, public
+as $$
+  select coalesce(
+    (
+      select a.count < p_limit
+      from public.league_join_attempts a
+      where a.key = p_key
+        and a.window_start > now() - make_interval(secs => p_window_seconds)
+    ),
+    true
+  );
+$$;
+
+create or replace function public.rate_limit_bump(
+  p_key text,
+  p_window_seconds integer
+)
+returns integer
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_count integer;
+begin
+  insert into public.league_join_attempts (key, count, window_start, updated_at)
+  values (p_key, 1, now(), now())
+  on conflict (key) do update
+    set count = case
+          when public.league_join_attempts.window_start
+               > now() - make_interval(secs => p_window_seconds)
+            then public.league_join_attempts.count + 1
+          else 1
+        end,
+        window_start = case
+          when public.league_join_attempts.window_start
+               > now() - make_interval(secs => p_window_seconds)
+            then public.league_join_attempts.window_start
+          else now()
+        end,
+        updated_at = now()
+    returning count into v_count;
+  return v_count;
+end $$;
+
+create or replace function public.prune_rate_limits()
+returns void
+language sql
+security definer
+set search_path = pg_catalog, public
+as $$
+  delete from public.league_join_attempts where updated_at < now() - interval '2 days';
+$$;
+
+-- Payload size caps: state_json 2MB (legacy inline sharedBoxScores excluded),
+-- per-game box score 250KB, legacy shared payload 2MB.
+create or replace function public.enforce_league_limits()
+returns trigger
+language plpgsql
+set search_path = pg_catalog
+as $$
+begin
+  if new.name is null or length(new.name) > 60 then
+    raise exception 'invalid_input';
+  end if;
+  if octet_length(
+    (
+      case
+        when new.state_json ? 'sharedBoxScores' then new.state_json - 'sharedBoxScores'
+        else new.state_json
+      end
+    )::text
+  ) > 2097152 then
+    raise exception 'state_too_large';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists leagues_enforce_limits on public.leagues;
+create trigger leagues_enforce_limits
+  before insert or update on public.leagues
+  for each row execute function public.enforce_league_limits();
 
 -- Shared box scores live outside leagues.state_json: the snapshot blob stays
--- small (~hundreds of KB) so every clock tick, push and poll is cheap. One row
--- per league holds the most recent ~120 full game sims plus their id list.
--- Re-run this file to add the table to an existing project.
+-- small (~hundreds of KB) so every clock tick, push and poll is cheap.
 create table if not exists public.league_shared_box_scores (
   league_id text primary key references public.leagues(id) on delete cascade,
   box_ids jsonb not null default '[]'::jsonb,
@@ -95,17 +395,49 @@ create table if not exists public.league_shared_box_scores (
   updated_at timestamptz not null default now()
 );
 
-alter table public.league_shared_box_scores enable row level security;
+-- Per-game box scores: one row per game so clients fetch a single ~20KB box
+-- score on demand instead of a ~2.4MB payload blob.
+create table if not exists public.league_box_scores (
+  league_id text not null references public.leagues(id) on delete cascade,
+  game_id text not null,
+  payload jsonb not null,
+  updated_at timestamptz not null default now(),
+  primary key (league_id, game_id)
+);
 
--- Same shared-league model as public.leagues (see the policy note above).
-drop policy if exists "Shared box score access" on public.league_shared_box_scores;
-create policy "Shared box score access"
-  on public.league_shared_box_scores for all
-  to anon, authenticated
-  using ((select auth.role()) in ('anon', 'authenticated'))
-  with check ((select auth.role()) in ('anon', 'authenticated'));
+create or replace function public.enforce_box_score_limits()
+returns trigger
+language plpgsql
+set search_path = pg_catalog
+as $$
+begin
+  if new.payload is not null and octet_length(new.payload::text) > 262144 then
+    raise exception 'payload_too_large';
+  end if;
+  return new;
+end $$;
 
-grant select, insert, update, delete on public.league_shared_box_scores to anon, authenticated, service_role;
+drop trigger if exists league_box_scores_enforce_limits on public.league_box_scores;
+create trigger league_box_scores_enforce_limits
+  before insert or update on public.league_box_scores
+  for each row execute function public.enforce_box_score_limits();
+
+create or replace function public.enforce_shared_box_limits()
+returns trigger
+language plpgsql
+set search_path = pg_catalog
+as $$
+begin
+  if new.payload is not null and octet_length(new.payload::text) > 2097152 then
+    raise exception 'payload_too_large';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists league_shared_box_scores_enforce_limits on public.league_shared_box_scores;
+create trigger league_shared_box_scores_enforce_limits
+  before insert or update on public.league_shared_box_scores
+  for each row execute function public.enforce_shared_box_limits();
 
 -- Tick-scheduling columns: the per-minute clock only fetches leagues that can
 -- actually need work — a due sim step (next_sim_timestamp), the live draft
@@ -128,53 +460,20 @@ where draft_active is distinct from coalesce(state_json->'offseason'->>'phase' =
 
 create index if not exists leagues_next_sim_idx on public.leagues (next_sim_timestamp);
 
--- Per-game box scores: one row per game so clients fetch a single ~20KB box
--- score on demand instead of a ~2.4MB payload blob. league_shared_box_scores
--- keeps only the id list (its legacy `payload` column remains as a read
--- fallback for rows written before this table existed).
-create table if not exists public.league_box_scores (
-  league_id text not null references public.leagues(id) on delete cascade,
-  game_id text not null,
-  payload jsonb not null,
-  updated_at timestamptz not null default now(),
-  primary key (league_id, game_id)
-);
-
-alter table public.league_box_scores enable row level security;
-
-drop policy if exists "Shared box score game access" on public.league_box_scores;
-create policy "Shared box score game access"
-  on public.league_box_scores for all
-  to anon, authenticated
-  using ((select auth.role()) in ('anon', 'authenticated'))
-  with check ((select auth.role()) in ('anon', 'authenticated'));
-
-grant select, insert, update, delete on public.league_box_scores to anon, authenticated, service_role;
-
 -- Realtime pings: postgres_changes broadcasts the FULL row, which for leagues
 -- means ~400KB of state_json per tick per subscriber — the client only needs
--- "rev changed". This trigger mirrors rev into a tiny table that clients
--- subscribe to instead; the interval poll remains the fallback.
+-- "rev changed". A SECURITY DEFINER trigger mirrors rev into a tiny table that
+-- members subscribe to; clients have no write access.
 create table if not exists public.league_rev_pings (
   league_id text primary key references public.leagues(id) on delete cascade,
   rev bigint not null,
   updated_at timestamptz not null default now()
 );
 
-alter table public.league_rev_pings enable row level security;
-
-drop policy if exists "Shared rev ping access" on public.league_rev_pings;
-create policy "Shared rev ping access"
-  on public.league_rev_pings for all
-  to anon, authenticated
-  using ((select auth.role()) in ('anon', 'authenticated'))
-  with check ((select auth.role()) in ('anon', 'authenticated'));
-
-grant select, insert, update, delete on public.league_rev_pings to anon, authenticated, service_role;
-
 create or replace function public.league_rev_ping()
 returns trigger
 language plpgsql
+security definer
 set search_path = pg_catalog, public
 as $$
 begin
@@ -195,6 +494,121 @@ create trigger leagues_rev_ping
   after insert or update on public.leagues
   for each row execute function public.league_rev_ping();
 
+-- ---------------------------------------------------------------------------
+-- Row Level Security: members only (authenticated); anon has no league access.
+-- ---------------------------------------------------------------------------
+alter table public.leagues enable row level security;
+alter table public.league_members enable row level security;
+alter table public.league_shared_box_scores enable row level security;
+alter table public.league_box_scores enable row level security;
+alter table public.league_rev_pings enable row level security;
+alter table public.league_secrets enable row level security;
+alter table public.league_join_attempts enable row level security;
+alter table public.service_config enable row level security;
+
+-- Drop legacy open policies and any prior versions of the locked policies.
+drop policy if exists "Anyone can read leagues" on public.leagues;
+drop policy if exists "Authenticated users can upsert leagues" on public.leagues;
+drop policy if exists "Shared league access" on public.leagues;
+drop policy if exists "Members can read leagues" on public.leagues;
+drop policy if exists "Members can update leagues" on public.leagues;
+drop policy if exists "Members can view league_members" on public.league_members;
+drop policy if exists "Users can claim a team" on public.league_members;
+drop policy if exists "Users can view own membership" on public.league_members;
+drop policy if exists "Shared box score access" on public.league_shared_box_scores;
+drop policy if exists "Members can access shared box scores" on public.league_shared_box_scores;
+drop policy if exists "Shared box score game access" on public.league_box_scores;
+drop policy if exists "Members can access box score games" on public.league_box_scores;
+drop policy if exists "Shared rev ping access" on public.league_rev_pings;
+drop policy if exists "Members can read rev pings" on public.league_rev_pings;
+
+create policy "Members can read leagues"
+  on public.leagues for select
+  to authenticated
+  using (public.is_league_member(id));
+
+create policy "Members can update leagues"
+  on public.leagues for update
+  to authenticated
+  using (public.is_league_member(id))
+  with check (public.is_league_member(id));
+
+create policy "Users can view own membership"
+  on public.league_members for select
+  to authenticated
+  using (user_id = (select auth.uid()));
+
+create policy "Members can access shared box scores"
+  on public.league_shared_box_scores for all
+  to authenticated
+  using (public.is_league_member(league_id))
+  with check (public.is_league_member(league_id));
+
+create policy "Members can access box score games"
+  on public.league_box_scores for all
+  to authenticated
+  using (public.is_league_member(league_id))
+  with check (public.is_league_member(league_id));
+
+create policy "Members can read rev pings"
+  on public.league_rev_pings for select
+  to authenticated
+  using (public.is_league_member(league_id));
+
+-- league_secrets, league_join_attempts, service_config: RLS enabled with NO
+-- policies; only service_role grants below let Edge Functions use them.
+
+-- ---------------------------------------------------------------------------
+-- Privileges: revoke everything from PUBLIC/anon/authenticated first, then
+-- grant the minimum each role needs. service_role bypasses RLS but still
+-- needs explicit grants (the 2026-12-28 missing-grants bug).
+-- ---------------------------------------------------------------------------
+revoke all on public.leagues, public.league_members, public.league_shared_box_scores,
+  public.league_box_scores, public.league_rev_pings, public.league_secrets,
+  public.league_join_attempts, public.service_config
+  from public, anon, authenticated;
+
+revoke all on function public.is_league_member(text) from public, anon, authenticated;
+revoke all on function public.verify_league_password(text, text) from public, anon, authenticated;
+revoke all on function public.create_league_tx(text, text, integer, integer, timestamptz, integer, bigint, jsonb, boolean, boolean, boolean, text, uuid, text) from public, anon, authenticated;
+revoke all on function public.set_league_password_tx(text, text) from public, anon, authenticated;
+revoke all on function public.transfer_league_commissioner_tx(text, uuid) from public, anon, authenticated;
+revoke all on function public.rate_limit_check(text, integer, integer) from public, anon, authenticated;
+revoke all on function public.rate_limit_bump(text, integer) from public, anon, authenticated;
+revoke all on function public.prune_rate_limits() from public, anon, authenticated;
+revoke all on function public.league_rev_ping() from public, anon, authenticated;
+revoke all on function public.enforce_league_limits() from public, anon, authenticated;
+revoke all on function public.enforce_box_score_limits() from public, anon, authenticated;
+revoke all on function public.enforce_shared_box_limits() from public, anon, authenticated;
+revoke all on function public.get_server_time() from public;
+
+grant usage on schema public to anon, authenticated;
+
+grant select on public.leagues to authenticated;
+grant update on public.leagues to authenticated;
+grant select on public.league_members to authenticated;
+grant select, insert, update, delete on public.league_shared_box_scores to authenticated;
+grant select, insert, update, delete on public.league_box_scores to authenticated;
+grant select on public.league_rev_pings to authenticated;
+
+grant execute on function public.is_league_member(text) to authenticated;
+grant execute on function public.get_server_time() to anon, authenticated;
+
+grant all on public.leagues, public.league_members, public.league_shared_box_scores,
+  public.league_box_scores, public.league_rev_pings, public.league_secrets,
+  public.league_join_attempts, public.service_config
+  to service_role;
+
+grant execute on function public.is_league_member(text) to service_role;
+grant execute on function public.verify_league_password(text, text) to service_role;
+grant execute on function public.create_league_tx(text, text, integer, integer, timestamptz, integer, bigint, jsonb, boolean, boolean, boolean, text, uuid, text) to service_role;
+grant execute on function public.set_league_password_tx(text, text) to service_role;
+grant execute on function public.transfer_league_commissioner_tx(text, uuid) to service_role;
+grant execute on function public.rate_limit_check(text, integer, integer) to service_role;
+grant execute on function public.rate_limit_bump(text, integer) to service_role;
+grant execute on function public.prune_rate_limits() to service_role;
+grant execute on function public.get_server_time() to service_role;
+
 -- Realtime publication: pings carry the change signal (tiny rows); leagues is
 -- dropped so state_json stops broadcasting to every subscriber. Idempotent.
 do $$
@@ -210,6 +624,16 @@ begin
 exception when others then
   null;
 end $$;
+
+-- Legacy rejoin window: existing rows created before the lock
+-- (security_version = 0) can be rejoined by code through league-admin until
+-- this deadline (default 30 days from first apply). After the deadline a
+-- legacy league requires a password. Adjust with:
+--   update public.service_config set value = to_jsonb(now() + interval '60 days')
+--   where key = 'legacy_join_until';
+insert into public.service_config (key, value)
+values ('legacy_join_until', to_jsonb(now() + interval '30 days'))
+on conflict (key) do nothing;
 
 -- ---------------------------------------------------------------------------
 -- League clock (Supabase Edge Function) support
@@ -238,7 +662,8 @@ create table if not exists public.clock_config (
 );
 
 alter table public.clock_config enable row level security;
-grant select, insert, update, delete on public.clock_config to service_role;
+revoke all on public.clock_kv, public.clock_config from public, anon, authenticated;
+grant select, insert, update, delete on public.clock_kv, public.clock_config to service_role;
 
 -- Schedule the edge function every minute via pg_cron + pg_net. The job reads
 -- its endpoint and headers from clock_config at run time, so re-pointing the
@@ -251,7 +676,6 @@ create extension if not exists pg_cron;
 -- Database -> Extensions, turn pg_net off, then turn it on with schema
 -- `extensions` (or drop/recreate it at a quiet moment); the cron job below
 -- keeps working because it is only SQL text that calls net.http_post.
-create schema if not exists extensions;
 create extension if not exists pg_net with schema extensions;
 
 do $$

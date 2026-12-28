@@ -179,6 +179,7 @@ const MAIN_SCOPED_MARKERS = [
   'box:',
   'boxscores',
   'sharedbox',
+  'cloud:',
 ];
 
 /** True when `key` holds league-scoped data inside namespace `ns`. */

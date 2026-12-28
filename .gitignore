@@ -58,5 +58,6 @@ supabase/.env
 *firebase-adminsdk*.json
 serviceAccount*.json
 
-# Generated Supabase edge function bundle (rebuild: npm run build:clock-function)
+# Generated Supabase edge function bundles (rebuild: npm run build:clock-function / build:league-admin-function)
 supabase/functions/league-clock/index.ts
+supabase/functions/league-admin/index.ts

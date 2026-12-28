@@ -36,13 +36,13 @@ interface MainMenuScreenProps {
   /** Slot id of the currently loaded league. */
   activeSlotId: string;
   onContinue: () => void;
-  onNewLeague: (mode: NewLeagueMode) => void;
+  onNewLeague: (mode: NewLeagueMode, password?: string) => void;
   /** Loads another saved league slot. */
   onSelectLeague: (slotId: string) => void;
   /** Deletes a saved league slot (asks for confirmation). */
   onDeleteLeague: (slotId: string) => void;
-  /** Joins a shared league by id (or pasted invite text). */
-  onJoinLeague: (leagueId: string) => void;
+  /** Joins a shared league by invite code (or pasted invite text) + optional password. */
+  onJoinLeague: (leagueId: string, password?: string) => void;
   /** Opens the shared settings hub. */
   onOpenSettings: () => void;
 }
@@ -87,6 +87,8 @@ export function MainMenuScreen({
   const [joinOpen, setJoinOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [joinInput, setJoinInput] = useState('');
+  const [joinPassword, setJoinPassword] = useState('');
+  const [createPassword, setCreatePassword] = useState('');
   const userTeam =
     snapshot.teams.find((t) => t.id === snapshot.userTeamId) ?? snapshot.teams[0];
   const heroColor = userTeam && hasLeague ? userTeam.logo.primaryColor : theme.accent;
@@ -106,13 +108,21 @@ export function MainMenuScreen({
   const requestNewLeague = (mode: NewLeagueMode) => {
     // Slot allocation and overwrite confirmations live in the App handler —
     // a free slot preserves the current league, so no blanket warning here.
+    if (mode === 'multi') {
+      const password = createPassword.trim();
+      if (password) onNewLeague(mode, password);
+      else onNewLeague(mode);
+      return;
+    }
     onNewLeague(mode);
   };
 
   const submitJoin = () => {
     if (!trimmedJoinId) return;
     hapticSelection();
-    onJoinLeague(trimmedJoinId);
+    const password = joinPassword.trim();
+    if (password) onJoinLeague(trimmedJoinId, password);
+    else onJoinLeague(trimmedJoinId);
   };
 
   const content = (
@@ -206,6 +216,16 @@ export function MainMenuScreen({
 
         {mpOpen && (
           <View style={styles.mpPanel}>
+            <TextInput
+              style={styles.joinInput}
+              value={createPassword}
+              onChangeText={setCreatePassword}
+              placeholder="New league password (optional)"
+              placeholderTextColor={theme.textDim}
+              autoCapitalize="none"
+              autoCorrect={false}
+              secureTextEntry
+            />
             <Button
               label="CREATE LEAGUE"
               variant="secondary"
@@ -243,16 +263,31 @@ export function MainMenuScreen({
                   autoCorrect={false}
                   onSubmitEditing={submitJoin}
                 />
-                <Button
-                  label="JOIN"
-                  variant="primary"
-                  onPress={submitJoin}
-                  disabled={!trimmedJoinId}
-                  accessibilityLabel="Join league"
-                  style={styles.joinBtn}
-                  textStyle={styles.joinBtnText}
-                />
               </View>
+            )}
+            {joinOpen && (
+              <TextInput
+                style={styles.joinInput}
+                value={joinPassword}
+                onChangeText={setJoinPassword}
+                placeholder="League password (if set)"
+                placeholderTextColor={theme.textDim}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+                onSubmitEditing={submitJoin}
+              />
+            )}
+            {joinOpen && (
+              <Button
+                label="JOIN"
+                variant="primary"
+                onPress={submitJoin}
+                disabled={!trimmedJoinId}
+                accessibilityLabel="Join league"
+                style={styles.joinBtnFull}
+                textStyle={styles.joinBtnText}
+              />
             )}
             {joinOpen && (
               <Text style={styles.hint}>
@@ -482,6 +517,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontSize: 14,
   },
   joinBtn: { borderRadius: 10, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 },
+  joinBtnFull: { borderRadius: 10, minHeight: 44, justifyContent: 'center' },
   joinBtnText: { fontSize: 13, fontWeight: '900', color: t.textBody },
   primaryBtn: {
     borderRadius: 12,

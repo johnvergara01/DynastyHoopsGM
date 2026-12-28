@@ -309,12 +309,25 @@ async function tick(client: SupabaseClient, now: number): Promise<string[]> {
   return logs;
 }
 
+/** Timing-safe string compare for the clock secret (no early exit on mismatch). */
+function secretsMatch(provided: string, expected: string): boolean {
+  const a = new TextEncoder().encode(provided);
+  const b = new TextEncoder().encode(expected);
+  let diff = a.length ^ b.length;
+  const length = Math.max(a.length, b.length);
+  for (let i = 0; i < length; i++) {
+    diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+  }
+  return diff === 0;
+}
+
 Deno.serve(async (req) => {
   const secret = Deno.env.get('CLOCK_CRON_SECRET');
   if (!secret) {
     return Response.json({ error: 'CLOCK_CRON_SECRET is not configured.' }, { status: 500 });
   }
-  if (req.headers.get('x-clock-secret') !== secret) {
+  const providedSecret = req.headers.get('x-clock-secret') ?? '';
+  if (!secretsMatch(providedSecret, secret)) {
     return Response.json({ error: 'Forbidden.' }, { status: 401 });
   }
   const url = Deno.env.get('SUPABASE_URL');
@@ -330,7 +343,6 @@ Deno.serve(async (req) => {
   if (req.headers.get('x-clock-diag') === '1') {
     const diag: Record<string, unknown> = {
       hasUrl: Boolean(url),
-      serviceKeyPrefix: key.slice(0, 12),
       tables: {} as Record<string, string>,
     };
     for (const table of ['leagues', 'clock_kv', 'clock_config']) {

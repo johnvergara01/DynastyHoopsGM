@@ -22,6 +22,12 @@ import { suggestedTraining } from '../engine/training';
 import { LeagueSnapshot, LeagueState } from '../engine/types';
 import { CURRENT_SCHEMA_VERSION } from './migrations';
 
+/** Temporary local id for a new multiplayer league until league-admin returns
+ * the random invite code. Never sent to cloud tables. */
+export function makeTempLeagueId(): string {
+  return `pending-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 /** League metadata + the deterministic 30-team shell, with NO players dealt
  * yet. Cheap enough to build at startup so onboarding can render immediately;
  * `dealLeagueSnapshot` fills in rosters once the GM picks a franchise. */
@@ -33,8 +39,14 @@ export function createLeagueShellSnapshot(
 ): LeagueSnapshot {
   const teams = generateLeagueTeams(30);
   const seasonYear = 2026;
+  // Multiplayer leagues start with a temporary local id: the league-admin
+  // Edge Function returns the real random invite code when the league is
+  // created (after the first roster deal). Single-player ids never leave the
+  // device.
+  const leagueId =
+    multiplayer === true ? makeTempLeagueId() : `league-${Date.now().toString(36)}`;
   const league: LeagueState = {
-    id: `league-${Date.now().toString(36)}`,
+    id: leagueId,
     name: leagueName,
     seasonYear,
     currentGameDay: 1,

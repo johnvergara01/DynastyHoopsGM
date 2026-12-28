@@ -22,10 +22,11 @@ export const NAV = {
 export const MODE_COPY = {
   singleHint: 'Single Player: offline on this device, play at your own pace.',
   multiplayerHint: 'Multiplayer: shared league on a server clock, play with friends.',
-  createLeagueHint: 'Create a shared league. You become commissioner and can share its League ID.',
+  createLeagueHint:
+    'Create a shared league. You become commissioner and get a private invite code to share.',
   joinLeagueHint:
-    'Paste the invite text or League ID. Joined leagues sync automatically; claim an open team next.',
-  shareHint: `Send this code to friends — on the main menu they tap ${NAV.multiplayer} → JOIN LEAGUE and paste the code or invite message to play in your league.`,
+    'Paste the invite text or code. If the league has a password, enter it too. Joined leagues sync automatically; claim an open team next.',
+  shareHint: `Send this code (and password, if set) to friends — on the main menu they tap ${NAV.multiplayer} → JOIN LEAGUE and paste the code or invite message to play in your league.`,
   teamPickerShared:
     'Choose your franchise. Teams marked OTHER GM are managed by another player. Each device manages its own franchise.',
   teamPickerLocal: 'Choose the franchise you want to manage. Your league stays on this device.',
@@ -101,8 +102,8 @@ export function helpSections({
             heading: 'PLAYING WITH FRIENDS',
             icon: 'star' as IconName,
             body: [
-              `On the main menu, ${NAV.createLeague} makes you commissioner. Share the League ID from ${NAV.shareLeague}.`,
-              `Friends tap ${NAV.joinLeague}, paste the code or invite text, and claim an open team.`,
+              `On the main menu, ${NAV.createLeague} makes you commissioner. Share the invite code from ${NAV.shareLeague}; set an optional password in ${NAV.cloud}.`,
+              `Friends tap ${NAV.joinLeague}, paste the code or invite text, enter the password if set, and claim an open team.`,
               `The commissioner can pause, resume, advance one day, forward the clock, change the draft pick timer and set the CPU auto-pilot window in ${NAV.cloud}.`,
               'Turn on League Alerts for your team to get push notices for draft picks, trade offers and proposals, three-team approvals and the trade deadline.',
               'If you go offline, progress saves on your device and Sync retries the push.',

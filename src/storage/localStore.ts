@@ -643,6 +643,65 @@ export async function getUnsyncedCloudFlag(): Promise<string | null> {
   }
 }
 
+/** A new multiplayer league whose league-admin creation has not landed yet. */
+export interface PendingLeagueCreation {
+  /** Temporary local id (`pending-...`) the league was built with. */
+  leagueId: string;
+  /** Optional password chosen when the league was created. */
+  password?: string;
+}
+
+/**
+ * Durable per-namespace marker for a multiplayer league that still needs its
+ * server row. Retried on startup, foreground, sync and every persist; the
+ * temporary id never reaches cloud tables.
+ */
+function pendingCreationKey(ns: string = getActiveStorageNamespace()): string {
+  return `${ns}cloud:create-pending`;
+}
+
+export async function setPendingLeagueCreation(
+  value: PendingLeagueCreation
+): Promise<void> {
+  try {
+    await AsyncStorage.setItem(
+      pendingCreationKey(),
+      JSON.stringify({ leagueId: value.leagueId, password: value.password ?? null })
+    );
+  } catch (err) {
+    console.warn('[storage] failed to save pending league creation:', err);
+  }
+}
+
+export async function getPendingLeagueCreation(): Promise<PendingLeagueCreation | null> {
+  try {
+    const raw = await AsyncStorage.getItem(pendingCreationKey());
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      !isRecord(parsed) ||
+      typeof parsed.leagueId !== 'string' ||
+      !parsed.leagueId.startsWith('pending-')
+    ) {
+      return null;
+    }
+    return {
+      leagueId: parsed.leagueId,
+      ...(typeof parsed.password === 'string' ? { password: parsed.password } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function clearPendingLeagueCreation(): Promise<void> {
+  try {
+    await AsyncStorage.removeItem(pendingCreationKey());
+  } catch (err) {
+    console.warn('[storage] failed to clear pending league creation:', err);
+  }
+}
+
 /** Stable per-install multiplayer identity, created on first use. */
 export async function getOrCreatePlayerId(): Promise<string> {
   try {
@@ -683,5 +742,6 @@ export async function clearLocalData(
     keys.cloudRev,
     `${keys.snapshot}:corrupt-backup`,
     `${keys.snapshot}:unsynced`,
+    pendingCreationKey(),
   ]);
 }

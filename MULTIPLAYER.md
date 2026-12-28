@@ -3,13 +3,16 @@
 Single-player remains the default. The main menu splits the choice: **Single
 Player** creates a local-only league (`league.multiplayer === false`) that
 never touches Supabase — no pushes, pulls, server clock or draft deadlines.
-**Multiplayer → Create League** starts a shared league; **Join League** pulls
-one by ID (or a pasted invite message). Older saves without the flag keep the
-legacy cloud behavior. `leagueSyncsToCloud()` in `src/storage/supabaseClient.ts`
-is the single gate every cloud code path checks.
+**Multiplayer → Create League** starts a shared league (optional password);
+**Join League** joins by random invite code (or a pasted invite message) plus
+the password if one is set. Older saves without the flag keep the legacy cloud
+behavior. `leagueSyncsToCloud()` in `src/storage/supabaseClient.ts` is the
+single gate every cloud code path checks. Cloud access uses a silent Supabase
+anonymous session per install (`ensureCloudSession()`), created lazily only
+when a cloud operation runs — never at startup and never for single-player.
 
-Cloud leagues share the league snapshot,
-with one claimed franchise per GM and CPU management for unclaimed teams.
+Cloud leagues share the league snapshot, with one claimed franchise per GM and
+CPU management for unclaimed teams.
 
 ## Gameplay
 
@@ -36,12 +39,23 @@ with one claimed franchise per GM and CPU management for unclaimed teams.
   created before this rule, the first GM to claim a team can still manage
   rules until a commissioner is set, and the first clock-command issuer
   becomes commissioner.
-- The commissioner shares the league from Settings → League & Cloud → Share
-  league code, or from the main menu's Multiplayer → Join League flow on the
-  other device. Friends paste the invite message (or just the `league-...`
-  id) into Join league on the main menu; the id is extracted from the pasted
-  text. After joining, the franchise picker opens so the new GM chooses their
-  team — the join flow pre-claims the first free franchise as a fallback.
+- The commissioner shares the league invite code from Settings → League &
+  Cloud, or friends use the main menu's Multiplayer → Join League flow. New
+  leagues get a random `league-...` code from `league-admin`; friends paste
+  the invite message (or just the code) and the optional league password into
+  Join league. The code is extracted from pasted text. Joining goes through
+  `league-admin` (server checks code, password, removal and rate limits).
+  After joining, the franchise picker opens so the new GM chooses their team —
+  the join flow pre-claims the first free franchise as a fallback.
+- The commissioner manages access from Settings → League & Cloud → League
+  access: set or clear the optional league password (8–72 characters), view
+  members, remove a member (blocks rejoin for that user), restore a removed
+  member, or transfer the commissioner role. A saved cloud league auto-rejoins
+  on open; if the league now requires a password the app shows a rejoin prompt
+  (`RejoinLeagueModal`). New multiplayer shells get a temporary `pending-...` id
+  and a durable creation marker (`cloud:create-pending`); creation is retried on
+  startup, foreground, sync, persist and while the app stays open, and the
+  Settings status shows "Not synced yet" until it succeeds.
 - The league commissioner can pause, resume, advance or fast-forward the
   shared clock from Settings → League & Cloud. Commands apply on the next
   clock tick (about a minute) and expire after 30 minutes. Fast-forward runs
@@ -55,6 +69,33 @@ with one claimed franchise per GM and CPU management for unclaimed teams.
 - The shared simulation uses a repeatable random stream per league tick.
   Devices refresh every minute, or every 15 seconds during the draft. The
   live draft countdown uses the server clock offset rather than raw device time.
+
+## Security and access
+
+- **Identity:** silent Supabase anonymous sign-in per install (no login
+  screen). No permanent accounts or recovery; a lost session requires rejoining
+  with the invite code (and password).
+- **RLS:** `league_members` gates every league table. Only authenticated active
+  members can read or update their league, box scores and rev pings; `anon` has
+  no access. Clients never INSERT `leagues` rows and never write memberships or
+  roles — only `league-admin` (service role, verified user JWT) does.
+- **Invites & passwords:** random `league-...` invite codes (24 base62 chars,
+  about 140 bits); optional bcrypt-hashed password in service-role-only
+  `league_secrets`; server-side rate limits on joins and creations; payload caps
+  (`state_json` ≤ 2 MB, per-game box score ≤ 250 KB, request body ≤ 3 MB).
+- **Terminal access errors:** a 401/403/not-found push or pull stops retrying,
+  clears the pending push, stays out of Offline state and shows one alert.
+  Offline and 5xx errors still retry and queue as before.
+- **Legacy leagues:** existing rows (`security_version = 0`) stay joinable with
+  their old id until `service_config.legacy_join_until` (default 30 days after
+  applying `schema.sql`; editable in SQL); after that they require a password.
+  Old app builds cannot sync cloud leagues after the RLS lock.
+- Setup, deployment and verify steps are in [`supabase/README.md`](supabase/README.md).
+  Run `npm run verify:supabase-security` with local env keys to check a live
+  project (anon denial, member-only access, commissioner checks, limits,
+  Realtime and the clock secret).
+- Accepted v1 limits: members trust each other inside a shared save; push
+  tokens stay in shared `state_json`; invite-code rotation is not in the app.
 
 ## Sync and offline behavior
 
@@ -141,20 +182,25 @@ The shared clock runs as a Supabase Edge Function invoked every minute by
 
 Deploy:
 
-1. Apply `supabase/schema.sql` (idempotent — re-running is safe). The
-   2026-12-28 additions are `league_shared_box_scores`, `league_box_scores`,
-   `league_rev_pings` (+ its trigger and the publication swap), the
-   `draft_active`/`clock_command_pending`/`clock_paused` tick-filter
-   columns, and the `next_sim_timestamp` index; all are required for the
-   current cloud layout, realtime pings and the filtered clock scan.
-2. Bundle and deploy the function. With the Supabase CLI:
-   `supabase functions deploy league-clock`. Or paste
-   `supabase/functions/league-clock/index.ts` into the dashboard function
-   editor.
-3. Set function secrets: `supabase secrets set CLOCK_CRON_SECRET=<random>`
+1. Apply `supabase/schema.sql` (idempotent — re-running is safe). This includes
+   the cloud layout tables (`league_shared_box_scores`, `league_box_scores`,
+   `league_rev_pings` + trigger/publication swap), the clock tick-filter
+   columns/indexes, and the 2026-12-28 security hardening (locked member-only
+   RLS, `league_members` roles/removal, service-role-only `league_secrets`,
+   `league_join_attempts`, `service_config`, size caps, RPCs).
+2. Enable **Authentication → Providers → Anonymous sign-ins** in the Supabase
+   dashboard.
+3. Bundle and deploy both functions. With the Supabase CLI:
+   `npm run build:clock-function && npm run build:league-admin-function`, then
+   `supabase functions deploy league-clock` and
+   `supabase functions deploy league-admin`. `league-admin` handles
+   create/join/password/members/roles (service role + verified user JWT).
+4. Set function secrets: `supabase secrets set CLOCK_CRON_SECRET=<random>`
    (and `DRAFT_PUSH_ROUTES` if used). `SUPABASE_URL` and
-   `SUPABASE_SERVICE_ROLE_KEY` are provided automatically.
-4. Insert the cron config row so pg_cron can call the function:
+   `SUPABASE_SERVICE_ROLE_KEY` are provided automatically. Verify the secret
+   matches the `clock_config` row below — `league-clock` uses a timing-safe
+   compare and requires `x-clock-secret`.
+5. Insert the cron config row so pg_cron can call the function:
 
    ```sql
    insert into public.clock_config (key, value) values ('league-clock', '{
@@ -170,11 +216,16 @@ lives in `clock_kv` (service-role only) instead of a file. The Node runner and
 Docker container below remain a working alternative; only one clock should run
 at a time per league.
 
-Status (verified 2026-12-27): this deployment is live. The schema objects,
+Status (verified 2026-12-27): the clock deployment is live. The schema objects,
 `get_server_time()`, RLS policies, the active `league-clock-tick` cron job and
 the `clock_config` row are present in the live project. The function has run
 with no errors (1,112 invocations in 19 hours, ~0.5 s average) and the app's
 cloud connection works. The Node runner is not running there.
+
+Security hardening status (2026-12-28): implemented in code and locally
+checked; the live project still needs the operator steps above (anonymous
+sign-ins, `schema.sql` apply, deploy `league-admin` + hardened `league-clock`,
+`npm run verify:supabase-security`, new app build, then the live RLS lock).
 
 ## Clock container
 

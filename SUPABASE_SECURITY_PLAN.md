@@ -1,8 +1,19 @@
 # Supabase Security Hardening Plan
 
-**Status:** Proposed (not implemented)
+**Status:** Implemented in code (2026-12-28); live deployment/cutover pending
 **Created:** 2026-12-28
 **Scope:** Supabase schema, Edge Functions, and cloud client code. No change to local/single-player play.
+
+> Implementation note: the schema, `league-admin` Edge Function, hardened
+> `league-clock`, client session/create/join/membership/terminal-error code,
+> settings password/member controls, saved-league rejoin prompt, pending
+> creation retry, docs and `scripts/verifySupabaseSecurity.ts` are in the repo
+> and pass local checks (`tsc`, lint, unit + UI tests, both Edge bundles).
+> Remaining deployment steps: enable anonymous sign-ins, apply
+> `supabase/schema.sql` to staging/live, deploy `league-admin` + hardened
+> `league-clock`, run `npm run verify:supabase-security` on staging/live, ship
+> the new app build, then complete the live cutover (§5). Old builds cannot
+> sync cloud leagues after the RLS lock.
 
 ## 1. Goal
 

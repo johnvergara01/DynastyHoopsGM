@@ -29,8 +29,8 @@ npm run analyze:balance     # seeded balance diagnostics (scripts/analyzeBalance
 npm run analyze:rotations   # rotation mode comparison
 npm run analyze:long        # long league audit: npm run analyze:long -- <seasons> <seed>
 npm run analyze:trades      # trade model checks + seeded CPU trade sweeps
-npm test                    # unit tests: 512 tests in 54 files (tests/*.test.ts, Node test runner via tsx)
-npm run test:ui             # screen component tests: 84 tests in 7 files (Jest + jest-expo, tests/ui/*.test.tsx)
+npm test                    # unit tests: 520 tests in 55 files (tests/*.test.ts, Node test runner via tsx)
+npm run test:ui             # screen component tests: 87 tests in 8 files (Jest + jest-expo, tests/ui/*.test.tsx)
 npx tsx scripts/analyzeBlowouts.ts   # blowout-rate diagnostics (all sections; --section=overview|coeff|paired|season|levers|isolate)
 npx tsx scripts/sim10Seasons.ts      # 10-season analytics harness
 ```
@@ -48,7 +48,7 @@ This app does **not** use Expo Router or any navigation library. Do not migrate 
 - Storage lives in `src/storage/` (`hybridStore.ts` is the facade re-exporting `localStore.ts` for AsyncStorage snapshot/prefs, `boxScoreStore.ts` for per-game box scores, `leagueFactory.ts`, `snapshotDiff.ts`, and `cloudSync.ts` for push/pull/catch-up/server time; `migrations.ts` for pure schema migrations, `CURRENT_SCHEMA_VERSION = 25`; `cloudState.ts` for the pure cloud `state_json` mapping; `supabaseClient.ts` is optional cloud sync and is inert when env vars are unset).
 - App orchestration helpers live in `src/app/` (React Native-free persist/cloud/conflict controller `persistController.ts`, hooks, tab bar, onboarding, busy overlay, `GameDaySplash`, `MilestoneBanner`, `UndoToast`, `HubTourModal`, `helpCopy.ts` (shared guide/tour/tips copy and navigation paths), `checklistState.ts` (Hub Getting started rules), `appSettings.ts` (including per-league Hub checklist state), `haptics.ts`); `App.tsx` owns state and wires screens.
 - Diagnostics live in `scripts/` (run with `tsx`). `scripts/seededRandom.ts` gives reproducible seeds.
-- Unit tests live in `tests/` (Node built-in test runner via `tsx`, run with `npm test`; 54 files, 512 tests). Screen component tests live in `tests/ui/` (Jest + jest-expo, `npm run test:ui`; 7 files, 84 tests; Jest only picks up `tests/ui/**/*.test.tsx`; covers the main screens, League sub-screens, Playoffs, PlayerQuickView, BoxScoreModal and the shell pieces). Each Node test file has `/// <reference types="node" />` at the top for Node type definitions. Use the builders and `withSeededRandom` from `tests/helpers.ts`; keep tests deterministic and prefer `assert.match` on stable text fragments over exact error copy.
+- Unit tests live in `tests/` (Node built-in test runner via `tsx`, run with `npm test`; 55 files, 520 tests). Screen component tests live in `tests/ui/` (Jest + jest-expo, `npm run test:ui`; 8 files, 87 tests; Jest only picks up `tests/ui/**/*.test.tsx`; covers the main screens, League sub-screens, Playoffs, PlayerQuickView, BoxScoreModal and the shell pieces). Each Node test file has `/// <reference types="node" />` at the top for Node type definitions. Use the builders and `withSeededRandom` from `tests/helpers.ts`; keep tests deterministic and prefer `assert.match` on stable text fragments over exact error copy.
 - `HANDOFF.md` is the concise reference for architecture, conventions, known issues and next steps; update the relevant section when you finish a meaningful change. Do not grow it into a long session log — detailed history lives in git (`git log`; old log §3–§240 at `git show f7c6f75:HANDOFF.md`). `README.md` covers user-facing setup and features.
 
 ## Expo / build rules
