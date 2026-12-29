@@ -12,6 +12,12 @@
     "preview": {
       "distribution": "internal",
       "channel": "preview",
+      "android": {
+        "gradleCommand": ":app:assembleRelease --no-parallel --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process",
+        "env": {
+          "GRADLE_OPTS": "-Dorg.gradle.jvmargs=\"-XX:MaxMetaspaceSize=1g -Xmx4g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8\" -Dorg.gradle.parallel=false -Dorg.gradle.daemon=false"
+        }
+      },
       "env": {
         "EXPO_PUBLIC_SUPABASE_URL": "https://hxxhgupffausmdggwxbp.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_3wQrAqH5TgyXMZUFJXdQ9Q_rEOvTC5S"
