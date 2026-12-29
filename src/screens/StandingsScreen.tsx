@@ -158,7 +158,7 @@ export function StandingsScreen({
         </View>
       ) : tab !== 'Leaders' ? (
         <>
-        <View style={[styles.tableWrap, styles.standingsWrap]}>
+        <View style={styles.tableWrap}>
           <View style={[styles.row, styles.headerRow]}>
             <Text style={[styles.cell, styles.rkCol, styles.bold]}>RK</Text>
             <Text style={[styles.cell, styles.teamCol, styles.bold]}>TEAM</Text>
@@ -174,6 +174,7 @@ export function StandingsScreen({
             </Text>
           </View>
           <FlatList
+            style={styles.list}
             data={conferenceStandings}
             keyExtractor={(item) => item.team.id}
             renderItem={({ item }) => {
@@ -293,6 +294,7 @@ export function StandingsScreen({
           </View>
 
           <FlatList
+            style={styles.list}
             data={leaders}
             keyExtractor={(item) => item.player.id}
             ListEmptyComponent={
@@ -382,6 +384,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   tableWrap: {
     flex: 1,
+    minHeight: 0,
     backgroundColor: t.inset,
     borderRadius: 10,
     overflow: 'hidden',
@@ -393,8 +396,10 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     shadowOffset: { width: 0, height: t.cardShadow.offsetY },
     elevation: t.cardShadow.elevation,
   },
-  standingsWrap: {
-    flexShrink: 1,
+  // The list must fill the bounded card height so every row can scroll into view.
+  list: {
+    flex: 1,
+    minHeight: 0,
   },
   statFilterRow: {
     flexDirection: 'row',

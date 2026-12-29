@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { memo, useId } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import Svg, {
   Circle,
@@ -119,7 +119,7 @@ function PolishedBadge({
   );
 }
 
-export function TeamLogo({ logo, size = 40 }: TeamLogoProps) {
+export const TeamLogo = memo(function TeamLogo({ logo, size = 40 }: TeamLogoProps) {
   const monogram = logo.monogram;
   // Own-property check: a monogram like "__proto__" or "constructor" must not
   // resolve to an Object.prototype member and crash the render.
@@ -168,7 +168,7 @@ export function TeamLogo({ logo, size = 40 }: TeamLogoProps) {
       </Text>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   base: {

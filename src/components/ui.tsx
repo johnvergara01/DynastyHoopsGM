@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import {
   AccessibilityInfo,
   Animated,
@@ -58,7 +58,7 @@ interface IconProps {
 }
 
 /** Single-color line icons drawn with react-native-svg. */
-export function Icon({ name, size = 20, color }: IconProps) {
+export const Icon = memo(function Icon({ name, size = 20, color }: IconProps) {
   const { theme } = useTheme();
   const stroke = color ?? theme.textBody;
   const common = {
@@ -298,7 +298,7 @@ export function Icon({ name, size = 20, color }: IconProps) {
       {body}
     </Svg>
   );
-}
+});
 
 // ---------------------------------------------------------------------------
 // Card / SectionLabel

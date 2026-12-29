@@ -1387,6 +1387,15 @@ export function RosterScreen({
 
   return (
     <View style={styles.wrapper}>
+      {/* One vertical scroll for the whole page: the team banner, tools and
+          table header scroll away together so the roster can use the full screen. */}
+      <ScrollView
+        ref={tableScrollRef}
+        style={styles.pageScroll}
+        contentContainerStyle={styles.pageContent}
+        onScroll={handleTableScroll}
+        scrollEventThrottle={50}
+      >
       {(() => {
         const bannerBg = selectedTeam ? selectedTeam.logo.primaryColor : theme.border;
         const bannerFg = selectedTeam ? textOn(bannerBg) : theme.text;
@@ -1934,19 +1943,13 @@ export function RosterScreen({
           </ScrollView>
 
           <ScrollView
-            ref={tableScrollRef}
-            style={styles.tableScroll}
-            onScroll={handleTableScroll}
-            scrollEventThrottle={50}
+            horizontal
+            ref={bodyHScrollRef}
+            showsHorizontalScrollIndicator={true}
+            onScroll={handleBodyHScroll}
+            scrollEventThrottle={16}
           >
-            <ScrollView
-              ref={bodyHScrollRef}
-              horizontal
-              showsHorizontalScrollIndicator={true}
-              onScroll={handleBodyHScroll}
-              scrollEventThrottle={16}
-            >
-              <View>
+            <View>
             {topSpacerHeight > 0 && <View style={{ height: topSpacerHeight }} />}
             {tableRows}
             {shownEnd < totalPlayers && (
@@ -1957,12 +1960,12 @@ export function RosterScreen({
                 <View style={{ height: bottomSpacerHeight }} />
               </>
             )}
-              </View>
-            </ScrollView>
+            </View>
           </ScrollView>
         </>
         )}
       </View>
+      </ScrollView>
 
       {/* Team picker — jump straight to any franchise or free agency */}
       {teamPickerOpen && (
@@ -4172,15 +4175,18 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'center',
   },
   tableWrap: {
+    minHeight: 160,
+  },
+  pageScroll: {
     flex: 1,
+  },
+  pageContent: {
+    paddingBottom: 12,
   },
   headerScroll: {
     flexGrow: 0,
     flexShrink: 0,
     zIndex: 2,
-  },
-  tableScroll: {
-    flex: 1,
   },
   loadMoreText: {
     color: t.textDim,

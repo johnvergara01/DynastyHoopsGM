@@ -3228,6 +3228,33 @@ export default function App() {
     [themeMode, setThemeMode, theme, appSettings, updateAppSetting]
   );
 
+  // These values depend only on the snapshot. Memoizing them keeps App renders
+  // (settings, overlays, busy labels) from redoing list scans and sorting.
+  const tradeablePicks = useMemo(
+    () => (snapshot ? getTradeableDraftPicks(snapshot) : []),
+    [snapshot]
+  );
+  const unreadNews = useMemo(
+    () => (snapshot ? unreadNewsCount(snapshot.news, snapshot.newsSeenKey) : 0),
+    [snapshot]
+  );
+  const multiplayerActions = useMemo(
+    () => (snapshot ? getMultiplayerActions(snapshot) : []),
+    [snapshot]
+  );
+  const nextOpponentId = useMemo(() => {
+    if (!snapshot) return undefined;
+    const next = snapshot.schedule
+      .filter(
+        (g) =>
+          !g.played &&
+          (g.homeTeamId === snapshot.userTeamId || g.awayTeamId === snapshot.userTeamId)
+      )
+      .sort((a, b) => a.gameDay - b.gameDay)[0];
+    if (!next) return undefined;
+    return next.homeTeamId === snapshot.userTeamId ? next.awayTeamId : next.homeTeamId;
+  }, [snapshot]);
+
   if (loading || !snapshot || (!fontsLoaded && !fontError)) {
     return (
       <ThemeContext.Provider value={themeCtx}>
@@ -3248,8 +3275,6 @@ export default function App() {
   }
 
   const phase = getSeasonPhase(snapshot);
-  const tradeablePicks = getTradeableDraftPicks(snapshot);
-  const unreadNews = unreadNewsCount(snapshot.news, snapshot.newsSeenKey);
   const showHubTour =
     hubTourForceOpen ||
     (snapshot.players.length > 0 &&
@@ -3463,7 +3488,7 @@ export default function App() {
         <View style={styles.body}>
           {activeTab === 'hub' && (
             <MultiplayerActionInbox
-              actions={getMultiplayerActions(snapshot)}
+              actions={multiplayerActions}
               onOpen={(destination) => setActiveTab(destination)}
             />
           )}
@@ -3565,9 +3590,7 @@ export default function App() {
               onTradeForPlayer={handleTradeForPlayer}
               futurePicks={tradeablePicks}
               seasonYear={snapshot.league.seasonYear}
-              nextOpponentId={snapshot.schedule.filter((g) => !g.played && (g.homeTeamId === snapshot.userTeamId || g.awayTeamId === snapshot.userTeamId))
-                .sort((a, b) => a.gameDay - b.gameDay)
-                .map((g) => g.homeTeamId === snapshot.userTeamId ? g.awayTeamId : g.homeTeamId)[0]}
+              nextOpponentId={nextOpponentId}
               onUseTradePackage={handleUseTradePackage}
               onExecuteThreeTeamTrade={handleExecuteThreeTeamTrade}
               onUseThreeTeamTradePackage={handleUseThreeTeamTradePackage}

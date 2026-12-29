@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { memo } from 'react';
 import { Text as RNText, StyleSheet, type TextProps } from 'react-native';
 import { useTheme } from '../theme';
 
@@ -12,7 +12,7 @@ export const DISPLAY_FONT = 'BebasNeue_400Regular';
  * Text that honors the in-app "Large text" setting. When the setting is off
  * it renders the plain React Native Text with no extra work.
  */
-export function Text({ style, ...rest }: TextProps) {
+export const Text = memo(function Text({ style, ...rest }: TextProps) {
   const { largeText } = useTheme();
   if (!largeText) return <RNText style={style} {...rest} />;
   const flat = StyleSheet.flatten(style) ?? {};
@@ -23,13 +23,13 @@ export function Text({ style, ...rest }: TextProps) {
     return <RNText style={style} {...rest} />;
   }
   return <RNText style={[style, scaled]} {...rest} />;
-}
+});
 
 /**
  * Condensed display text for titles, big scores and jersey numbers. Uses the
  * bundled Bebas Neue font and the same Large text scaling as Text.
  */
-export function DisplayText({ style, ...rest }: TextProps) {
+export const DisplayText = memo(function DisplayText({ style, ...rest }: TextProps) {
   const { largeText } = useTheme();
   const base = { fontFamily: DISPLAY_FONT, fontWeight: '400' as const, letterSpacing: 0.8 };
   // Bebas Neue has a single weight; drop bold weights so Android does not
@@ -43,4 +43,4 @@ export function DisplayText({ style, ...rest }: TextProps) {
     scaled.lineHeight = cleaned.lineHeight * LARGE_TEXT_SCALE;
   }
   return <RNText style={[base, cleaned, scaled]} {...rest} />;
-}
+});

@@ -361,7 +361,10 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   const partnerIsHuman = isHumanTeam(partnerTeam, userTeamId);
 
   // Third team for three-team mode: must differ from the user and partner A.
-  const thirdCandidates = otherTeams.filter((t) => t.id !== activePartnerId);
+  const thirdCandidates = useMemo(
+    () => otherTeams.filter((t) => t.id !== activePartnerId),
+    [otherTeams, activePartnerId]
+  );
   const activeThirdId = thirdCandidates.some((t) => t.id === thirdPartnerId)
     ? thirdPartnerId
     : thirdCandidates[0]?.id ?? '';

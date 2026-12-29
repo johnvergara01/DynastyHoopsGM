@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { memo, useId } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Svg, {
   Circle,
@@ -30,7 +30,7 @@ const OUTER_SW = 2.1;
  * Bold sports-card 2D player portrait drawn with SVG. The look is stable for
  * each player and wears team colors on the jersey, headband, frame and backdrop.
  */
-export function PlayerPortrait({ player, team, size = 64 }: PlayerPortraitProps) {
+export const PlayerPortrait = memo(function PlayerPortrait({ player, team, size = 64 }: PlayerPortraitProps) {
   const rawId = useId();
   const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
   const bgGradId = `bg-${uid}`;
@@ -352,7 +352,7 @@ export function PlayerPortrait({ player, team, size = 64 }: PlayerPortraitProps)
       </Svg>
     </View>
   );
-}
+});
 
 function buildHeadPath(halfW: number, chinY: number): string {
   const left = 50 - halfW;
