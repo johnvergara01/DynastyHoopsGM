@@ -63,7 +63,7 @@ jobs:
           EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
           EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_ANON_KEY }}
           GRADLE_OPTS: '-Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=1g -Xmx4g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" -Dorg.gradle.parallel=false -Dorg.gradle.daemon=false'
-        run: ./gradlew assembleRelease --no-daemon --no-parallel --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process
+        run: ./gradlew assembleRelease --no-daemon --no-parallel --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process -PreactNativeArchitectures=arm64-v8a
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
