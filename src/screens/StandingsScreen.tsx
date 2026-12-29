@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   FlatList,
+  ScrollView,
   StyleSheet,
   TouchableOpacity,
   View,
@@ -175,7 +176,6 @@ export function StandingsScreen({
           <FlatList
             data={conferenceStandings}
             keyExtractor={(item) => item.team.id}
-            scrollEnabled={conferenceStandings.length > 15}
             renderItem={({ item }) => {
               const isUser = item.team.id === userTeamId;
               const playoffCutRank = hasPlayIn ? 6 : 8;
@@ -349,6 +349,7 @@ export function StandingsScreen({
         closeLabel="Close tiebreaker rules"
         title="Tiebreakers"
       >
+        <ScrollView style={styles.tiebreakScroll} nestedScrollEnabled>
         <Text style={styles.tiebreakIntro}>
           Teams with the same record are ranked in this order:
         </Text>
@@ -364,6 +365,7 @@ export function StandingsScreen({
             {line}
           </Text>
         ))}
+        </ScrollView>
       </ModalShell>
     </View>
   );
@@ -464,6 +466,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderColor: t.borderSoft,
   },
   tiebreakBtnText: { color: t.accentText, fontSize: 12, fontWeight: '700' },
+  tiebreakScroll: { flexShrink: 1, maxHeight: 360 },
   tiebreakIntro: { color: t.textBody, fontSize: 13, marginBottom: 8, lineHeight: 18 },
   tiebreakLine: { color: t.text, fontSize: 13, lineHeight: 22 },
   cell: {

@@ -1828,7 +1828,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     marginVertical: -6,
   },
   cardTitle: { color: t.textMuted, ...TYPE.cardTitle, flexShrink: 1 },
-  modalScroll: { flexGrow: 0 },
+  modalScroll: { flexGrow: 0, flexShrink: 1, maxHeight: 520 },
   helpText: { color: t.textBody, fontSize: 13, lineHeight: 19, marginBottom: 8 },
   subTitle: { color: t.goldLight, ...TYPE.cardTitle, marginTop: 6 },
   mutedText: { color: t.textMuted, ...TYPE.meta },

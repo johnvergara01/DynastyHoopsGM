@@ -1050,7 +1050,7 @@ export function SettingsModal({
 
 const makeStyles = (t: Theme) => StyleSheet.create({
   modalGap: { gap: 0 },
-  settingsScroll: { flexShrink: 1 },
+  settingsScroll: { flexShrink: 1, maxHeight: 560 },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',

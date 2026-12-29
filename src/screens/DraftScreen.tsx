@@ -767,6 +767,7 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
           maxHeight="70%"
           variant="sheet"
         >
+          <ScrollView style={styles.sortScroll} nestedScrollEnabled>
           <Text style={styles.sortHint}>Tap the active sort again to reverse the order.</Text>
           <View style={styles.sortList}>
             {DRAFT_SORT_OPTIONS.map((opt) => {
@@ -806,6 +807,7 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
               );
             })}
           </View>
+          </ScrollView>
         </ModalShell>
       )}
 
@@ -1002,6 +1004,7 @@ const makeStyles = (t: Theme) =>
     controlBtnTextActive: {
       color: t.accentText,
     },
+    sortScroll: { flexShrink: 1, maxHeight: 420 },
     sortHint: {
       ...TYPE.small,
       color: t.textMuted,

@@ -292,6 +292,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   teamPicker: {
     flexShrink: 1,
+    maxHeight: 420,
   },
   teamPickerContent: {
     paddingBottom: 4,

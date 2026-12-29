@@ -1124,6 +1124,19 @@ export default function App() {
     canAdvanceTime,
     onSimComplete: handleSimComplete,
     onSimStopped: (reason, simulatedDays) => {
+      if (reason.kind === 'tradeOffer') {
+        // A new CPU trade offer: go to the Trade tab to review it there
+        // instead of accepting or declining from a popup.
+        appAlert(
+          'New trade offer',
+          `Stopped after ${simulatedDays} ${simulatedDays === 1 ? 'day' : 'days'} — ${reason.message}`,
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'View Offer', onPress: () => setActiveTab('trade') },
+          ]
+        );
+        return;
+      }
       appAlert(
         'Sim stopped',
         `Stopped after ${simulatedDays} ${simulatedDays === 1 ? 'day' : 'days'} — ${reason.title}.\n\n${reason.message}`,

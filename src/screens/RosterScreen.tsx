@@ -33,6 +33,7 @@ import {
   minimumSalaryFor,
   playerTradeValue,
 } from '../engine/gmActions';
+import { projectTeamFinances } from '../engine/finances';
 import { isFreeAgent } from '../engine/generateLeague';
 import { getWaiverPriorityOrder } from '../engine/waivers';
 import { buyoutDeadMoneyFor } from '../engine/buyouts';
@@ -606,6 +607,8 @@ export function RosterScreen({
   const [styleGuideOpen, setStyleGuideOpen] = useState(false);
   const [styleCollapsed, setStyleCollapsed] = useState(true);
   const [capDetailsOpen, setCapDetailsOpen] = useState(false);
+  const [financeOpen, setFinanceOpen] = useState(false);
+  const [financeYearOffset, setFinanceYearOffset] = useState(0);
   const [moreCategoriesOpen, setMoreCategoriesOpen] = useState(false);
   // Render window keyed to the current filter/sort — auto-resets on change
   // without an effect (react-hooks/set-state-in-effect).
@@ -697,7 +700,9 @@ export function RosterScreen({
   ): string => {
     const playerNames = playerIds.map((id) => {
       const p = players.find((x) => x.id === id);
-      return p ? `${p.firstName} ${p.lastName} (${p.ratings.overall} OVR)` : id;
+      return p
+        ? `${p.firstName} ${p.lastName} (${p.position}, ${p.ratings.overall} OVR)`
+        : id;
     });
     const pickNames = pickIds.map((id) => {
       const fp = futurePicks.find((x) => x.id === id);
@@ -987,6 +992,20 @@ export function RosterScreen({
     if (selectedTeam.id === userTeamId && waiverRank) notes.push(`Waiver #${waiverRank}`);
     return notes;
   }, [selectedTeam, deadMoney, payroll, salaryCap, userTeamId, waiverRank]);
+
+  // Contracts and cap situation for this season and the next five seasons.
+  const financeSeasons = useMemo(
+    () =>
+      selectedTeam
+        ? projectTeamFinances(selectedTeam.id, players, teams, seasonYear, salaryCap)
+        : [],
+    [selectedTeam, players, teams, seasonYear, salaryCap]
+  );
+  const safeFinanceIdx = Math.min(
+    Math.max(0, financeYearOffset),
+    Math.max(0, financeSeasons.length - 1)
+  );
+  const financeSelected = financeSeasons[safeFinanceIdx] ?? null;
 
   const styleSummary = useMemo(() => {
     if (!selectedTeam) return '';
@@ -1432,6 +1451,7 @@ export function RosterScreen({
 
       {selectedTeam && capDetails.length > 0 && (
         <View style={styles.capDetailsWrap}>
+          <View style={styles.capDetailsBtnRow}>
                       <TouchableOpacity
               style={styles.capDetailsToggle}
               activeOpacity={0.7}
@@ -1452,6 +1472,21 @@ export function RosterScreen({
               color={theme.accentText}
             />
           </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.capDetailsToggle}
+            activeOpacity={0.7}
+            onPress={() => {
+              hapticSelection();
+              setFinanceYearOffset(0);
+              setFinanceOpen(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Open future finances"
+          >
+            <Text style={styles.capDetailsToggleText}>Future finances</Text>
+            <Icon name="chevron-right" size={14} color={theme.accentText} />
+          </TouchableOpacity>
+          </View>
           {capDetailsOpen && (
             <Reveal>
               <Text style={styles.capDetailsText}>{capDetails.join(' · ')}</Text>
@@ -2143,6 +2178,7 @@ export function RosterScreen({
               <ScrollView
                 style={styles.playerModalScroll}
                 contentContainerStyle={styles.playerModalScrollContent}
+                nestedScrollEnabled
               >
               {inspectedTab === 'overview' && (
                 <>
@@ -3025,6 +3061,167 @@ export function RosterScreen({
       </ModalShell>
       )}
 
+      {/* Future finances Modal */}
+      {financeOpen && selectedTeam && financeSelected && (
+      <ModalShell
+        visible={financeOpen}
+        onClose={() => setFinanceOpen(false)}
+        closeLabel="Close future finances"
+        cardStyle={styles.financeModalCard}
+        title={
+          <View>
+            <Text style={styles.modalTitle}>Future Finances</Text>
+            <Text style={styles.modalSub}>
+              {selectedTeam.city} {selectedTeam.name} • {financeSeasons.length}-season outlook
+            </Text>
+          </View>
+        }
+      >
+        <ScrollView
+          style={styles.financeScroll}
+          contentContainerStyle={styles.financeContent}
+        >
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.financeYearsRow}
+          >
+            {financeSeasons.map((season, idx) => {
+              const active = idx === safeFinanceIdx;
+              return (
+                <TouchableOpacity
+                  key={season.seasonYear}
+                  style={[styles.financeYearChip, active && styles.financeYearChipActive]}
+                  onPress={() => {
+                    hapticSelection();
+                    setFinanceYearOffset(idx);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`View ${season.seasonYear} finances`}
+                  accessibilityState={{ selected: active }}
+                >
+                  <Text
+                    style={[
+                      styles.financeYearChipText,
+                      active && styles.financeYearChipTextActive,
+                    ]}
+                  >
+                    {season.seasonYear}{idx === 0 ? ' now' : ''}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.financeYearChipSub,
+                      active && styles.financeYearChipTextActive,
+                    ]}
+                  >
+                    ${(season.payroll / 1_000_000).toFixed(1)}M
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+
+          <View style={styles.financeSummary}>
+            <Text style={styles.financeSeasonTitle}>
+              {financeSelected.seasonYear} salary cap ${(financeSelected.salaryCap / 1_000_000).toFixed(1)}M
+            </Text>
+            <View style={styles.financeSummaryRow}>
+              <Text style={styles.financeSummaryLabel}>Payroll</Text>
+              <Text style={styles.financeSummaryValue}>
+                ${(financeSelected.payroll / 1_000_000).toFixed(1)}M
+              </Text>
+            </View>
+            <View style={styles.financeSummaryRow}>
+              <Text style={styles.financeSummaryLabel}>
+                {financeSelected.capSpace >= 0 ? 'Cap space' : 'Over the cap'}
+              </Text>
+              <Text
+                style={[
+                  styles.financeSummaryValue,
+                  financeSelected.capSpace < 0 && { color: theme.danger },
+                ]}
+              >
+                ${(Math.abs(financeSelected.capSpace) / 1_000_000).toFixed(1)}M
+              </Text>
+            </View>
+            <View style={styles.financeSummaryRow}>
+              <Text style={styles.financeSummaryLabel}>Salary floor</Text>
+              <Text style={styles.financeSummaryValue}>
+                ${(financeSelected.salaryFloor / 1_000_000).toFixed(1)}M
+              </Text>
+            </View>
+            <View style={styles.financeSummaryRow}>
+              <Text style={styles.financeSummaryLabel}>Apron lines</Text>
+              <Text style={styles.financeSummaryValue}>
+                ${(financeSelected.firstApron / 1_000_000).toFixed(1)}M / ${(financeSelected.secondApron / 1_000_000).toFixed(1)}M
+              </Text>
+            </View>
+            <Text style={styles.financeTier}>
+              {financeSelected.tier === 'under-cap'
+                ? 'Under the cap'
+                : financeSelected.tier === 'over-cap'
+                  ? 'Over the cap'
+                  : apronTierLabel(financeSelected.payroll, financeSelected.salaryCap)}
+              {' · '}{financeSelected.expiringCount} contract{financeSelected.expiringCount === 1 ? '' : 's'} expiring after this season
+            </Text>
+          </View>
+
+          <Text style={styles.modalSection}>
+            CONTRACTS ({financeSelected.contracts.length})
+          </Text>
+          {financeSelected.contracts.length === 0 ? (
+            <Text style={styles.finderHint}>
+              No contracts on the books for {financeSelected.seasonYear}.
+            </Text>
+          ) : (
+            financeSelected.contracts.map((c) => (
+              <View key={c.playerId} style={styles.financeRow}>
+                <View style={styles.financeRowMain}>
+                  <Text style={styles.financeRowName} numberOfLines={1}>
+                    {c.name}
+                  </Text>
+                  <Text style={styles.financeRowSub} numberOfLines={1}>
+                    {c.position} · {c.age}y · {c.yearsRemaining}y left
+                    {c.playerOption ? ' · player option' : ''}
+                    {c.teamOption ? ' · team option' : ''}
+                    {c.twoWay ? ' · two-way' : ''}
+                    {c.over36 ? ' · over-36' : ''}
+                    {c.expiring ? ' · expiring' : ''}
+                  </Text>
+                </View>
+                <Text style={styles.financeRowValue}>
+                  ${(c.capHit / 1_000_000).toFixed(1)}M
+                </Text>
+              </View>
+            ))
+          )}
+
+          {financeSelected.deadMoneyRows.length > 0 && (
+            <>
+              <Text style={styles.modalSection}>DEAD MONEY</Text>
+              {financeSelected.deadMoneyRows.map((d) => (
+                <View key={`dead-${d.playerId}`} style={styles.financeRow}>
+                  <View style={styles.financeRowMain}>
+                    <Text style={styles.financeRowName} numberOfLines={1}>
+                      {d.name}
+                    </Text>
+                    <Text style={styles.financeRowSub}>{d.yearsRemaining}y left</Text>
+                  </View>
+                  <Text style={styles.financeRowValue}>
+                    ${(d.capHit / 1_000_000).toFixed(1)}M
+                  </Text>
+                </View>
+              ))}
+            </>
+          )}
+
+          <Text style={styles.financeFootnote}>
+            Projection assumes no new signings, trades, waiver claims or retirements. The salary cap and standard contracts rise 3% per year; minimum deals stay flat.
+          </Text>
+        </ScrollView>
+      </ModalShell>
+      )}
+
       {/* Offense / Defense Style Picker Modal */}
       {stylePickerAxis !== null && (
       <ModalShell
@@ -3553,6 +3750,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   capDetailsWrap: {
     marginHorizontal: 12,
     marginBottom: 8,
+  },
+  capDetailsBtnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
   },
   capDetailsToggle: {
     alignSelf: 'flex-start',
@@ -4138,6 +4341,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   playerModalScroll: {
     flexShrink: 1,
+    maxHeight: 560,
   },
   playerModalScrollContent: {
     paddingBottom: 8,
@@ -4465,6 +4669,87 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   finderBtnText: { color: t.text, fontWeight: '700', fontSize: 13 },
   finderModalCard: { maxHeight: '85%' },
+  financeModalCard: { maxHeight: '88%' },
+  financeScroll: { flexShrink: 1, maxHeight: 520 },
+  financeContent: { paddingBottom: 8 },
+  financeYearsRow: { gap: 8, paddingBottom: 10, paddingRight: 4 },
+  financeYearChip: {
+    borderWidth: 1,
+    borderColor: t.border,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    backgroundColor: t.inset,
+    alignItems: 'center',
+  },
+  financeYearChipActive: {
+    borderColor: t.accent,
+    backgroundColor: withAlpha(t.accent, 0.16),
+  },
+  financeYearChipText: { color: t.textBody, fontSize: 12, fontWeight: '800' },
+  financeYearChipTextActive: { color: t.text },
+  financeYearChipSub: {
+    color: t.textMuted,
+    fontSize: 11,
+    fontVariant: ['tabular-nums'],
+  },
+  financeSummary: {
+    borderWidth: 1,
+    borderColor: t.border,
+    borderRadius: 10,
+    padding: 10,
+    backgroundColor: withAlpha(t.inset, 0.6),
+    gap: 4,
+    marginBottom: 4,
+  },
+  financeSeasonTitle: {
+    color: t.text,
+    fontSize: 13,
+    fontWeight: '800',
+    marginBottom: 2,
+  },
+  financeSummaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  financeSummaryLabel: { color: t.textMuted, fontSize: 12 },
+  financeSummaryValue: {
+    color: t.text,
+    fontSize: 12,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  financeTier: {
+    color: t.accentText,
+    fontSize: 11,
+    fontWeight: '700',
+    marginTop: 4,
+  },
+  financeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: t.borderSoft,
+  },
+  financeRowMain: { flex: 1 },
+  financeRowName: { color: t.text, fontSize: 13, fontWeight: '700' },
+  financeRowSub: { color: t.textMuted, fontSize: 11, marginTop: 1 },
+  financeRowValue: {
+    color: t.text,
+    fontSize: 13,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  financeFootnote: {
+    color: t.textMuted,
+    fontSize: 11,
+    lineHeight: 15,
+    marginTop: 10,
+  },
   finderScroll: { flexShrink: 1, maxHeight: 480 },
   finderResults: { gap: 8, paddingBottom: 4 },
   finderHint: { color: t.textMuted, fontSize: 13 },

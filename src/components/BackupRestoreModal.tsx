@@ -156,7 +156,7 @@ export function BackupRestoreModal({
 }
 
 const makeStyles = (t: Theme) => StyleSheet.create({
-  scroll: { flexShrink: 1 },
+  scroll: { flexShrink: 1, maxHeight: 520 },
   hint: {
     ...TYPE.small,
     fontWeight: '600',

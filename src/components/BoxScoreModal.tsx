@@ -986,7 +986,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   statPoints: { color: t.text, fontWeight: '800' },
   totalsText: { fontWeight: '900', color: t.text },
-  boxScroll: { flexShrink: 1 },
+  boxScroll: { flexShrink: 1, maxHeight: 560 },
   pbpScroll: { flexShrink: 1, maxHeight: 460 },
   pbpLine: {
     color: t.textBody,

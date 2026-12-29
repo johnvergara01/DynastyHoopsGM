@@ -626,6 +626,7 @@ const makeStyles = (t: Theme) =>
     },
     filterModalScroll: {
       flexShrink: 1,
+      maxHeight: 520,
       paddingHorizontal: 14,
       paddingBottom: 12,
     },

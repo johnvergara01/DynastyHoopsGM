@@ -365,7 +365,7 @@ export function SeasonRecapModal({ visible, onClose, snapshot }: SeasonRecapModa
 }
 
 const makeStyles = (t: Theme) => StyleSheet.create({
-  scroll: { marginTop: 4 },
+  scroll: { marginTop: 4, flexShrink: 1, maxHeight: 540 },
   scrollContent: { paddingBottom: 18, gap: 12 },
   hero: {
     alignItems: 'center',

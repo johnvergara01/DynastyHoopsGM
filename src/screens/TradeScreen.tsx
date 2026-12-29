@@ -2858,7 +2858,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             hint="Completed trades with your team will appear here."
           />
         ) : (
-          <ScrollView showsVerticalScrollIndicator={false}>
+          <ScrollView style={styles.historyScroll} showsVerticalScrollIndicator={false}>
             {sortedHistory.map((entry) => (
               <View
                 key={entry.id}
@@ -2942,6 +2942,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   teamPickerScroll: {
     flexShrink: 1,
+    maxHeight: 440,
     paddingHorizontal: 12,
   },
   teamPickerGrid: {
@@ -3429,6 +3430,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     ...TYPE.meta,
     fontWeight: '700',
   },
+  historyScroll: { flexShrink: 1, maxHeight: 520 },
   historyRow: {
     backgroundColor: t.inset,
     borderWidth: 1,

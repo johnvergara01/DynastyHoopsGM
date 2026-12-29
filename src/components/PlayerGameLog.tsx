@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Text } from './AppText';
 import { BoxScoreModal } from './BoxScoreModal';
 import { EmptyState } from './ui';
@@ -182,6 +182,13 @@ export function PlayerGameLog({
 
   return (
     <View>
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        showsHorizontalScrollIndicator
+        contentContainerStyle={styles.tableScrollContent}
+      >
+      <View style={styles.tableInner}>
       <View style={styles.headerRow}>
         <Text style={[styles.headerCell, styles.colDate]}>GAME</Text>
         <Text style={[styles.headerCell, styles.colOpp]}>OPP</Text>
@@ -282,6 +289,8 @@ export function PlayerGameLog({
           </TouchableOpacity>
         );
       })}
+      </View>
+      </ScrollView>
       {visibleCount < games.length && (
         <TouchableOpacity
           style={styles.moreBtn}
@@ -320,6 +329,8 @@ export function PlayerGameLog({
 
 const makeStyles = (t: Theme) =>
   StyleSheet.create({
+    tableScrollContent: { paddingBottom: 2 },
+    tableInner: { width: 440 },
     headerRow: {
       flexDirection: 'row',
       alignItems: 'center',

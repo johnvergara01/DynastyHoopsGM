@@ -880,7 +880,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   pictureHint: { color: t.textDim, fontSize: 12 },
 
   // Series modal
-  modalScroll: { flexShrink: 1 },
+  modalScroll: { flexShrink: 1, maxHeight: 480 },
   modalMatchup: {
     flexDirection: 'row',
     justifyContent: 'space-around',

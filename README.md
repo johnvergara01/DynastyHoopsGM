@@ -7,6 +7,7 @@ A basketball general manager simulation for Android, iOS and the web, built with
 - Possession-based game simulation with a real game clock (4 × 12:00 plus 5:00 overtimes), two-for-one and clock management, intentional fouls, box scores, play-by-play, fatigue, injuries and fouls
 - 30-team league with an 82-game schedule, Play-In and 16-team playoffs, awards, Hall of Fame and record book
 - GM tools: lineups, team styles and training, contracts, extensions, free agency, waivers, two-way deals and buyouts
+- Roster Future finances outlook (contracts, dead money and cap space for this season plus 5 years ahead), Trade Finder with player positions, and trade offers reviewed on the Trade tab
 - Two-team and three-team trades with players and 7 years of draft picks, protections, swaps, accept/decline verdicts, CPU offers, Trade Finder and trade history
 - Draft scouting, mock draft board (shortlist, targets, sort, filters, comparison) and lottery reveal
 - Offseason loop: re-sign, draft lottery, draft, free agency and next season
@@ -39,8 +40,8 @@ npm run ios        # local iOS development build
 ```bash
 npx tsc --noEmit              # typecheck
 npx expo lint                 # lint
-npm test                      # unit tests (521 tests across engine + storage)
-npm run test:ui               # screen component tests (88 tests in 8 files, Jest + jest-expo)
+npm test                      # unit tests (536 tests in 57 files: engine + storage)
+npm run test:ui               # screen component tests (90 tests in 9 files, Jest + jest-expo)
 npm run verify:engine         # 5-season headless simulation check
 npm run analyze:engine        # scheme diagnostics
 npm run analyze:styles        # multi-roster style sweep
@@ -49,6 +50,13 @@ npm run analyze:balance       # seeded balance analysis
 npm run analyze:rotations     # rotation comparison
 npm run analyze:long          # long league audit (npm run analyze:long -- 20 <seed>)
 ```
+
+## Android test APK
+
+Test APKs are `arm64-v8a` only, so they install on current phones (about 2020 and newer) but not on old 32-bit phones or x86 emulators.
+
+- **GitHub Actions:** run the **Build Android APK** workflow on `main` (it also runs on pushes to `main`). Add `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_ANON_KEY` as repository secrets for cloud sync. The APK is in the workflow run artifacts for 30 days. It uses a debug signature, so uninstall an EAS build before installing it.
+- **EAS:** `npx eas-cli@latest build --profile preview --platform android` (the Free plan has a monthly Android build limit).
 
 ## Cloud sync and multiplayer (optional)
 

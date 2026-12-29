@@ -217,6 +217,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   qvScroll: {
     flexShrink: 1,
+    maxHeight: 520,
     paddingHorizontal: 2,
   },
   qvSub: {
