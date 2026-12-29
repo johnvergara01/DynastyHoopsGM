@@ -16,6 +16,7 @@ import { Button, Icon, IconButton, SectionLabel } from '../components/ui';
 import { MODE_COPY } from '../app/helpCopy';
 import { hapticSelection } from '../app/haptics';
 import type { LeagueSnapshot } from '../engine/types';
+import { validateLeaguePassword } from '../storage/cloudAccess';
 import type { LeagueSlotInfo } from '../storage/leagueSlots';
 import { withAlpha, TYPE, type Theme, useTheme } from '../theme';
 import { extractLeagueId } from '../utils/leagueId';
@@ -89,6 +90,7 @@ export function MainMenuScreen({
   const [joinInput, setJoinInput] = useState('');
   const [joinPassword, setJoinPassword] = useState('');
   const [createPassword, setCreatePassword] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
   const userTeam =
     snapshot.teams.find((t) => t.id === snapshot.userTeamId) ?? snapshot.teams[0];
   const heroColor = userTeam && hasLeague ? userTeam.logo.primaryColor : theme.accent;
@@ -110,10 +112,17 @@ export function MainMenuScreen({
     // a free slot preserves the current league, so no blanket warning here.
     if (mode === 'multi') {
       const password = createPassword.trim();
+      const passwordError = validateLeaguePassword(password || null);
+      if (passwordError) {
+        setCreateError(passwordError);
+        return;
+      }
+      setCreateError(null);
       if (password) onNewLeague(mode, password);
       else onNewLeague(mode);
       return;
     }
+    setCreateError(null);
     onNewLeague(mode);
   };
 
@@ -219,13 +228,21 @@ export function MainMenuScreen({
             <TextInput
               style={styles.joinInput}
               value={createPassword}
-              onChangeText={setCreatePassword}
+              onChangeText={(text) => {
+                setCreatePassword(text);
+                if (createError) setCreateError(null);
+              }}
               placeholder="New league password (optional)"
               placeholderTextColor={theme.textDim}
               autoCapitalize="none"
               autoCorrect={false}
               secureTextEntry
             />
+            {createError && (
+              <Text style={styles.error} accessibilityLiveRegion="polite">
+                {createError}
+              </Text>
+            )}
             <Button
               label="CREATE LEAGUE"
               variant="secondary"
@@ -502,6 +519,13 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     color: t.textMuted,
     fontSize: 12,
     lineHeight: 16,
+    textAlign: 'center',
+  },
+  error: {
+    color: t.danger,
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '700',
     textAlign: 'center',
   },
   joinBox: { flexDirection: 'row', gap: 8, alignItems: 'center' },

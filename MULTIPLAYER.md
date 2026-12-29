@@ -44,18 +44,30 @@ CPU management for unclaimed teams.
   leagues get a random `league-...` code from `league-admin`; friends paste
   the invite message (or just the code) and the optional league password into
   Join league. The code is extracted from pasted text. Joining goes through
-  `league-admin` (server checks code, password, removal and rate limits).
-  After joining, the franchise picker opens so the new GM chooses their team —
-  the join flow pre-claims the first free franchise as a fallback.
+  `league-admin` (server checks code, password, removal, full league and rate
+  limits). The join transaction claims the first free franchise atomically, so
+  two GMs cannot take the last open team. After joining, the franchise picker
+  opens so the new GM can keep that team or move to another open team; a GM
+always owns only one team. On web,
+  Share league code opens a browser prompt with the invite text for copying
+  (embedded browsers have no reliable share sheet); native builds open the
+  system share sheet. The web build also maps React Native Web's no-op
+  `Alert.alert` to `window.alert`/`window.confirm` (`src/app/webAlert.ts`), so
+  join failures, access notices and confirm buttons work in web previews.
 - The commissioner manages access from Settings → League & Cloud → League
   access: set or clear the optional league password (8–72 characters), view
-  members, remove a member (blocks rejoin for that user), restore a removed
-  member, or transfer the commissioner role. A saved cloud league auto-rejoins
+  members, remove a member (blocks rejoin for that user and frees their team),
+  restore a removed member, or transfer the commissioner role (the server
+  updates both the membership roles and the shared commissioner GM id). A saved cloud league auto-rejoins
   on open; if the league now requires a password the app shows a rejoin prompt
   (`RejoinLeagueModal`). New multiplayer shells get a temporary `pending-...` id
   and a durable creation marker (`cloud:create-pending`); creation is retried on
   startup, foreground, sync, persist and while the app stays open, and the
-  Settings status shows "Not synced yet" until it succeeds.
+  Settings status shows "Not synced yet" until it succeeds. Creation retries
+  send the pending league id as `clientToken`, so a retry returns the same
+  league instead of creating duplicates. Sync and foreground catch-up pull the
+  newest cloud revision before local catch-up, so a league whose server clock
+  just took over shows the commissioner clock controls after Sync.
 - The league commissioner can pause, resume, advance or fast-forward the
   shared clock from Settings → League & Cloud. Commands apply on the next
   clock tick (about a minute) and expire after 30 minutes. Fast-forward runs

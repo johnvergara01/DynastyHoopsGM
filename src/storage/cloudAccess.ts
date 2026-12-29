@@ -198,6 +198,8 @@ export function cloudErrorMessage(code: string, fallback?: string): string {
   switch (code) {
     case 'invalid_code_or_password':
       return 'Code or password is incorrect.';
+    case 'league_full':
+      return 'This league is full. Every franchise is managed by another GM.';
     case 'rate_limited':
       return 'Too many attempts. Wait a few minutes and try again.';
     case 'access_removed':

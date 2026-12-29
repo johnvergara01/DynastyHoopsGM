@@ -29,8 +29,8 @@ npm run analyze:balance     # seeded balance diagnostics (scripts/analyzeBalance
 npm run analyze:rotations   # rotation mode comparison
 npm run analyze:long        # long league audit: npm run analyze:long -- <seasons> <seed>
 npm run analyze:trades      # trade model checks + seeded CPU trade sweeps
-npm test                    # unit tests: 520 tests in 55 files (tests/*.test.ts, Node test runner via tsx)
-npm run test:ui             # screen component tests: 87 tests in 8 files (Jest + jest-expo, tests/ui/*.test.tsx)
+npm test                    # unit tests: 533 tests in 56 files (tests/*.test.ts, Node test runner via tsx)
+npm run test:ui             # screen component tests: 88 tests in 8 files (Jest + jest-expo, tests/ui/*.test.tsx)
 npx tsx scripts/analyzeBlowouts.ts   # blowout-rate diagnostics (all sections; --section=overview|coeff|paired|season|levers|isolate)
 npx tsx scripts/sim10Seasons.ts      # 10-season analytics harness
 ```
@@ -48,7 +48,7 @@ This app does **not** use Expo Router or any navigation library. Do not migrate 
 - Storage lives in `src/storage/` (`hybridStore.ts` is the facade re-exporting `localStore.ts` for AsyncStorage snapshot/prefs, `boxScoreStore.ts` for per-game box scores, `leagueFactory.ts`, `snapshotDiff.ts`, and `cloudSync.ts` for push/pull/catch-up/server time; `migrations.ts` for pure schema migrations, `CURRENT_SCHEMA_VERSION = 25`; `cloudState.ts` for the pure cloud `state_json` mapping; `supabaseClient.ts` is optional cloud sync and is inert when env vars are unset).
 - App orchestration helpers live in `src/app/` (React Native-free persist/cloud/conflict controller `persistController.ts`, hooks, tab bar, onboarding, busy overlay, `GameDaySplash`, `MilestoneBanner`, `UndoToast`, `HubTourModal`, `helpCopy.ts` (shared guide/tour/tips copy and navigation paths), `checklistState.ts` (Hub Getting started rules), `appSettings.ts` (including per-league Hub checklist state), `haptics.ts`); `App.tsx` owns state and wires screens.
 - Diagnostics live in `scripts/` (run with `tsx`). `scripts/seededRandom.ts` gives reproducible seeds.
-- Unit tests live in `tests/` (Node built-in test runner via `tsx`, run with `npm test`; 55 files, 520 tests). Screen component tests live in `tests/ui/` (Jest + jest-expo, `npm run test:ui`; 8 files, 87 tests; Jest only picks up `tests/ui/**/*.test.tsx`; covers the main screens, League sub-screens, Playoffs, PlayerQuickView, BoxScoreModal and the shell pieces). Each Node test file has `/// <reference types="node" />` at the top for Node type definitions. Use the builders and `withSeededRandom` from `tests/helpers.ts`; keep tests deterministic and prefer `assert.match` on stable text fragments over exact error copy.
+- Unit tests live in `tests/` (Node built-in test runner via `tsx`, run with `npm test`; 56 files, 533 tests). Screen component tests live in `tests/ui/` (Jest + jest-expo, `npm run test:ui`; 8 files, 88 tests; Jest only picks up `tests/ui/**/*.test.tsx`; covers the main screens, League sub-screens, Playoffs, PlayerQuickView, BoxScoreModal and the shell pieces). Each Node test file has `/// <reference types="node" />` at the top for Node type definitions. Use the builders and `withSeededRandom` from `tests/helpers.ts`; keep tests deterministic and prefer `assert.match` on stable text fragments over exact error copy.
 - `HANDOFF.md` is the concise reference for architecture, conventions, known issues and next steps; update the relevant section when you finish a meaningful change. Do not grow it into a long session log — detailed history lives in git (`git log`; old log §3–§240 at `git show f7c6f75:HANDOFF.md`). `README.md` covers user-facing setup and features.
 
 ## Expo / build rules
@@ -57,7 +57,7 @@ This app does **not** use Expo Router or any navigation library. Do not migrate 
 - Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
 - Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
 - Building with EAS: use EAS (`eas build`, `eas submit`, `eas update`) — no local Xcode or Android Studio required. Run the CLI as `npx eas-cli@latest <command>` in this npm project. `eas.json` has development / preview / production profiles. Docs: https://docs.expo.dev/eas/index.md
-- Web preview works (`npm run web`, `npx expo export --platform web`). RN Web `Alert.alert` does not show action buttons, so confirm dialogs still need a device check.
+- Web preview works (`npm run web`, `npx expo export --platform web`). `src/app/webAlert.ts` installs a web fallback for React Native Web's no-op `Alert.alert`: message alerts use `window.alert`, and button alerts use `window.confirm` (OK runs the primary non-destructive action, Cancel runs the cancel path). Native builds keep the system Alert; confirm dialogs still need a device check there. Desktop web has no reliable share sheet, so Share league code opens a copy prompt with the invite text.
 
 ## Rules of thumb
 

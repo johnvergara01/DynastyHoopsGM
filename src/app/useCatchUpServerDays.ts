@@ -29,6 +29,8 @@ export interface CatchUpResult {
   saveError?: string;
   /** Shared box-score game ids from the cloud side table, when pulled. */
   sharedBoxScoreIds?: string[];
+  /** Cloud membership/access check failed (removed or denied). */
+  accessBlocked?: boolean;
 }
 
 export function useCatchUpServerDays(controller: PersistController) {

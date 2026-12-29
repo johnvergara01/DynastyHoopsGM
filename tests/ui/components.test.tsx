@@ -4,12 +4,13 @@
  * (PlayerQuickView, BoxScoreModal). Run with `npm run test:ui`.
  */
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 
 import { BoxScoreModal } from '../../src/components/BoxScoreModal';
 import { PlayerQuickView } from '../../src/components/PlayerQuickView';
 import { ThemeContext, defaultTheme, type ThemeContextValue } from '../../src/theme';
 import { TeamLogo } from '../../src/components/TeamLogo';
+import { LeagueAccessPanel } from '../../src/components/LeagueAccessPanel';
 import { TEAM_EMBLEMS } from '../../src/components/teamLogoArtwork';
 import { LEAGUE_TEAM_COLORS, LEAGUE_TEAM_LOGOS } from '../../src/engine/generateLeague';
 import { makeGameBox, makeTestLeague } from './fixtures';
@@ -200,5 +201,50 @@ describe('TeamLogo', () => {
       />
     );
     expect(screen.getByText('XYZ')).toBeTruthy();
+  });
+});
+
+describe('LeagueAccessPanel', () => {
+  test('commissioner can free a claimed team and refresh member rows', async () => {
+    const onListMembers = jest.fn().mockResolvedValue({
+      ok: true,
+      members: [
+        {
+          user_id: 'u1',
+          gm_id: 'gm-1',
+          team_id: 'MET',
+          role: 'member' as const,
+          joined_at: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+    const onReleaseLeagueTeam = jest.fn().mockResolvedValue({ ok: true });
+
+    await render(
+      <LeagueAccessPanel
+        leagueId="league-test"
+        isCommissioner
+        onListMembers={onListMembers}
+        onReleaseLeagueTeam={onReleaseLeagueTeam}
+        teams={[
+          {
+            id: 'T1',
+            city: 'Metro',
+            name: 'Dynamos',
+            abbreviation: 'MET',
+            ownerUserId: 'gm-1',
+          },
+        ]}
+      />
+    );
+
+    await waitFor(() => expect(screen.getByText(/Claimed teams/)).toBeTruthy());
+    expect(onListMembers).toHaveBeenCalledTimes(1);
+
+    await fireEvent.press(screen.getByLabelText('Free Metro Dynamos team'));
+
+    await waitFor(() => expect(onReleaseLeagueTeam).toHaveBeenCalledWith('T1'));
+    await waitFor(() => expect(screen.getByText(/Team freed/)).toBeTruthy());
+    await waitFor(() => expect(onListMembers).toHaveBeenCalledTimes(2));
   });
 });

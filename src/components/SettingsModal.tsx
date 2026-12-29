@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
+  Platform,
   ScrollView,
   Share,
   StyleSheet,
@@ -49,6 +50,7 @@ interface SettingsModalProps {
   onListLeagueMembers?: () => Promise<{ ok: boolean; members?: LeagueMemberInfo[]; error?: string }>;
   onRemoveLeagueMember?: (userId: string) => Promise<{ ok: boolean; error?: string }>;
   onUnbanLeagueMember?: (userId: string) => Promise<{ ok: boolean; error?: string }>;
+  onReleaseLeagueTeam?: (teamId: string) => Promise<{ ok: boolean; error?: string }>;
   onPromoteLeagueMember?: (userId: string) => Promise<{ ok: boolean; error?: string }>;
   onSelectUserTeam?: (teamId: string) => void;
   /** Increment to open the franchise picker (e.g. right after joining a league). */
@@ -134,6 +136,7 @@ export function SettingsModal({
   onListLeagueMembers,
   onRemoveLeagueMember,
   onUnbanLeagueMember,
+  onReleaseLeagueTeam,
   onPromoteLeagueMember,
   onSelectUserTeam,
   teamPickerSignal,
@@ -288,9 +291,20 @@ export function SettingsModal({
 
   const handleShareLeague = () => {
     hapticSelection();
-    void Share.share({
-      message: shareLeagueMessage(snapshot.league.id),
-    }).catch(() => {
+    const message = shareLeagueMessage(snapshot.league.id);
+    // The web build has no reliable share sheet (some browsers expose
+    // navigator.share but show nothing in embedded/preview browsers). Show
+    // the invite text so it can always be copied.
+    if (Platform.OS === 'web') {
+      const g = globalThis as unknown as {
+        prompt?: (text: string, value?: string) => string | null;
+      };
+      if (typeof g.prompt === 'function') {
+        g.prompt('Copy your league invite', message);
+        return;
+      }
+    }
+    void Share.share({ message }).catch(() => {
       Alert.alert('Share failed', 'Could not open the share sheet.');
     });
   };
@@ -692,7 +706,9 @@ export function SettingsModal({
                       onListMembers={onListLeagueMembers}
                       onRemoveMember={onRemoveLeagueMember}
                       onUnbanMember={onUnbanLeagueMember}
+                      onReleaseLeagueTeam={onReleaseLeagueTeam}
                       onPromoteMember={onPromoteLeagueMember}
+                      teams={snapshot.teams}
                     />
                   )}
                 </>

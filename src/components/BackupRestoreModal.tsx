@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Alert, ScrollView, Share, StyleSheet, TextInput, View } from 'react-native';
 import type { LeagueSnapshot } from '../engine/types';
-import { migrateSnapshot } from '../storage/migrations';
+import { validateBackupText } from '../storage/backupValidation';
 import { Theme, TYPE, useTheme } from '../theme';
 import { Text } from './AppText';
 import { hapticSelection } from '../app/haptics';
@@ -12,44 +12,6 @@ interface BackupRestoreModalProps {
   onClose: () => void;
   snapshot: LeagueSnapshot;
   onRestore?: (snapshot: LeagueSnapshot) => void;
-}
-
-function validateBackup(raw: string): { snapshot?: LeagueSnapshot; error?: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { error: 'Paste backup text first.' };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return { error: 'This is not valid backup text. Paste the full backup.' };
-  }
-  if (!parsed || typeof parsed !== 'object') {
-    return { error: 'This backup does not contain a league save.' };
-  }
-  const candidate = parsed as Partial<LeagueSnapshot>;
-  if (!candidate.league || typeof candidate.league !== 'object') {
-    return { error: 'This backup is missing league details.' };
-  }
-  if (!Array.isArray(candidate.teams) || candidate.teams.length === 0) {
-    return { error: 'This backup is missing teams.' };
-  }
-  if (!Array.isArray(candidate.players)) {
-    return { error: 'This backup is missing players.' };
-  }
-  if (!Array.isArray(candidate.schedule)) {
-    return { error: 'This backup is missing the schedule.' };
-  }
-  if (
-    typeof candidate.userTeamId !== 'string' ||
-    !candidate.teams.some((team) => team && team.id === candidate.userTeamId)
-  ) {
-    return { error: 'This backup does not match a team to your franchise.' };
-  }
-  try {
-    return { snapshot: migrateSnapshot(candidate as LeagueSnapshot) };
-  } catch {
-    return { error: 'This backup could not be loaded.' };
-  }
 }
 
 /** Export or restore a league save as plain backup text. */
@@ -78,7 +40,7 @@ export function BackupRestoreModal({
   };
 
   const handleRestore = () => {
-    const result = validateBackup(importText);
+    const result = validateBackupText(importText);
     if (!result.snapshot || result.error) {
       setError(result.error ?? 'This backup could not be loaded.');
       return;

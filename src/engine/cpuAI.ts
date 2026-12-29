@@ -36,7 +36,7 @@ import { cpuWantsNoTradeClause } from './noTradeClause';
 import { coachNudge, profileForRotation, suggestedStrategy } from './teamStyle';
 
 const STARTER_POSITIONS: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
-const MINUTE_DISTRIBUTION = [35, 34, 32, 31, 30, 22, 18, 15, 13, 10]; // Sums to 240
+const MINUTE_DISTRIBUTION = [35, 35, 33, 31, 30, 22, 17, 14, 13, 10]; // Sums to 240
 
 /** Years a CPU team puts on a free-agent signing: often shorter than the player prefers. */
 function cpuOfferYears(p: Player): number {

@@ -325,6 +325,116 @@ test('offline retry: retryPendingPush sends the saved change and clears offline'
   assert.equal(h.getSnapshot()?.cloudRev, 4);
 });
 
+test('server-change refresh: applies the pulled row when no local edit is pending', async () => {
+  const h = createHarness();
+  const local = makeLeague(3);
+  h.controller.setLatest(local);
+  h.controller.markCloudSynced(local);
+  h.controller.setCloudRev(3);
+
+  const applied = await h.controller.refreshFromCloudAfterServerChange();
+  assert.equal(h.calls.pull.length, 1);
+  assert.deepEqual(h.calls.pull[0], [local.league.id, local.userTeamId]);
+  assert.equal(applied?.cloudRev, 9);
+  assert.equal(h.controller.cloudRev, 9);
+  assert.equal(h.controller.lastSynced?.cloudRev, 9);
+  assert.equal(h.getSnapshot()?.cloudRev, 9);
+});
+
+test('server-change refresh: keeps a failed pending push instead of dropping it', async () => {
+  let pushOk = false;
+  const h = createHarness({
+    pushSnapshotToCloud: async (snap) => {
+      h.calls.push.push(snap);
+      return pushOk
+        ? { synced: true, rev: (snap.cloudRev ?? 0) + 1 }
+        : { synced: false, error: 'offline' };
+    },
+  });
+  const local = makeLeague(3);
+  await h.controller.persist(local);
+  assert.equal(h.controller.hasPendingPush(), true);
+  assert.equal(h.isOffline(), true);
+
+  const blocked = await h.controller.refreshFromCloudAfterServerChange();
+  assert.equal(blocked, null);
+  assert.equal(h.controller.hasPendingPush(), true, 'pending edit stays queued');
+  assert.equal(h.calls.pull.length, 0, 'no pull overwrites the pending local edit');
+  assert.equal(h.getSnapshot()?.cloudRev, 3);
+
+  pushOk = true;
+  const applied = await h.controller.refreshFromCloudAfterServerChange();
+  assert.equal(h.controller.hasPendingPush(), false);
+  assert.equal(h.calls.push.length, 3);
+  assert.equal(applied?.cloudRev, 9);
+  assert.equal(h.getSnapshot()?.cloudRev, 9);
+});
+
+test('server-change refresh: waits for a queued persist in its local-save stage and then pulls', async () => {
+  let releaseSave: (() => void) | null = null;
+  let firstSave = true;
+  const h = createHarness({
+    saveLocalSnapshot: async (snap) => {
+      h.calls.save.push(snap);
+      if (firstSave) {
+        firstSave = false;
+        await new Promise<void>((resolve) => {
+          releaseSave = resolve;
+        });
+      }
+      return { ok: true };
+    },
+    pushSnapshotToCloud: async (snap) => {
+      h.calls.push.push(snap);
+      return { synced: true, rev: 4 };
+    },
+  });
+  const local = makeLeague(3);
+  const saving = h.controller.persist(local);
+  const refreshing = h.controller.refreshFromCloudAfterServerChange();
+  await flush();
+  assert.equal(h.calls.save.length, 1, 'persist is paused in its local-save stage');
+  assert.ok(releaseSave);
+  (releaseSave as () => void)();
+  await Promise.all([saving, refreshing]);
+
+  assert.equal(h.calls.pull.length, 1, 'the refresh still pulls after the queued persist');
+  assert.equal(h.getSnapshot()?.cloudRev, 9);
+  assert.equal(h.controller.cloudRev, 9);
+});
+
+test('server-change refresh: a local edit queued during the pull wins over the remote apply', async () => {
+  let releasePull: (() => void) | null = null;
+  const h = createHarness({
+    pullLeagueFromCloud: async (leagueId, userTeamId) => {
+      h.calls.pull.push([leagueId, userTeamId]);
+      await new Promise<void>((resolve) => {
+        releasePull = resolve;
+      });
+      return { snapshot: { ...makeLeague(9), userTeamId } };
+    },
+    pushSnapshotToCloud: async (snap) => {
+      h.calls.push.push(snap);
+      return { synced: true, rev: 10 };
+    },
+  });
+  const local = makeLeague(3);
+  h.controller.setLatest(local);
+  h.controller.markCloudSynced(local);
+  h.controller.setCloudRev(3);
+
+  const refreshing = h.controller.refreshFromCloudAfterServerChange();
+  await flush();
+  assert.equal(h.calls.pull.length, 1);
+  const edited = { ...local, watchlistIds: ['p9'] };
+  const saving = h.controller.persist(edited);
+  assert.ok(releasePull);
+  (releasePull as () => void)();
+  await Promise.all([refreshing, saving]);
+
+  assert.equal(h.getSnapshot()?.watchlistIds?.[0], 'p9', 'the local edit is kept');
+});
+
 test('offline retry: pending pushes mirror a durable unsynced flag and clear it on sync', async () => {
   let flag: string | null = null;
   let pushOk = false;
@@ -696,6 +806,11 @@ test('startup: applyStartupState claims the user franchise and adds season goals
   assert.ok((fixed.seasonGoals ?? []).length > 0);
   // Original snapshot is not mutated.
   assert.equal(snap.teams.find((t) => t.id === snap.userTeamId)?.ownerUserId, null);
+
+  // Cloud startup must not re-claim a team the commissioner released.
+  const freed = applyStartupState(snap, 'mp-123', { autoClaim: false });
+  assert.equal(freed.teams.find((t) => t.id === snap.userTeamId)?.ownerUserId, null);
+  assert.ok((freed.seasonGoals ?? []).length > 0);
 });
 
 // ---------------------------------------------------------------------------

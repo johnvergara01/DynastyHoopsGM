@@ -121,7 +121,11 @@ function PolishedBadge({
 
 export function TeamLogo({ logo, size = 40 }: TeamLogoProps) {
   const monogram = logo.monogram;
-  const renderEmblem = TEAM_EMBLEMS[monogram];
+  // Own-property check: a monogram like "__proto__" or "constructor" must not
+  // resolve to an Object.prototype member and crash the render.
+  const renderEmblem = Object.prototype.hasOwnProperty.call(TEAM_EMBLEMS, monogram)
+    ? TEAM_EMBLEMS[monogram]
+    : undefined;
   if (renderEmblem) {
     const palette = buildEmblemPalette(logo.primaryColor, logo.secondaryColor);
     return (

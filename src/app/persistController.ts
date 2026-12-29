@@ -547,6 +547,62 @@ export class PersistController {
     );
   }
 
+  /**
+   * Pulls the active league after a server-side membership/role change
+   * (remove or promote). Runs on the save/push queue, keeps queued local
+   * edits safe, and applies the fresh row only when no newer local edit or
+   * pending push exists.
+   */
+  async refreshFromCloudAfterServerChange(): Promise<LeagueSnapshot | null> {
+    if (!this.deps.isCloudEnabled()) return null;
+    if (this.pendingPush) {
+      await this.retryPendingPush();
+      if (this.pendingPush || this.conflictPromptOpen) return null;
+    }
+    const initial = this.latest;
+    if (!initial) return null;
+    const leagueId = initial.league.id;
+    const callSeq = this.seq;
+    let applied: LeagueSnapshot | null = null;
+    const job = this.chain.then(async () => {
+      if (this.pendingPush || this.conflictPromptOpen) return;
+      const current = this.latest;
+      if (!current || current.league.id !== leagueId) return;
+      // A local edit queued after this refresh started increments seq: skip
+      // the remote apply and let that persist job hit the revision conflict
+      // and rebase against the server change. A persist queued before this
+      // call has already run on the chain; its synced snapshot bookkeeping
+      // changes `latest` without changing seq and must not skip the pull.
+      if (this.seq !== callSeq) return;
+      const pulled = await this.deps.pullLeagueFromCloud(leagueId, current.userTeamId);
+      if (!pulled.snapshot) {
+        if (pulled.terminal) {
+          this.deps.onOfflineChange(false);
+          this.showAccessError(pulled.error ?? 'This league is no longer available.');
+        }
+        return;
+      }
+      // A newer local edit arrived during the pull: let its persist job handle
+      // the revision conflict instead of replacing its base snapshot here.
+      if (this.seq !== callSeq) return;
+      const remote = pulled.snapshot;
+      this.latest = remote;
+      this.lastSynced = remote;
+      this.cloudRev = remote.cloudRev;
+      this.deps.onSnapshot(remote);
+      void this.deps.listStoredBoxScoreIds().then((ids) =>
+        this.deps.onBoxScoreIds(new Set(ids))
+      );
+      if (pulled.saveFailed) alertSaveFailed(this.deps.alert, pulled.saveError);
+      applied = remote;
+    });
+    this.chain = job.catch((err) => {
+      this.warn('[app] refresh after server change failed:', err);
+    });
+    await job.catch(() => {});
+    return applied;
+  }
+
   // ---- Conflict choice ----------------------------------------------------
 
   /**

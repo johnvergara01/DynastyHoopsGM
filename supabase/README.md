@@ -109,7 +109,13 @@ fallback; only one clock should run per league.
 - **Invites & passwords:** new leagues get a random `league-...` invite code.
   Passwords are optional, stored only as bcrypt hashes in `league_secrets`
   (service-role only) and checked server-side. `league-admin` rate-limits failed
-  joins (per user, IP, league) and league creations. Payload caps: `state_json`
+  joins (per user, IP, league) and league creations; defaults are 50 failed
+  joins per window, 50 creations per user, 200 per IP and 5000 global
+  (env-overridable via `JOIN_FAIL_LIMIT`, `CREATE_USER_LIMIT`,
+  `CREATE_IP_LIMIT`, `CREATE_GLOBAL_LIMIT` on the function). League creation is
+  idempotent: the client's pending league id is sent as `clientToken` and
+  stored in `league_creation_keys`, so retries return the same league; orphan
+  keys are pruned after one hour. Payload caps: `state_json`
   ≤ 2 MB (legacy inline `sharedBoxScores` excluded), per-game box score ≤
   250 KB, request body ≤ 3 MB.
 - **Commissioner role:** set on creation; server-checked for `set-password`,

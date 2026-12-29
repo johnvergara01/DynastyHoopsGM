@@ -535,6 +535,9 @@ export async function createLeagueInCloud(
     action: 'create-league',
     name: snapshot.league.name,
     gmId: opts.gmId,
+    // Stable token for this pending league: retries return the same server
+    // league instead of creating duplicate leagues.
+    clientToken: snapshot.league.id,
     ...(opts.password ? { password: opts.password } : {}),
     stateJson: buildCloudStateJson(snapshot),
     league: {
@@ -805,6 +808,14 @@ export async function removeLeagueMemberInCloud(
   memberUserId: string
 ): Promise<LeagueAdminActionResult> {
   return adminAction({ action: 'remove-member', leagueId, memberUserId });
+}
+
+/** Frees a claimed team and clears its alerts/watchlist. Commissioner only. */
+export async function releaseLeagueTeamInCloud(
+  leagueId: string,
+  teamId: string
+): Promise<LeagueAdminActionResult> {
+  return adminAction({ action: 'release-team', leagueId, teamId });
 }
 
 /** Restores a removed member's access. Commissioner only. */

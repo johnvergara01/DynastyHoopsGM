@@ -109,10 +109,10 @@ const MIN_PICK_WEIGHT = 0.0001;
  * one block with the style sweep.
  */
 // Possession model
-const POSSESSION_BASE_PER_TEAM = 102;
+const POSSESSION_BASE_PER_TEAM = 98;
 const POSSESSION_RANDOM_SPREAD = 4;
-const POSSESSION_MIN_PER_TEAM = 96;
-const POSSESSION_MAX_PER_TEAM = 110;
+const POSSESSION_MIN_PER_TEAM = 92;
+const POSSESSION_MAX_PER_TEAM = 106;
 const POSSESSION_SPEED_BASELINE = 78;
 const POSSESSION_SPEED_SHIFT = 0.15;
 const PACE_DIAL_MIDPOINT = 50;
@@ -147,9 +147,9 @@ const MID_RANGE_WEIGHT_EXPONENT = 1.8;
 const THREE_POINT_WEIGHT_EXPONENT = 2.1;
 // Make probability
 const MAKE_BASELINE_BY_ZONE: Record<ShotZone, number> = {
-  inside: 0.592,
-  close: 0.479,
-  mid: 0.414,
+  inside: 0.645,
+  close: 0.537,
+  mid: 0.467,
   three: 0.348,
 };
 const MAKE_PROBABILITY_MIN = 0.18;
@@ -160,7 +160,9 @@ const DEFAULT_ZONE_BLEND = 0.5;
 // Rebounds
 const REBOUND_HEIGHT_BASELINE = 70;
 const REBOUND_HEIGHT_WEIGHT = 1.4;
-const REBOUND_WEIGHT_SCALE = 0.4;
+const REBOUND_WEIGHT_SCALE = 0.36;
+// Stronger rebounders draw a bigger share of their team's boards.
+const REBOUND_SELECT_EXPONENT = 3.2;
 const MIN_OFFENSIVE_REBOUND_WEIGHT = 2;
 const MIN_DEFENSIVE_REBOUND_WEIGHT = 4;
 // Game flow
@@ -210,9 +212,9 @@ const BASE_TURNOVER_PROB = 0.125;
 const TURNOVER_RATING_WEIGHT = 0.002;
 const TURNOVER_PROB_MIN = 0.055;
 const TURNOVER_PROB_MAX = 0.28;
-const STEAL_ON_TURNOVER_PROB = 0.55;
-const HANDLER_HANDLE_WEIGHT = 0.5;
-const HANDLER_PASS_WEIGHT = 0.3;
+const STEAL_ON_TURNOVER_PROB = 0.62;
+const HANDLER_HANDLE_WEIGHT = 0.35;
+const HANDLER_PASS_WEIGHT = 0.45;
 const HANDLER_GRAVITY_WEIGHT = 0.2;
 const DEFENDER_PERIMETER_WEIGHT = 0.6;
 const DEFENDER_STEAL_WEIGHT = 0.4;
@@ -222,16 +224,16 @@ const HELIOCENTRIC_STAMINA_BASE = 1.2;
 const HELIOCENTRIC_STAMINA_COST_MIN = 0.35;
 const HELIOCENTRIC_STAMINA_COST_MAX = 1.1;
 const HELIOCENTRIC_STAMINA_COST_WEIGHT = 0.08;
-const PASS_TENDENCY_BASE = 0.58;
+const PASS_TENDENCY_BASE = 1.02;
 const PASS_TENDENCY_MIN = 0.15;
-const PASS_TENDENCY_MAX = 0.82;
+const PASS_TENDENCY_MAX = 0.97;
 // Shot-volume hierarchy: better scorers shoot more and pass less.
 // Handler pass tendency drops as his scoring gravity rises above the pivot.
 const PASS_GRAVITY_PIVOT = 78;
 const PASS_GRAVITY_WEIGHT = 0.016;
 // Pass targets are picked by scoring gravity (weight = (gravity / base) ^ exp).
 const SHOOTER_GRAVITY_BASE = 70;
-const SHOOTER_GRAVITY_EXPONENT = 2.4;
+const SHOOTER_GRAVITY_EXPONENT = 3.2;
 // Heliocentric extra handler weight for the on-court top scorer (x (1 + boost * conc)).
 const HELIOCENTRIC_FEATURE_BOOST = 0.7;
 // Matchups, shooting fouls, blocks and assists
@@ -263,10 +265,17 @@ const MAKE_PROB_CEILING = 0.92;
 // night settles back toward the team's true level. SHOT_LUCK_PULL is the
 // make-probability shift per point of excess scoring; 0 = pure independent
 // rolls. Tuned with scripts/analyzeBlowouts.ts (see HANDOFF §5).
-const SHOT_LUCK_PULL = 0.001;
+const SHOT_LUCK_PULL = 0.003;
 const SHOT_LUCK_SHIFT_MAX = 0.05;
-const FOUL_PROB_PAINT = 0.19;
-const FOUL_PROB_PERIMETER = 0.07;
+const FOUL_PROB_PAINT = 0.158;
+const FOUL_PROB_PERIMETER = 0.052;
+// Non-shooting reach-in foul on the ball handler. In the penalty it sends the
+// handler to the line; otherwise the offense keeps the ball. The rate is
+// neutral across schemes so it does not favor or punish a defense style.
+const REACH_FOUL_PROB = 0.11;
+// A share of missed shots ends in a team rebound (ball out of bounds) with no
+// player credited. Adds rebound-outcome variety and trims player totals.
+const TEAM_REBOUND_PROB = 0.015;
 const AND_ONE_FACTOR = 0.22;
 const AND_ONE_MIN = 0.03;
 const AND_ONE_MAX = 0.18;
@@ -275,12 +284,21 @@ const FREE_THROW_MAX = 0.96;
 const BLOCK_WEIGHT_RATING = 0.65;
 const BLOCK_WEIGHT_VERTICAL = 0.35;
 const BLOCK_RATING_BASELINE = 50;
-const BLOCK_PROB_WEIGHT = 0.0018;
+const BLOCK_PROB_WEIGHT = 0.004;
 const BLOCK_PROB_MIN = 0.01;
-const BLOCK_PROB_MAX = 0.14;
-const ASSIST_PASSING_DIVISOR = 115;
-const ASSIST_PROB_MIN = 0.25;
-const ASSIST_PROB_MAX = 0.85;
+const BLOCK_PROB_MAX = 0.16;
+// Elite rim protectors draw a much larger share of their team's blocks.
+const BLOCK_SELECT_EXPONENT = 2.6;
+// Elite ball thieves draw a larger share of their team's steals.
+const STEAL_SELECT_EXPONENT = 2.8;
+// Modern shot diet: more threes per two-point attempt than the raw zone weights.
+const THREE_VOLUME_SCALE = 2.05;
+const ASSIST_PASSING_DIVISOR = 62;
+const ASSIST_PROB_MIN = 0.45;
+const ASSIST_PROB_MAX = 0.95;
+// A shot created off a pass is an easier look: small make-probability bonus
+// scaled by the passer's passing rating.
+const CATCH_SHOOT_BONUS = 0.02;
 // Injuries
 const INJURY_SEASON_ENDING_PROB = 0.05;
 const INJURY_SEASON_ENDING_DAYS = 400;
@@ -721,7 +739,13 @@ function resolveRebound(
   boxScores: Record<string, PlayerBoxScore>,
   playByPlay: string[],
   offRebMult = 1
-): { rebounder: Player; isOffensive: boolean } {
+): { rebounder: Player | null; isOffensive: boolean } {
+  // Rare team rebound: the ball bounces out of bounds off a player, so no
+  // individual gets credit and the defense takes possession.
+  if (Math.random() < TEAM_REBOUND_PROB) {
+    playByPlay.push('The rebound goes off a player and out of bounds.');
+    return { rebounder: null, isOffensive: false };
+  }
   const offCount = offense.length;
   for (let i = 0; i < offCount; i++) {
     const p = offense[i];
@@ -735,7 +759,7 @@ function resolveRebound(
       heightFactor;
     pickWeights[i] = Math.max(
       MIN_OFFENSIVE_REBOUND_WEIGHT,
-      score * REBOUND_WEIGHT_SCALE * offRebMult
+      Math.pow(Math.max(1, score), REBOUND_SELECT_EXPONENT) * REBOUND_WEIGHT_SCALE * offRebMult
     );
   }
 
@@ -749,7 +773,10 @@ function resolveRebound(
       r.vertical * 0.15 +
       r.hustle * 0.15 +
       heightFactor;
-    pickWeights[offCount + i] = Math.max(MIN_DEFENSIVE_REBOUND_WEIGHT, score);
+    pickWeights[offCount + i] = Math.max(
+      MIN_DEFENSIVE_REBOUND_WEIGHT,
+      Math.pow(Math.max(1, score), REBOUND_SELECT_EXPONENT)
+    );
   }
 
   const idx = weightedIndex(offCount + defense.length);
@@ -1499,6 +1526,39 @@ export function simulateGame(
       }
     }
 
+    // Non-shooting foul: a reach-in or push on the ball handler. It counts as
+    // a team foul; in the penalty the handler shoots two, otherwise play goes
+    // on with the offense still in control.
+    if (Math.random() < REACH_FOUL_PROB) {
+      const defenderBox = boxScores[primaryDefender.id];
+      defenderBox.fouls = (defenderBox.fouls ?? 0) + 1;
+      if (defenderBox.fouls >= FOUL_OUT_COUNT) {
+        if (homeHasBall) awayLineupPrep.hasFoulOuts = true;
+        else homeLineupPrep.hasFoulOuts = true;
+      }
+      const inPenalty = recordTeamFoul();
+      if (inPenalty) {
+        const ftPct = clamp(handler.ratings.freeThrow / 100, FREE_THROW_MIN, FREE_THROW_MAX);
+        let made = 0;
+        for (let i = 0; i < 2; i++) {
+          boxScores[handler.id].ftAttempted++;
+          if (Math.random() < ftPct) {
+            boxScores[handler.id].ftMade++;
+            boxScores[handler.id].points++;
+            made++;
+          }
+        }
+        addPoints(made);
+        playByPlay.push(
+          `${primaryDefender.lastName} reaches in; ${handler.lastName} makes ${made}/2 FTs (bonus).`
+        );
+        continue;
+      }
+      playByPlay.push(
+        `${primaryDefender.lastName} reaches in on ${handler.lastName}; ${handler.lastName} keeps the ball.`
+      );
+    }
+
     // 2. Check for turnover / steal (Blitz/Trap specifically pressures Heliocentric)
     const handlerFatigue = boxScores[handler.id].fatigueEnd;
     const handleEff = effectiveRating(
@@ -1526,8 +1586,17 @@ export function simulateGame(
     if (Math.random() < tovProb) {
       boxScores[handler.id].turnovers += 1;
       if (Math.random() < STEAL_ON_TURNOVER_PROB) {
-        boxScores[primaryDefender.id].steals += 1;
-        playByPlay.push(`${primaryDefender.lastName} steals the ball from ${handler.lastName}!`);
+        // Credit the steal to a defender weighted heavily by steals rating so
+        // elite ball hawks post leader-level steal numbers.
+        for (let i = 0; i < defLineup.length; i++) {
+          pickWeights[i] = Math.pow(
+            Math.max(1, defLineup[i].ratings.steals - 35),
+            STEAL_SELECT_EXPONENT
+          );
+        }
+        const thief = defLineup[weightedIndex(defLineup.length)];
+        boxScores[thief.id].steals += 1;
+        playByPlay.push(`${thief.lastName} steals the ball from ${handler.lastName}!`);
       } else {
         playByPlay.push(`${handler.lastName} commits a turnover.`);
       }
@@ -1604,7 +1673,7 @@ export function simulateGame(
       : chooseShotZone(
       shooter,
       boxScores[shooter.id].fatigueEnd,
-      offPlan.threeWMult * defPlan.funnelThree,
+      offPlan.threeWMult * defPlan.funnelThree * THREE_VOLUME_SCALE,
       offPlan.insideWMult * defPlan.funnelInside
     );
     const pointsValue = zone === 'three' ? 3 : 2;
@@ -1652,6 +1721,10 @@ export function simulateGame(
           Math.max(1, defLineup.length)
         : undefined;
 
+    const catchShootBonus = passer
+      ? CATCH_SHOOT_BONUS *
+        (0.4 + 0.6 * Math.max(0, Math.min(1, (passer.ratings.passing - 40) / 60)))
+      : 0;
     const rawMakeProb = clamp(
       (buzzerHeave ? BUZZER_HEAVE_MAKE_MULT : 1) *
         baseMakeProbability(
@@ -1665,6 +1738,8 @@ export function simulateGame(
           defPlan.zoneBlend,
           boxScores[matchupDefender.id].fatigueEnd
         ) *
+        // A pass sets up an easier shot; good passers create better looks.
+        (1 + catchShootBonus) *
         offPlan.makeMult *
         defPlan.makeMod(zone) *
         matchupMod *
@@ -1716,6 +1791,15 @@ export function simulateGame(
           madeFTs += 1;
         }
       }
+      // And-1s off a pass still count as an assisted basket.
+      if (
+        madeAndOne &&
+        passer &&
+        Math.random() <
+          clamp(passer.ratings.passing / ASSIST_PASSING_DIVISOR, ASSIST_PROB_MIN, ASSIST_PROB_MAX)
+      ) {
+        boxScores[passer.id].assists += 1;
+      }
       const defenderFouls = (boxScores[matchupDefender.id].fouls ?? 0) + 1;
       boxScores[matchupDefender.id].fouls = defenderFouls;
       addPoints(madeFTs);
@@ -1744,9 +1828,12 @@ export function simulateGame(
     if (zone !== 'three') {
       for (let i = 0; i < defLineup.length; i++) {
         const d = defLineup[i];
-        pickWeights[i] =
-          d.ratings.blocks * BLOCK_WEIGHT_RATING +
-          d.ratings.vertical * BLOCK_WEIGHT_VERTICAL;
+        const rimWeight = Math.max(
+          1,
+          (d.ratings.blocks - 45) * BLOCK_WEIGHT_RATING +
+            (d.ratings.vertical - 45) * BLOCK_WEIGHT_VERTICAL
+        );
+        pickWeights[i] = Math.pow(rimWeight, BLOCK_SELECT_EXPONENT);
       }
       const shotBlocker = defLineup[weightedIndex(defLineup.length)];
       const blockProb = clamp(
@@ -1803,7 +1890,7 @@ export function simulateGame(
         playByPlay,
         defPlan.offRebAllowedMult
       );
-      if (reb.isOffensive) {
+      if (reb.isOffensive && reb.rebounder) {
         const putbackDef =
           defLineup.find((d) => d.position === 'C' || d.position === 'PF') ?? defLineup[0];
         boxScores[reb.rebounder.id].fgAttempted += 1;

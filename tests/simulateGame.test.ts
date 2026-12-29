@@ -461,3 +461,27 @@ test('extra possessions keep the home share when the clock plays past the target
   );
   assert.ok(fgaDiff < 0.008, `shot attempt share gap ${(100 * fgaDiff).toFixed(2)}%`);
 });
+
+test('assisted baskets, reach-in fouls and team rebounds appear and keep the box score coherent', () => {
+  let reachFouls = 0;
+  let teamRebounds = 0;
+  let assists = 0;
+  let madeShots = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const m = makeMatchup();
+    const sim = withSeededRandom(seed, () =>
+      simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster)
+    );
+    checkGame(sim, m);
+    reachFouls += sim.playByPlay.filter((line) => line.includes('reaches in')).length;
+    teamRebounds += sim.playByPlay.filter((line) => line.includes('out of bounds')).length;
+    for (const box of Object.values(sim.boxScores)) {
+      assists += box.assists;
+      madeShots += box.fgMade;
+    }
+  }
+  assert.ok(reachFouls > 0, 'reach-in fouls occur');
+  assert.ok(teamRebounds > 0, 'team rebounds occur');
+  assert.ok(assists > 0, 'assists are credited');
+  assert.ok(assists >= 0.35 * madeShots, `assisted share ${(assists / madeShots).toFixed(2)}`);
+});

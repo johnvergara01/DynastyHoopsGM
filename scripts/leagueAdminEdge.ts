@@ -4,7 +4,7 @@
  * `build:league-admin-function`).
  *
  * Actions: create-league, join-league, set-password, remove-member,
- * unban-member, list-members, transfer-commissioner.
+ * unban-member, release-team, list-members, transfer-commissioner.
  *
  * Security:
  *  - Every call verifies the caller's Supabase user JWT with auth.getUser
@@ -34,11 +34,18 @@ declare const Deno: {
 
 const MAX_BODY_BYTES = 3 * 1024 * 1024;
 const MAX_STATE_BYTES = MAX_STATE_JSON_BYTES;
-const JOIN_FAIL_LIMIT = 10;
+// Rate limits are relaxed while the multiplayer flow is under test. Override
+// any of them with Supabase function secrets (for example CREATE_USER_LIMIT).
+function envLimit(name: string, fallback: number): number {
+  const raw = Deno.env.get(name);
+  const value = raw ? Number(raw) : NaN;
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+const JOIN_FAIL_LIMIT = envLimit('JOIN_FAIL_LIMIT', 50);
 const JOIN_FAIL_WINDOW_S = 15 * 60;
-const CREATE_USER_LIMIT = 3;
-const CREATE_IP_LIMIT = 3;
-const CREATE_GLOBAL_LIMIT = 300;
+const CREATE_USER_LIMIT = envLimit('CREATE_USER_LIMIT', 50);
+const CREATE_IP_LIMIT = envLimit('CREATE_IP_LIMIT', 200);
+const CREATE_GLOBAL_LIMIT = envLimit('CREATE_GLOBAL_LIMIT', 5000);
 const CREATE_WINDOW_S = 24 * 60 * 60;
 
 const CORS_HEADERS: Record<string, string> = {
@@ -78,6 +85,8 @@ function normalizeErrorCode(message: string): string {
     'invalid_input',
     'state_too_large',
     'payload_too_large',
+    'league_full',
+    'access_removed',
   ]) {
     if (message.includes(code)) return code;
   }
@@ -215,15 +224,27 @@ async function getActiveMembership(
   service: SupabaseClient,
   leagueId: string,
   userId: string
-): Promise<{ role: string; removed_at: string | null } | null> {
+): Promise<{
+  role: string;
+  removed_at: string | null;
+  gm_id?: string | null;
+  team_id?: string | null;
+} | null> {
   const { data, error } = await service
     .from('league_members')
-    .select('role, removed_at')
+    .select('role, removed_at, gm_id, team_id')
     .eq('league_id', leagueId)
     .eq('user_id', userId)
     .maybeSingle();
   if (error) throw error;
-  return (data as { role: string; removed_at: string | null } | null) ?? null;
+  return (
+    (data as {
+      role: string;
+      removed_at: string | null;
+      gm_id?: string | null;
+      team_id?: string | null;
+    } | null) ?? null
+  );
 }
 
 async function requireCommissioner(
@@ -256,26 +277,6 @@ async function handleCreateLeague(
   ip: string,
   body: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
-  // Count all create attempts (user, IP, global) before validation.
-  const userCount = await rateLimitBump(
-    service,
-    `create:user:${userId}`,
-    CREATE_WINDOW_S
-  );
-  if (userCount > CREATE_USER_LIMIT) throw new ApiError('rate_limited', 429);
-  const ipCount = await rateLimitBump(
-    service,
-    `create:ip:${ip}`,
-    CREATE_WINDOW_S
-  );
-  if (ipCount > CREATE_IP_LIMIT) throw new ApiError('rate_limited', 429);
-  const globalCount = await rateLimitBump(
-    service,
-    'create:global',
-    CREATE_WINDOW_S
-  );
-  if (globalCount > CREATE_GLOBAL_LIMIT) throw new ApiError('rate_limited', 429);
-
   const name = str(body.name, MAX_LEAGUE_NAME_LENGTH + 1);
   if (!name || name.length > MAX_LEAGUE_NAME_LENGTH) {
     throw new ApiError('invalid_input', 400, 'League name must be 1-60 characters.');
@@ -321,7 +322,78 @@ async function handleCreateLeague(
     ? nextSimRaw
     : new Date(Date.now() + 8 * 3600 * 1000).toISOString();
 
+  // Idempotency token: a retried create call with the same client token (for
+  // example after a lost response) returns the league already created instead
+  // of making a duplicate.
+  const rawToken = str(body.clientToken, 120);
+  const clientToken = /^[A-Za-z0-9_-]{8,120}$/.test(rawToken) ? rawToken : '';
+  if (clientToken) {
+    const { data: existingKey, error: keyError } = await service
+      .from('league_creation_keys')
+      .select('league_id')
+      .eq('token', clientToken)
+      .maybeSingle();
+    if (keyError) throw keyError;
+    const existingId = (existingKey as { league_id?: string } | null)?.league_id;
+    if (existingId) {
+      const { data: existingLeague } = await service
+        .from('leagues')
+        .select('id')
+        .eq('id', existingId)
+        .maybeSingle();
+      if (existingLeague) return { leagueId: existingId, reused: true };
+      await service.from('league_creation_keys').delete().eq('token', clientToken);
+    }
+  }
+
+  // Count create attempts (user, IP, global) after validation.
+  const userCount = await rateLimitBump(
+    service,
+    `create:user:${userId}`,
+    CREATE_WINDOW_S
+  );
+  if (userCount > CREATE_USER_LIMIT) throw new ApiError('rate_limited', 429);
+  const ipCount = await rateLimitBump(
+    service,
+    `create:ip:${ip}`,
+    CREATE_WINDOW_S
+  );
+  if (ipCount > CREATE_IP_LIMIT) throw new ApiError('rate_limited', 429);
+  const globalCount = await rateLimitBump(
+    service,
+    'create:global',
+    CREATE_WINDOW_S
+  );
+  if (globalCount > CREATE_GLOBAL_LIMIT) throw new ApiError('rate_limited', 429);
+
   const leagueId = randomInviteCode();
+  if (clientToken) {
+    // Claim the token first. A concurrent retry loses the insert and gets the
+    // winner's league id instead of creating a second league.
+    const { error: claimError } = await service
+      .from('league_creation_keys')
+      .insert({ token: clientToken, league_id: leagueId });
+    if (claimError) {
+      const { data: existingKey } = await service
+        .from('league_creation_keys')
+        .select('league_id')
+        .eq('token', clientToken)
+        .maybeSingle();
+      const existingId = (existingKey as { league_id?: string } | null)?.league_id;
+      if (existingId) {
+        for (let i = 0; i < 20; i += 1) {
+          const { data: ready } = await service
+            .from('leagues')
+            .select('id')
+            .eq('id', existingId)
+            .maybeSingle();
+          if (ready) return { leagueId: existingId, reused: true };
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+      throw claimError;
+    }
+  }
   const { error } = await service.rpc('create_league_tx', {
     p_id: leagueId,
     p_name: name,
@@ -339,6 +411,9 @@ async function handleCreateLeague(
     p_password: password,
   });
   if (error) {
+    if (clientToken) {
+      await service.from('league_creation_keys').delete().eq('token', clientToken);
+    }
     const message = pgError(error);
     const code = normalizeErrorCode(message);
     throw new ApiError(code, code === 'invalid_input' ? 400 : code === 'server_error' ? 500 : 413);
@@ -360,6 +435,9 @@ async function handleJoinLeague(
   const rawCode = str(body.code, 200);
   const code = normalizeInviteInput(rawCode);
   const gmId = str(body.gmId, 81);
+  if (gmId && (gmId.length > 80 || !/^[A-Za-z0-9_-]+$/.test(gmId))) {
+    throw new ApiError('invalid_input', 400, 'Invalid GM id.');
+  }
   const password =
     typeof body.password === 'string' && body.password.length > 0
       ? body.password
@@ -400,6 +478,17 @@ async function handleJoinLeague(
     if (existing.removed_at) {
       throw new ApiError('access_removed', 403);
     }
+    // Safe legacy backfill: the SQL function locks the league row and only
+    // accepts the gmId when no other active member uses it and it does not own
+    // a different team. A rejected backfill is a silent no-op.
+    if (!existing.gm_id && gmId) {
+      const { error: backfillError } = await service.rpc('backfill_member_gm_tx', {
+        p_league_id: code,
+        p_user_id: userId,
+        p_gm_id: gmId,
+      });
+      if (backfillError) throw backfillError;
+    }
     return { leagueId: code, role: existing.role };
   }
 
@@ -436,53 +525,39 @@ async function handleJoinLeague(
     }
   }
 
-  // Legacy role rules: the stored commissioner (or first rejoin when none is
-  // stored) becomes commissioner only when no active commissioner exists yet.
-  let role = 'member';
-  if (securityVersion < 1) {
-    const { data: commissionerRow, error: commError } = await service
-      .from('league_members')
-      .select('user_id')
-      .eq('league_id', code)
-      .eq('role', 'commissioner')
-      .is('removed_at', null)
-      .limit(1)
-      .maybeSingle();
-    if (commError) throw commError;
-    if (!commissionerRow) {
-      const stateJson = (league as { state_json?: Record<string, unknown> }).state_json ?? {};
-      const storedCommissioner =
-        typeof stateJson.commissionerUserId === 'string'
-          ? stateJson.commissionerUserId
-          : null;
-      if (!storedCommissioner || (gmId && storedCommissioner === gmId)) {
-        role = 'commissioner';
-      }
-    }
+  // A league with every franchise owned by another GM is full. Check this
+  // after the password gate so the response never reveals a code to a
+  // non-member; existing members already returned above. Only an actually
+  // unowned team counts as open: gmId is caller-supplied, so matching an
+  // existing owner's gmId must never bypass the full-league gate. The
+  // transactional join RPC repeats this check under a row lock.
+  const teams = ((league as { state_json?: { teams?: unknown } }).state_json?.teams ??
+    []) as unknown;
+  if (Array.isArray(teams) && teams.length > 0) {
+    const hasOpenTeam = teams.some((team) => {
+      if (!team || typeof team !== 'object') return false;
+      const t = team as { id?: unknown; ownerUserId?: unknown };
+      if (typeof t.id !== 'string' || !t.id) return false;
+      return !t.ownerUserId;
+    });
+    if (!hasOpenTeam) throw new ApiError('league_full', 409);
   }
 
-  // Team id is informational only (team ownership stays in state_json).
-  let teamId: string | null = null;
-  if (gmId) {
-    const teams = ((league as { state_json?: { teams?: unknown } }).state_json?.teams ??
-      []) as { id?: unknown; ownerUserId?: unknown }[];
-    if (Array.isArray(teams)) {
-      const owned = teams.find((t) => t && t.ownerUserId === gmId);
-      if (owned && typeof owned.id === 'string') teamId = owned.id;
-    }
+  // One transaction: compute the role under the league lock (including the
+  // legacy commissioner rule), check the league again, claim the first open
+  // team for this GM, insert the membership and bump rev. Concurrent joins for
+  // the last open team or the legacy commissioner role cannot both succeed.
+  const { error: insertError } = await service.rpc('join_league_tx', {
+    p_league_id: code,
+    p_user_id: userId,
+    p_gm_id: gmId,
+  });
+  if (insertError) {
+    const errCode = normalizeErrorCode(pgError(insertError));
+    if (errCode === 'league_full') throw new ApiError('league_full', 409);
+    if (errCode === 'access_removed') throw new ApiError('access_removed', 403);
+    throw new ApiError(errCode, errCode === 'server_error' ? 500 : 400);
   }
-
-  const { error: insertError } = await service.from('league_members').upsert(
-    {
-      league_id: code,
-      user_id: userId,
-      team_id: teamId,
-      gm_id: gmId || null,
-      role,
-    },
-    { onConflict: 'league_id,user_id', ignoreDuplicates: true }
-  );
-  if (insertError) throw insertError;
 
   // Another request may have inserted a row first — return the stored role.
   const stored = await getActiveMembership(service, code, userId);
@@ -537,8 +612,10 @@ async function handleRemoveMember(
   if (targetError) throw targetError;
   if (!target) throw new ApiError('invalid_input', 400, 'Member not found.');
   const targetRow = target as { role: string; removed_at: string | null };
-  if (targetRow.removed_at) return { removed: true };
-  if (targetRow.role === 'commissioner') {
+  // Do not return early for an already-removed row: the RPC also clears the
+  // team claim left behind by old removal calls and rechecks the last-
+  // commissioner rule under the league lock.
+  if (targetRow.role === 'commissioner' && !targetRow.removed_at) {
     const { data: commissioners, error: countError } = await service
       .from('league_members')
       .select('user_id')
@@ -554,12 +631,16 @@ async function handleRemoveMember(
       );
     }
   }
-  const { error } = await service
-    .from('league_members')
-    .update({ removed_at: new Date().toISOString() })
-    .eq('league_id', leagueId)
-    .eq('user_id', memberUserId);
-  if (error) throw error;
+  // One transaction: mark the member removed, free their team claim, clear
+  // their push/watchlist data and bump rev so every device reloads the state.
+  const { error } = await service.rpc('remove_league_member_tx', {
+    p_league_id: leagueId,
+    p_user_id: memberUserId,
+  });
+  if (error) {
+    const code = normalizeErrorCode(pgError(error));
+    throw new ApiError(code, code === 'server_error' ? 500 : 400);
+  }
   return { removed: true };
 }
 
@@ -574,13 +655,57 @@ async function handleUnbanMember(
     throw new ApiError('invalid_input', 400);
   }
   await requireCommissioner(service, leagueId, userId);
-  const { error } = await service
-    .from('league_members')
-    .update({ removed_at: null })
-    .eq('league_id', leagueId)
-    .eq('user_id', memberUserId);
-  if (error) throw error;
+  // One transaction: verify the target row exists and no other active member
+  // now uses its gm_id before restoring access.
+  const { error } = await service.rpc('unban_league_member_tx', {
+    p_league_id: leagueId,
+    p_user_id: memberUserId,
+  });
+  if (error) {
+    const message = pgError(error);
+    if (message.includes('gm_id_in_use')) {
+      throw new ApiError(
+        'invalid_input',
+        400,
+        'Cannot restore this member: their GM id is used by another active member.'
+      );
+    }
+    const code = normalizeErrorCode(message);
+    throw new ApiError(
+      code,
+      code === 'server_error' ? 500 : 400,
+      code === 'invalid_input' ? 'Member not found.' : undefined
+    );
+  }
   return { unbanned: true };
+}
+
+async function handleReleaseTeam(
+  service: SupabaseClient,
+  userId: string,
+  body: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const leagueId = str(body.leagueId, 100);
+  const teamId = str(body.teamId, 80);
+  if (!isValidInviteCodeFormat(leagueId) || teamId === '') {
+    throw new ApiError('invalid_input', 400);
+  }
+  await requireCommissioner(service, leagueId, userId);
+  // One transaction: verify the team exists in state_json, clear its owner,
+  // push token and draft watchlist, and bump rev so every device reloads.
+  const { error } = await service.rpc('release_league_team_tx', {
+    p_league_id: leagueId,
+    p_team_id: teamId,
+  });
+  if (error) {
+    const code = normalizeErrorCode(pgError(error));
+    throw new ApiError(
+      code,
+      code === 'server_error' ? 500 : 400,
+      code === 'invalid_input' ? 'Team not found.' : undefined
+    );
+  }
+  return { released: true };
 }
 
 async function handleListMembers(
@@ -665,6 +790,9 @@ async function handle(
       break;
     case 'unban-member':
       result = await handleUnbanMember(service, userId, body);
+      break;
+    case 'release-team':
+      result = await handleReleaseTeam(service, userId, body);
       break;
     case 'list-members':
       result = await handleListMembers(service, userId, body);

@@ -80,6 +80,7 @@ export {
   setLeaguePasswordInCloud,
   removeLeagueMemberInCloud,
   unbanLeagueMemberInCloud,
+  releaseLeagueTeamInCloud,
   promoteLeagueMemberInCloud,
 } from './cloudSync';
 export type {

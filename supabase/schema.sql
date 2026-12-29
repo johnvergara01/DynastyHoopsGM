@@ -82,6 +82,17 @@ create table if not exists public.league_join_attempts (
   updated_at timestamptz not null default now()
 );
 
+-- Idempotency keys for league creation (client retry token -> league id).
+-- Service-role only; lets a retried create-league call return the same league
+-- instead of creating a duplicate, and is cleaned up with the league.
+create table if not exists public.league_creation_keys (
+  token text primary key,
+  -- No foreign key: the token is claimed just before the league row is
+  -- created, so concurrent retries can resolve to the same league id.
+  league_id text not null,
+  created_at timestamptz not null default now()
+);
+
 -- Server-side configuration (for example the legacy rejoin deadline).
 -- Service-role only.
 create table if not exists public.service_config (
@@ -257,6 +268,12 @@ begin
 end $$;
 
 -- Atomic commissioner transfer: exactly one active commissioner after the call.
+-- Locks the league row first (same order as join/remove) so concurrent
+-- transfers cannot promote two commissioners. Mirrors the new commissioner's
+-- GM id into state_json and bumps rev so every device agrees. A legacy member
+-- with no gm_id must first backfill it through a join (backfill_member_gm_tx);
+-- otherwise the transfer is rejected instead of guessing from team_id or
+-- leaving the DB role and state_json out of sync.
 create or replace function public.transfer_league_commissioner_tx(
   p_league_id text,
   p_new_user uuid
@@ -268,7 +285,12 @@ set search_path = pg_catalog, public
 as $$
 declare
   v_commissioners integer;
+  v_new_gm text;
 begin
+  perform 1 from public.leagues where id = p_league_id for update;
+  if not found then
+    raise exception 'invalid_input';
+  end if;
   select count(*) into v_commissioners
   from public.league_members
   where league_id = p_league_id
@@ -277,12 +299,16 @@ begin
   if v_commissioners < 1 then
     raise exception 'invalid_input';
   end if;
-  if not exists (
-    select 1 from public.league_members
-    where league_id = p_league_id
-      and user_id = p_new_user
-      and removed_at is null
-  ) then
+  select gm_id into v_new_gm
+  from public.league_members
+  where league_id = p_league_id
+    and user_id = p_new_user
+    and removed_at is null
+  for update;
+  if not found then
+    raise exception 'invalid_input';
+  end if;
+  if v_new_gm is null or v_new_gm = '' then
     raise exception 'invalid_input';
   end if;
   update public.league_members
@@ -291,6 +317,469 @@ begin
   update public.league_members
     set role = 'commissioner'
     where league_id = p_league_id and user_id = p_new_user and removed_at is null;
+  update public.leagues
+    set state_json = jsonb_set(
+          coalesce(state_json, '{}'::jsonb),
+          '{commissionerUserId}',
+          to_jsonb(v_new_gm),
+          true
+        ),
+        rev = rev + 1,
+        updated_at = now()
+    where id = p_league_id;
+end $$;
+
+-- Atomic member removal: keeps the membership row as a rejoin block, frees
+-- the member's franchise (matched by their verified gm_id; ownerUserId null),
+-- clears their push token and draft watchlist, and bumps rev so clients pull
+-- the updated snapshot. Also repairs rows removed by the old edge function
+-- (removed_at set but team still locked). Rechecks the last-commissioner rule
+-- under the league lock. A legacy row with no gm_id never falls back to a
+-- stored team_id: that id can be stale and point at another GM's team.
+-- Service-role only.
+create or replace function public.remove_league_member_tx(
+  p_league_id text,
+  p_user_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_gm_id text;
+  v_team_id text;
+  v_removed timestamptz;
+  v_role text;
+  v_commissioners integer;
+  v_state jsonb;
+  v_team jsonb;
+  v_out jsonb := '[]'::jsonb;
+  v_changed boolean := false;
+  v_match boolean;
+  v_next_comm text;
+  v_comm_changed boolean := false;
+  v_desired jsonb;
+begin
+  select state_json into v_state
+  from public.leagues
+  where id = p_league_id
+  for update;
+  if not found then
+    raise exception 'invalid_input';
+  end if;
+  select gm_id, team_id, removed_at, role
+    into v_gm_id, v_team_id, v_removed, v_role
+  from public.league_members
+  where league_id = p_league_id and user_id = p_user_id
+  for update;
+  if not found then
+    raise exception 'invalid_input';
+  end if;
+  if v_removed is null then
+    if v_role = 'commissioner' then
+      select count(*) into v_commissioners
+      from public.league_members
+      where league_id = p_league_id
+        and role = 'commissioner'
+        and removed_at is null;
+      if v_commissioners <= 1 then
+        raise exception 'invalid_input';
+      end if;
+    end if;
+    update public.league_members
+      set removed_at = now(), team_id = null
+      where league_id = p_league_id and user_id = p_user_id;
+  elsif v_team_id is not null then
+    update public.league_members
+      set team_id = null
+      where league_id = p_league_id and user_id = p_user_id;
+  end if;
+  -- Normalize the mirror to the preferred active DB commissioner after any
+  -- removal (active or repeat; commissioner or not). Only change it when it
+  -- differs, so a stale mirror can never hide the real commissioner's controls.
+  if v_state is not null then
+    select gm_id into v_next_comm
+    from public.league_members
+    where league_id = p_league_id
+      and role = 'commissioner'
+      and removed_at is null
+    order by (coalesce(gm_id, '') <> '') desc, joined_at asc
+    limit 1;
+    if found then
+      v_desired := case
+        when v_next_comm is not null and v_next_comm <> '' then to_jsonb(v_next_comm)
+        else 'null'::jsonb
+      end;
+      if (v_state->'commissionerUserId') is distinct from v_desired then
+        v_state := jsonb_set(v_state, '{commissionerUserId}', v_desired, true);
+        v_comm_changed := true;
+      end if;
+    end if;
+  end if;
+  -- Team ownership is cleared only by the member's verified gm_id. A recorded
+  -- membership team_id is informational and is never trusted for ownership
+  -- (a stale value could point at another GM's team); a legacy null-gm member's
+  -- stuck team is freed explicitly by the commissioner with release-team.
+  if v_state is not null and jsonb_typeof(v_state->'teams') = 'array'
+     and v_gm_id is not null and v_gm_id <> '' then
+    for v_team in select value from jsonb_array_elements(v_state->'teams') loop
+      if jsonb_typeof(v_team) = 'object'
+         and (v_team->>'ownerUserId') = v_gm_id then
+        v_team := (v_team - 'draftPushToken' - 'draftWatchlistIds')
+          || jsonb_build_object('ownerUserId', null);
+        v_changed := true;
+      end if;
+      v_out := v_out || jsonb_build_array(v_team);
+    end loop;
+  end if;
+  if v_changed or v_comm_changed then
+    update public.leagues
+      set state_json = case
+            when v_changed and v_state is not null and jsonb_typeof(v_state->'teams') = 'array'
+              then jsonb_set(v_state, '{teams}', v_out, true)
+            else v_state
+          end,
+          rev = rev + 1,
+          updated_at = now()
+      where id = p_league_id;
+  end if;
+end $$;
+
+-- Atomic join: locks the league row, computes the role under the lock (legacy
+-- leagues promote only the stored commissioner or the first rejoin when no
+-- active commissioner exists, so concurrent legacy joins cannot create two),
+-- rejects a league whose teams are all owned, rejects a gmId that another
+-- active member or an existing team already uses, claims the first open team
+-- for p_gm_id in state_json, inserts the membership and bumps rev. Service-role
+-- only. The old 4-argument version (caller-supplied role) is dropped.
+drop function if exists public.join_league_tx(text, uuid, text, text);
+create or replace function public.join_league_tx(
+  p_league_id text,
+  p_user_id uuid,
+  p_gm_id text
+)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_gm text := coalesce(p_gm_id, '');
+  v_state jsonb;
+  v_security_version integer := 0;
+  v_stored_comm text;
+  v_role text := 'member';
+  v_team jsonb;
+  v_out jsonb := '[]'::jsonb;
+  v_claimed boolean := false;
+begin
+  select state_json, coalesce(security_version, 0)
+    into v_state, v_security_version
+  from public.leagues
+  where id = p_league_id
+  for update;
+  if not found then
+    raise exception 'invalid_input';
+  end if;
+  if exists (
+    select 1 from public.league_members
+    where league_id = p_league_id and user_id = p_user_id and removed_at is null
+  ) then
+    return;
+  end if;
+  if exists (
+    select 1 from public.league_members
+    where league_id = p_league_id and user_id = p_user_id and removed_at is not null
+  ) then
+    raise exception 'access_removed';
+  end if;
+  if v_gm = '' or length(v_gm) > 80 then
+    raise exception 'invalid_input';
+  end if;
+  -- Reserve a gmId against every membership row, removed rows included: a
+  -- removed member keeps their gm_id, and a new user must not reuse it (if
+  -- that member is later restored, two active members would share one team).
+  if exists (
+    select 1 from public.league_members
+    where league_id = p_league_id and gm_id = v_gm
+  ) then
+    raise exception 'invalid_input';
+  end if;
+  if v_state is null or jsonb_typeof(v_state->'teams') <> 'array' then
+    raise exception 'invalid_input';
+  end if;
+  for v_team in select value from jsonb_array_elements(v_state->'teams') loop
+    if jsonb_typeof(v_team) = 'object'
+       and coalesce(v_team->>'ownerUserId', '') = v_gm then
+      raise exception 'invalid_input';
+    end if;
+  end loop;
+  if v_security_version < 1
+     and not exists (
+       select 1 from public.league_members
+       where league_id = p_league_id
+         and role = 'commissioner'
+         and removed_at is null
+     ) then
+    if v_state is not null and jsonb_typeof(v_state->'commissionerUserId') = 'string' then
+      v_stored_comm := v_state->>'commissionerUserId';
+    end if;
+    if v_stored_comm is null or v_stored_comm = ''
+       or (v_gm <> '' and v_stored_comm = v_gm) then
+      v_role := 'commissioner';
+    end if;
+  end if;
+  for v_team in select value from jsonb_array_elements(v_state->'teams') loop
+    if not v_claimed
+       and jsonb_typeof(v_team) = 'object'
+       and coalesce(v_team->>'ownerUserId', '') = ''
+       and coalesce(v_team->>'id', '') <> '' then
+      v_team := (v_team - 'draftPushToken' - 'draftWatchlistIds')
+        || jsonb_build_object('ownerUserId', v_gm);
+      v_claimed := true;
+    end if;
+    v_out := v_out || jsonb_build_array(v_team);
+  end loop;
+  if not v_claimed then
+    raise exception 'league_full';
+  end if;
+  -- Team ownership stays in state_json; membership team_id is informational
+  -- and stays null so it cannot point at a different team after the GM moves.
+  insert into public.league_members (league_id, user_id, team_id, gm_id, role)
+  values (p_league_id, p_user_id, null, v_gm, v_role);
+  update public.leagues
+    set state_json = jsonb_set(state_json, '{teams}', v_out, true),
+        rev = rev + 1,
+        updated_at = now()
+    where id = p_league_id;
+end $$;
+
+-- Safe backfill of a legacy active member's missing gm_id, called when the
+-- member rejoins with their device gmId. Locks the league row, then accepts
+-- the gmId only when no other membership row uses it and no team in state_json
+-- is owned by it. A recorded membership team_id is never trusted for ownership
+-- (a stale value could adopt another GM's identity and let removal steal their
+-- team). A legacy member whose own team blocks backfill gets unstuck through
+-- the commissioner release-team action, then rejoins to backfill. Silent
+-- no-op when the backfill is not allowed.
+create or replace function public.backfill_member_gm_tx(
+  p_league_id text,
+  p_user_id uuid,
+  p_gm_id text
+)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_state jsonb;
+  v_gm text := coalesce(p_gm_id, '');
+  v_current_gm text;
+  v_removed timestamptz;
+begin
+  select state_json into v_state
+  from public.leagues
+  where id = p_league_id
+  for update;
+  if not found then
+    return;
+  end if;
+  select gm_id, removed_at
+    into v_current_gm, v_removed
+  from public.league_members
+  where league_id = p_league_id and user_id = p_user_id
+  for update;
+  if not found or v_removed is not null
+     or (v_current_gm is not null and v_current_gm <> '') then
+    return;
+  end if;
+  if v_gm = '' or length(v_gm) > 80 then
+    return;
+  end if;
+  if exists (
+    select 1 from public.league_members
+    where league_id = p_league_id
+      and user_id <> p_user_id
+      and gm_id = v_gm
+  ) then
+    return;
+  end if;
+  if v_state is not null and jsonb_typeof(v_state->'teams') = 'array' then
+    if exists (
+      select 1 from jsonb_array_elements(v_state->'teams') t
+      where jsonb_typeof(t) = 'object'
+        and coalesce(t->>'ownerUserId', '') = v_gm
+    ) then
+      return;
+    end if;
+  end if;
+  update public.league_members
+    set gm_id = v_gm
+    where league_id = p_league_id and user_id = p_user_id;
+end $$;
+
+-- Atomic unban: locks the league row, verifies the target row exists, and
+-- refuses to restore a member whose gm_id is now used by another active
+-- member. Restores removed_at = null. A restored legacy commissioner is
+-- demoted to member when another active commissioner exists (so two active
+-- rows never share one role), and the state_json.commissionerUserId mirror is
+-- aligned with the active DB commissioner. Service-role only.
+create or replace function public.unban_league_member_tx(
+  p_league_id text,
+  p_user_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_gm text;
+  v_removed timestamptz;
+  v_role text;
+  v_state jsonb;
+  v_other_comm boolean := false;
+  v_next_comm text;
+  v_desired jsonb;
+begin
+  perform 1 from public.leagues where id = p_league_id for update;
+  if not found then
+    raise exception 'invalid_input';
+  end if;
+  select gm_id, removed_at, role into v_gm, v_removed, v_role
+  from public.league_members
+  where league_id = p_league_id and user_id = p_user_id
+  for update;
+  if not found then
+    raise exception 'invalid_input';
+  end if;
+  if v_removed is null then
+    return;
+  end if;
+  if v_gm is not null and v_gm <> '' and exists (
+    select 1 from public.league_members
+    where league_id = p_league_id
+      and user_id <> p_user_id
+      and gm_id = v_gm
+      and removed_at is null
+  ) then
+    raise exception 'gm_id_in_use';
+  end if;
+  if v_role = 'commissioner' then
+    select exists (
+      select 1 from public.league_members
+      where league_id = p_league_id
+        and user_id <> p_user_id
+        and role = 'commissioner'
+        and removed_at is null
+    ) into v_other_comm;
+    if v_other_comm then
+      update public.league_members
+        set removed_at = null, role = 'member'
+        where league_id = p_league_id and user_id = p_user_id;
+    else
+      update public.league_members
+        set removed_at = null
+        where league_id = p_league_id and user_id = p_user_id;
+    end if;
+  else
+    update public.league_members
+      set removed_at = null
+      where league_id = p_league_id and user_id = p_user_id;
+  end if;
+  -- Align the mirror with the preferred active DB commissioner after any
+  -- unban (non-commissioner rows included), only when it differs.
+  select state_json into v_state
+  from public.leagues
+  where id = p_league_id;
+  if v_state is not null then
+    select gm_id into v_next_comm
+    from public.league_members
+    where league_id = p_league_id
+      and role = 'commissioner'
+      and removed_at is null
+    order by (coalesce(gm_id, '') <> '') desc, joined_at asc
+    limit 1;
+    if found then
+      v_desired := case
+        when v_next_comm is not null and v_next_comm <> '' then to_jsonb(v_next_comm)
+        else 'null'::jsonb
+      end;
+      if (v_state->'commissionerUserId') is distinct from v_desired then
+        update public.leagues
+          set state_json = jsonb_set(v_state, '{commissionerUserId}', v_desired, true),
+              rev = rev + 1,
+              updated_at = now()
+          where id = p_league_id;
+      end if;
+    end if;
+  end if;
+end $$;
+
+-- Atomic team release: commissioner-only via the Edge Function. Locks the
+-- league row, verifies the team exists in state_json, then clears ownership
+-- and strips its push token and draft watchlist so a stuck legacy team can be
+-- freed without trusting a stale membership team_id. Service-role only.
+create or replace function public.release_league_team_tx(
+  p_league_id text,
+  p_team_id text
+)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_state jsonb;
+  v_team jsonb;
+  v_out jsonb := '[]'::jsonb;
+  v_found boolean := false;
+  v_changed boolean := false;
+begin
+  select state_json into v_state
+  from public.leagues
+  where id = p_league_id
+  for update;
+  if not found then
+    raise exception 'invalid_input';
+  end if;
+  if p_team_id is null or p_team_id = '' or length(p_team_id) > 80 then
+    raise exception 'invalid_input';
+  end if;
+  if v_state is null or jsonb_typeof(v_state->'teams') <> 'array' then
+    raise exception 'invalid_input';
+  end if;
+  for v_team in select value from jsonb_array_elements(v_state->'teams') loop
+    if jsonb_typeof(v_team) = 'object'
+       and coalesce(v_team->>'id', '') = p_team_id then
+      v_found := true;
+      if coalesce(v_team->>'ownerUserId', '') <> ''
+         or v_team ? 'draftPushToken'
+         or v_team ? 'draftWatchlistIds' then
+        v_team := (v_team - 'draftPushToken' - 'draftWatchlistIds')
+          || jsonb_build_object('ownerUserId', null);
+        v_changed := true;
+      end if;
+    end if;
+    v_out := v_out || jsonb_build_array(v_team);
+  end loop;
+  if not v_found then
+    raise exception 'invalid_input';
+  end if;
+  -- Clear stale informational team_id values (legacy rows included) so
+  -- member lists stop showing the freed team.
+  update public.league_members
+    set team_id = null
+    where league_id = p_league_id and team_id = p_team_id;
+  if v_changed then
+    update public.leagues
+      set state_json = jsonb_set(state_json, '{teams}', v_out, true),
+          rev = rev + 1,
+          updated_at = now()
+      where id = p_league_id;
+  end if;
 end $$;
 
 -- Rate limiting helpers (service-role only). Windows reset lazily.
@@ -355,6 +844,9 @@ security definer
 set search_path = pg_catalog, public
 as $$
   delete from public.league_join_attempts where updated_at < now() - interval '2 days';
+  delete from public.league_creation_keys k
+   where k.created_at < now() - interval '1 hour'
+     and not exists (select 1 from public.leagues l where l.id = k.league_id);
 $$;
 
 -- Payload size caps: state_json 2MB (legacy inline sharedBoxScores excluded),
@@ -504,6 +996,7 @@ alter table public.league_box_scores enable row level security;
 alter table public.league_rev_pings enable row level security;
 alter table public.league_secrets enable row level security;
 alter table public.league_join_attempts enable row level security;
+alter table public.league_creation_keys enable row level security;
 alter table public.service_config enable row level security;
 
 -- Drop legacy open policies and any prior versions of the locked policies.
@@ -565,7 +1058,7 @@ create policy "Members can read rev pings"
 -- ---------------------------------------------------------------------------
 revoke all on public.leagues, public.league_members, public.league_shared_box_scores,
   public.league_box_scores, public.league_rev_pings, public.league_secrets,
-  public.league_join_attempts, public.service_config
+  public.league_join_attempts, public.league_creation_keys, public.service_config
   from public, anon, authenticated;
 
 revoke all on function public.is_league_member(text) from public, anon, authenticated;
@@ -573,6 +1066,11 @@ revoke all on function public.verify_league_password(text, text) from public, an
 revoke all on function public.create_league_tx(text, text, integer, integer, timestamptz, integer, bigint, jsonb, boolean, boolean, boolean, text, uuid, text) from public, anon, authenticated;
 revoke all on function public.set_league_password_tx(text, text) from public, anon, authenticated;
 revoke all on function public.transfer_league_commissioner_tx(text, uuid) from public, anon, authenticated;
+revoke all on function public.remove_league_member_tx(text, uuid) from public, anon, authenticated;
+revoke all on function public.join_league_tx(text, uuid, text) from public, anon, authenticated;
+revoke all on function public.backfill_member_gm_tx(text, uuid, text) from public, anon, authenticated;
+revoke all on function public.unban_league_member_tx(text, uuid) from public, anon, authenticated;
+revoke all on function public.release_league_team_tx(text, text) from public, anon, authenticated;
 revoke all on function public.rate_limit_check(text, integer, integer) from public, anon, authenticated;
 revoke all on function public.rate_limit_bump(text, integer) from public, anon, authenticated;
 revoke all on function public.prune_rate_limits() from public, anon, authenticated;
@@ -596,7 +1094,7 @@ grant execute on function public.get_server_time() to anon, authenticated;
 
 grant all on public.leagues, public.league_members, public.league_shared_box_scores,
   public.league_box_scores, public.league_rev_pings, public.league_secrets,
-  public.league_join_attempts, public.service_config
+  public.league_join_attempts, public.league_creation_keys, public.service_config
   to service_role;
 
 grant execute on function public.is_league_member(text) to service_role;
@@ -604,6 +1102,11 @@ grant execute on function public.verify_league_password(text, text) to service_r
 grant execute on function public.create_league_tx(text, text, integer, integer, timestamptz, integer, bigint, jsonb, boolean, boolean, boolean, text, uuid, text) to service_role;
 grant execute on function public.set_league_password_tx(text, text) to service_role;
 grant execute on function public.transfer_league_commissioner_tx(text, uuid) to service_role;
+grant execute on function public.remove_league_member_tx(text, uuid) to service_role;
+grant execute on function public.join_league_tx(text, uuid, text) to service_role;
+grant execute on function public.backfill_member_gm_tx(text, uuid, text) to service_role;
+grant execute on function public.unban_league_member_tx(text, uuid) to service_role;
+grant execute on function public.release_league_team_tx(text, text) to service_role;
 grant execute on function public.rate_limit_check(text, integer, integer) to service_role;
 grant execute on function public.rate_limit_bump(text, integer) to service_role;
 grant execute on function public.prune_rate_limits() to service_role;

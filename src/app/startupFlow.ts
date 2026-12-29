@@ -8,11 +8,17 @@ import type { LoadLocalSnapshotResult } from '../storage/localStore';
 import type { AlertFn } from './alerts';
 
 /** Startup-only local fixes: claim the user's franchise and add season goals. */
-export function applyStartupState(snap: LeagueSnapshot, pid: string): LeagueSnapshot {
+export function applyStartupState(
+  snap: LeagueSnapshot,
+  pid: string,
+  opts: { autoClaim?: boolean } = {}
+): LeagueSnapshot {
   let finalSnap = snap;
-  // Auto-claim your franchise so CPU teams and other GMs leave it alone
+  // Auto-claim your franchise so CPU teams and other GMs leave it alone.
+  // Cloud snapshots skip this: a commissioner can free a team on purpose and
+  // the old auto-claim would silently take it back on the owner's next launch.
   const userTeam = finalSnap.teams.find((t) => t.id === finalSnap.userTeamId);
-  if (userTeam && userTeam.ownerUserId === null) {
+  if (opts.autoClaim !== false && userTeam && userTeam.ownerUserId === null) {
     finalSnap = {
       ...finalSnap,
       teams: finalSnap.teams.map((t) =>

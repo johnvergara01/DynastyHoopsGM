@@ -12,10 +12,12 @@ interface LeagueAccessPanelProps {
   isCommissioner: boolean;
   /** True while the league is still waiting on server creation. */
   pendingCreation?: boolean;
+  teams?: { id: string; city: string; name: string; abbreviation: string; ownerUserId?: string | null }[];
   onSetPassword?: (password: string | null) => Promise<{ ok: boolean; error?: string }>;
   onListMembers?: () => Promise<{ ok: boolean; members?: LeagueMemberInfo[]; error?: string }>;
   onRemoveMember?: (userId: string) => Promise<{ ok: boolean; error?: string }>;
   onUnbanMember?: (userId: string) => Promise<{ ok: boolean; error?: string }>;
+  onReleaseLeagueTeam?: (teamId: string) => Promise<{ ok: boolean; error?: string }>;
   onPromoteMember?: (userId: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
@@ -29,10 +31,12 @@ export function LeagueAccessPanel({
   leagueId,
   isCommissioner,
   pendingCreation = false,
+  teams,
   onSetPassword,
   onListMembers,
   onRemoveMember,
   onUnbanMember,
+  onReleaseLeagueTeam,
   onPromoteMember,
 }: LeagueAccessPanelProps) {
   const { theme } = useTheme();
@@ -179,7 +183,7 @@ export function LeagueAccessPanel({
                       hapticSelection();
                       void run(
                         () => onRemoveMember(member.user_id),
-                        'Member removed. Set a new password so they cannot rejoin.'
+                        'Member removed. Set a new password so they cannot rejoin. If their old team stays under Claimed teams, press FREE to clear its alerts.'
                       ).then(() => loadMembers());
                     }}
                     accessibilityRole="button"
@@ -207,6 +211,43 @@ export function LeagueAccessPanel({
               </View>
             );
           })}
+        </View>
+      )}
+      {isCommissioner && onReleaseLeagueTeam && (teams ?? []).some((team) => team.ownerUserId) && (
+        <View style={styles.memberList}>
+          <Text style={styles.label}>Claimed teams</Text>
+          <Text style={styles.hint}>
+            Free a team to clear its owner, alerts and draft watchlist. Use this when a removed legacy member has a team that stays claimed.
+          </Text>
+          {(teams ?? [])
+            .filter((team) => Boolean(team.ownerUserId))
+            .map((team) => (
+              <View key={team.id} style={styles.memberRow}>
+                <View style={styles.memberInfo}>
+                  <Text style={styles.memberName} numberOfLines={1}>
+                    {team.abbreviation} • {team.city} {team.name}
+                  </Text>
+                  <Text style={styles.memberMeta} numberOfLines={1}>
+                    {team.ownerUserId}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.freeBtn}
+                  disabled={busy}
+                  onPress={() => {
+                    hapticSelection();
+                    void run(
+                      () => onReleaseLeagueTeam(team.id),
+                      'Team freed. The team is open to claim.'
+                    ).then(() => loadMembers());
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Free ${team.city} ${team.name} team`}
+                >
+                  <Text style={styles.freeBtnText}>FREE</Text>
+                </TouchableOpacity>
+              </View>
+            ))}
         </View>
       )}
       {notice && <Text style={styles.notice}>{notice}</Text>}
@@ -259,6 +300,17 @@ const makeStyles = (t: Theme) =>
       borderColor: t.border,
       backgroundColor: t.card,
     },
+    freeBtn: {
+      height: 32,
+      paddingHorizontal: 10,
+      borderRadius: 16,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderWidth: 1,
+      borderColor: t.border,
+      backgroundColor: t.card,
+    },
+    freeBtnText: { color: t.danger, fontSize: 11, fontWeight: '800' },
     notice: { color: t.accent, fontSize: 12, fontWeight: '700' },
     error: { color: t.danger, fontSize: 12, fontWeight: '700' },
   });

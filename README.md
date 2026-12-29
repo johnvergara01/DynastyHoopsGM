@@ -39,8 +39,8 @@ npm run ios        # local iOS development build
 ```bash
 npx tsc --noEmit              # typecheck
 npx expo lint                 # lint
-npm test                      # unit tests (520 tests across engine + storage)
-npm run test:ui               # screen component tests (87 tests in 8 files, Jest + jest-expo)
+npm test                      # unit tests (521 tests across engine + storage)
+npm run test:ui               # screen component tests (88 tests in 8 files, Jest + jest-expo)
 npm run verify:engine         # 5-season headless simulation check
 npm run analyze:engine        # scheme diagnostics
 npm run analyze:styles        # multi-roster style sweep
