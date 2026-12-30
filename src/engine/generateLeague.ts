@@ -15,6 +15,7 @@ import {
   TRADE_STAR_OVR,
   VETERAN_MINIMUM_YEARS,
 } from './gmActions';
+import { motivationForId } from './motivation';
 import { FIRST_NAME_POOL as POOL_FIRST_NAMES, LAST_NAME_POOL as POOL_LAST_NAMES } from './names';
 
 const POSITIONS: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
@@ -640,6 +641,7 @@ export function createRookiePlayer(
       playerOption: false,
     },
     seasonStats: emptyStats(),
+    motivation: motivationForId(id),
   };
 }
 
@@ -832,6 +834,7 @@ export function generateBellCurvePlayers(
       ratings,
       contract: { annualSalary: 0, yearsRemaining: 0, playerOption: false }, // assigned below
       seasonStats: emptyStats(),
+      motivation: motivationForId(id),
     });
   }
 

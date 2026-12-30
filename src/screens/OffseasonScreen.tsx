@@ -24,9 +24,16 @@ import {
   isBlockedFromTeam,
   MAX_ROSTER_SIZE,
   MIN_ROSTER_SIZE,
+  maxSalaryFor,
   minimumSalaryFor,
 } from '../engine/gmActions';
 import { getMorale, MORALE_REFUSAL_THRESHOLD, refusesContract } from '../engine/morale';
+import {
+  getMotivation,
+  MOTIVATION_DESCRIPTIONS,
+  MOTIVATION_LABELS,
+  motivationWantsOutReason,
+} from '../engine/motivation';
 import { getUserExpiringPlayers, getUserTeamOptionPlayers } from '../engine/offseason';
 import {
   countTwoWayPlayers,
@@ -106,6 +113,7 @@ const HELP: Record<HelpTopic, { title: string; lines: string[] }> = {
     lines: [
       'Re-signing can take you over the cap. Make an offer: the player signs when the salary meets his asking price for that length — the price rises the further the offer is from the length he prefers.',
       `Unhappy players ask for more money, and at ${MORALE_REFUSAL_THRESHOLD} morale or below they refuse to re-sign. Players you don't re-sign become free agents and compete on the open market.`,
+      `Every player also has a motivation: money, winning, stats, loyalty or security. A winning-first player will not re-sign with a losing team; a stats-first player stuck on the bench wants a bigger role.`,
     ],
   },
   freeAgency: {
@@ -113,6 +121,7 @@ const HELP: Record<HelpTopic, { title: string; lines: string[] }> = {
     lines: [
       'Make an offer to a free agent — he decides when the next free-agency day is simulated, and weighs salary, role, continuity and contract length against rival offers. Players want a certain contract length; the ask rises the further the offer is from it.',
       `Unhappy players ask for more money, and at ${MORALE_REFUSAL_THRESHOLD} morale or below they refuse to sign. Over the cap you can only sign minimum-salary players (up to 115% of the cap for others).`,
+      'Motivation changes what a free agent values: winning-first players lean toward contenders, stats-first players toward a bigger role, loyal players toward their old team, and security-minded players toward longer deals.',
     ],
   },
 };
@@ -121,6 +130,12 @@ const fmtM = (n: number) => `$${(n / 1_000_000).toFixed(1)}M`;
 const fmtYears = (n: number) => `${n} year${n === 1 ? '' : 's'}`;
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const fmtHeight = (inches: number) => `${Math.floor(inches / 12)}'${inches % 12}"`;
+/** Keeps a contract offer between the player's minimum and the league maximum. */
+const clampOfferSalary = (salary: number, player: Player, salaryCap: number) =>
+  Math.max(
+    minimumSalaryFor(player),
+    Math.min(maxSalaryFor(salaryCap), Math.round(salary / 100_000) * 100_000)
+  );
 
 function ProgressionLine({ e, maxAbs }: { e: OffseasonProgressionEntry; maxAbs?: number }) {
   const { theme } = useTheme();
@@ -234,15 +249,17 @@ export function OffseasonScreen({
   );
 
   const expiring = useMemo(() => getUserExpiringPlayers(snapshot), [snapshot]);
-  // Players who will accept at asking price (unhappy or bought-out players stay undecided).
+  // Players who will accept at asking price (unhappy, unwilling or
+  // bought-out players stay undecided).
   const resignEligible = useMemo(
     () =>
       expiring.filter(
         (p) =>
           !refusesContract(p) &&
+          !motivationWantsOutReason(p, userTeam) &&
           !isBlockedFromTeam(p, userTeamId, league.seasonYear)
       ).length,
-    [expiring, userTeamId, league.seasonYear]
+    [expiring, userTeam, userTeamId, league.seasonYear]
   );
   const teamOptions = useMemo(() => getUserTeamOptionPlayers(snapshot), [snapshot]);
 
@@ -566,7 +583,7 @@ export function OffseasonScreen({
                 'Re-sign all',
                 `${resignEligible} expiring player${resignEligible === 1 ? '' : 's'} will re-sign at his asking price for his preferred length, with no no-trade clause.${
                   refusing > 0
-                    ? ` ${refusing} unhappy player${refusing === 1 ? '' : 's'} will stay undecided.`
+                    ? ` ${refusing} player${refusing === 1 ? '' : 's'} who will not re-sign will stay undecided.`
                     : ''
                 }`,
                 () => {
@@ -596,7 +613,14 @@ export function OffseasonScreen({
             const askForYears =
               resignAsks.get(p.id) ?? getContractAsk(p, capScale, resignYears);
             const editing = resignFor === p.id;
-            const displayAsk = resignNoTrade ? ntcAdjustedSalary(askForYears) : askForYears;
+            const maxSalary = maxSalaryFor(league.salaryCap);
+            const displayAsk = Math.min(
+              maxSalary,
+              resignNoTrade ? ntcAdjustedSalary(askForYears) : askForYears
+            );
+            const atMaxSalary = resignSalary >= maxSalary;
+            const motivation = getMotivation(p);
+            const wantsOut = refusesContract(p) ? null : motivationWantsOutReason(p, userTeam);
             return (
               <React.Fragment key={p.id}>
                 <TouchableOpacity activeOpacity={0.7}
@@ -623,6 +647,15 @@ export function OffseasonScreen({
                         Refuses to re-sign — morale too low ({getMorale(p)}/{MORALE_REFUSAL_THRESHOLD})
                       </Text>
                     )}
+                    {wantsOut && (
+                      <Text style={styles.warnText}>Won&apos;t re-sign — {wantsOut}</Text>
+                    )}
+                    {motivation && (
+                      <Text style={styles.mutedText}>
+                        Motivation: {MOTIVATION_LABELS[motivation]} —{' '}
+                        {MOTIVATION_DESCRIPTIONS[motivation]}
+                      </Text>
+                    )}
                   </View>
                   <View style={styles.btnCol}>
                     <TouchableOpacity activeOpacity={0.7}
@@ -636,7 +669,13 @@ export function OffseasonScreen({
                           setResignFor(p.id);
                           setResignNoTrade(false);
                           setResignYears(pref.preferredYears);
-                          setResignSalary(getContractAsk(p, capScale, pref.preferredYears));
+                          setResignSalary(
+                            clampOfferSalary(
+                              getContractAsk(p, capScale, pref.preferredYears),
+                              p,
+                              league.salaryCap
+                            )
+                          );
                         }
                       }}
                     >
@@ -665,7 +704,13 @@ export function OffseasonScreen({
                         onPress={() => setResignSalary((v) => Math.max(minimumSalaryFor(p), v - 500_000))}
                       />
                       <Text style={styles.offerSalary}>{fmtM(resignSalary)}/yr</Text>
-                      <Chip label="+$0.5M" active={false} onPress={() => setResignSalary((v) => v + 500_000)} />
+                      <Chip
+                        label="+$0.5M"
+                        active={false}
+                        disabled={atMaxSalary}
+                        onPress={() => setResignSalary((v) => Math.min(maxSalary, v + 500_000))}
+                      />
+                      {atMaxSalary && <Text style={styles.chipLabel}>Max</Text>}
                       {resignSalary !== displayAsk && (
                         <Chip
                           label={`Ask ${fmtM(displayAsk)}`}
@@ -684,7 +729,13 @@ export function OffseasonScreen({
                           onPress={() => {
                             setResignYears(y);
                             const base = getContractAsk(p, capScale, y);
-                            setResignSalary(resignNoTrade ? ntcAdjustedSalary(base) : base);
+                            setResignSalary(
+                              clampOfferSalary(
+                                resignNoTrade ? ntcAdjustedSalary(base) : base,
+                                p,
+                                league.salaryCap
+                              )
+                            );
                           }}
                         />
                       ))}
@@ -697,8 +748,17 @@ export function OffseasonScreen({
                           hapticSelection();
                           const next = !resignNoTrade;
                           setResignNoTrade(next);
-                          if (resignSalary === askForYears || resignSalary === displayAsk) {
-                            setResignSalary(next ? ntcAdjustedSalary(askForYears) : askForYears);
+                          if (
+                            resignSalary === Math.min(maxSalary, askForYears) ||
+                            resignSalary === displayAsk
+                          ) {
+                            setResignSalary(
+                              clampOfferSalary(
+                                next ? ntcAdjustedSalary(askForYears) : askForYears,
+                                p,
+                                league.salaryCap
+                              )
+                            );
                           }
                         }}
                       />
@@ -1229,7 +1289,12 @@ export function OffseasonScreen({
               faOfferAsks.get(p.id) ?? getContractAsk(p, capScale, offerYears);
             const pending = pendingOffers.get(p.id);
             const editing = offerFor === p.id;
-            const displayAsk = offerNoTrade ? ntcAdjustedSalary(askForYears) : askForYears;
+            const maxSalary = maxSalaryFor(league.salaryCap);
+            const displayAsk = Math.min(
+              maxSalary,
+              offerNoTrade ? ntcAdjustedSalary(askForYears) : askForYears
+            );
+            const atMaxSalary = offerSalary >= maxSalary;
             return (
               <React.Fragment key={p.id}>
                 <TouchableOpacity activeOpacity={0.7}
@@ -1254,6 +1319,12 @@ export function OffseasonScreen({
                     {refusesContract(p) && (
                       <Text style={styles.warnText}>
                         Refuses to sign — morale too low ({getMorale(p)}/{MORALE_REFUSAL_THRESHOLD})
+                      </Text>
+                    )}
+                    {getMotivation(p) && (
+                      <Text style={styles.mutedText}>
+                        Motivation: {MOTIVATION_LABELS[getMotivation(p)!]} —{' '}
+                        {MOTIVATION_DESCRIPTIONS[getMotivation(p)!]}
                       </Text>
                     )}
                   </View>
@@ -1283,7 +1354,7 @@ export function OffseasonScreen({
                             hapticSelection();
                             setOfferFor(editing ? null : p.id);
                             setOfferNoTrade(false);
-                            setOfferSalary(ask);
+                            setOfferSalary(clampOfferSalary(ask, p, league.salaryCap));
                             setOfferYears(pref.preferredYears);
                           }}
                         >
@@ -1323,7 +1394,13 @@ export function OffseasonScreen({
                         onPress={() => setOfferSalary((v) => Math.max(minimumSalaryFor(p), v - 500_000))}
                       />
                       <Text style={styles.offerSalary}>{fmtM(offerSalary)}/yr</Text>
-                      <Chip label="+$0.5M" active={false} onPress={() => setOfferSalary((v) => v + 500_000)} />
+                      <Chip
+                        label="+$0.5M"
+                        active={false}
+                        disabled={atMaxSalary}
+                        onPress={() => setOfferSalary((v) => Math.min(maxSalary, v + 500_000))}
+                      />
+                      {atMaxSalary && <Text style={styles.chipLabel}>Max</Text>}
                       {offerSalary !== displayAsk && (
                         <Chip
                           label={`Ask ${fmtM(displayAsk)}`}
@@ -1342,7 +1419,13 @@ export function OffseasonScreen({
                           onPress={() => {
                             setOfferYears(y);
                             const base = getContractAsk(p, capScale, y);
-                            setOfferSalary(offerNoTrade ? ntcAdjustedSalary(base) : base);
+                            setOfferSalary(
+                              clampOfferSalary(
+                                offerNoTrade ? ntcAdjustedSalary(base) : base,
+                                p,
+                                league.salaryCap
+                              )
+                            );
                           }}
                         />
                       ))}
@@ -1355,8 +1438,17 @@ export function OffseasonScreen({
                           hapticSelection();
                           const next = !offerNoTrade;
                           setOfferNoTrade(next);
-                          if (offerSalary === askForYears || offerSalary === displayAsk) {
-                            setOfferSalary(next ? ntcAdjustedSalary(askForYears) : askForYears);
+                          if (
+                            offerSalary === Math.min(maxSalary, askForYears) ||
+                            offerSalary === displayAsk
+                          ) {
+                            setOfferSalary(
+                              clampOfferSalary(
+                                next ? ntcAdjustedSalary(askForYears) : askForYears,
+                                p,
+                                league.salaryCap
+                              )
+                            );
                           }
                         }}
                       />

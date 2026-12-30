@@ -23,10 +23,10 @@ import {
   type TradeAcceptance,
   type TradeContext,
 } from './gmActions';
-import type { FutureDraftPick, PickProtection, Player, Team } from './types';
+import type { DraftPickMarket, FutureDraftPick, PickProtection, Player, Team } from './types';
 import { pickStateKey } from './pickStateKey';
 import { sanitizeTradeBlock } from './tradeBlock';
-import { isTwoWayPlayer } from './twoWayRules';
+import { isTwoWayPlayer, MAX_TWO_WAY_PLAYERS } from './twoWayRules';
 import { clampTeamRotationMinutes } from './rotation';
 
 const CAP = 140_000_000;
@@ -120,14 +120,17 @@ export function validateThreeTeamTrade(
   const rosterIdsByTeam = new Map(teamIds.map((id) => [id, new Set<string>()]));
   // Roster counts cover standard players only; two-way deals are separate.
   const rosterCountByTeam = new Map(teamIds.map((id) => [id, 0]));
+  const twoWayCountByTeam = new Map(teamIds.map((id) => [id, 0]));
   const twoWayIds = new Set<string>();
   const payrollBeforeByTeam = new Map(teamIds.map((id) => [id, 0]));
   const capHitById = new Map<string, number>();
   for (const p of players) {
     if (!p.teamId || !teamIdSet.has(p.teamId)) continue;
     rosterIdsByTeam.get(p.teamId)!.add(p.id);
-    if (isTwoWayPlayer(p)) twoWayIds.add(p.id);
-    else rosterCountByTeam.set(p.teamId, (rosterCountByTeam.get(p.teamId) ?? 0) + 1);
+    if (isTwoWayPlayer(p)) {
+      twoWayIds.add(p.id);
+      twoWayCountByTeam.set(p.teamId, (twoWayCountByTeam.get(p.teamId) ?? 0) + 1);
+    } else rosterCountByTeam.set(p.teamId, (rosterCountByTeam.get(p.teamId) ?? 0) + 1);
     const hit = getContractCapHit(p.contract);
     payrollBeforeByTeam.set(p.teamId, (payrollBeforeByTeam.get(p.teamId) ?? 0) + hit);
     capHitById.set(p.id, hit);
@@ -226,6 +229,13 @@ export function validateThreeTeamTrade(
     }
     if (newCount < MIN_ROSTER_SIZE && newCount < rosterCount) {
       return `Trade leaves ${teamLabel(id)} below ${MIN_ROSTER_SIZE} players.`;
+    }
+    const twoWayCount = twoWayCountByTeam.get(id) ?? 0;
+    const twoWayOut = (flows.outPlayers.get(id) ?? []).filter((pid) => twoWayIds.has(pid)).length;
+    const twoWayIn = (flows.inPlayers.get(id) ?? []).filter((pid) => twoWayIds.has(pid)).length;
+    const newTwoWayCount = twoWayCount - twoWayOut + twoWayIn;
+    if (newTwoWayCount > MAX_TWO_WAY_PLAYERS && newTwoWayCount > twoWayCount) {
+      return `Trade exceeds the two-way limit (${MAX_TWO_WAY_PLAYERS} per team) for ${teamLabel(id)}.`;
     }
   }
 
@@ -343,7 +353,8 @@ export function executeThreeTeamTrade(
   salaryCap = CAP,
   /** The human team in the deal; its acceptance is never checked */
   userTeamId?: string,
-  approvedTeamIds: string[] = userTeamId ? [userTeamId] : []
+  approvedTeamIds: string[] = userTeamId ? [userTeamId] : [],
+  draftMarket?: DraftPickMarket | null
 ): ActionResult<{ players: Player[]; teams: Team[]; futurePicks: FutureDraftPick[] }> {
   const validationError = validateThreeTeamTrade(input, players, teams, futurePicks, salaryCap);
   if (validationError) return { ok: false, error: validationError };
@@ -351,7 +362,7 @@ export function executeThreeTeamTrade(
   const flows = collectThreeTeamFlows(teamIds, input.legs);
   const protections = input.pickProtections ?? {};
   const pickSwaps = input.pickSwaps ?? {};
-  const ctx = buildTradeContext(teams, players, futurePicks, seasonYear, salaryCap);
+  const ctx = buildTradeContext(teams, players, futurePicks, seasonYear, salaryCap, draftMarket);
 
   for (const id of teamIds) {
     const team = teams.find((t) => t.id === id);
@@ -519,7 +530,8 @@ export function findThreeTeamPackages(
   futurePicks: FutureDraftPick[] = [],
   seasonYear = 2026,
   salaryCap = CAP,
-  maxResults = 3
+  maxResults = 3,
+  draftMarket?: DraftPickMarket | null
 ): ThreeTeamTradeFinderPackage[] {
   const target = players.find((p) => p.id === playerId);
   if (!target || !target.teamId) return [];
@@ -533,7 +545,7 @@ export function findThreeTeamPackages(
   if (cpuTeams.length < (selling ? 2 : 1)) return [];
   // A team cannot be both a partner and the user; teams claimed by other GMs stay out.
 
-  const ctx = buildTradeContext(teams, players, futurePicks, seasonYear, salaryCap);
+  const ctx = buildTradeContext(teams, players, futurePicks, seasonYear, salaryCap, draftMarket);
   const playerVal = (p: Player, teamId: string) =>
     playerTradeValueForTeam(p, teamId, players, teams, salaryCap, ctx);
   const pickVal = (fp: FutureDraftPick, teamId: string) =>
@@ -544,7 +556,7 @@ export function findThreeTeamPackages(
     const key = pickStateKey(fp);
     const cached = neutralPickCache.get(key);
     if (cached !== undefined) return cached;
-    const value = evaluateDraftPickTradeValue(fp, teams, seasonYear, players);
+    const value = evaluateDraftPickTradeValue(fp, teams, seasonYear, players, undefined, draftMarket);
     neutralPickCache.set(key, value);
     return value;
   };
@@ -573,7 +585,7 @@ export function findThreeTeamPackages(
     const picksWithSwap = futurePicks.map((x) =>
       x.id === fp.id ? { ...x, swap: { holderTeamId: holderId } } : x
     );
-    const value = evaluatePickSwapValue(fp, holderId, picksWithSwap, teams, seasonYear, players);
+    const value = evaluatePickSwapValue(fp, holderId, picksWithSwap, teams, seasonYear, players, draftMarket);
     swapValueCache.set(key, value);
     return value;
   };

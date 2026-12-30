@@ -209,6 +209,75 @@ test('persist: a terminal 403 push clears the queue, stays online and alerts onc
   assert.equal(h.pushes.length, pushCount);
 });
 
+test('PersistController owns access failures: report once, re-arm, clear, cache only permanent codes', () => {
+  const h = createPersistHarness();
+  const id = makeLeague().league.id;
+  assert.equal(h.controller.accessAlertCount, 0);
+  assert.equal(h.controller.reportAccessFailure(id, 'league_not_found', 'Deleted'), true);
+  assert.equal(h.controller.accessAlertCount, 1);
+  assert.deepEqual(h.accessMessages, ['Deleted']);
+  assert.deepEqual(h.controller.deadLeagueInfo(id), {
+    code: 'league_not_found',
+    message: 'Deleted',
+  });
+
+  // The same failure does not alert again.
+  assert.equal(h.controller.reportAccessFailure(id, 'league_not_found', 'Deleted'), false);
+  assert.equal(h.accessMessages.length, 1);
+
+  // Manual Sync recheck allows one new alert.
+  h.controller.armAccessRecheck(id);
+  assert.equal(h.controller.reportAccessFailure(id, 'league_not_found', 'Deleted'), true);
+  assert.equal(h.accessMessages.length, 2);
+  assert.equal(h.controller.accessAlertCount, 2);
+
+  // A clear removes the dead cache; a denial is never cached as permanent.
+  h.controller.clearAccessFailure(id);
+  assert.equal(h.controller.deadLeagueInfo(id), null);
+  assert.equal(h.controller.reportAccessFailure(id, 'access_denied', 'Denied'), true);
+  assert.equal(h.controller.deadLeagueInfo(id), null);
+  // A second failure with a different code does not alert again, but a
+  // permanent code still becomes the cached dead failure.
+  assert.equal(h.controller.reportAccessFailure(id, 'access_removed', 'Removed'), false);
+  assert.equal(h.accessMessages.length, 3);
+  assert.equal(h.controller.deadLeagueInfo(id)?.code, 'access_removed');
+
+  h.controller.reportAccessFailure('L2', 'not_found', 'Missing');
+  assert.equal(h.controller.deadLeagueInfo('L2')?.code, 'not_found');
+  h.controller.clearAllAccessFailures();
+  assert.equal(h.controller.deadLeagueInfo('L2'), null);
+});
+
+test('refreshFromCloudAfterServerChange stops after a terminal pending-push retry', async () => {
+  let pulls = 0;
+  let pushCount = 0;
+  const h = createPersistHarness({
+    pushSnapshotToCloud: async () => {
+      pushCount += 1;
+      return pushCount === 1
+        ? { synced: false, error: 'offline' }
+        : {
+            synced: false,
+            terminal: true,
+            errorCode: 'access_removed',
+            error: cloudErrorMessage('access_removed'),
+          };
+    },
+    pullLeagueFromCloud: async () => {
+      pulls += 1;
+      return { snapshot: makeLeague(9) };
+    },
+  });
+
+  await h.controller.persist(makeLeague(3));
+  assert.equal(h.controller.hasPendingPush(), true);
+  const result = await h.controller.refreshFromCloudAfterServerChange();
+  assert.equal(result, null);
+  assert.equal(pulls, 0, 'no pull after a terminal retry alert');
+  assert.equal(h.controller.hasPendingPush(), false);
+  assert.equal(h.accessMessages.length, 1);
+});
+
 test('retryPendingPush: a terminal result on retry stops retrying and alerts', async () => {
   const h = createPersistHarness({
     pushSnapshotToCloud: async (snap): Promise<CloudPushResult> => {

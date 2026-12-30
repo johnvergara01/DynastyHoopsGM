@@ -92,7 +92,15 @@ The shared clock runs as a Supabase Edge Function invoked every minute by
 pg_cron — no external host needed. Source: `scripts/clockEdge.ts`; rebuild the
 bundle with `npm run build:clock-function` after engine changes. The Node
 runner (`npm run clock:league -- --all`, `compose.clock.yml`) remains a
-fallback; only one clock should run per league.
+fallback; only one clock should run per league. Both runners share
+`src/storage/leagueClockTick.ts`.
+
+Idle leagues: a shared league auto-pauses when a full season passes with no
+claimed-GM action, shows a Settings notice with the delete date, and is deleted
+10 days after that pause unless a GM acts. Any claimed GM's action (or a join)
+resumes an idle-paused league; manual pauses are never auto-deleted. The same
+tick also deletes anonymous auth users older than 30 days that have no league
+membership row (at most once per day).
 
 ## Security model
 

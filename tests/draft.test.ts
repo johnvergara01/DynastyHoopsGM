@@ -14,6 +14,8 @@ import assert from 'node:assert/strict';
 import {
   computeDraftOrder,
   draftClassSizeFor,
+  draftClassStrength,
+  draftPickMarket,
   ensureFutureDraftPicks,
   FUTURE_DRAFT_YEARS,
   GENERATIONAL_PROSPECT_CHANCE,
@@ -32,7 +34,54 @@ import type {
   PlayoffState,
   Team,
 } from '../src/engine/types';
-import { makeSnapshotShell, makeTeam, withSeededRandom } from './helpers';
+import { makePlayer, makeSnapshotShell, makeTeam, withSeededRandom } from './helpers';
+
+test('draft class strength: strong classes score above 1, weak classes below 1', () => {
+  const strong = Array.from({ length: 10 }, (_, i) =>
+    makePlayer({ id: `s${i}`, teamId: null, ovr: 86, pot: 99, age: 19 })
+  );
+  const weak = Array.from({ length: 10 }, (_, i) =>
+    makePlayer({ id: `w${i}`, teamId: null, ovr: 68, pot: 74, age: 22 })
+  );
+  assert.equal(draftClassStrength([]), 1);
+  assert.ok(draftClassStrength(strong) > 1.05, `${draftClassStrength(strong)}`);
+  assert.ok(draftClassStrength(weak) < 0.95, `${draftClassStrength(weak)}`);
+  // Generated classes stay in the modelled band around 1.
+  const generated = draftClassStrength(generateDraftClass(2035, 100));
+  assert.ok(generated >= 0.72 && generated <= 1.32, `${generated}`);
+});
+
+test('draftPickMarket: class strength during the season, order once the lottery has run', () => {
+  const strong = Array.from({ length: 10 }, (_, i) =>
+    makePlayer({ id: `s${i}`, teamId: null, ovr: 86, pot: 99, age: 19 })
+  );
+  const weak = Array.from({ length: 10 }, (_, i) =>
+    makePlayer({ id: `w${i}`, teamId: null, ovr: 68, pot: 74, age: 22 })
+  );
+  const base = { league: { seasonYear: 2030 } } as unknown as LeagueSnapshot;
+  const preview = draftPickMarket({ ...base, draftPreview: { draftYear: 2031, prospects: strong } });
+  assert.ok(preview);
+  assert.equal(preview.draftYear, 2031);
+  assert.equal(preview.order, undefined);
+  assert.ok(preview.classStrength > 1.05, `${preview.classStrength}`);
+  // A preview for a different year does not apply to this draft.
+  assert.equal(
+    draftPickMarket({ ...base, draftPreview: { draftYear: 2032, prospects: strong } }),
+    null
+  );
+  const order = [
+    { pick: 1, teamId: 'A', originalTeamId: 'A', round: 1 as const, playerId: null },
+    { pick: 2, teamId: 'B', originalTeamId: 'B', round: 1 as const, playerId: null },
+  ];
+  const lottery = draftPickMarket({
+    ...base,
+    offseason: { phase: 'lottery', draftOrder: order, prospects: weak },
+  } as unknown as LeagueSnapshot);
+  assert.ok(lottery);
+  assert.equal(lottery.draftYear, 2031);
+  assert.equal(lottery.order?.length, 2);
+  assert.ok(lottery.classStrength < 0.95, `${lottery.classStrength}`);
+});
 
 const SEED = 20261221;
 const DRAFT_YEAR = 2027;

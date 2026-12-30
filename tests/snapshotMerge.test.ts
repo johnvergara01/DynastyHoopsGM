@@ -80,6 +80,23 @@ test('rebase: identical leaf set on both sides is not a conflict', () => {
   }
 });
 
+test('rebase: shortening an array by several items merges every delete', () => {
+  const base = { ...makeLeague(), watchlistIds: ['a', 'b', 'c', 'd'] };
+  const local = clone(base);
+  local.watchlistIds = ['a', 'b'];
+  local.userTeamId = 'E1';
+  const remote = clone(base);
+  remote.cloudRev = 10;
+  remote.players = remote.players.map((p) => (p.id === 'p1' ? { ...p, ratings: { ...p.ratings, overall: 82 } } : p));
+
+  const result = rebaseSnapshot(base, local, remote);
+  assert.equal(result.kind, 'merged');
+  if (result.kind === 'merged') {
+    assert.deepEqual(result.snapshot.watchlistIds, ['a', 'b']);
+    assert.equal(result.snapshot.players.find((p) => p.id === 'p1')?.ratings.overall, 82);
+  }
+});
+
 test('rebase: overlapping leaf change falls back to conflict', () => {
   const base = makeLeague();
   const local = clone(base);

@@ -632,6 +632,28 @@ test('conflict: Load Latest alerts when the pull fails or the local save fails',
   assert.match(h2.alerts[1].message ?? '', /^out of space/);
 });
 
+test('conflict: Load Latest failing offline does not queue the discarded change as a push', async () => {
+  const h = createHarness({
+    pushSnapshotToCloud: async (snap) => {
+      h.calls.push.push(snap);
+      return { synced: false, conflict: true };
+    },
+    pullLeagueFromCloud: async () => ({ error: 'Network down' }),
+  });
+
+  await h.controller.persist(makeLeague(3));
+  assert.equal(h.controller.hasPendingPush(), true);
+  await h.alerts[0].buttons?.[0].onPress?.();
+
+  // The user chose to discard the local change: reconnect must pull the
+  // newer cloud row, not push the change it discarded.
+  assert.equal(h.controller.hasPendingPush(), false);
+  assert.equal(h.isOffline(), true);
+  const pushesBefore = h.calls.push.length;
+  assert.equal(await h.controller.retryPendingPush(), false);
+  assert.equal(h.calls.push.length, pushesBefore);
+});
+
 test('conflict: Keep Mine force-pushes the newest snapshot and records the new rev', async () => {
   const h = createHarness({
     pushSnapshotToCloud: async (snap) => {

@@ -148,6 +148,7 @@ test('sanitizeRestoredSnapshot isolates the save to Single Player', () => {
   save.league.multiplayer = false;
   save.league.serverManagedClock = true;
   save.league.clockPausedAt = '2026-12-29T00:00:00.000Z';
+  save.league.idlePausedAt = '2026-12-29T00:00:00.000Z';
   save.league.commissionerUserId = 'gm-a';
   save.league.clockCommand = {
     action: 'advance',
@@ -177,6 +178,7 @@ test('sanitizeRestoredSnapshot isolates the save to Single Player', () => {
   assert.equal(clean.sharedBoxScores, undefined);
   assert.equal(clean.league.serverManagedClock, undefined);
   assert.equal(clean.league.clockPausedAt, undefined);
+  assert.equal(clean.league.idlePausedAt, undefined);
   assert.equal(clean.league.commissionerUserId, undefined);
   assert.equal(clean.league.clockCommand, undefined);
   assert.equal(clean.teams[0].ownerUserId, null);

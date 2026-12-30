@@ -9,7 +9,10 @@ import {
   LeagueSnapshot,
   SeasonHistoryEntry,
 } from '../engine/types';
-import { clearLocalBoxScores } from './boxScoreStore';
+import {
+  clearLocalBoxScores,
+  trimLocalBoxScoresToBudget,
+} from './boxScoreStore';
 import { CURRENT_SCHEMA_VERSION, migrateSnapshot } from './migrations';
 import { getActiveStorageNamespace } from './namespace';
 import { onlyPrefsOrCloudRevDiffer, prefsDiffer } from './snapshotDiff';
@@ -176,6 +179,9 @@ export async function loadLocalSnapshot(
   try {
     const raw = await AsyncStorage.getItem(keys.snapshot);
     if (!raw) return { snapshot: null };
+    // Repair stores that grew past the box-score size budget (old saves could
+    // fill localStorage, which made every later snapshot save fail).
+    await trimLocalBoxScoresToBudget(ns);
     try {
       const parsed = JSON.parse(raw) as LeagueSnapshot;
       const hadInlineHistory = parsed.history !== undefined;

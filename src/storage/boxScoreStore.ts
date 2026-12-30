@@ -8,8 +8,16 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GameSimulationResult } from '../engine/simulateGame';
 import { getActiveStorageNamespace } from './namespace';
 
-/** Covers a full 82-game season (~1230 games) plus playoffs with headroom. */
+/** Hard cap on stored games (older games drop first). */
 export const MAX_STORED_BOX_SCORES = 1600;
+/**
+ * Character budget for all stored box scores in one league namespace. A full
+ * game with play-by-play is ~20KB of JSON, so a count-only cap of 1600 games
+ * (~32MB) fills web localStorage (5MB total) and hits Android's storage limit
+ * long before the count is reached. Keeping box scores around 2MB leaves room
+ * for the snapshot, schedule and history, and recent games still open.
+ */
+export const MAX_LOCAL_BOX_SCORE_CHARS = 2_000_000;
 
 function keysFor(ns: string) {
   return {
@@ -27,6 +35,68 @@ async function loadBoxScoreIndex(ns: string): Promise<string[]> {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
   } catch {
+    return [];
+  }
+}
+
+/**
+ * Drops the oldest ids from an oldest-first index until the stored JSON fits
+ * inside MAX_LOCAL_BOX_SCORE_CHARS. `pending` holds JSON for boxes not written
+ * yet (their sizes count toward the budget); stored boxes are measured from
+ * AsyncStorage. Always keeps the newest box so one oversized game stays open.
+ */
+async function trimIndexToBudget(
+  keys: { prefix: string },
+  index: string[],
+  pending?: Map<string, string>
+): Promise<{ index: string[]; dropped: string[] }> {
+  const kept = [...index];
+  if (kept.length === 0) return { index: kept, dropped: [] };
+  const sizes = new Map<string, number>();
+  if (pending) {
+    for (const [id, json] of pending) {
+      sizes.set(id, keys.prefix.length + id.length + json.length);
+    }
+  }
+  const toMeasure = kept.filter((id) => !sizes.has(id));
+  if (toMeasure.length > 0) {
+    const rows = await AsyncStorage.multiGet(toMeasure.map((id) => keys.prefix + id));
+    for (const [key, value] of rows) {
+      if (typeof value !== 'string') continue;
+      const id = key.slice(keys.prefix.length);
+      sizes.set(id, key.length + value.length);
+    }
+  }
+  let total = 0;
+  for (const id of kept) total += sizes.get(id) ?? 0;
+  const dropped: string[] = [];
+  while (total > MAX_LOCAL_BOX_SCORE_CHARS && kept.length > 1) {
+    const oldest = kept.shift() as string;
+    total -= sizes.get(oldest) ?? 0;
+    dropped.push(oldest);
+  }
+  return { index: kept, dropped };
+}
+
+/**
+ * Trims already-stored box scores to the character budget (used on league
+ * load so a save that filled storage before this budget existed is repaired).
+ */
+export async function trimLocalBoxScoresToBudget(
+  ns: string = getActiveStorageNamespace()
+): Promise<string[]> {
+  const keys = keysFor(ns);
+  try {
+    const index = await loadBoxScoreIndex(ns);
+    if (index.length === 0) return [];
+    const { index: kept, dropped } = await trimIndexToBudget(keys, index);
+    if (dropped.length > 0) {
+      await AsyncStorage.multiRemove(dropped.map((id) => keys.prefix + id));
+      await AsyncStorage.setItem(keys.index, JSON.stringify(kept));
+    }
+    return kept;
+  } catch (err) {
+    console.warn('[storage] failed to trim box scores:', err);
     return [];
   }
 }
@@ -125,9 +195,22 @@ export async function saveLocalBoxScores(
       indexDirty = true;
     }
 
-    if (toWrite.length > 0) {
+    // Serialize new boxes once, then enforce the storage size budget by
+    // dropping the oldest games before writing any keys.
+    const pending = new Map(
+      toWrite.map(([id, box]) => [id, JSON.stringify(box)] as [string, string])
+    );
+    const trimmed = await trimIndexToBudget(keys, nextIndex, pending);
+    if (trimmed.dropped.length > 0) {
+      nextIndex = trimmed.index;
+      await AsyncStorage.multiRemove(trimmed.dropped.map((id) => keys.prefix + id));
+      indexDirty = true;
+    }
+    const keptIds = new Set(nextIndex);
+    const writes = toWrite.filter(([id]) => keptIds.has(id));
+    if (writes.length > 0) {
       await AsyncStorage.multiSet(
-        toWrite.map(([id, box]) => [keys.prefix + id, JSON.stringify(box)] as [string, string])
+        writes.map(([id]) => [keys.prefix + id, pending.get(id) as string] as [string, string])
       );
       indexDirty = true;
     }

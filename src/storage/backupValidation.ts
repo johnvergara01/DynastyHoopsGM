@@ -58,7 +58,15 @@ const TRAINING_FOCUS = new Set(['none', 'balanced', 'offense', 'defense', 'athle
 const TRAINING_INTENSITY = new Set(['rest', 'low', 'medium', 'high']);
 const SEASON_GOAL_KINDS = new Set(['wins', 'playoffs', 'playin', 'round', 'title', 'seed']);
 const OFFSEASON_PHASES = new Set(['resign', 'lottery', 'draft', 'freeAgency']);
-const PLAN_DIRECTIONS = new Set(['contender', 'bubble', 'rebuilding']);
+const PLAN_DIRECTIONS = new Set([
+  'contending',
+  'buying',
+  'selling',
+  'rebuilding',
+  // Legacy values from older saves/backups.
+  'contender',
+  'bubble',
+]);
 const LOGO_SHAPES = new Set([
   'shield',
   'circle',
@@ -172,6 +180,29 @@ function teamProblem(raw: unknown, index: number): string | null {
   }
   if (t.draftWatchlistIds !== undefined && !isStringArray(t.draftWatchlistIds)) {
     return `Team ${index + 1} has an invalid draft watchlist.`;
+  }
+  if (
+    t.cpuOfferMemory !== undefined &&
+    (!isRecord(t.cpuOfferMemory) ||
+      !isFiniteNumber(t.cpuOfferMemory.seasonYear) ||
+      !isFiniteNumber(t.cpuOfferMemory.gameDay) ||
+      !isStringArray(t.cpuOfferMemory.playerIds))
+  ) {
+    return `Team ${index + 1} has invalid CPU offer memory.`;
+  }
+  if (
+    t.rolePromises !== undefined &&
+    !(
+      Array.isArray(t.rolePromises) &&
+      t.rolePromises.every(
+        (promise) =>
+          isRecord(promise) &&
+          typeof promise.playerId === 'string' &&
+          (promise.role === 'starter' || promise.role === 'sixthMan')
+      )
+    )
+  ) {
+    return `Team ${index + 1} has invalid role promises.`;
   }
   if (
     t.retiredNumbers !== undefined &&
@@ -297,6 +328,12 @@ function playerProblem(raw: unknown, index: number, teamIds: Set<string>): strin
   }
   if (!isOptionBoolean(p.onWaivers)) return `Player ${index + 1} has invalid waiver data.`;
   if (!isOptionString(p.lastTeamId)) return `Player ${index + 1} has invalid team history.`;
+  if (
+    p.injuryReturnGames !== undefined &&
+    (!isFiniteNumber(p.injuryReturnGames) || p.injuryReturnGames < 0)
+  ) {
+    return `Player ${index + 1} has invalid injury return data.`;
+  }
   if (
     p.buyoutBlock !== undefined &&
     (!isRecord(p.buyoutBlock) ||
@@ -1040,6 +1077,7 @@ export function sanitizeRestoredSnapshot(snapshot: LeagueSnapshot): LeagueSnapsh
   };
   delete league.serverManagedClock;
   delete league.clockPausedAt;
+  delete league.idlePausedAt;
   delete league.commissionerUserId;
   delete league.clockCommand;
   const teams = snapshot.teams.map((team) => {

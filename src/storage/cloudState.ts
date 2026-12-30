@@ -112,6 +112,11 @@ export interface CloudLeagueRow {
   sim_interval_hours: number;
   salary_cap: number;
   rev?: number;
+  /** Set by the clock runner when the league was auto-paused for inactivity. */
+  idle_paused_at?: string | null;
+  /** Tick-schedule flag mirroring whether state_json has clockPausedAt. */
+  clock_paused?: boolean;
+  clock_command_pending?: boolean;
   state_json?: Partial<CloudStateJson>;
 }
 
@@ -139,6 +144,12 @@ export function snapshotFromCloudRow(
       inactivitySeasons: stateJson.inactivitySeasons ?? 1,
       serverManagedClock: stateJson.serverManagedClock ?? false,
       clockPausedAt: stateJson.clockPausedAt ?? undefined,
+      // Only a row that is actually paused carries an idle deadline. A stale
+      // column value on a running row (e.g. a force push that cleared
+      // clockPausedAt) must not show the idle-pause notice or shift joins.
+      ...(row.idle_paused_at && (row.clock_paused === true || stateJson.clockPausedAt)
+        ? { idlePausedAt: row.idle_paused_at }
+        : {}),
       commissionerUserId: stateJson.commissionerUserId ?? undefined,
       clockCommand: stateJson.clockCommand ?? undefined,
       multiplayer: stateJson.multiplayer ?? undefined,

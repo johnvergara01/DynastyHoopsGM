@@ -31,6 +31,10 @@ export interface CatchUpResult {
   sharedBoxScoreIds?: string[];
   /** Cloud membership/access check failed (removed or denied). */
   accessBlocked?: boolean;
+  /** Terminal error returned by a cloud push during catch-up. */
+  accessError?: string;
+  /** Error code for the terminal push failure, when known. */
+  accessErrorCode?: string;
 }
 
 export function useCatchUpServerDays(controller: PersistController) {
@@ -60,6 +64,8 @@ export function useCatchUpServerDays(controller: PersistController) {
       let daysSimulated = 0;
       let saveFailed = false;
       let saveError: string | undefined;
+      let accessError: string | undefined;
+      let accessErrorCode: string | undefined;
       // Single-player leagues (`multiplayer === false`) stay fully local.
       const leagueCloud = isSupabaseConfigured && snap.league.multiplayer !== false;
       let serverTime = await fetchServerTime(leagueCloud);
@@ -163,6 +169,12 @@ export function useCatchUpServerDays(controller: PersistController) {
           saveFailed = true;
           saveError = res.saveError ?? saveError;
         }
+        if (res.accessError) {
+          accessError = res.accessError;
+          accessErrorCode = res.accessErrorCode;
+          if (leagueCloud) controller.setOffline(false);
+          break;
+        }
         if (leagueCloud) {
           if (res.conflict) controller.setOffline(false);
           else if (res.cloudSynced !== undefined) controller.setOffline(!res.cloudSynced);
@@ -193,7 +205,15 @@ export function useCatchUpServerDays(controller: PersistController) {
       } else {
         rememberBoxIds(curBoxes);
       }
-      return { snapshot: cur, boxScores: curBoxes, daysSimulated, serverTime, saveFailed, saveError };
+      return {
+        snapshot: cur,
+        boxScores: curBoxes,
+        daysSimulated,
+        serverTime,
+        saveFailed,
+        saveError,
+        ...(accessError ? { accessError, accessErrorCode, accessBlocked: true } : {}),
+      };
     },
     [rememberBoxIds, controller]
   );

@@ -138,6 +138,13 @@ const LINEUP_DUPLICATE_POSITION_WEIGHT = 0.35;
 const LINEUP_GARBAGE_TIME_TARGET = 42;
 const LINEUP_DEFICIT_CUTOFF = -3;
 const LINEUP_OVER_MINUTES_WEIGHT = 0.05;
+// Clutch lineups and timeouts
+const CLUTCH_LINEUP_SECONDS = 120;
+const CLUTCH_LINEUP_MARGIN = 6;
+const CLUTCH_LINEUP_WEIGHT = 0.25;
+const TIMEOUTS_PER_GAME = 7;
+const TIMEOUT_RUN_POINTS = 7;
+const TIMEOUT_FATIGUE_RELIEF = 4;
 // Shot selection
 const SHOT_ZONE_RATING_BASELINE = 50;
 const SHOT_ZONE_PHYSICAL_BASELINE = 75;
@@ -468,11 +475,24 @@ function buildLineupPrep(roster: Player[], startingIds: string[]): LineupPrep {
   };
 }
 
+/** How much a player helps in a close game's final minutes: IQ, free throws, shot creation. */
+function clutchLineupScore(p: Player): number {
+  return (
+    (p.ratings.offenseIQ +
+      p.ratings.defenseIQ +
+      p.ratings.freeThrow +
+      Math.max(p.ratings.threePoint, p.ratings.midRange, p.ratings.closeRange)) /
+      4 -
+    65
+  );
+}
+
 /** Fast path: picks five players from a precomputed lineup entry. */
 function pickFromEntry(
   entry: LineupCacheEntry,
   boxScores: Record<string, PlayerBoxScore>,
-  garbageTime: boolean
+  garbageTime: boolean,
+  clutch = false
 ): Player[] {
   const sortedByTarget = entry.sortedByTarget;
   const poolIds = entry.poolIds;
@@ -493,12 +513,16 @@ function pickFromEntry(
         ? LINEUP_STARTER_BOOST
         : 0;
     const fatiguePenalty = (bs?.fatigueEnd ?? p.fatigue) * LINEUP_FATIGUE_WEIGHT;
+    const clutchBoost =
+      clutch && !garbageTime
+        ? Math.max(0, clutchLineupScore(p) * CLUTCH_LINEUP_WEIGHT)
+        : 0;
     baseWeights[i] =
       deficit <= LINEUP_DEFICIT_CUTOFF
         ? LINEUP_OVER_MINUTES_WEIGHT
         : Math.max(
             LINEUP_WEIGHT_MIN,
-            deficit * LINEUP_DEFICIT_WEIGHT + starterBoost - fatiguePenalty
+            deficit * LINEUP_DEFICIT_WEIGHT + starterBoost - fatiguePenalty + clutchBoost
           );
   }
 
@@ -545,10 +569,11 @@ function selectActiveLineup(
   startingIds: string[],
   boxScores: Record<string, PlayerBoxScore>,
   garbageTime = false,
-  prep?: LineupPrep
+  prep?: LineupPrep,
+  clutch = false
 ): Player[] {
   if (prep && !prep.hasFoulOuts) {
-    return pickFromEntry(garbageTime ? prep.garbage : prep.normal, boxScores, garbageTime);
+    return pickFromEntry(garbageTime ? prep.garbage : prep.normal, boxScores, garbageTime, clutch);
   }
   const healthy = roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0);
   // Foul-out rule: 6 personal fouls removes a player for the rest of the game
@@ -594,11 +619,15 @@ function selectActiveLineup(
         : 0;
     const fatiguePenalty =
       (boxScores[p.id]?.fatigueEnd ?? p.fatigue) * LINEUP_FATIGUE_WEIGHT;
+    const clutchBoost =
+      clutch && !garbageTime
+        ? Math.max(0, clutchLineupScore(p) * CLUTCH_LINEUP_WEIGHT)
+        : 0;
     return deficit <= LINEUP_DEFICIT_CUTOFF
       ? LINEUP_OVER_MINUTES_WEIGHT
       : Math.max(
           LINEUP_WEIGHT_MIN,
-          deficit * LINEUP_DEFICIT_WEIGHT + starterBoost - fatiguePenalty
+          deficit * LINEUP_DEFICIT_WEIGHT + starterBoost - fatiguePenalty + clutchBoost
         );
   });
 
@@ -1142,6 +1171,10 @@ export function simulateGame(
   // zero by the next make probability (SHOT_LUCK_PULL).
   let homeLuck = 0;
   let awayLuck = 0;
+  let homeTimeouts = TIMEOUTS_PER_GAME;
+  let awayTimeouts = TIMEOUTS_PER_GAME;
+  let lastScoringSide: 'home' | 'away' | null = null;
+  let scoringRun = 0;
 
   // Average possession length for the regulation and overtime targets. The
   // real clock in the loop samples each possession around these means.
@@ -1257,6 +1290,32 @@ export function simulateGame(
     }
     poss += 1;
 
+    // Timeout to stop an opponent's scoring run: the team on offense calls it,
+    // gets a short fatigue breather and cools the opponent's hot shooting luck.
+    const timeoutDefenseSide: 'home' | 'away' = homeHasBall ? 'away' : 'home';
+    const offenseScoreNow = homeHasBall ? homeScore : awayScore;
+    const defenseScoreNow = homeHasBall ? awayScore : homeScore;
+    const marginNow = Math.abs(offenseScoreNow - defenseScoreNow);
+    const opposingRun = lastScoringSide === timeoutDefenseSide ? scoringRun : 0;
+    const timeoutsNow = homeHasBall ? homeTimeouts : awayTimeouts;
+    const secondsLeftNow =
+      periodClock + (quarterCursor >= 4 ? 0 : (3 - quarterCursor) * PERIOD_SECONDS);
+    const lateBlowout = secondsLeftNow <= 720 && marginNow >= 20;
+    if (opposingRun >= TIMEOUT_RUN_POINTS && timeoutsNow > 0 && !lateBlowout) {
+      if (homeHasBall) homeTimeouts -= 1;
+      else awayTimeouts -= 1;
+      for (const p of homeHasBall ? homeRoster : awayRoster) {
+        const bs = boxScores[p.id];
+        if (bs) bs.fatigueEnd = clamp(bs.fatigueEnd - TIMEOUT_FATIGUE_RELIEF, 0, 100);
+      }
+      if (homeHasBall) awayLuck *= 0.5;
+      else homeLuck *= 0.5;
+      scoringRun = 0;
+      lastScoringSide = null;
+      const calledBy = homeHasBall ? homeTeam : awayTeam;
+      playByPlay.push(`Timeout: ${calledBy.city} ${calledBy.name} stop the run.`);
+    }
+
     const offPlan = homeHasBall ? homePlan : awayPlan;
     const defPlan = homeHasBall ? awayPlan : homePlan;
 
@@ -1311,6 +1370,10 @@ export function simulateGame(
       secondsLeft <=
         REGULATION_MINUTES * 60 * (1 - GARBAGE_TIME_POSSESSION_SHARE) &&
       Math.abs(homeScore - awayScore) > GARBAGE_TIME_MARGIN;
+    const clutchTime =
+      !garbageTime &&
+      secondsLeft <= CLUTCH_LINEUP_SECONDS &&
+      Math.abs(homeScore - awayScore) <= CLUTCH_LINEUP_MARGIN;
 
     const rotationPriority = (p: Player) => {
       const bs = boxScores[p.id];
@@ -1344,8 +1407,13 @@ export function simulateGame(
       const eligible = roster.filter((p) => (!p.injury || p.injury.daysRemaining <= 0) &&
         (boxScores[p.id].fouls ?? 0) < FOUL_OUT_COUNT);
       if (eligible.length < 5) return fallback;
-      const score = (p: Player) => p.ratings.overall * 0.7 + p.ratings.offenseIQ * 0.15 +
-        p.ratings.defenseIQ * 0.15 - boxScores[p.id].fatigueEnd * 0.12 -
+      const score = (p: Player) =>
+        p.ratings.overall * 0.55 +
+        p.ratings.offenseIQ * 0.12 +
+        p.ratings.defenseIQ * 0.1 +
+        p.ratings.freeThrow * 0.12 +
+        Math.max(p.ratings.threePoint, p.ratings.midRange, p.ratings.closeRange) * 0.11 -
+        boxScores[p.id].fatigueEnd * 0.12 -
         Math.max(0, (boxScores[p.id].fouls ?? 0) - 4) * 2;
       const remaining = [...eligible].sort((a, b) => score(b) - score(a));
       const unit: Player[] = [];
@@ -1374,15 +1442,15 @@ export function simulateGame(
       }
       rotationAt = poss;
     } else if (rotationAt < 0 || poss - rotationAt >= (rotationMode === 'possession' ? 1 : 4) || garbageTime !== wasGarbage) {
-      const homeProposed = selectActiveLineup(homeRoster, homeTeam.startingLineupIds, boxScores, garbageTime, homeLineupPrep);
-      const awayProposed = selectActiveLineup(awayRoster, awayTeam.startingLineupIds, boxScores, garbageTime, awayLineupPrep);
+      const homeProposed = selectActiveLineup(homeRoster, homeTeam.startingLineupIds, boxScores, garbageTime, homeLineupPrep, clutchTime);
+      const awayProposed = selectActiveLineup(awayRoster, awayTeam.startingLineupIds, boxScores, garbageTime, awayLineupPrep, clutchTime);
       homeUnit = rotationMode === 'possession' || garbageTime !== wasGarbage ? homeProposed : updateUnit(homeUnit, homeProposed);
       awayUnit = rotationMode === 'possession' || garbageTime !== wasGarbage ? awayProposed : updateUnit(awayUnit, awayProposed);
       rotationAt = poss;
       wasGarbage = garbageTime;
     } else {
-      if (foulOut(homeUnit)) homeUnit = selectActiveLineup(homeRoster, homeTeam.startingLineupIds, boxScores, garbageTime, homeLineupPrep);
-      if (foulOut(awayUnit)) awayUnit = selectActiveLineup(awayRoster, awayTeam.startingLineupIds, boxScores, garbageTime, awayLineupPrep);
+      if (foulOut(homeUnit)) homeUnit = selectActiveLineup(homeRoster, homeTeam.startingLineupIds, boxScores, garbageTime, homeLineupPrep, clutchTime);
+      if (foulOut(awayUnit)) awayUnit = selectActiveLineup(awayRoster, awayTeam.startingLineupIds, boxScores, garbageTime, awayLineupPrep, clutchTime);
     }
     const offLineup = homeHasBall ? homeUnit : awayUnit;
     const defLineup = homeHasBall ? awayUnit : homeUnit;
@@ -1408,6 +1476,14 @@ export function simulateGame(
       } else {
         awayScore += pts;
         awayQuarterScores[quarterCursor] += pts;
+      }
+      if (pts > 0) {
+        const side: 'home' | 'away' = homeHasBall ? 'home' : 'away';
+        if (lastScoringSide === side) scoringRun += pts;
+        else {
+          lastScoringSide = side;
+          scoringRun = pts;
+        }
       }
     };
 
@@ -1495,7 +1571,7 @@ export function simulateGame(
     };
     // A foul is useful when the defense is behind and time is running out.
     // Avoid fouling when a normal stop can still preserve several possessions.
-    const foulChance = secondsLeft <= 35 && offenseLead >= 1 && offenseLead <= 8
+    const foulChance = secondsLeft <= 35 && offenseLead >= 1 && offenseLead <= 12
       ? (offenseLead >= 4 ? 0.82 : secondsLeft <= 20 ? 0.56 : 0.12)
       : 0;
     if (foulChance > 0 && Math.random() < foulChance) {
@@ -1666,16 +1742,21 @@ export function simulateGame(
     }
 
     // 4. Select shot zone & resolve shot attempt. The offense's style dial
-    // and the defense's funnel both reshape the shot distribution.
-    const trailingLate = secondsLeft <= 25 && offenseLead < 0 && offenseLead >= -3;
-    const zone = buzzerHeave || (trailingLate && offenseLead === -3 && Math.random() < 0.85)
-      ? 'three'
-      : chooseShotZone(
-      shooter,
-      boxScores[shooter.id].fatigueEnd,
-      offPlan.threeWMult * defPlan.funnelThree * THREE_VOLUME_SCALE,
-      offPlan.insideWMult * defPlan.funnelInside
-    );
+    // and the defense's funnel both reshape the shot distribution. Late and
+    // trailing, the score decides the shot: down 3+ hunt threes, down 1-2
+    // take the higher-percentage two.
+    const trailingLate = secondsLeft <= 30 && offenseLead < 0 && offenseLead >= -8;
+    const needThree = trailingLate && offenseLead <= -3;
+    const needQuickTwo = trailingLate && offenseLead >= -2;
+    const zone =
+      buzzerHeave || (needThree && Math.random() < (offenseLead === -3 ? 0.85 : 0.7))
+        ? 'three'
+        : chooseShotZone(
+            shooter,
+            boxScores[shooter.id].fatigueEnd,
+            offPlan.threeWMult * defPlan.funnelThree * THREE_VOLUME_SCALE * (needQuickTwo ? 0.55 : 1),
+            offPlan.insideWMult * defPlan.funnelInside * (needQuickTwo ? 1.15 : 1)
+          );
     const pointsValue = zone === 'three' ? 3 : 2;
 
     // Tactical matchup counters, all relative to both rosters' ratings:

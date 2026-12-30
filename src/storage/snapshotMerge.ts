@@ -224,7 +224,21 @@ function opsConflict(local: DiffOp[], remote: DiffOp[]): boolean {
 
 /** Applies diff ops onto `root` in place (root must be a private clone). */
 function applyOps(root: unknown, ops: DiffOp[]): void {
-  for (const op of ops) {
+  // Trailing array deletes are generated in ascending index order; applying
+  // them in that order shifts later indexes and misses the last delete. Run
+  // numeric-index deletes first, highest index first, before any other op.
+  const isIndexDelete = (op: DiffOp) =>
+    op.kind === 'delete' && typeof op.path[op.path.length - 1] === 'number';
+  const ordered = [...ops].sort((a, b) => {
+    const aIdx = isIndexDelete(a);
+    const bIdx = isIndexDelete(b);
+    if (aIdx && bIdx) {
+      return (b.path[b.path.length - 1] as number) - (a.path[a.path.length - 1] as number);
+    }
+    if (aIdx !== bIdx) return aIdx ? -1 : 1;
+    return 0;
+  });
+  for (const op of ordered) {
     if (op.path.length === 0) continue;
     let cur = root as Record<string, unknown> | unknown[];
     for (let i = 0; i < op.path.length - 1; i++) {

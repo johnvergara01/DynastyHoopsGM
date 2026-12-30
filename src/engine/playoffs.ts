@@ -1,5 +1,6 @@
 import { GameInjuryEvent, GameSimulationResult, simulateGame } from './simulateGame';
 import { playoffAdjustedRoster } from './playoffCoaching';
+import { matchupStrategy, profileForRotation } from './teamStyle';
 import { isTwoWayPlayer } from './twoWay';
 import {
   forfeitWinScore,
@@ -417,13 +418,32 @@ export function simulatePlayoffDay(
     } else {
       // Coaches tighten the rotation for playoff games; a team trailing in
       // the series (or reeling from a blowout) leans on its top players even
-      // harder. Adjusted copies keep the stored rotation untouched.
-      const sim = simulateGame(
-        homeTeam,
-        awayTeam,
-        playoffAdjustedRoster(homeId, homeRoster, series),
-        playoffAdjustedRoster(awayId, awayRoster, series)
-      );
+      // harder. Adjusted copies keep the stored rotation untouched. CPU teams
+      // also adapt their scheme to the series opponent.
+      const homeAdjusted = playoffAdjustedRoster(homeId, homeRoster, series);
+      const awayAdjusted = playoffAdjustedRoster(awayId, awayRoster, series);
+      const homeProfile = profileForRotation(homeAdjusted);
+      const awayProfile = profileForRotation(awayAdjusted);
+      const cpuSeriesTeam = (
+        team: Team,
+        ownProfile: ReturnType<typeof profileForRotation>,
+        opponentProfile: ReturnType<typeof profileForRotation>,
+        opponent: Team
+      ): Team =>
+        !team.ownerUserId || Boolean(team.cpuAutopilot)
+          ? {
+              ...team,
+              strategy: matchupStrategy(
+                team.strategy,
+                ownProfile,
+                opponentProfile,
+                opponent.strategy
+              ),
+            }
+          : team;
+      const homeSimTeam = cpuSeriesTeam(homeTeam, homeProfile, awayProfile, awayTeam);
+      const awaySimTeam = cpuSeriesTeam(awayTeam, awayProfile, homeProfile, homeTeam);
+      const sim = simulateGame(homeSimTeam, awaySimTeam, homeAdjusted, awayAdjusted);
       results[gameId] = sim;
       if (sim.injuries) allInjuries.push(...sim.injuries);
       homeScore = sim.homeScore;

@@ -3,7 +3,6 @@ import {
   Alert,
   AppState,
   Platform,
-  StyleSheet,
   useColorScheme,
   View,
 } from 'react-native';
@@ -11,6 +10,15 @@ import { useFonts, BebasNeue_400Regular } from '@expo-google-fonts/bebas-neue';
 import { DisplayText, Text } from './src/components/AppText';
 import { Icon, Reveal, Skeleton } from './src/components/ui';
 import { SettingsModal } from './src/components/SettingsModal';
+import { EMPTY_IDS, claimTeamForGm, releaseTeamClaim } from './src/app/teamClaims';
+import { AppSettingsModal, type SettingsCloudActions } from './src/app/AppSettingsModal';
+import {
+  accessAlertTitle,
+  membershipFailureDecision,
+  prepareManualSync,
+  skipCloudCheck,
+} from './src/app/cloudAccessFlow';
+import { makeStyles } from './src/app/appStyles';
 import { MultiplayerActionInbox } from './src/components/MultiplayerActionInbox';
 import { getMultiplayerActions } from './src/engine/multiplayerActions';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -27,7 +35,7 @@ import {
   toggleStarter,
 } from './src/engine/gmActions';
 import type { TradeFinderPackage } from './src/engine/gmActions';
-import { getTradeableDraftPicks, syncDraftOrderWithPicks } from './src/engine/draft';
+import { draftPickMarket, getTradeableDraftPicks, syncDraftOrderWithPicks } from './src/engine/draft';
 import {
   canAdvanceLeagueTime,
   ensureLeagueCommissioner,
@@ -197,35 +205,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   buildTheme,
   THEME_STORAGE_KEY,
-  Theme,
   ThemeContext,
   ThemeMode,
 } from './src/theme';
-
-/** Stable empty defaults so memoized screens do not rebuild on every render. */
-const EMPTY_IDS: string[] = [];
-
-/** Removes an alerts token from a team (the device that registered it no longer manages it). */
-function dropPushToken(team: Team): Team {
-  if (!team.draftPushToken) return team;
-  const copy = { ...team };
-  delete copy.draftPushToken;
-  return copy;
-}
-
-/** Claims a team for this GM; old owner's alerts token and draft watchlist are cleared. */
-function claimTeamForGm(team: Team, gmId: string): Team {
-  if (team.ownerUserId === gmId) return team;
-  return { ...releaseTeamClaim(team), ownerUserId: gmId };
-}
-
-/** Releases a GM's claim and clears private data tied to the old device/owner. */
-function releaseTeamClaim(team: Team): Team {
-  const released: Team = { ...team, ownerUserId: null };
-  delete released.draftPushToken;
-  delete released.draftWatchlistIds;
-  return released;
-}
 
 export default function App() {
   const [fontsLoaded, fontError] = useFonts({ BebasNeue_400Regular });
@@ -249,6 +231,7 @@ export default function App() {
   const busyRef = useRef(false);
   const simulatingRef = useRef(false);
   const snapshotRef = useRef<LeagueSnapshot | null>(null);
+  const respondToOfferRef = useRef<(accept: boolean) => { ok: boolean; error?: string }>(() => ({ ok: true }));
   const boxScoresRef = useRef<Record<string, GameSimulationResult>>({});
   const [playerId, setPlayerId] = useState<string | null>(null);
   const playerIdRef = useRef<string | null>(null);
@@ -381,7 +364,8 @@ export default function App() {
       onBoxScores: (boxes) => setBoxScores(boxes),
       onBoxScoreIds: (ids) => setBoxScoreIds(ids),
       onOfflineChange: setCloudOffline,
-      onAccessError: (message) => appAlert('League Unavailable', message),
+      // PersistController owns access-failure state; this only shows the alert.
+      onAccessError: (message, code) => appAlert(accessAlertTitle(code), message),
       setUnsyncedFlag: (leagueId) => setUnsyncedCloudFlag(leagueId),
       onLocalSaved: (saved) => {
         void recordLeagueSlotMeta(activeSlotIdRef.current, saved).then(() =>
@@ -497,7 +481,8 @@ export default function App() {
    */
   const ensureCloudAccess = useCallback(
     async (
-      snap: LeagueSnapshot
+      snap: LeagueSnapshot,
+      force = false
     ): Promise<{ ok: boolean; snapshot: LeagueSnapshot; reason?: string; message?: string }> => {
       if (!leagueSyncsToCloud(snap) || snap.players.length === 0) {
         return { ok: true, snapshot: snap };
@@ -510,27 +495,33 @@ export default function App() {
           return { ok: false, snapshot: cur, reason: 'pending', message: retried.error };
         }
       }
+      // Terminal membership results (deleted, removed, denied) are owned by
+      // PersistController: polls do not repeat an alert, permanent codes block
+      // cloud work, and a manual Sync passes force=true to check again and
+      // allow one new alert.
+      const dead = controller.deadLeagueInfo(cur.league.id);
+      if (skipCloudCheck(dead, force) && dead) {
+        return { ok: false, snapshot: cur, reason: dead.code, message: dead.message };
+      }
       const gmId = playerIdRef.current ?? (await getOrCreatePlayerId());
       const membership = await ensureLeagueMembership(cur.league.id, gmId);
       if (!membership.ok) {
-        if (membership.code === 'needs_password') {
-          if (rejoinSuppressedRef.current !== cur.league.id) {
-            setRejoinPrompt({ leagueId: cur.league.id });
-          }
-        } else if (
-          membership.code === 'access_removed' ||
-          membership.code === 'access_denied' ||
-          membership.code === 'not_found'
-        ) {
-          appAlert('League Access', membership.message);
-        } else if (membership.code === 'offline' || membership.code === 'session_failed') {
+        const decision = membershipFailureDecision(membership.code, {
+          rejoinSuppressed: rejoinSuppressedRef.current === cur.league.id,
+        });
+        if (decision === 'report') {
+          controller.reportAccessFailure(cur.league.id, membership.code, membership.message);
+        } else if (decision === 'rejoin') {
+          setRejoinPrompt({ leagueId: cur.league.id });
+        } else if (decision === 'offline') {
           setCloudOffline(true);
         }
         return { ok: false, snapshot: cur, reason: membership.code, message: membership.message };
       }
+      controller.clearAccessFailure(cur.league.id);
       return { ok: true, snapshot: cur };
     },
-    [retryPendingLeagueCreation]
+    [retryPendingLeagueCreation, controller]
   );
 
   // Server-day catch-up, known box-score ids and the box-score id setter.
@@ -542,11 +533,12 @@ export default function App() {
     async (
       snap: LeagueSnapshot,
       boxes: Record<string, GameSimulationResult>,
-      onProgress?: (label: string) => void
+      onProgress?: (label: string) => void,
+      forceAccess = false
     ) => {
       let startSnap = snap;
       if (leagueSyncsToCloud(startSnap) && startSnap.players.length > 0) {
-        const access = await ensureCloudAccess(startSnap);
+        const access = await ensureCloudAccess(startSnap, forceAccess);
         startSnap = access.snapshot;
         if (!access.ok) {
           // Keep real server time so a removed/denied member is not shown as
@@ -592,6 +584,13 @@ export default function App() {
         }
       }
       const res = await rawCatchUpServerDays(startSnap, boxes, onProgress);
+      if (res.accessError) {
+        // Record the terminal result (alert once; a manual Sync rechecks) and
+        // discard any simulated days from this blocked batch.
+        const code = res.accessErrorCode ?? 'access_denied';
+        controller.reportAccessFailure(startSnap.league.id, code, res.accessError);
+        return { ...res, daysSimulated: 0, accessBlocked: true };
+      }
       void recordLeagueSlotMeta(activeSlotIdRef.current, res.snapshot);
       return res;
     },
@@ -703,7 +702,11 @@ export default function App() {
   // temporary `pending-...` id never reaches cloud tables. The newest-wins
   // queue, prefs-only debounce and Sync Conflict choice live in the controller.
   const persist = useCallback(
-    async (next: LeagueSnapshot, nextBoxes?: Record<string, GameSimulationResult>) => {
+    async (
+      next: LeagueSnapshot,
+      nextBoxes?: Record<string, GameSimulationResult>,
+      opts?: { auto?: boolean }
+    ) => {
       setLastLocalSaveAt(new Date().toISOString());
       dbg(
         `Save: ${next.league.seasonYear} season, day ${next.league.currentGameDay} (${next.players.length} players)`
@@ -734,7 +737,9 @@ export default function App() {
           }
           effective = retried.snapshot;
         }
-        effective = recordTeamAction(effective, Date.now());
+        // Automatic catch-up saves are not GM actions: only real user actions
+        // refresh the idle-league activity record.
+        if (!opts?.auto) effective = recordTeamAction(effective, Date.now());
       }
       return controller.persist(effective, nextBoxes);
     },
@@ -763,7 +768,8 @@ export default function App() {
     if (!snapshot || !newest) return;
     const key = newsItemKey(newest);
     if (snapshot.newsSeenKey === key) return;
-    void persist({ ...snapshot, newsSeenKey: key });
+    // Passive view state: do not count it as a GM action or reset idle seasons.
+    void persist({ ...snapshot, newsSeenKey: key }, undefined, { auto: true });
   }, [snapshot, persist]);
 
   // Fetch a single game's box score from local storage on demand. Reads the
@@ -1026,7 +1032,7 @@ export default function App() {
           if (finalSnap !== checked.snapshot) {
             // Never push an undealt shell to the cloud — deal first, then sync
             if (finalSnap.players.length > 0) {
-              await persist(finalSnap);
+              await persist(finalSnap, undefined, { auto: true });
             } else {
               await saveLocalSnapshot(finalSnap);
             }
@@ -1125,13 +1131,22 @@ export default function App() {
     onSimComplete: handleSimComplete,
     onSimStopped: (reason, simulatedDays) => {
       if (reason.kind === 'tradeOffer') {
-        // A new CPU trade offer: go to the Trade tab to review it there
-        // instead of accepting or declining from a popup.
+        // A new CPU trade offer: the user can decline it here or open the
+        // Trade tab to view and accept it. Accepting stays on the Trade tab.
         appAlert(
           'New trade offer',
           `Stopped after ${simulatedDays} ${simulatedDays === 1 ? 'day' : 'days'} — ${reason.message}`,
           [
-            { text: 'Later', style: 'cancel' },
+            {
+              text: 'Decline',
+              style: 'cancel',
+              onPress: () => {
+                const res = respondToOfferRef.current(false);
+                if (res && !res.ok && res.error) {
+                  appAlert('Could not decline offer', res.error);
+                }
+              },
+            },
             { text: 'View Offer', onPress: () => setActiveTab('trade') },
           ]
         );
@@ -1215,6 +1230,8 @@ export default function App() {
         const recentBoxes = Object.fromEntries(Object.entries(merged).slice(-120));
         current = { ...current, sharedBoxScores: recentBoxes };
         rememberBoxIds(merged);
+        // Skip to Offseason is a deliberate commissioner action: keep the
+        // default persist so the GM's idle-league activity record refreshes.
         await persist(current, merged);
         if (leagueSyncsToCloud(current) && !current.league.id.startsWith('pending-')) {
           const session = await ensureCloudSession();
@@ -1259,25 +1276,31 @@ export default function App() {
     try {
       await runWithBusy('Syncing with server...', async () => {
       if (controller.conflictPromptOpen) return;
-      // Push an offline change before pulling: a server-managed pull would
-      // otherwise overwrite the local change with the cloud row.
-      if (controller.hasPendingPush()) {
-        await controller.retryPendingPush();
-        // A conflict open here already shows Keep Mine / Load Latest; do not
-        // put an Offline alert on top of it.
-        if (controller.conflictPromptOpen) return;
-        if (controller.hasPendingPush()) {
-          Alert.alert(
-            'Offline',
-            'Could not reach the cloud — your change is saved on this device and will sync when you are back online.'
-          );
-          return;
-        }
+      // Retry a queued offline push before pulling, stop on conflict/alert,
+      // and allow one new access alert for this manual recheck.
+      const gate = await prepareManualSync(
+        {
+          armRecheck: (leagueId) => controller.armAccessRecheck(leagueId),
+          hasPendingPush: () => controller.hasPendingPush(),
+          retryPendingPush: () => controller.retryPendingPush(),
+          conflictPromptOpen: () => controller.conflictPromptOpen,
+          accessAlertCount: () => controller.accessAlertCount,
+        },
+        snapshot.league.id
+      );
+      if (gate === 'conflict' || gate === 'access-alerted') return;
+      if (gate === 'pending-push-failed') {
+        Alert.alert(
+          'Offline',
+          'Could not reach the cloud — your change is saved on this device and will sync when you are back online.'
+        );
+        return;
       }
       const checked = await catchUpServerDays(
         controller.latest ?? snapshotRef.current ?? snapshot,
         boxScoresRef.current ?? boxScores,
-        (label) => setBusyLabel(label)
+        (label) => setBusyLabel(label),
+        true
       );
       controller.setLatest(checked.snapshot);
       setSnapshot(checked.snapshot);
@@ -1299,7 +1322,7 @@ export default function App() {
           'Offline',
           'Server unreachable — the sim advanced on your local clock and progress is saved on this device. Cloud sync resumes automatically when you\u2019re back online.'
         );
-      } else if (checked.daysSimulated > 0) {
+      } else if (checked.daysSimulated > 0 && !checked.accessBlocked) {
         Alert.alert(
           'Server Sync',
           `Advanced ${checked.daysSimulated} game day${checked.daysSimulated === 1 ? '' : 's'}.`
@@ -1470,7 +1493,7 @@ export default function App() {
               setCloudBoxScoreIds(new Set(checked.sharedBoxScoreIds));
             }
             if (checked.saveFailed) alertSaveFailed(checked.saveError);
-            if (checked.daysSimulated > 0) {
+            if (checked.daysSimulated > 0 && !checked.accessBlocked) {
               Alert.alert(
                 'Welcome back',
                 `Simulated ${checked.daysSimulated} game day${checked.daysSimulated === 1 ? '' : 's'} while you were away.`
@@ -1515,6 +1538,7 @@ export default function App() {
         const before = snapshotRef.current;
         if (before && before.players.length > 0) await persist(before);
         await controller.prepareForReplace();
+        controller.clearAllAccessFailures();
         // The multiplayer league always lives in its own namespace.
         const mpNs = nsForSlot(MP_SLOT_ID);
         setActiveStorageNamespace(mpNs);
@@ -1603,6 +1627,8 @@ export default function App() {
             }),
           };
         }
+        // Rejoining clears any cached access failure for this league.
+        controller.clearAccessFailure(joined.league.id);
         controller.cancelScheduledPush();
         controller.setLatest(joined);
         setSnapshot(joined);
@@ -1733,6 +1759,7 @@ export default function App() {
         await clearLocalBoxScores();
         controller.setLatest(localRestored);
         controller.resetCloudState();
+        controller.clearAllAccessFailures();
         setPendingCreationState(false);
         setSnapshot(localRestored);
         setBoxScores({});
@@ -1778,6 +1805,9 @@ export default function App() {
       // "box score available" entries on local leagues.
       setCloudBoxScoreIds(new Set());
       controller.resetCloudState();
+      // The slot being opened may be a different league: drop cached access
+      // failures so its first check runs fresh and can alert again.
+      controller.clearAllAccessFailures();
       let snap = res.snapshot;
       const pendingMatches =
         Boolean(pendingCreation) &&
@@ -1913,6 +1943,7 @@ export default function App() {
     await deleteLeagueSlotData(target);
     const fresh = createLeagueShellSnapshot('Dynasty Hoops GM', 8, 5, false);
     controller.resetCloudState();
+    controller.clearAllAccessFailures();
     setPendingCreationState(false);
     controller.setLatest(fresh);
     setSnapshot(fresh);
@@ -1973,6 +2004,7 @@ export default function App() {
         const cur = snapshotRef.current;
         if (cur && cur.players.length > 0) await persist(cur);
         await controller.prepareForReplace();
+        controller.clearAllAccessFailures();
         const ns = nsForSlot(target);
         setActiveStorageNamespace(ns);
         await deleteLeagueSlotData(target);
@@ -2540,8 +2572,11 @@ export default function App() {
       if (!snapshot) return { ok: false, error: 'League not loaded.' };
       const res = waivePlayerToWire(snapshot, playerId);
       if (res.ok && res.data) {
+        const immediate = Boolean(snapshot.offseason || snapshot.playoffs);
         const next = withNews(res.data, [
-          `You waive ${playerName(snapshot.players, playerId)} (waivers)`,
+          immediate
+            ? `You waive ${playerName(snapshot.players, playerId)}`
+            : `You waive ${playerName(snapshot.players, playerId)} (waivers)`,
         ]);
         offerUndo(snapshot, `Waived ${playerName(snapshot.players, playerId)}`);
         persist(next);
@@ -2706,7 +2741,8 @@ export default function App() {
       const next = current.includes(playerId)
         ? current.filter((id) => id !== playerId)
         : [...current, playerId];
-      persist({ ...snapshot, watchlistIds: next });
+      // Passive view state: do not count it as a GM action or reset idle seasons.
+      persist({ ...snapshot, watchlistIds: next }, undefined, { auto: true });
     },
     [snapshot, persist]
   );
@@ -3042,7 +3078,9 @@ export default function App() {
         snapshot.futurePicks ?? [],
         snapshot.league.seasonYear,
         snapshot.league.salaryCap,
-        snapshot.userTeamId
+        snapshot.userTeamId,
+        undefined,
+        draftPickMarket(snapshot)
       );
       if (res.ok && res.data) {
         const abbr = (id: string) => {
@@ -3192,6 +3230,7 @@ export default function App() {
     },
     [snapshot, persist, withNews, playerName, offerUndo]
   );
+  respondToOfferRef.current = handleRespondToTradeOffer;
 
   const themeCtx = useMemo(
     () => ({
@@ -3232,6 +3271,11 @@ export default function App() {
   // (settings, overlays, busy labels) from redoing list scans and sorting.
   const tradeablePicks = useMemo(
     () => (snapshot ? getTradeableDraftPicks(snapshot) : []),
+    [snapshot]
+  );
+  // Draft order (after the lottery) and class strength for the next draft.
+  const tradeDraftMarket = useMemo(
+    () => (snapshot ? draftPickMarket(snapshot) : null),
     [snapshot]
   );
   const unreadNews = useMemo(
@@ -3314,134 +3358,64 @@ export default function App() {
     });
   };
 
+  const settingsCloudActions: SettingsCloudActions = {
+    setPassword: setLeaguePasswordInCloud,
+    listMembers: listLeagueMembers,
+    removeMember: removeLeagueMemberInCloud,
+    unbanMember: unbanLeagueMemberInCloud,
+    releaseTeam: releaseLeagueTeamInCloud,
+    promoteMember: promoteLeagueMemberInCloud,
+  };
+
   const settingsModal = (
-    <SettingsModal
+    <AppSettingsModal
       visible={settingsOpen}
       onClose={() => setSettingsOpen(false)}
       snapshot={snapshot}
-      hasLeague={snapshot.players.length > 0}
-      isCloudConfigured={isSupabaseConfigured}
-      cloudOffline={cloudOffline}
-      isSyncing={simulating}
-      onSyncServer={() => void handleSyncServer()}
-      onJoinCloudLeague={showMainMenu ? handleJoinLeagueFromMenu : handleJoinCloudLeague}
-      pendingCloudCreation={pendingCloudCreation}
-      onSetLeaguePassword={
-        leagueSyncsToCloud(snapshot) && !pendingCloudCreation
-          ? async (password) => {
-              const res = await setLeaguePasswordInCloud(snapshot.league.id, password);
-              return { ok: res.ok, error: res.error };
-            }
-          : undefined
-      }
-      onListLeagueMembers={
-        leagueSyncsToCloud(snapshot) && !pendingCloudCreation
-          ? async () => {
-              const res = await listLeagueMembers(snapshot.league.id);
-              // Show the member's team abbreviation instead of a raw GM id;
-              // membership team_id is only set at join time, before the claim.
-              const teams = snapshotRef.current?.teams ?? [];
-              const members = (res.members ?? []).map((m) => {
-                const team = m.gm_id
-                  ? teams.find((t) => t.ownerUserId === m.gm_id)
-                  : undefined;
-                return team ? { ...m, team_id: team.abbreviation } : m;
-              });
-              return { ok: res.ok, members, error: res.error };
-            }
-          : undefined
-      }
-      onRemoveLeagueMember={
-        leagueSyncsToCloud(snapshot) && !pendingCloudCreation
-          ? async (userId) => {
-              const leagueId = snapshot.league.id;
-              const res = await removeLeagueMemberInCloud(leagueId, userId);
-              if (res.ok) await refreshActiveCloudLeague(leagueId);
-              return { ok: res.ok, error: res.error };
-            }
-          : undefined
-      }
-      onUnbanLeagueMember={
-        leagueSyncsToCloud(snapshot) && !pendingCloudCreation
-          ? async (userId) => {
-              const res = await unbanLeagueMemberInCloud(snapshot.league.id, userId);
-              return { ok: res.ok, error: res.error };
-            }
-          : undefined
-      }
-      onReleaseLeagueTeam={
-        leagueSyncsToCloud(snapshot) && !pendingCloudCreation
-          ? async (teamId) => {
-              const leagueId = snapshot.league.id;
-              const res = await releaseLeagueTeamInCloud(leagueId, teamId);
-              if (res.ok) await refreshActiveCloudLeague(leagueId);
-              return { ok: res.ok, error: res.error };
-            }
-          : undefined
-      }
-      onPromoteLeagueMember={
-        leagueSyncsToCloud(snapshot) && !pendingCloudCreation
-          ? async (userId) => {
-              const leagueId = snapshot.league.id;
-              const res = await promoteLeagueMemberInCloud(leagueId, userId);
-              // The transfer transaction updates state_json.commissionerUserId
-              // and bumps rev atomically; pull the fresh row instead of pushing
-              // a second copy from the old commissioner's device.
-              if (res.ok) await refreshActiveCloudLeague(leagueId);
-              return { ok: res.ok, error: res.error };
-            }
-          : undefined
-      }
-      onSelectUserTeam={handleSelectUserTeam}
-      teamPickerSignal={teamPickerNonce}
       playerId={playerId}
-      onDraftPushToken={handleDraftPushToken}
-      onClockCommand={handleClockCommand}
-      onDraftTimerMinutes={leagueSyncsToCloud(snapshot)
-        ? (minutes) => {
-            const res = setLeagueDraftTimerMinutes(snapshot, minutes, playerId);
-            if (res.ok && res.snapshot) void persist(res.snapshot);
-            else if (res.error) Alert.alert('League Settings', res.error);
-          }
-        : undefined}
-      onInactivitySeasons={leagueSyncsToCloud(snapshot)
-        ? (seasons) => {
-            const res = setLeagueInactivitySeasons(snapshot, seasons, playerId);
-            if (res.ok && res.snapshot) void persist(res.snapshot);
-            else if (res.error) Alert.alert('League Settings', res.error);
-          }
-        : undefined}
-      stopOnEvents={appSettings.stopSimOnEvents}
-      onToggleStopOnEvents={(v) => updateAppSetting('stopSimOnEvents', v)}
-      autoSimAway={appSettings.autoSimWhileAway}
-      onToggleAutoSimAway={handleToggleAutoSimAway}
-      onSimIntervalHours={
-        !leagueSyncsToCloud(snapshot) && !snapshot.league.serverManagedClock
-          ? handleSimIntervalChange
-          : undefined
-      }
-      onReplayHubTour={handleReplayHubTour}
-      onRestoreSnapshot={handleRestoreSnapshot}
-      onDebugAdvanceDays={handleDebugAdvanceDays}
-      onDebugSkipToOffseason={
-        !leagueSyncsToCloud(snapshot) || isLeagueCommissioner(snapshot, playerId)
-          ? () => void handleDebugSkipToOffseason()
-          : undefined
-      }
-      lastLocalSaveAt={lastLocalSaveAt}
-      debugLog={debugLog}
-      onBackToMainMenu={
-        showMainMenu
-          ? undefined
-          : () => {
-              setSettingsOpen(false);
-              setShowMainMenu(true);
-            }
-      }
-      fromMainMenu={showMainMenu}
+      teamPickerSignal={teamPickerNonce}
+      cloud={{
+        configured: isSupabaseConfigured,
+        synced: leagueSyncsToCloud(snapshot),
+        offline: cloudOffline,
+        syncing: simulating,
+        pendingCreation: pendingCloudCreation,
+        onSyncServer: () => void handleSyncServer(),
+        onJoinLeague: showMainMenu ? handleJoinLeagueFromMenu : handleJoinCloudLeague,
+        getTeams: () => snapshotRef.current?.teams ?? [],
+        onRefreshActiveLeague: refreshActiveCloudLeague,
+        actions: settingsCloudActions,
+      }}
+      league={{
+        onSelectUserTeam: handleSelectUserTeam,
+        onDraftPushToken: handleDraftPushToken,
+        onClockCommand: handleClockCommand,
+        onSaveSnapshot: (next) => void persist(next),
+        onReplayHubTour: handleReplayHubTour,
+        onRestoreSnapshot: handleRestoreSnapshot,
+      }}
+      prefs={{
+        stopOnEvents: appSettings.stopSimOnEvents,
+        onToggleStopOnEvents: (v) => updateAppSetting('stopSimOnEvents', v),
+        autoSimAway: appSettings.autoSimWhileAway,
+        onToggleAutoSimAway: handleToggleAutoSimAway,
+        onSimIntervalChange: handleSimIntervalChange,
+        lastLocalSaveAt,
+      }}
+      debug={{
+        log: debugLog,
+        onAdvanceDays: handleDebugAdvanceDays,
+        onSkipToOffseason: () => void handleDebugSkipToOffseason(),
+      }}
+      navigation={{
+        fromMainMenu: showMainMenu,
+        onBackToMainMenu: () => {
+          setSettingsOpen(false);
+          setShowMainMenu(true);
+        },
+      }}
     />
   );
-
   if (showMainMenu) {
     return (
       <ThemeContext.Provider value={themeCtx}>
@@ -3626,6 +3600,7 @@ export default function App() {
               userTeamId={snapshot.userTeamId}
               salaryCap={snapshot.league.salaryCap}
               seasonYear={snapshot.league.seasonYear}
+              draftMarket={tradeDraftMarket}
               tradeDeadlinePassed={
                 phase !== 'offseason' &&
                 isPastTradeDeadline(snapshot.league, snapshot.schedule)
@@ -3747,60 +3722,3 @@ export default function App() {
     </ThemeContext.Provider>
   );
 }
-
-const makeStyles = (t: Theme) => StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: t.bgDeep,
-  },
-  loadingScreen: {
-    flex: 1,
-    backgroundColor: t.bgDeep,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 24,
-  },
-  loadingCard: {
-    width: '100%',
-    maxWidth: 320,
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: t.card,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: t.border,
-    padding: 20,
-  },
-  loadingBadge: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: t.inset,
-    borderWidth: 1,
-    borderColor: t.goldLight,
-  },
-  loadingTitle: {
-    color: t.brand,
-    fontSize: 28,
-    lineHeight: 32,
-    letterSpacing: 1.5,
-    textAlign: 'center',
-  },
-  loadingSkeleton: {
-    width: '100%',
-    marginTop: 4,
-  },
-  loadingText: {
-    color: t.textMuted,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  body: {
-    flex: 1,
-  },
-  tabReveal: {
-    flex: 1,
-  },
-});

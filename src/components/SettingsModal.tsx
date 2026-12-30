@@ -13,6 +13,7 @@ import { MODE_COPY, onboardingLines, SETTINGS_COPY, shareLeagueMessage } from '.
 import { hapticSelection } from '../app/haptics';
 import { extractLeagueId } from '../utils/leagueId';
 import { isLeagueCommissioner } from '../engine/clockControl';
+import { IDLE_LEAGUE_DELETE_DAYS } from '../engine/teamControl';
 import type { LeagueClockCommand, LeagueSnapshot } from '../engine/types';
 import type { LeagueMemberInfo } from '../storage/cloudSync';
 import { LeagueAccessPanel } from './LeagueAccessPanel';
@@ -286,6 +287,15 @@ export function SettingsModal({
       ? `Last saved: ${syncedTime} (this device)`
       : 'Last saved: Not saved yet (this device)';
   const showOfflineNote = leagueCloud && cloudOffline;
+  // Idle-paused leagues show when the inactivity delete timer expires.
+  const idlePausedMs = snapshot.league.idlePausedAt
+    ? Date.parse(snapshot.league.idlePausedAt)
+    : NaN;
+  const idleDeleteAt = Number.isFinite(idlePausedMs)
+    ? formatSyncTime(
+        new Date(idlePausedMs + IDLE_LEAGUE_DELETE_DAYS * 24 * 60 * 60 * 1000).toISOString()
+      )
+    : null;
 
   const trimmedLeagueId = extractLeagueId(leagueIdInput);
 
@@ -575,6 +585,23 @@ export function SettingsModal({
                   onRegister={(token) => onDraftPushToken(token)}
                   onUnregister={() => onDraftPushToken(null)}
                 />
+              )}
+              {snapshot.league.idlePausedAt && (
+                <View
+                  style={[styles.infoNote, styles.offlineNote]}
+                  accessible
+                  accessibilityRole="alert"
+                  accessibilityLabel="League paused for inactivity. Any GM action or a commissioner resume turns the clock back on."
+                >
+                  <Icon name="alert" size={14} color={theme.warning} />
+                  <Text style={styles.infoNoteText}>
+                    Paused for inactivity — no GM action for a full season. Any GM action or a
+                    commissioner resume turns the clock back on.
+                    {idleDeleteAt
+                      ? ` This league is deleted on ${idleDeleteAt} unless a GM acts.`
+                      : ''}
+                  </Text>
+                </View>
               )}
               {hasLeague && onClockCommand && (
                 <>

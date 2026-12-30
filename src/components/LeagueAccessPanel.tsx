@@ -79,6 +79,10 @@ export function LeagueAccessPanel({
       const res = await action();
       if (res.ok) setNotice(success);
       else setError(res.error ?? 'Request failed.');
+      return res.ok;
+    } catch {
+      setError('Request failed.');
+      return false;
     } finally {
       setBusy(false);
     }
@@ -96,7 +100,10 @@ export function LeagueAccessPanel({
     void run(
       () => onSetPassword(trimmed || null),
       trimmed ? 'League password saved.' : 'League password cleared.'
-    ).then(() => setPassword(''));
+    ).then((ok) => {
+      // Keep the typed password on failure so the GM can correct it.
+      if (ok) setPassword('');
+    });
   };
 
   if (pendingCreation) {

@@ -27,6 +27,7 @@ import {
   TEAM_MODE_INFO,
 } from '../engine/scouting';
 import {
+  DraftPickMarket,
   FutureDraftPick,
   PendingCpuTrade,
   PendingThreeTeamTrade,
@@ -52,6 +53,8 @@ interface TradeScreenProps {
   userTeamId: string;
   salaryCap: number;
   seasonYear?: number;
+  /** Known draft order and class strength for the next draft, when available */
+  draftMarket?: DraftPickMarket | null;
   /** True once the trade deadline has passed — proposing is disabled */
   tradeDeadlinePassed?: boolean;
   /** Regular-season trade deadline game day (undefined during the offseason) */
@@ -133,8 +136,9 @@ function fmtMoney(amount: number): string {
 }
 
 const MODE_DOT: Record<TeamMode, (t: Theme) => string> = {
-  contender: (t) => t.success,
-  bubble: (t) => t.brand,
+  contending: (t) => t.success,
+  buying: (t) => t.brand,
+  selling: (t) => t.warning,
   rebuilding: (t) => t.danger,
 };
 
@@ -145,6 +149,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   userTeamId,
   salaryCap,
   seasonYear = 2026,
+  draftMarket = null,
   tradeDeadlinePassed = false,
   tradeDeadlineDay,
   currentGameDay,
@@ -373,9 +378,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   // change instead of for every picker row on each render.
   const teamModes = useMemo(() => {
     const modes = new Map<string, TeamMode>();
-    for (const t of teams) modes.set(t.id, teamModeOf(t, players));
+    for (const t of teams) {
+      modes.set(t.id, teamModeOf(t, players, { salaryCap, futurePicks }));
+    }
     return modes;
-  }, [teams, players]);
+  }, [teams, players, salaryCap, futurePicks]);
   const thirdRoster = useMemo(
     () =>
       players
@@ -391,8 +398,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     [futurePicks, activeThirdId]
   );
   const scout = useMemo(
-    () => scoutTeam(activePartnerId, teams, players),
-    [activePartnerId, teams, players]
+    () => scoutTeam(activePartnerId, teams, players, { salaryCap, futurePicks }),
+    [activePartnerId, teams, players, salaryCap, futurePicks]
   );
 
   const userRoster = useMemo(
@@ -559,8 +566,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
 
   // Shared trade context for the acceptance check below (built once per preview).
   const tradeCtx = useMemo(
-    () => buildTradeContext(teams, players, previewPicks, seasonYear, salaryCap),
-    [teams, players, previewPicks, seasonYear, salaryCap]
+    () => buildTradeContext(teams, players, previewPicks, seasonYear, salaryCap, draftMarket),
+    [teams, players, previewPicks, seasonYear, salaryCap, draftMarket]
   );
 
   // Match the trade engine's cap math: over-36 deals count for less than the
@@ -736,8 +743,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
 
   // Estimated package values using the same math as the CPU acceptance check
   const pickValue = useCallback(
-    (fp: FutureDraftPick) => evaluateDraftPickTradeValue(fp, teams, seasonYear),
-    [teams, seasonYear]
+    (fp: FutureDraftPick) =>
+      evaluateDraftPickTradeValue(fp, teams, seasonYear, undefined, undefined, draftMarket),
+    [teams, seasonYear, draftMarket]
   );
   const previewPickById = useMemo(
     () => new Map(previewPicks.map((fp) => [fp.id, fp])),
@@ -761,12 +769,12 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         const fp = futurePickById.get(pickId);
         return (
           s +
-          (fp ? evaluatePickSwapValue(fp, activePartnerId, previewPicks, teams, seasonYear) : 0)
+          (fp ? evaluatePickSwapValue(fp, activePartnerId, previewPicks, teams, seasonYear, undefined, draftMarket) : 0)
         );
       }, 0) +
       Object.keys(activePartnerSwaps).reduce((s, pickId) => {
         const fp = futurePickById.get(pickId);
-        return s + (fp ? evaluatePickSwapValue(fp, userTeamId, previewPicks, teams, seasonYear) : 0);
+        return s + (fp ? evaluatePickSwapValue(fp, userTeamId, previewPicks, teams, seasonYear, undefined, draftMarket) : 0);
       }, 0)
     );
   }, [
@@ -784,6 +792,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     teams,
     seasonYear,
     userTeamId,
+    draftMarket,
   ]);
   const partnerValue = useMemo(() => {
     const selected = new Set(partnerSelected);
@@ -797,7 +806,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         .reduce((s, fp) => s + pickValue(previewPickById.get(fp.id) ?? fp), 0) +
       Object.keys(activePartnerSwaps).reduce((s, pickId) => {
         const fp = futurePickById.get(pickId);
-        return s + (fp ? evaluatePickSwapValue(fp, userTeamId, previewPicks, teams, seasonYear) : 0);
+        return s + (fp ? evaluatePickSwapValue(fp, userTeamId, previewPicks, teams, seasonYear, undefined, draftMarket) : 0);
       }, 0)
     );
   }, [
@@ -813,6 +822,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     teams,
     seasonYear,
     userTeamId,
+    draftMarket,
   ]);
   const hasOffer = userValue > 0 && partnerValue > 0;
   // Same acceptance function executeTrade uses (shared engine rule): value
@@ -933,7 +943,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             teams,
             previewPicks,
             seasonYear,
-            salaryCap
+            salaryCap,
+            draftMarket
           ),
     [
       tradeError,
@@ -950,6 +961,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       previewPicks,
       seasonYear,
       salaryCap,
+      draftMarket,
     ]
   );
   const applyCounter = () => {
@@ -1056,8 +1068,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     [futurePicks, threeActiveProtections, threeActiveSwaps]
   );
   const threeTradeCtx = useMemo(
-    () => buildTradeContext(teams, players, threePreviewPicks, seasonYear, salaryCap),
-    [teams, players, threePreviewPicks, seasonYear, salaryCap]
+    () => buildTradeContext(teams, players, threePreviewPicks, seasonYear, salaryCap, draftMarket),
+    [teams, players, threePreviewPicks, seasonYear, salaryCap, draftMarket]
   );
   const threeLegs = useMemo<ThreeTeamLeg[]>(() => {
     if (!threeTeamsValid) return [];
@@ -1959,7 +1971,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           {partnerTeam && (
             <Text style={styles.partnerSelectorSub}>
               {partnerTeam.wins}-{partnerTeam.losses} ·{' '}
-              {TEAM_MODE_INFO[teamModes.get(partnerTeam.id) ?? teamModeOf(partnerTeam, players)].label}
+              {TEAM_MODE_INFO[teamModes.get(partnerTeam.id) ?? teamModeOf(partnerTeam, players, { salaryCap, futurePicks })].label}
             </Text>
           )}
         </View>
@@ -1987,8 +1999,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             <View
               style={[
                 styles.scoutModeBadge,
-                scout.mode === 'contender' && styles.scoutModeContender,
-                scout.mode === 'bubble' && styles.scoutModeBubble,
+                scout.mode === 'contending' && styles.scoutModeContending,
+                scout.mode === 'buying' && styles.scoutModeBuying,
+                scout.mode === 'selling' && styles.scoutModeSelling,
                 scout.mode === 'rebuilding' && styles.scoutModeRebuilding,
               ]}
             >
@@ -2212,7 +2225,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
               {thirdTeam && (
                 <Text style={styles.partnerSelectorSub}>
                   Partner 2 · {thirdTeam.wins}-{thirdTeam.losses} ·{' '}
-                  {TEAM_MODE_INFO[teamModes.get(thirdTeam.id) ?? teamModeOf(thirdTeam, players)].label}
+                  {TEAM_MODE_INFO[teamModes.get(thirdTeam.id) ?? teamModeOf(thirdTeam, players, { salaryCap, futurePicks })].label}
                 </Text>
               )}
             </View>
@@ -2807,7 +2820,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                   .map((t) => {
                   const active =
                     pickerTarget === 'third' ? t.id === activeThirdId : t.id === activePartnerId;
-                  const mode = teamModes.get(t.id) ?? teamModeOf(t, players);
+                  const mode = teamModes.get(t.id) ?? teamModeOf(t, players, { salaryCap, futurePicks });
                   return (
                     <Pressable
                       key={t.id}
@@ -3365,8 +3378,9 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
   },
-  scoutModeContender: { backgroundColor: t.successSoft },
-  scoutModeBubble: { backgroundColor:t.warningSoft },
+  scoutModeContending: { backgroundColor: t.successSoft },
+  scoutModeBuying: { backgroundColor: t.accentSoft },
+  scoutModeSelling: { backgroundColor: t.warningSoft },
   scoutModeRebuilding: { backgroundColor: t.dangerSoft },
   scoutModeText: {
     color: t.text,

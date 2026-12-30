@@ -1,3 +1,4 @@
+import { recordOwnerAction } from './teamAction';
 import type { LeagueClockCommand, LeagueSnapshot } from './types';
 
 /** Pause or resume the operator-managed clock, preserving outstanding deadlines. */
@@ -214,7 +215,10 @@ export function applyClockCommand(snapshot: LeagueSnapshot, nowMs: number): Appl
     if (command.action === 'pause') {
       next = setClockPaused(next, true, nowMs);
     } else if (command.action === 'resume') {
-      next = setClockPaused(next, false, nowMs);
+      // Resuming is a GM action: refresh the requester's action record (and
+      // return control to them) so an idle-paused league is not paused again
+      // on the next tick.
+      next = recordOwnerAction(setClockPaused(next, false, nowMs), command.requestedBy, nowMs);
     } else if (command.action === 'advance') {
       advance = true;
     } else if (command.action === 'fastForward') {

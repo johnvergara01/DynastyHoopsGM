@@ -8,6 +8,7 @@ import type {
   LeagueSnapshot,
   Player,
   PlayerInjury,
+  PlayerMotivation,
   PlayerRatings,
   Position,
   SeasonStats,
@@ -78,6 +79,7 @@ export interface PlayerOpts {
   injury?: PlayerInjury | null;
   history?: InjuryHistoryEntry[];
   jersey?: number;
+  motivation?: PlayerMotivation;
 }
 
 export function makePlayer(o: PlayerOpts): Player {
@@ -103,6 +105,7 @@ export function makePlayer(o: PlayerOpts): Player {
     seasonStats: zeroStats(),
     injury: o.injury ?? null,
     injuryHistory: o.history ?? [],
+    ...(o.motivation ? { motivation: o.motivation } : {}),
   };
 }
 

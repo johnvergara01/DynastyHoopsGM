@@ -16,7 +16,7 @@ import {
   teamModeOf,
   type TradeBlockEntry,
 } from '../src/engine/scouting';
-import type { Player, Team } from '../src/engine/types';
+import type { FutureDraftPick, Player, Team } from '../src/engine/types';
 import { makePlayer, makeTeam, type PlayerOpts } from './helpers';
 
 /** Standard cheap, non-expiring test player (no contract-noise scores). */
@@ -44,24 +44,24 @@ function player(
 // ---------------------------------------------------------------------------
 
 test('teamModeOf: record fallback uses win% thresholds only with 10+ games played', () => {
-  assert.equal(teamModeOf(makeTeam('A', { wins: 58, losses: 42 })), 'contender');
-  assert.equal(teamModeOf(makeTeam('B', { wins: 57, losses: 43 })), 'bubble');
+  assert.equal(teamModeOf(makeTeam('A', { wins: 58, losses: 42 })), 'contending');
+  assert.equal(teamModeOf(makeTeam('B', { wins: 57, losses: 43 })), 'buying');
   assert.equal(teamModeOf(makeTeam('C', { wins: 42, losses: 58 })), 'rebuilding');
-  assert.equal(teamModeOf(makeTeam('D', { wins: 43, losses: 57 })), 'bubble');
+  assert.equal(teamModeOf(makeTeam('D', { wins: 43, losses: 57 })), 'selling');
 
-  // Fewer than 10 games played: always bubble, even undefeated / winless.
-  assert.equal(teamModeOf(makeTeam('E', { wins: 9, losses: 0 })), 'bubble');
-  assert.equal(teamModeOf(makeTeam('F', { wins: 0, losses: 9 })), 'bubble');
+  // Fewer than 10 games played still uses the record when no roster is given.
+  assert.equal(teamModeOf(makeTeam('E', { wins: 9, losses: 0 })), 'contending');
+  assert.equal(teamModeOf(makeTeam('F', { wins: 0, losses: 9 })), 'rebuilding');
 
   // An empty player list falls back to the record.
-  assert.equal(teamModeOf(makeTeam('G', { wins: 60, losses: 20 }), []), 'contender');
+  assert.equal(teamModeOf(makeTeam('G', { wins: 60, losses: 20 }), []), 'contending');
 });
 
 test('teamModeOf: roster strength drives the early read before 10 games', () => {
   const strongRoster = Array.from({ length: 8 }, (_, i) => player(`s${i}`, 'STR', 'SF', 85));
   const strong = makeTeam('STR', { wins: 0, losses: 0 });
-  assert.equal(teamModeOf(strong, strongRoster), 'contender');
-  assert.equal(getTeamDirection('STR', [strong], strongRoster)?.mode, 'contender');
+  assert.equal(teamModeOf(strong, strongRoster), 'contending');
+  assert.equal(getTeamDirection('STR', [strong], strongRoster)?.mode, 'contending');
 
   const weakRoster = Array.from({ length: 8 }, (_, i) => player(`w${i}`, 'WEA', 'SF', 65));
   const weak = makeTeam('WEA', { wins: 0, losses: 0 });
@@ -70,8 +70,14 @@ test('teamModeOf: roster strength drives the early read before 10 games', () => 
 
   const midRoster = Array.from({ length: 8 }, (_, i) => player(`m${i}`, 'MID', 'SF', 78));
   const mid = makeTeam('MID', { wins: 0, losses: 0 });
-  assert.equal(teamModeOf(mid, midRoster), 'bubble');
-  assert.equal(getTeamDirection('MID', [mid], midRoster)?.mode, 'bubble');
+  assert.ok(
+    ['buying', 'selling'].includes(teamModeOf(mid, midRoster)),
+    `mid roster must be buying or selling, got ${teamModeOf(mid, midRoster)}`
+  );
+  assert.equal(
+    getTeamDirection('MID', [mid], midRoster)?.mode,
+    teamModeOf(mid, midRoster)
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -102,10 +108,10 @@ test('scoutTeam: report shape and untouchables stay off the trade block', () => 
   const report = scoutTeam('WIN', [team], roster);
   assert.ok(report);
   assert.equal(report.team.id, 'WIN');
-  assert.equal(report.mode, 'contender');
-  assert.equal(report.modeLabel, TEAM_MODE_INFO.contender.label);
+  assert.equal(report.mode, 'contending');
+  assert.equal(report.modeLabel, TEAM_MODE_INFO.contending.label);
   // 50 games played: no early-read prefix.
-  assert.equal(report.summary, TEAM_MODE_INFO.contender.summary);
+  assert.equal(report.summary, TEAM_MODE_INFO.contending.summary);
 
   const dir = getTeamDirection('WIN', [team], roster);
   assert.ok(dir);
@@ -154,12 +160,12 @@ test('scoutTeam: early-season reports use the roster-strength prior and say so',
   const early: Team = { ...team, wins: 0, losses: 0 };
   const report = scoutTeam('WIN', [early], roster);
   assert.ok(report);
-  assert.equal(report.mode, 'contender');
+  assert.equal(report.mode, 'contending');
   assert.ok(
     report.summary.startsWith('Early read — projected from roster strength. '),
     report.summary
   );
-  assert.ok(report.summary.endsWith(TEAM_MODE_INFO.contender.summary));
+  assert.ok(report.summary.endsWith(TEAM_MODE_INFO.contending.summary));
 });
 
 test('scoutTeam: returns null for an unknown team or an empty roster', () => {
@@ -195,7 +201,10 @@ test('scoutTeam: a secondary position creates a logjam on the trade block', () =
   ];
   const report = scoutTeam('BUB', [team], roster);
   assert.ok(report);
-  assert.equal(report.mode, 'bubble', 'fixture must not be a contender/rebuilding mode');
+  assert.ok(
+    ['buying', 'selling'].includes(report.mode),
+    `fixture must be buying or selling, got ${report.mode}`
+  );
 
   const logsec = report.tradeBlock.find((e) => e.player.id === 'logsec');
   assert.ok(logsec, 'logsec should be on the block because of the logjam');
@@ -227,7 +236,7 @@ test('scoutTeam: a secondary position fills the weakest-position map for trade t
 
   const report = scoutTeam('NEED', [need, sup], [...needRoster, ...supRoster]);
   assert.ok(report);
-  assert.equal(report.mode, 'bubble');
+  assert.ok(['buying', 'selling'].includes(report.mode));
 
   // Only the PG upgrade qualifies: SG is not a hole because bestAtPos('SG') is 85.
   assert.deepEqual(
@@ -290,4 +299,65 @@ test('scoutTeam: rebuilding teams target young, high-potential players league-wi
     assert.equal(t.reason, `${t.player.age}yo · POT ${t.player.ratings.potential}`);
   }
   assert.ok(report.targets.length <= 6);
+});
+
+test('team direction: salary situation and future outlook move the status', () => {
+  const cap = 140_000_000;
+  const rosterFor = (teamId: string, age: number, ovr: number, pot: number, salaryM: number) =>
+    Array.from({ length: 10 }, (_, i) =>
+      player(`${teamId}-${i}`, teamId, ['PG', 'SG', 'SF', 'PF', 'C'][i % 5] as Player['position'], ovr, {
+        age,
+        pot,
+        salaryM,
+        years: 2,
+      })
+    );
+  const youngTeam = makeTeam('Y', { wins: 18, losses: 17 });
+  const oldTeam = makeTeam('O', { wins: 18, losses: 17 });
+  const young = rosterFor('Y', 23, 78, 90, 2.1);
+  const old = rosterFor('O', 34, 78, 78, 18.5); // 185M: over the second apron
+  const picks: FutureDraftPick[] = [2027, 2028, 2029].flatMap((year) => [
+    { id: `own-${year}`, seasonYear: year, round: 1 as const, originalTeamId: 'Y', ownerTeamId: 'Y' },
+    { id: `extra-${year}`, seasonYear: year, round: 1 as const, originalTeamId: 'O', ownerTeamId: 'Y' },
+    { id: `o-${year}`, seasonYear: year, round: 1 as const, originalTeamId: 'O', ownerTeamId: 'O' },
+  ]);
+  const players = [...young, ...old];
+  const yDir = getTeamDirection('Y', [youngTeam, oldTeam], players, { salaryCap: cap, futurePicks: picks });
+  const oDir = getTeamDirection('O', [youngTeam, oldTeam], players, { salaryCap: cap, futurePicks: picks });
+  assert.ok(yDir && oDir);
+  assert.ok(yDir.salaryScore > oDir.salaryScore, 'cap room must beat over-second-apron pay');
+  assert.ok(yDir.futureScore > oDir.futureScore, 'young core and extra firsts must beat old and no extra picks');
+  assert.ok(yDir.statusScore > oDir.statusScore + 0.08, `${yDir.statusScore} vs ${oDir.statusScore}`);
+  const rank: Record<string, number> = { rebuilding: 0, selling: 1, buying: 2, contending: 3 };
+  assert.ok(rank[yDir.mode] > rank[oDir.mode], `${yDir.mode} should outrank ${oDir.mode}`);
+});
+
+test('team direction: roster strength and dead money move the status score', () => {
+  const cap = 140_000_000;
+  const rosterFor = (teamId: string, ovr: number) =>
+    Array.from({ length: 10 }, (_, i) =>
+      player(`${teamId}-${i}`, teamId, ['PG', 'SG', 'SF', 'PF', 'C'][i % 5] as Player['position'], ovr, {
+        age: 27,
+        salaryM: 2.1,
+        years: 2,
+      })
+    );
+  const strongTeam = makeTeam('S', { wins: 18, losses: 17 });
+  const weakTeam = makeTeam('W', { wins: 18, losses: 17 });
+  const strong = rosterFor('S', 82);
+  const weak = rosterFor('W', 70);
+  const players = [...strong, ...weak];
+  const sDir = getTeamDirection('S', [strongTeam, weakTeam], players, { salaryCap: cap });
+  const wDir = getTeamDirection('W', [strongTeam, weakTeam], players, { salaryCap: cap });
+  assert.ok(sDir && wDir);
+  assert.ok(sDir.strength > wDir.strength);
+  assert.ok(sDir.statusScore > wDir.statusScore, `${sDir.statusScore} vs ${wDir.statusScore}`);
+
+  const deadTeam: Team = {
+    ...strongTeam,
+    deadMoney: [{ playerId: 'gone', annualSalary: 25_000_000, yearsRemaining: 2 }],
+  };
+  const deadDir = getTeamDirection('S', [deadTeam, weakTeam], players, { salaryCap: cap });
+  assert.ok(deadDir);
+  assert.ok(deadDir.salaryScore < sDir.salaryScore, 'dead money must lower the salary score');
 });

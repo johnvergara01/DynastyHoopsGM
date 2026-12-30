@@ -7,11 +7,11 @@ import {
   isBlockedFromTeam,
 } from './gmActions';
 import { refusesContract } from './morale';
-import { isTwoWayPlayer } from './twoWayRules';
+import { isTwoWayPlayer, MAX_TWO_WAY_PLAYERS } from './twoWayRules';
 import { addRotationMinutes } from './rotation';
 import type { Player, Team } from './types';
 
-export { isTwoWayPlayer };
+export { isTwoWayPlayer, MAX_TWO_WAY_PLAYERS };
 
 /**
  * Two-way contracts: a low-cost, one-year development deal for a young player.
@@ -22,7 +22,6 @@ export { isTwoWayPlayer };
  *    are separate), but his salary counts against the cap like any other deal;
  *  - a two-way player cannot play in playoff games (regular season is normal).
  */
-export const MAX_TWO_WAY_PLAYERS = 2;
 /** Two-way salary as a share of the non-veteran minimum salary. */
 export const TWO_WAY_SALARY_RATIO = 0.5;
 

@@ -22,6 +22,10 @@ import {
   statsLineFor,
 } from './awardRace';
 import { refusesContract } from './morale';
+import {
+  motivationResignFactor,
+  motivationWantsOutReason,
+} from './motivation';
 import { isTwoWayPlayer } from './twoWayRules';
 import { clampTeamRotationMinutes } from './rotation';
 import { FREE_AGENCY_DAYS, simulateFreeAgencyDay } from './freeAgency';
@@ -34,6 +38,7 @@ import {
   getContractAsk,
   getContractLengthPreference,
   getSalaryFloor,
+  getTeamDirection,
   getTeamPayroll,
   isBlockedFromTeam,
   maxSalaryFor,
@@ -47,6 +52,7 @@ import {
   shouldRetire,
   secondApronLine,
   signFreeAgent,
+  TRADE_STAR_OVR,
 } from './gmActions';
 import { autoCompletePlayoffs } from './leagueDay';
 import { describeSeasonResult, sortStandings } from './playoffs';
@@ -766,12 +772,34 @@ export function* beginOffseasonSteps(
         { ...p, ratings: nextRatings },
         capScaleFor(league.salaryCap)
       );
-      if (isHumanTeam(teams.find((t) => t.id === p.teamId), userTeamId)) {
+      const optionTeam = teams.find((t) => t.id === p.teamId);
+      if (isHumanTeam(optionTeam, userTeamId)) {
         teamOptionIds.push(p.id);
       } else {
         const abbr = abbrOf(teams, p.teamId);
         nextTeamOption = false;
-        if (p.contract.annualSalary <= ask * 1.15) {
+        const direction = optionTeam
+          ? getTeamDirection(
+              optionTeam.id,
+              teams.map((t) =>
+                t.id === optionTeam.id ? { ...t, franchisePlan: undefined } : t
+              ),
+              snapshot.players,
+              { salaryCap: league.salaryCap, futurePicks: snapshot.futurePicks ?? [] }
+            )?.mode
+          : undefined;
+        const askRatio = p.contract.annualSalary / Math.max(1, ask);
+        const youngUpside =
+          p.age <= 25 &&
+          (p.ratings.potential >= 78 || p.ratings.potential - p.ratings.overall >= 3);
+        const developingTeam = direction === 'rebuilding' || direction === 'selling';
+        const winningTeam = direction === 'contending' || direction === 'buying';
+        const pickUp = developingTeam
+          ? askRatio <= 1.15 || (youngUpside && askRatio <= 1.5)
+          : winningTeam
+            ? askRatio <= (youngUpside ? 1.15 : 1.05)
+            : askRatio <= 1.1;
+        if (pickUp) {
           optionNews.push(`${abbr} picks up ${name}'s team option and he stays`);
         } else {
           releasedByOption.add(p.id);
@@ -792,6 +820,7 @@ export function* beginOffseasonSteps(
       yearsPro: getYearsInLeague(p) + (playedThisSeason ? 1 : 0),
       fatigue: 0,
       injury: null,
+      injuryReturnGames: 0,
       // Waivers are a regular-season mechanism; everyone unsigned hits the open market
       onWaivers: false,
       ratings: nextRatings,
@@ -1069,12 +1098,20 @@ export function resignPlayer(
   if (refusesContract(player)) {
     return { ok: false, error: 'He refuses to re-sign because his morale is too low.' };
   }
+  const userTeam = snapshot.teams.find((t) => t.id === snapshot.userTeamId);
+  const wantsOut = motivationWantsOutReason(player, userTeam);
+  if (wantsOut) {
+    return { ok: false, error: `He will not re-sign: ${wantsOut}.` };
+  }
 
   const capScale = capScaleFor(snapshot.league.salaryCap);
   const length = clamp(Math.round(years), 1, 4);
   // Asking price for that length (higher the further it is from what he prefers).
   const baseAsk = getAcceptableSalary(player, capScale, length, 0);
-  const requiredSalary = noTrade ? ntcAdjustedSalary(baseAsk) : baseAsk;
+  const requiredSalary = Math.min(
+    maxSalaryFor(snapshot.league.salaryCap),
+    noTrade ? ntcAdjustedSalary(baseAsk) : baseAsk
+  );
   let salary = requiredSalary;
   if (offerSalary !== undefined) {
     const offered = Math.round(offerSalary / 100_000) * 100_000;
@@ -1132,10 +1169,12 @@ export function resignAllExpiring(snapshot: LeagueSnapshot): ActionResult<League
   if (err) return { ok: false, error: err };
   const off = snapshot.offseason as OffseasonState;
   const capScale = capScaleFor(snapshot.league.salaryCap);
+  const userTeam = snapshot.teams.find((t) => t.id === snapshot.userTeamId);
   const eligible = getUserExpiringPlayers(snapshot).filter(
     (p) =>
       !isBlockedFromTeam(p, snapshot.userTeamId, snapshot.league.seasonYear) &&
-      !refusesContract(p)
+      !refusesContract(p) &&
+      !motivationWantsOutReason(p, userTeam)
   );
   if (eligible.length === 0) {
     return { ok: false, error: 'None of your expiring players will re-sign right now.' };
@@ -1284,12 +1323,28 @@ export function declineTeamOption(
   };
 }
 
-function aiResignProbability(p: Player, team?: Team): number {
-  let prob = clamp(0.35 + (p.ratings.overall - 65) * 0.02, 0.1, 0.95);
-  if (p.age >= 33) prob *= 0.6;
-  if (team?.franchisePlan?.direction === 'rebuilding' && p.age >= 28) prob *= 0.65;
-  if (team?.franchisePlan?.direction === 'contender' && p.ratings.overall >= 80) prob = Math.min(0.98, prob + 0.1);
-  return prob;
+/** Overall rating at which a CPU team treats its expiring player as a star. */
+export const CPU_STAR_RESIGN_OVR = TRADE_STAR_OVR;
+
+function aiResignProbability(p: Player, team?: Team, liveDirection?: string): number {
+  const ovr = p.ratings.overall;
+  const direction = liveDirection ?? team?.franchisePlan?.direction;
+  let prob: number;
+  if (ovr >= CPU_STAR_RESIGN_OVR) {
+    // Stars are the core of a team: keep them in nearly every case. Only age
+    // (33+) or a full rebuild meaningfully lowers the chance.
+    prob = p.age >= 35 ? 0.85 : p.age >= 33 ? 0.92 : 0.98;
+    if (direction === 'rebuilding') prob -= p.age >= 30 ? 0.12 : 0.05;
+    if (direction === 'contending') prob = Math.min(0.99, prob + 0.02);
+  } else {
+    prob = clamp(0.35 + (ovr - 65) * 0.02, 0.1, 0.95);
+    if (p.age >= 33) prob *= 0.6;
+    if (direction === 'rebuilding' && p.age >= 28) prob *= 0.65;
+    if (direction === 'contending' && ovr >= 80) prob = Math.min(0.98, prob + 0.1);
+  }
+  // Motivation moves the odds: money-first players test free agency, loyal
+  // players stay, and security-minded players like a guaranteed deal.
+  return clamp(prob * motivationResignFactor(p), 0.02, 0.99);
 }
 
 /**
@@ -1359,10 +1414,31 @@ function* drawDraftLotterySteps(
       return releaseToFreeAgency(p);
     }
 
-    if (!refusesContract(p) && Math.random() < aiResignProbability(p, team)) {
+    const liveDirection = team
+      ? getTeamDirection(
+          team.id,
+          snapshot.teams.map((t) =>
+            t.id === team.id ? { ...t, franchisePlan: undefined } : t
+          ),
+          snapshot.players,
+          { salaryCap: snapshot.league.salaryCap, futurePicks: snapshot.futurePicks ?? [] }
+        )?.mode
+      : undefined;
+    if (
+      !refusesContract(p) &&
+      !motivationWantsOutReason(p, team) &&
+      Math.random() < aiResignProbability(p, team, liveDirection)
+    ) {
+      const isStar = p.ratings.overall >= CPU_STAR_RESIGN_OVR;
       const prefYears = getContractLengthPreference(p).preferredYears;
-      // Teams sometimes re-sign a player to a shorter deal than he would prefer.
-      const years = prefYears > 1 && Math.random() < 0.3 ? prefYears - 1 : prefYears;
+      // Teams avoid long expensive deals for older players; young core players
+      // and stars keep the length they want.
+      const ageLimitedYears =
+        p.age >= 33 ? 1 : p.age >= 30 ? Math.min(prefYears, 2) : prefYears;
+      const years =
+        !isStar && ageLimitedYears > 1 && Math.random() < 0.3
+          ? ageLimitedYears - 1
+          : ageLimitedYears;
       const rawAsk =
         Math.round(
           (getContractAsk(p, capScaleFor(snapshot.league.salaryCap), years) *
@@ -1370,11 +1446,15 @@ function* drawDraftLotterySteps(
             100_000
         ) * 100_000;
       const ask = Math.min(maxSalaryFor(snapshot.league.salaryCap), rawAsk);
-      if (team && years > 1) {
-        for (let year = 1; year < Math.min(years, 4); year++) {
+      // Second apron (130% of cap) is the hard cap for CPU roster building: a
+      // team over it (or a deal that would push it over) lets a role player
+      // walk unless the new deal is a minimum contract. Stars re-sign on Bird
+      // rights even over the apron (see CPU_STAR_RESIGN_OVR).
+      if (!isStar && team && ask > minimumSalaryFor(p)) {
+        for (let year = 0; year < Math.min(years, 4); year++) {
           const payroll = projectedPayroll(team, snapshot.players, year);
           const apron = secondApronLine(snapshot.league.salaryCap * Math.pow(1.03, year));
-          if (payroll <= apron && payroll + ask > apron) return releaseToFreeAgency(p);
+          if (payroll + ask > apron) return releaseToFreeAgency(p);
         }
       }
       if (p.ratings.overall >= 75) {
@@ -1618,7 +1698,7 @@ export function* startNextSeasonSteps(
   // The new league year starts with the raised cap, so roster moves and CPU
   // trades use it (not the old cap and not the fixed base cap).
   const nextSalaryCap = Math.round(league.salaryCap * 1.03);
-  const aiManaged = runCpuRosterManagement(resetTeams, players, nextSalaryCap, userTeamId);
+  const aiManaged = runCpuRosterManagement(resetTeams, players, nextSalaryCap, userTeamId, snapshot.futurePicks ?? []);
   // Offseason releases enter free agency immediately; guarantees remain on the books.
   const releasedIds = new Set(aiManaged.waivedPlayerIds);
   const releasedPlayers = aiManaged.players.map((p) => releasedIds.has(p.id)
@@ -1671,7 +1751,12 @@ export function* startNextSeasonSteps(
         Date.now() + league.simIntervalHours * 60 * 60 * 1000
       ).toISOString(),
     },
-    teams: cpuDeals.teams,
+    teams: cpuDeals.teams.map((team) => {
+      if (!team.rolePromises) return team;
+      const next = { ...team };
+      delete next.rolePromises;
+      return next;
+    }),
     // Standard-contract escalators (~3%/yr) keep payroll roughly in step with the
     // rising cap; minimum deals ($1M and the $2.1M veteran minimum) stay flat.
     // Deals signed after the last season ended (offseason re-signs, free agency,

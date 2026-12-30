@@ -5,6 +5,11 @@ import { PlayerRatingsBreakdown } from './PlayerRatingsBreakdown';
 import { ModalShell } from './ui';
 import { PlayerPortrait } from './PlayerPortrait';
 import { playerTradeValue } from '../engine/gmActions';
+import {
+  getMotivation,
+  MOTIVATION_DESCRIPTIONS,
+  MOTIVATION_LABELS,
+} from '../engine/motivation';
 import { prospectCeilingRange, scoutedRatings } from '../engine/prospectScouting';
 import { Player, Team } from '../engine/types';
 import { ratingValueColor } from '../utils/grades';
@@ -162,6 +167,12 @@ export function PlayerQuickView({
                   {p.teamId && (
                     <Text style={styles.qvMorale}>
                       Morale {Math.max(0, Math.min(100, Math.round(p.morale ?? 70)))}/100
+                    </Text>
+                  )}
+                  {getMotivation(p) && (
+                    <Text style={styles.qvMorale}>
+                      Motivation: {MOTIVATION_LABELS[getMotivation(p)!]} —{' '}
+                      {MOTIVATION_DESCRIPTIONS[getMotivation(p)!]}
                     </Text>
                   )}
                   {gp > 0 && (

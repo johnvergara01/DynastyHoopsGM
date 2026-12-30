@@ -427,21 +427,88 @@ export function suggestedStrategy(
 }
 
 /**
+ * One-game plan for a CPU team against a specific opponent: nudges the
+ * persistent team style toward the matchup-adjusted suggestion. The caller
+ * uses this for the game only, so the stored strategy does not swing daily.
+ */
+export function matchupStrategy(
+  current: TeamStrategy | undefined,
+  ownProfile: TeamStyleProfile,
+  opponentProfile: TeamStyleProfile,
+  opponentStrategy?: TeamStrategy
+): TeamStrategy {
+  return coachNudge(
+    current,
+    suggestedStrategy(ownProfile, { profile: opponentProfile, strategy: opponentStrategy })
+  );
+}
+
+/**
+ * Small multiplier (about 0.93–1.07) for how well a player's skills fit a
+ * team's offensive and defensive identity. Used in trades, free agency and
+ * the draft so teams value players who fit what they run.
+ */
+export function schemeFitForPlayer(player: Player, strategy?: TeamStrategy): number {
+  if (!strategy) return 1;
+  const r = player.ratings;
+  const norm = (value: number) => clamp((value - 70) / 20, -1, 1);
+  const avg = (...values: number[]) =>
+    values.reduce((sum, v) => sum + v, 0) / values.length;
+  let offFit = 0;
+  switch (offStyleOf(strategy)) {
+    case 'pace-space':
+      offFit = norm(avg(r.threePoint, r.speed, r.stamina));
+      break;
+    case 'motion':
+      offFit = norm(avg(r.passing, r.offenseIQ, r.threePoint));
+      break;
+    case 'heliocentric':
+      offFit = norm(avg(r.ballHandling, r.offenseIQ, Math.max(r.finishing, r.closeRange, r.midRange, r.threePoint)));
+      break;
+    case 'pnr':
+    default:
+      offFit = norm(avg(r.ballHandling, r.finishing, r.closeRange));
+      break;
+  }
+  let defFit = 0;
+  switch (defStyleOf({ strategy })) {
+    case 'switch':
+      defFit = norm(avg(r.perimeterDefense, r.interiorDefense, r.speed));
+      break;
+    case 'drop':
+      defFit = norm(avg(r.interiorDefense, r.blocks, r.defensiveRebounding));
+      break;
+    case 'blitz':
+      defFit = norm(avg(r.steals, r.speed, r.hustle));
+      break;
+    case 'zone':
+    default:
+      defFit = norm(avg(r.defenseIQ, r.interiorDefense, r.defensiveRebounding));
+      break;
+  }
+  return clamp(1 + offFit * 0.035 + defFit * 0.035, 0.93, 1.07);
+}
+
+/**
  * Coaches adapt gradually — moves each axis ~20% toward the roster-fit
- * suggestion per roster-management cycle.
+ * suggestion per roster-management cycle. With `adaptIdentity: false` the
+ * coach keeps the current offensive/defensive identity and only moves the
+ * dials, so a changing roster does not flip the team's style at once.
  */
 export function coachNudge(
   current: TeamStrategy | undefined,
-  suggested: TeamStrategy
+  suggested: TeamStrategy,
+  options: { adaptIdentity?: boolean } = {}
 ): TeamStrategy {
+  const adaptIdentity = options.adaptIdentity !== false;
   const base = current ?? { pace: 50, threePointRate: 50, defensiveScheme: 50 };
   const nudge = (a: number, b: number) => Math.round(a + (b - a) * 0.2);
   const offStyle =
-    suggested.offStyle && suggested.offStyle !== base.offStyle
+    suggested.offStyle && (adaptIdentity || !base.offStyle) && suggested.offStyle !== base.offStyle
       ? suggested.offStyle
       : base.offStyle ?? suggested.offStyle;
   const defStyle =
-    suggested.defStyle && suggested.defStyle !== base.defStyle
+    suggested.defStyle && (adaptIdentity || !base.defStyle) && suggested.defStyle !== base.defStyle
       ? suggested.defStyle
       : base.defStyle ?? suggested.defStyle;
   return {

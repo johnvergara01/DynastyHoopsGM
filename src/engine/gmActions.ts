@@ -1,9 +1,16 @@
 import { scoutedRatings } from './prospectScouting';
-import { FutureDraftPick, PickProtection, Player, PlayerContract, Position, Team } from './types';
+import { DraftPickMarket, FranchiseDirection, FutureDraftPick, PickProtection, Player, PlayerContract, Position, Team } from './types';
 import { pickStateKey } from './pickStateKey';
 import { moraleAskFactor, refusesContract } from './morale';
+import {
+  getMotivation,
+  motivationAskFactor,
+  motivationWantsOutReason,
+  rolePromiseKept,
+} from './motivation';
+import { schemeFitForPlayer } from './teamStyle';
 import { ntcAdjustedSalary, ntcVetoedPlayers } from './noTradeClause';
-import { isTwoWayPlayer } from './twoWayRules';
+import { isTwoWayPlayer, MAX_TWO_WAY_PLAYERS } from './twoWayRules';
 import { sanitizeTradeBlock } from './tradeBlock';
 import { addRotationMinutes, clampTeamRotationMinutes } from './rotation';
 
@@ -410,6 +417,12 @@ export function getContractLengthPreference(player: Player): ContractLengthPrefe
     };
   };
 
+  // Security-minded players always want the longest deal their career
+  // horizon allows (and at least two years when they have that much left).
+  if (getMotivation(player) === 'security' && cap >= 2) {
+    return capped(cap, 2, 'Long-term security');
+  }
+
   if (age <= 24) {
     if (ovr >= 80 && upside >= 6) {
       return capped(roll < 0.5 ? 2 : 3, 2, 'Betting on himself');
@@ -503,8 +516,17 @@ export function getContractAsk(player: Player, capScale = 1, years?: number): nu
     const pref = getContractLengthPreference(player);
     const length = Math.max(1, Math.min(4, Math.round(years)));
     const diff = Math.abs(length - pref.preferredYears);
-    ask = Math.round((ask * (1 + CONTRACT_LENGTH_DEVIATION_PREMIUM * diff)) / 100_000) * 100_000;
+    // Security-minded players charge double for every year away from the
+    // long deal they want.
+    const lengthPremium =
+      getMotivation(player) === 'security'
+        ? CONTRACT_LENGTH_DEVIATION_PREMIUM * 2
+        : CONTRACT_LENGTH_DEVIATION_PREMIUM;
+    ask = Math.round((ask * (1 + lengthPremium * diff)) / 100_000) * 100_000;
   }
+  // Motivation shapes the ask: money-first players ask more, loyal players
+  // give a discount, stat-focused players hold out for a little more.
+  ask = Math.round((ask * motivationAskFactor(player)) / 100_000) * 100_000;
   // Morale nudges the ask by up to ±5% (exactly 1 at the baseline).
   ask = Math.round((ask * moraleAskFactor(player)) / 100_000) * 100_000;
   const maxSalary = Math.round((MAX_SALARY * capScale) / 100_000) * 100_000;
@@ -825,8 +847,39 @@ export function evaluateDraftPickTradeValue(
   currentSeasonYear = 2026,
   players?: Player[],
   /** Optional per-action cache of roster strength by team id (same players array). */
-  strengthCache?: Map<string, number>
+  strengthCache?: Map<string, number>,
+  /** Known draft order and class strength for the pick's draft year. */
+  draftMarket?: DraftPickMarket | null
 ): number {
+  const market =
+    draftMarket && draftMarket.draftYear === pick.seasonYear ? draftMarket : null;
+  const classFactor = market ? market.classStrength : 1;
+  const teamCount = Math.max(2, teams.length);
+  const yearsOut = Math.max(1, pick.seasonYear - currentSeasonYear);
+
+  // Once the lottery has run, value the pick by its final slot and the
+  // strength of the class instead of the projected record.
+  const slot = market?.order?.find(
+    (s) => s.round === pick.round && s.originalTeamId === pick.originalTeamId
+  );
+  if (slot) {
+    const slotInRound =
+      pick.round === 1
+        ? clampNum(slot.pick, 1, teamCount)
+        : clampNum(slot.pick - teamCount, 1, teamCount);
+    // Worst slot = 1, best slot = 0; same curves as the projections below.
+    const badness = 1 - (slotInRound - 1) / Math.max(1, teamCount - 1);
+    const base =
+      pick.round === 1
+        ? 24 + Math.pow(badness, 1.8) * 52
+        : 8 + Math.pow(badness, 1.8) * 18;
+    const discount =
+      pick.round === 1
+        ? Math.max(0.55, 1 - (yearsOut - 1) * 0.08)
+        : Math.max(0.6, 1 - (yearsOut - 1) * 0.07);
+    return base * discount * classFactor;
+  }
+
   const origTeam = teams.find((t) => t.id === pick.originalTeamId);
   let pct = 0.5;
   if (origTeam) {
@@ -844,7 +897,6 @@ export function evaluateDraftPickTradeValue(
       pct = gp > 0 ? origTeam.wins / gp : 0.5;
     }
   }
-  const yearsOut = Math.max(1, pick.seasonYear - currentSeasonYear);
 
   if (pick.round === 1) {
     // Lottery equity dominates: a bad team's 1st (~60-76 pts) is worth roughly
@@ -860,7 +912,6 @@ export function evaluateDraftPickTradeValue(
       // inside the protected range each year. While protected the pick rolls
       // to the next year (same protection) through `throughYear`, then turns
       // into the original team's next-year first (unprotected) or second.
-      const teamCount = Math.max(2, teams.length);
       const projectedSlot = 1 + clampNum((pct - 0.2) / 0.6, 0, 1) * (teamCount - 1);
       const lotterySlots = Math.max(1, Math.round(teamCount * (16 / 30)));
       const boundary = prot.lottery ? lotterySlots : (prot.topN ?? 0);
@@ -877,14 +928,14 @@ export function evaluateDraftPickTradeValue(
         prot.fallback === 'second'
           ? (8 + Math.pow(1 - pct, 1.8) * 18) * Math.max(0.6, 1 - (fbOut - 1) * 0.07)
           : firstValue(lastYear + 1);
-      return ev + stillProtected * fallbackValue;
+      return (ev + stillProtected * fallbackValue) * classFactor;
     }
-    return firstValue(pick.seasonYear);
+    return firstValue(pick.seasonYear) * classFactor;
   }
   // 2nd rounders (~8-26 pts, same shape compressed)
   const base = 8 + Math.pow(1 - pct, 1.8) * 18;
   const discount = Math.max(0.6, 1 - (yearsOut - 1) * 0.07);
-  return base * discount;
+  return base * discount * classFactor;
 }
 
 /** Key for identifying a pick by year, round and original team. */
@@ -935,7 +986,8 @@ export function evaluatePickSwapValue(
   futurePicks: FutureDraftPick[],
   teams: Team[],
   seasonYear: number,
-  players?: Player[]
+  players?: Player[],
+  draftMarket?: DraftPickMarket | null
 ): number {
   if (grantorPick.round !== 1) return 0;
   const ownPick = futurePicks.find(
@@ -950,13 +1002,17 @@ export function evaluatePickSwapValue(
     { ...grantorPick, protection: undefined, swap: undefined },
     teams,
     seasonYear,
-    players
+    players,
+    undefined,
+    draftMarket
   );
   const ownValue = evaluateDraftPickTradeValue(
     { ...ownPick, protection: undefined, swap: undefined },
     teams,
     seasonYear,
-    players
+    players,
+    undefined,
+    draftMarket
   );
   // Option value: the holder only swaps when the granted pick is better.
   return Math.max(0, grantorValue - ownValue) * 0.8;
@@ -1020,22 +1076,33 @@ export type TeamTier = 'title' | 'contender' | 'playoff' | 'playin' | 'rebuild' 
 
 /**
  * Where a team stands this season, derived on the fly (no snapshot state):
- * title/contender/playoff/playin/rebuild/tank, its win-now weight, and the
+ * contending/buying/selling/rebuilding status, its win-now weight, and the
  * players it protects or shops. Used by scouting, valuation, acceptance, CPU
  * trades, CPU offers and the Trade screen, so they all agree.
  */
 export interface TeamDirection {
   teamId: string;
   tier: TeamTier;
-  mode: 'contender' | 'bubble' | 'rebuilding';
+  mode: FranchiseDirection;
   /** 1 = all-in on winning now, ~0 = building for the future */
   winNowWeight: number;
   strength: number;
   blendedPct: number;
+  /** Composite status score: current quality, salary situation, future outlook. */
+  statusScore: number;
+  /** -1 (capped out / dead money) to +1 (cap room and healthy books). */
+  salaryScore: number;
+  /** -1 (old, no picks, thin youth) to +1 (young core and extra picks). */
+  futureScore: number;
   /** Players the team will not move without a star-level return */
   untouchableIds: string[];
   /** Veterans / expiring pieces the team would move */
   shoppingIds: string[];
+}
+
+export interface TeamDirectionOptions {
+  salaryCap?: number;
+  futurePicks?: FutureDraftPick[];
 }
 
 export interface PlayerAssetValues {
@@ -1061,6 +1128,8 @@ export interface TradeContext {
   pickValues: Map<string, number>;
   /** Cached rosterStrength per team for this context's players array. */
   teamStrength?: Map<string, number>;
+  /** Draft order and class strength for the next draft, when known. */
+  draftMarket?: DraftPickMarket | null;
 }
 
 const TIER_WIN_NOW_WEIGHT: Record<TeamTier, number> = {
@@ -1074,21 +1143,116 @@ const TIER_WIN_NOW_WEIGHT: Record<TeamTier, number> = {
 
 function computeTeamDirection(
   team: Team,
-  sortedRoster: Player[]
+  sortedRoster: Player[],
+  options: TeamDirectionOptions = {}
 ): TeamDirection {
+  const cap = options.salaryCap ?? BASE_SALARY_CAP;
+  const futurePicks = options.futurePicks ?? [];
   const strength = rosterStrengthOf(sortedRoster);
   const prior = rosterPriorPct(strength);
   const gp = team.wins + team.losses;
   const blendedPct = (team.wins + prior * EARLY_PRIOR_GAMES) / (gp + EARLY_PRIOR_GAMES);
-  const mode: TeamDirection['mode'] = team.franchisePlan?.direction ??
-    (blendedPct >= 0.58 ? 'contender' : blendedPct <= 0.42 ? 'rebuilding' : 'bubble');
-  let tier: TeamTier;
-  if (mode === 'contender') {
-    tier = blendedPct >= 0.66 || (strength >= 80 && blendedPct >= 0.6) ? 'title' : 'contender';
-  } else if (mode === 'bubble') {
-    tier = blendedPct >= 0.5 ? 'playoff' : 'playin';
+
+  // Current quality: win rate (already blended with the roster-strength
+  // prior) plus a small direct roster-strength term.
+  const strengthPct = rosterPriorPct(strength);
+  const currentScore = 0.9 * blendedPct + 0.1 * strengthPct;
+
+  // Salary situation: cap room is an asset; apron penalties and dead money
+  // limit what the team can add now and next season.
+  const payroll = sortedRoster.reduce(
+    (sum, p) => sum + getContractCapHit(p.contract),
+    0
+  );
+  const dead = (team.deadMoney ?? []).reduce((sum, d) => sum + d.annualSalary, 0);
+  const ratio = cap > 0 ? payroll / cap : 1;
+  let salaryScore: number;
+  if (ratio >= SECOND_APRON_RATIO) {
+    salaryScore = -0.8 - Math.min(0.2, (ratio - SECOND_APRON_RATIO) * 2);
+  } else if (ratio >= FIRST_APRON_RATIO) {
+    salaryScore =
+      -0.45 -
+      Math.min(
+        0.35,
+        ((ratio - FIRST_APRON_RATIO) / (SECOND_APRON_RATIO - FIRST_APRON_RATIO)) * 0.35
+      );
+  } else if (ratio >= 1) {
+    salaryScore = -Math.min(
+      0.45,
+      ((ratio - 1) / (FIRST_APRON_RATIO - 1)) * 0.45
+    );
   } else {
-    tier = blendedPct >= 0.3 ? 'rebuild' : 'tank';
+    salaryScore = Math.min(0.3, ((1 - ratio) / 0.15) * 0.3);
+  }
+  if (cap > 0) salaryScore -= Math.min(0.25, (dead / cap) * 1.5);
+  salaryScore = clampNum(salaryScore, -1, 1);
+
+  // Future outlook: young talent, age of the core, and draft-pick capital.
+  const young = [...sortedRoster]
+    .filter((p) => p.age <= 25)
+    .sort(
+      (a, b) =>
+        b.ratings.potential + b.ratings.overall -
+        (a.ratings.potential + a.ratings.overall)
+    )
+    .slice(0, 4);
+  const youngScore =
+    young.length === 0
+      ? -0.25
+      : clampNum(
+          ((young.reduce((sum, p) => sum + p.ratings.potential, 0) / young.length) - 76) *
+            0.035 +
+            ((young.reduce((sum, p) => sum + p.ratings.overall, 0) / young.length) - 73) *
+              0.02,
+          -0.25,
+          0.5
+        );
+  const core = sortedRoster.slice(0, 5);
+  const coreAge =
+    core.length > 0 ? core.reduce((sum, p) => sum + p.age, 0) / core.length : 28;
+  const ageScore = clampNum((28 - coreAge) * 0.055, -0.45, 0.3);
+  let pickScore = 0;
+  if (futurePicks.length > 0) {
+    const years = new Set(futurePicks.map((fp) => fp.seasonYear)).size;
+    const expected = Math.max(1, years);
+    const teamFirsts = futurePicks.filter(
+      (fp) => fp.ownerTeamId === team.id && fp.round === 1
+    ).length;
+    pickScore = clampNum((teamFirsts - expected) * 0.08, -0.25, 0.3);
+  }
+  const futureScore = clampNum(youngScore + ageScore + pickScore, -1, 1);
+
+  // Salary and future move the status line, but current quality carries the
+  // most weight so a bad team with cap room is not called a contender.
+  const outlook = clampNum(0.55 * futureScore + 0.45 * salaryScore, -1, 1);
+  const statusScore = clampNum(currentScore + 0.14 * outlook, 0, 1);
+
+  // Legacy saves kept 'contender'/'bubble' in franchisePlan; accept them here.
+  const rawPlan = team.franchisePlan?.direction as string | undefined;
+  const planDirection: FranchiseDirection | undefined =
+    rawPlan === 'contender'
+      ? 'contending'
+      : rawPlan === 'bubble'
+        ? undefined
+        : (rawPlan as FranchiseDirection | undefined);
+  const mode: FranchiseDirection =
+    planDirection ??
+    (statusScore >= 0.58
+      ? 'contending'
+      : statusScore >= 0.5
+        ? 'buying'
+        : statusScore > 0.4
+          ? 'selling'
+          : 'rebuilding');
+  let tier: TeamTier;
+  if (mode === 'contending') {
+    tier = statusScore >= 0.66 || (strength >= 80 && statusScore >= 0.6) ? 'title' : 'contender';
+  } else if (mode === 'buying') {
+    tier = 'playoff';
+  } else if (mode === 'selling') {
+    tier = 'playin';
+  } else {
+    tier = statusScore >= 0.3 ? 'rebuild' : 'tank';
   }
   const winNowWeight = TIER_WIN_NOW_WEIGHT[tier];
 
@@ -1098,8 +1262,12 @@ function computeTeamDirection(
   const untouchableIds: string[] = [];
   const shoppingIds: string[] = [];
   for (const p of sortedRoster) {
+    const brokenPromise = rolePromiseKept(p, team) === false;
     let untouchable = false;
-    if (winNowWeight >= 0.6) {
+    if (brokenPromise) {
+      // A broken promise removes the untouchable tag: the player is available.
+      untouchable = false;
+    } else if (winNowWeight >= 0.6) {
       untouchable = starters.includes(p.id) || top5.includes(p.id);
     } else if (winNowWeight <= 0.3) {
       untouchable = p.age <= 24 && (p.ratings.potential >= 82 || p.ratings.overall >= 80);
@@ -1115,6 +1283,8 @@ function computeTeamDirection(
     if (p.contract.yearsRemaining <= 1) score += 2;
     if (winNowWeight <= 0.3 && (p.age >= 27 || p.ratings.overall >= 78)) score += 2;
     if (winNowWeight > 0.3 && p.age >= 28 && p.ratings.overall <= 76) score += 1;
+    // A broken role promise makes the player a trade candidate.
+    if (brokenPromise) score += 3;
     if (score > 0) shoppingIds.push(p.id);
   }
 
@@ -1125,23 +1295,27 @@ function computeTeamDirection(
     winNowWeight,
     strength,
     blendedPct,
+    statusScore,
+    salaryScore,
+    futureScore,
     untouchableIds,
     shoppingIds,
   };
 }
 
-/** Team direction for one team (roster-strength early read + record). */
+/** Team direction for one team (roster-strength early read + record + outlook). */
 export function getTeamDirection(
   teamId: string,
   teams: Team[],
-  players: Player[]
+  players: Player[],
+  options: TeamDirectionOptions = {}
 ): TeamDirection | null {
   const team = teams.find((t) => t.id === teamId);
   if (!team) return null;
   const roster = players
     .filter((p) => p.teamId === team.id)
     .sort((a, b) => b.ratings.overall - a.ratings.overall);
-  return computeTeamDirection(team, roster);
+  return computeTeamDirection(team, roster, options);
 }
 
 /** Precomputes rosters, directions and value caches for one trade evaluation. */
@@ -1150,7 +1324,8 @@ export function buildTradeContext(
   players: Player[],
   picks: FutureDraftPick[] = [],
   seasonYear = 2026,
-  salaryCap = BASE_SALARY_CAP
+  salaryCap = BASE_SALARY_CAP,
+  draftMarket?: DraftPickMarket | null
 ): TradeContext {
   const rosterByTeam = new Map<string, Player[]>();
   for (const t of teams) rosterByTeam.set(t.id, []);
@@ -1164,7 +1339,13 @@ export function buildTradeContext(
   }
   const directionByTeam = new Map<string, TeamDirection>();
   for (const t of teams) {
-    directionByTeam.set(t.id, computeTeamDirection(t, rosterByTeam.get(t.id) ?? []));
+    directionByTeam.set(
+      t.id,
+      computeTeamDirection(t, rosterByTeam.get(t.id) ?? [], {
+        salaryCap,
+        futurePicks: picks,
+      })
+    );
   }
   return {
     teams,
@@ -1179,6 +1360,7 @@ export function buildTradeContext(
     playerValues: new Map(),
     pickValues: new Map(),
     teamStrength: new Map(),
+    draftMarket: draftMarket ?? null,
   };
 }
 
@@ -1234,9 +1416,11 @@ function positionalNeedFactor(p: Player, teamId: string, ctx: TradeContext): num
   if (peers.length === 0) return 1.25;
   const best = Math.max(...peers.map((pl) => pl.ratings.overall));
   const diff = p.ratings.overall - best;
-  let need = clampNum(1 + diff * 0.035, 0.35, 1.25);
-  if (p.ratings.overall <= best - 5) need = Math.min(need, 0.55);
-  if (peers.filter((pl) => pl.ratings.overall >= 62).length >= 3) need *= 0.9;
+  // Rotation depth still matters, but a player behind a good starter keeps
+  // real value as a bench piece or salary matcher instead of a deep discount.
+  let need = clampNum(1 + diff * 0.035, 0.62, 1.25);
+  if (p.ratings.overall <= best - 5) need = Math.min(need, 0.85);
+  if (peers.filter((pl) => pl.ratings.overall >= 62).length >= 3) need *= 0.95;
 
   // Dead-weight discount: a player who would not crack the rotation (below the
   // team's 12th-best OVR) is worth little no matter his pedigree.
@@ -1280,7 +1464,8 @@ function playerAssetValues(p: Player, teamId: string, ctx: TradeContext): Player
         ? ownTeamFit(p, team, dir, roster)
         : 1
       : positionalNeedFactor(p, teamId, ctx);
-  const qualityNow = base * ageRiskMultiplier(p.age) * injuryRiskMultiplier(p) * fit;
+  const scheme = schemeFitForPlayer(p, team?.strategy);
+  const qualityNow = base * ageRiskMultiplier(p.age) * injuryRiskMultiplier(p) * fit * scheme;
 
   const fair = estimateFreeAgentSalary(p, capScaleFor(ctx.salaryCap));
   const perYearSurplus =
@@ -1317,7 +1502,8 @@ function pickValueForTeam(fp: FutureDraftPick, teamId: string, ctx: TradeContext
       ctx.teams,
       ctx.seasonYear,
       ctx.players,
-      ctx.teamStrength
+      ctx.teamStrength,
+      ctx.draftMarket
     ) *
     (1 - 0.4 * winNow);
   ctx.pickValues.set(cacheKey, value);
@@ -1348,9 +1534,10 @@ export function draftPickTradeValueForTeam(
   teams: Team[],
   seasonYear: number,
   salaryCap = BASE_SALARY_CAP,
-  ctx?: TradeContext
+  ctx?: TradeContext,
+  draftMarket?: DraftPickMarket | null
 ): number {
-  const context = ctx ?? buildTradeContext(teams, players, [fp], seasonYear, salaryCap);
+  const context = ctx ?? buildTradeContext(teams, players, [fp], seasonYear, salaryCap, draftMarket);
   return pickValueForTeam(fp, teamId, context);
 }
 
@@ -1449,7 +1636,8 @@ export function evaluateTradeAcceptance(
         futurePicks,
         teams,
         seasonYear,
-        players
+        players,
+        context.draftMarket
       );
       const weighted = swapValue * (1 - 0.4 * dir.winNowWeight);
       incoming += weighted;
@@ -1461,7 +1649,8 @@ export function evaluateTradeAcceptance(
         futurePicks,
         teams,
         seasonYear,
-        players
+        players,
+        context.draftMarket
       );
       const weighted = swapValue * (1 - 0.4 * dir.winNowWeight);
       outgoing += weighted;
@@ -1602,11 +1791,12 @@ export function buildTradeCounterOffer(
   teams: Team[],
   futurePicks: FutureDraftPick[] = [],
   seasonYear = 2026,
-  salaryCap = BASE_SALARY_CAP
+  salaryCap = BASE_SALARY_CAP,
+  draftMarket?: DraftPickMarket | null
 ): TradeCounter | null {
   const partner = teams.find((t) => t.id === partnerTeamId);
   if (!partner || partner.ownerUserId) return null;
-  const ctx = buildTradeContext(teams, players, futurePicks, seasonYear, salaryCap);
+  const ctx = buildTradeContext(teams, players, futurePicks, seasonYear, salaryCap, draftMarket);
 
   const accepts = (userPlayers: string[], userPicks: string[]): boolean => {
     const verdict = evaluateTradeAcceptance(
@@ -1741,7 +1931,8 @@ export function findTradePackages(
   futurePicks: FutureDraftPick[] = [],
   seasonYear = 2026,
   salaryCap = BASE_SALARY_CAP,
-  maxResults = 5
+  maxResults = 5,
+  draftMarket?: DraftPickMarket | null
 ): TradeFinderPackage[] {
   const target = players.find((p) => p.id === playerId);
   if (!target || !target.teamId) return [];
@@ -1754,7 +1945,7 @@ export function findTradePackages(
         .map((t) => t.id);
   if (partnerIds.length === 0) return [];
 
-  const ctx = buildTradeContext(teams, players, futurePicks, seasonYear, salaryCap);
+  const ctx = buildTradeContext(teams, players, futurePicks, seasonYear, salaryCap, draftMarket);
   const playerVal = (p: Player, teamId: string) =>
     playerTradeValueForTeam(p, teamId, players, teams, salaryCap, ctx);
   const pickVal = (fp: FutureDraftPick, teamId: string) =>
@@ -1766,7 +1957,7 @@ export function findTradePackages(
     const key = pickStateKey(fp);
     const cached = neutralPickCache.get(key);
     if (cached !== undefined) return cached;
-    const value = evaluateDraftPickTradeValue(fp, teams, seasonYear, players);
+    const value = evaluateDraftPickTradeValue(fp, teams, seasonYear, players, undefined, draftMarket);
     neutralPickCache.set(key, value);
     return value;
   };
@@ -1880,7 +2071,7 @@ export function findTradePackages(
     const picksWithSwap = futurePicks.map((x) =>
       x.id === fp.id ? { ...x, swap: { holderTeamId: holderId } } : x
     );
-    const value = evaluatePickSwapValue(fp, holderId, picksWithSwap, teams, seasonYear, players);
+    const value = evaluatePickSwapValue(fp, holderId, picksWithSwap, teams, seasonYear, players, draftMarket);
     swapValueCache.set(key, value);
     return value;
   };
@@ -2503,26 +2694,34 @@ export function validateTrade(
   let outBSalary = 0;
   let standardOutA = 0;
   let standardOutB = 0;
+  let twoWayCountA = 0;
+  let twoWayCountB = 0;
+  let twoWayOutA = 0;
+  let twoWayOutB = 0;
   for (const p of players) {
     if (p.teamId === teamAId) {
       rosterAIds.add(p.id);
       const standard = !isTwoWayPlayer(p);
       if (standard) rosterCountA += 1;
+      else twoWayCountA += 1;
       const hit = getContractCapHit(p.contract);
       payrollBeforeA += hit;
       if (outASet.has(p.id)) {
         outASalary += hit;
         if (standard) standardOutA += 1;
+        else twoWayOutA += 1;
       }
     } else if (p.teamId === teamBId) {
       rosterBIds.add(p.id);
       const standard = !isTwoWayPlayer(p);
       if (standard) rosterCountB += 1;
+      else twoWayCountB += 1;
       const hit = getContractCapHit(p.contract);
       payrollBeforeB += hit;
       if (outBSet.has(p.id)) {
         outBSalary += hit;
         if (standard) standardOutB += 1;
+        else twoWayOutB += 1;
       }
     }
   }
@@ -2620,6 +2819,17 @@ export function validateTrade(
       .filter(Boolean)
       .join(' and ');
     return `Trade leaves ${under} below ${MIN_ROSTER_SIZE} players.`;
+  }
+  // Two-way deals are separate from the 15-man limit, but each team can carry
+  // at most two of them. Like the standard roster limit, a trade can move a
+  // team back toward the limit but not push it further past it.
+  const newTwoWayA = twoWayCountA - twoWayOutA + twoWayOutB;
+  const newTwoWayB = twoWayCountB - twoWayOutB + twoWayOutA;
+  if (
+    (newTwoWayA > MAX_TWO_WAY_PLAYERS && newTwoWayA > twoWayCountA) ||
+    (newTwoWayB > MAX_TWO_WAY_PLAYERS && newTwoWayB > twoWayCountB)
+  ) {
+    return `Trade exceeds the two-way limit (${MAX_TWO_WAY_PLAYERS} per team).`;
   }
 
   const payrollAfterA = payrollBeforeA - outASalary + outBSalary;
@@ -2972,6 +3182,10 @@ export function extendPlayerContract(
   if (refusesContract(target)) {
     return { ok: false, error: 'He refuses to re-sign because his morale is too low.' };
   }
+  const wantsOut = motivationWantsOutReason(target, teams?.find((t) => t.id === teamId));
+  if (wantsOut) {
+    return { ok: false, error: `He will not re-sign: ${wantsOut}.` };
+  }
 
   const capScale = capScaleFor(salaryCap);
   const maxAdded = getExtensionMaxYearsToAdd(target);
@@ -2992,7 +3206,10 @@ export function extendPlayerContract(
   // A no-trade clause costs the player security, so he asks for a premium.
   const wantsNTC = Boolean(terms?.noTrade);
   const baseAsk = getExtensionAsk(target, capScale, added);
-  const requiredSalary = wantsNTC ? ntcAdjustedSalary(baseAsk) : baseAsk;
+  const requiredSalary = Math.min(
+    maxSalaryFor(salaryCap),
+    wantsNTC ? ntcAdjustedSalary(baseAsk) : baseAsk
+  );
   let annualSalary = requiredSalary;
   if (terms) {
     const offered = Math.round(terms.salary / 100_000) * 100_000;

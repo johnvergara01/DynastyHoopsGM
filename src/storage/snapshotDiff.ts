@@ -21,13 +21,10 @@ export function sameSnapshotData(
   includeCloudRev: boolean
 ): boolean {
   return !(
-    prev.league.id !== next.league.id ||
-    prev.league.name !== next.league.name ||
-    prev.league.seasonYear !== next.league.seasonYear ||
-    prev.league.currentGameDay !== next.league.currentGameDay ||
-    prev.league.nextSimTimestamp !== next.league.nextSimTimestamp ||
-    prev.league.simIntervalHours !== next.league.simIntervalHours ||
-    prev.league.salaryCap !== next.league.salaryCap ||
+    // Compare the whole league object by reference: every LeagueState field
+    // (clock pause/command, draft timer, multi-player flags, idle pause, ...)
+    // is league data, so a hand-maintained field list would miss new ones.
+    prev.league !== next.league ||
     prev.userTeamId !== next.userTeamId ||
     prev.lastSyncedAt !== next.lastSyncedAt ||
     (includeCloudRev && prev.cloudRev !== next.cloudRev) ||
@@ -46,6 +43,13 @@ export function sameSnapshotData(
     (prev.playoffs ?? null) !== (next.playoffs ?? null) ||
     (prev.offseason ?? null) !== (next.offseason ?? null) ||
     (prev.pendingTradeOffer ?? null) !== (next.pendingTradeOffer ?? null) ||
+    !sameRefList(prev.pendingTradeOffers, next.pendingTradeOffers) ||
+    !sameRefList(prev.pendingCpuTrades, next.pendingCpuTrades) ||
+    !sameRefList(prev.pendingUserTrades, next.pendingUserTrades) ||
+    !sameRefList(prev.pendingThreeTeamTrades, next.pendingThreeTeamTrades) ||
+    !sameRefList(prev.leagueAlerts, next.leagueAlerts) ||
+    (prev.prospectScouting ?? null) !== (next.prospectScouting ?? null) ||
+    !sameRefList(prev.tradeHistory, next.tradeHistory) ||
     (prev.draftPreview ?? null) !== (next.draftPreview ?? null) ||
     (prev.sharedBoxScores ?? null) !== (next.sharedBoxScores ?? null)
   );

@@ -5,10 +5,13 @@ import {
   rookieContractYears,
   rookieSalary,
 } from './generateLeague';
-import { ActionResult, buildContract } from './gmActions';
+import { ActionResult, buildContract, getTeamDirection } from './gmActions';
 import { addRotationMinutes } from './rotation';
+import { schemeFitForPlayer } from './teamStyle';
 import {
   DraftPick,
+  DraftPickMarket,
+  FranchiseDirection,
   FutureDraftPick,
   LeagueSnapshot,
   LotteryHistoryEntry,
@@ -17,6 +20,7 @@ import {
   Player,
   PlayoffState,
   Team,
+  TeamStrategy,
 } from './types';
 
 // Rookie scale lives with the league generator (initial contracts reuse it);
@@ -140,6 +144,56 @@ export function prospectValue(p: Player): number {
  * roughly one generational rookie every ten drafts.
  */
 export const GENERATIONAL_PROSPECT_CHANCE = 0.08;
+
+/** Typical top-10 prospect value across generated classes (mean, spread). */
+const CLASS_TOP10_BASELINE = 81.72;
+const CLASS_TOP10_SPREAD = 1.53;
+
+/**
+ * Strength of a draft class as a multiplier on pick value: 1 is an average
+ * class, below 1 a weak class, above 1 a strong one. Measured from the top ten
+ * prospects (the players who move the top of the draft).
+ */
+export function draftClassStrength(prospects: Player[]): number {
+  if (prospects.length === 0) return 1;
+  const top = [...prospects]
+    .sort((a, b) => prospectValue(b) - prospectValue(a))
+    .slice(0, 10);
+  const avg = top.reduce((sum, p) => sum + prospectValue(p), 0) / top.length;
+  const z = (avg - CLASS_TOP10_BASELINE) / CLASS_TOP10_SPREAD;
+  return Math.round(Math.max(0.72, Math.min(1.32, 1 + z * 0.13)) * 100) / 100;
+}
+
+/**
+ * Draft market for the next draft (league seasonYear + 1): the class strength
+ * when that class is known (preview during the season, prospects in the
+ * offseason) and the final draft order once the lottery has run.
+ */
+export function draftPickMarket(snapshot: LeagueSnapshot): DraftPickMarket | null {
+  const draftYear = snapshot.league.seasonYear + 1;
+  const off = snapshot.offseason;
+  const preview =
+    snapshot.draftPreview && snapshot.draftPreview.draftYear === draftYear
+      ? snapshot.draftPreview
+      : null;
+  if (
+    off &&
+    (off.phase === 'lottery' || off.phase === 'draft') &&
+    off.draftOrder.length > 0
+  ) {
+    const prospects =
+      off.prospects.length > 0 ? off.prospects : (preview?.prospects ?? []);
+    return {
+      draftYear,
+      order: off.draftOrder,
+      classStrength: draftClassStrength(prospects),
+    };
+  }
+  if (preview && preview.prospects.length > 0) {
+    return { draftYear, classStrength: draftClassStrength(preview.prospects) };
+  }
+  return null;
+}
 
 export function generateDraftClass(draftYear: number, size = DRAFT_CLASS_SIZE): Player[] {
   const out: Player[] = [];
@@ -509,17 +563,43 @@ export function computeDraftOrder(
   };
 }
 
-/** CPU front offices rank by value with some scouting noise. */
-export function aiChooseProspect(prospects: Player[], roster: Player[] = []): Player {
+/** CPU front offices rank by value with some scouting noise, position need, and team direction. */
+export function aiChooseProspect(
+  prospects: Player[],
+  roster: Player[] = [],
+  status?: FranchiseDirection,
+  strategy?: TeamStrategy
+): Player {
   let best = prospects[0];
   let bestScore = -Infinity;
   for (const p of prospects) {
-    const positionDepth = roster.filter((r) =>
+    const covers = roster.filter((r) =>
       r.position === p.position || r.secondaryPosition === p.position
-    ).length;
+    );
+    const positionDepth = covers.length;
     // Keep fit modest so a clearly superior prospect remains the preferred pick.
-    const fit = roster.length ? Math.max(-1.5, 1.5 - positionDepth) : 0;
-    const score = prospectValue({ ...p, ratings: scoutedRatings(p) }) + fit + gaussianRandom(0, 2.5);
+    const bestAtPosition = covers.reduce((best, r) => Math.max(best, r.ratings.overall), 0);
+    const needBoost = positionDepth === 0 ? 0.5 : bestAtPosition > 0 && bestAtPosition < 72 ? 0.4 : 0;
+    const fit = roster.length ? Math.max(-1.5, 2.5 - positionDepth * 1.1 + needBoost) : 0;
+    // Rebuilding and selling teams lean toward young upside; contending and
+    // buying teams lean toward players who can help sooner.
+    let statusFit = 0;
+    if (status === 'rebuilding' || status === 'selling') {
+      statusFit = Math.min(
+        3.5,
+        Math.max(0, p.ratings.potential - p.ratings.overall) * 0.35 +
+          Math.max(0, 23 - p.age) * 0.25
+      );
+    } else if (status === 'contending' || status === 'buying') {
+      statusFit = Math.min(2.5, Math.max(0, p.ratings.overall - 68) * 0.12);
+    }
+    const schemeFit = (schemeFitForPlayer(p, strategy) - 1) * 8;
+    const score =
+      prospectValue({ ...p, ratings: scoutedRatings(p) }) +
+      fit +
+      statusFit +
+      schemeFit +
+      gaussianRandom(0, 2.5);
     if (score > bestScore) {
       bestScore = score;
       best = p;
@@ -648,9 +728,25 @@ export function simulateDraftStep(
     if (ctx.prospects.length === 0) return { snapshot, progress: false };
     const isUser = slot.teamId === snapshot.userTeamId;
     if (isUser && stopAtUser) return { snapshot, progress: false };
+    let status: FranchiseDirection | undefined;
+    const team = snapshot.teams.find((t) => t.id === slot.teamId);
+    if (!isUser) {
+      const liveTeams = snapshot.teams.map((t) =>
+        t.id === slot.teamId ? { ...t, franchisePlan: undefined } : t
+      );
+      status = getTeamDirection(slot.teamId, liveTeams, snapshot.players, {
+        salaryCap: snapshot.league.salaryCap,
+        futurePicks: snapshot.futurePicks ?? [],
+      })?.mode;
+    }
     const prospect = isUser
       ? (bestAvailableProspect(ctx.prospects) as Player)
-      : aiChooseProspect(ctx.prospects, snapshot.players.filter((p) => p.teamId === slot.teamId));
+      : aiChooseProspect(
+          ctx.prospects,
+          snapshot.players.filter((p) => p.teamId === slot.teamId),
+          status,
+          team?.strategy
+        );
     makePick(ctx, slot, prospect);
     return { snapshot: applyContext(snapshot, ctx), progress: true };
   }

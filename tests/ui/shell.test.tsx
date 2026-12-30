@@ -702,3 +702,43 @@ describe('BusyOverlay', () => {
     expect(screen.getByText('Simulating day...')).toBeTruthy();
   });
 });
+
+test('SettingsModal shows the idle-pause notice with the delete date for cloud leagues', async () => {
+  const base = makeTestLeague();
+  const pausedAt = '2026-12-20T00:00:00.000Z';
+  await render(
+    <SettingsModal
+      visible
+      onClose={jest.fn()}
+      snapshot={{
+        ...base,
+        league: {
+          ...base.league,
+          multiplayer: true,
+          serverManagedClock: true,
+          idlePausedAt: pausedAt,
+        },
+        teams: base.teams.map((t, i) => (i === 0 ? { ...t, ownerUserId: 'mp-me' } : t)),
+      }}
+      hasLeague
+      isCloudConfigured
+      cloudOffline={false}
+      isSyncing={false}
+      onSyncServer={jest.fn()}
+      onJoinCloudLeague={jest.fn()}
+      onSelectUserTeam={jest.fn()}
+      playerId="mp-me"
+    />
+  );
+
+  expect(
+    screen.getByLabelText(
+      'League paused for inactivity. Any GM action or a commissioner resume turns the clock back on.'
+    )
+  ).toBeTruthy();
+  expect(screen.getByText(/Paused for inactivity — no GM action for a full season/)).toBeTruthy();
+  // 10 days after the pause date, in the device's friendly time format.
+  expect(screen.getByText(/This league is deleted on \S/)).toBeTruthy();
+  // The GM cannot resume from here; only the notice is shown.
+  expect(screen.queryByText('Resume league')).toBeNull();
+});

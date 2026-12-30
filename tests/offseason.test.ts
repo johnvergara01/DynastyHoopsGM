@@ -1724,6 +1724,273 @@ test('advanceToDraft: a CPU re-sign with a 5% bump stays at the maximum salary',
   assert.equal(signed.contract.annualSalary, maxSalaryFor(cap));
 });
 
+test('advanceToDraft: a CPU star re-signs even when the new deal crosses the second apron', () => {
+  const cap = 140_000_000;
+  const rolePlayers = Array.from({ length: 7 }, (_, i) =>
+    makePlayer({
+      id: `cpu-role-${i}`,
+      teamId: 'CPU',
+      pos: POSITIONS_FOR_TEST[i % 5],
+      ovr: 70,
+      age: 27,
+      salaryM: 22,
+      years: 2,
+    })
+  );
+  const star = makePlayer({
+    id: 'cpu-star',
+    teamId: 'CPU',
+    pos: 'SF',
+    ovr: 92,
+    pot: 95,
+    age: 29,
+    salaryM: 40,
+    years: 1,
+  });
+  const snap = makeSnapshotShell([makeTeam('ME'), makeTeam('CPU')], [...rolePlayers, star], {
+    offseason: {
+      seasonYear: 2026,
+      phase: 'resign',
+      report: { risers: [], fallers: [], userTeam: [], retired: [], retiredCount: 0 },
+      expiringPlayerIds: ['cpu-star'],
+      prospects: [],
+      draftOrder: [],
+      lottery: [],
+      freeAgencyDay: 0,
+      freeAgencyDays: 14,
+      news: [],
+    },
+  });
+  const prefYears = getContractLengthPreference(star).preferredYears;
+  assert.ok(prefYears > 1, 'the star prefers a multi-year deal');
+  // 0 -> re-sign roll, 0.99 -> max 5% raise (stars skip the short-deal roll).
+  const res = withRandomSequence([0, 0.99], () => advanceToDraft(snap));
+  assert.ok(res.ok && res.data);
+  const signed = playerById(res.data, 'cpu-star');
+  assert.equal(signed.teamId, 'CPU', 'the star stays instead of testing free agency');
+  assert.equal(signed.contract.yearsRemaining, prefYears);
+  assert.equal(signed.contract.annualSalary, maxSalaryFor(cap));
+  assert.ok(
+    getTeamPayroll('CPU', res.data.players, res.data.teams) > cap * 1.3,
+    'the new deal pushes the team over the second apron and is still allowed'
+  );
+});
+
+test('advanceToDraft: a CPU star re-signs on a rebuilding team (high probability)', () => {
+  const star = makePlayer({
+    id: 'rebuild-star',
+    teamId: 'CPU',
+    pos: 'SG',
+    ovr: 90,
+    pot: 93,
+    age: 29,
+    salaryM: 40,
+    years: 1,
+  });
+  const rolePlayers = Array.from({ length: 5 }, (_, i) =>
+    makePlayer({
+      id: `cpu-role-${i}`,
+      teamId: 'CPU',
+      pos: POSITIONS_FOR_TEST[i % 5],
+      ovr: 70,
+      age: 26,
+      salaryM: 2,
+      years: 2,
+    })
+  );
+  const rebuilding = { ...makeTeam('CPU'), franchisePlan: { direction: 'rebuilding' as const } };
+  const snap = makeSnapshotShell([makeTeam('ME'), rebuilding], [...rolePlayers, star], {
+    offseason: {
+      seasonYear: 2026,
+      phase: 'resign',
+      report: { risers: [], fallers: [], userTeam: [], retired: [], retiredCount: 0 },
+      expiringPlayerIds: ['rebuild-star'],
+      prospects: [],
+      draftOrder: [],
+      lottery: [],
+      freeAgencyDay: 0,
+      freeAgencyDays: 14,
+      news: [],
+    },
+  });
+  const prefYears = getContractLengthPreference(star).preferredYears;
+  // 0.9 stays under the star's odds (0.93) but was far above the old
+  // rebuilding-team odds (~0.55) that let him walk.
+  const res = withRandomSequence([0.9, 0.99], () => advanceToDraft(snap));
+  assert.ok(res.ok && res.data);
+  const signed = playerById(res.data, 'rebuild-star');
+  assert.equal(signed.teamId, 'CPU', 'the rebuilding team keeps its star');
+  assert.equal(signed.contract.yearsRemaining, prefYears);
+});
+
+test('advanceToDraft: a CPU role player walks when the team is over the second apron', () => {
+  const cap = 140_000_000;
+  const payrollPlayers = Array.from({ length: 9 }, (_, i) =>
+    makePlayer({
+      id: `cpu-pay-${i}`,
+      teamId: 'CPU',
+      pos: POSITIONS_FOR_TEST[i % 5],
+      ovr: 70,
+      age: 27,
+      salaryM: 21,
+      years: 2,
+    })
+  );
+  const role = makePlayer({
+    id: 'cpu-role',
+    teamId: 'CPU',
+    pos: 'SF',
+    ovr: 78,
+    pot: 80,
+    age: 27,
+    salaryM: 8,
+    years: 1,
+  });
+  const snap = makeSnapshotShell([makeTeam('ME'), makeTeam('CPU')], [...payrollPlayers, role], {
+    offseason: {
+      seasonYear: 2026,
+      phase: 'resign',
+      report: { risers: [], fallers: [], userTeam: [], retired: [], retiredCount: 0 },
+      expiringPlayerIds: ['cpu-role'],
+      prospects: [],
+      draftOrder: [],
+      lottery: [],
+      freeAgencyDay: 0,
+      freeAgencyDays: 14,
+      news: [],
+    },
+  });
+  assert.ok(getTeamPayroll('CPU', snap.players, snap.teams) > cap * 1.3, 'already over the second apron');
+  const prefYears = getContractLengthPreference(role).preferredYears;
+  assert.ok(prefYears > 1, 'the role player prefers a multi-year deal');
+  // 0 -> re-sign roll, 0.99 -> keep preferred years, 0.99 -> max 5% raise.
+  const res = withRandomSequence([0, 0.99, 0.99], () => advanceToDraft(snap));
+  assert.ok(res.ok && res.data);
+  const walked = playerById(res.data, 'cpu-role');
+  assert.equal(walked.teamId, null, 'the role player is not re-signed over the apron');
+  assert.deepEqual(walked.contract, NO_CONTRACT);
+});
+
+test('free agency: a CPU team over the second apron cannot offer above a minimum salary', () => {
+  const fa = makePlayer({
+    id: 'fa-wanted',
+    teamId: null,
+    pos: 'SG',
+    ovr: 80,
+    pot: 82,
+    age: 26,
+    salaryM: 0,
+    years: 0,
+  });
+  const budgetPlayers = (rich: boolean) => [
+    ...Array.from({ length: 9 }, (_, i) =>
+      makePlayer({
+        id: `cpu-${i}`,
+        teamId: 'CPU',
+        pos: POSITIONS_FOR_TEST[i % 5],
+        ovr: 70,
+        age: 27,
+        salaryM: 2,
+        years: 2,
+      })
+    ),
+    // Same ids and roster count in both variants; only the payroll differs.
+    makePlayer({
+      id: 'cpu-big',
+      teamId: 'CPU',
+      pos: 'C',
+      ovr: 70,
+      age: 27,
+      salaryM: rich ? 172 : 2,
+      years: 2,
+    }),
+  ];
+  const shell = (rich: boolean): LeagueSnapshot =>
+    makeSnapshotShell([makeTeam('ME'), makeTeam('CPU')], [...budgetPlayers(rich), fa], {
+      offseason: {
+        seasonYear: 2026,
+        phase: 'freeAgency',
+        report: { risers: [], fallers: [], userTeam: [], retired: [], retiredCount: 0 },
+        expiringPlayerIds: [],
+        prospects: [],
+        draftOrder: [],
+        lottery: [],
+        freeAgencyDay: 0,
+        freeAgencyDays: 14,
+        news: [],
+      },
+    });
+
+  // Find a day whose interest roll gives the under-cap CPU team an offer.
+  let offerDay = -1;
+  for (let day = 0; day < 40 && offerDay === -1; day++) {
+    const base = shell(false);
+    const snap = { ...base, offseason: { ...(base.offseason as NonNullable<LeagueSnapshot['offseason']>), freeAgencyDay: day } };
+    if (bestRivalOffer(snap, fa.id)) offerDay = day;
+  }
+  assert.ok(offerDay >= 0, 'the under-cap team makes an offer');
+
+  // The over-apron team has the same ids/roster count (same interest rolls) but
+  // cannot use cap room, the MLE or a TPE, so it makes no offer.
+  const rich = shell(true);
+  const richSnap = {
+    ...rich,
+    offseason: { ...(rich.offseason as NonNullable<LeagueSnapshot['offseason']>), freeAgencyDay: offerDay },
+  };
+  assert.ok(getTeamPayroll('CPU', richSnap.players, richSnap.teams) > richSnap.league.salaryCap * 1.3);
+  assert.equal(bestRivalOffer(richSnap, fa.id), null);
+});
+
+test('free agency day: a CPU team over the second apron only signs minimum deals', () => {
+  const fa = makePlayer({
+    id: 'fa-mid',
+    teamId: null,
+    pos: 'SF',
+    ovr: 80,
+    pot: 82,
+    age: 27,
+    salaryM: 0,
+    years: 0,
+  });
+  const makeRoster = (rich: boolean) =>
+    Array.from({ length: 12 }, (_, i) =>
+      makePlayer({
+        id: `cpu-${i}`,
+        teamId: 'CPU',
+        pos: POSITIONS_FOR_TEST[i % 5],
+        ovr: 70,
+        age: 27,
+        salaryM: rich && i === 0 ? 172 : 1,
+        years: 2,
+      })
+    );
+  const build = (rich: boolean): LeagueSnapshot =>
+    makeSnapshotShell([makeTeam('ME'), makeTeam('CPU')], [...makeRoster(rich), fa], {
+      offseason: {
+        seasonYear: 2026,
+        phase: 'freeAgency',
+        report: { risers: [], fallers: [], userTeam: [], retired: [], retiredCount: 0 },
+        expiringPlayerIds: [],
+        prospects: [],
+        draftOrder: [],
+        lottery: [],
+        freeAgencyDay: 0,
+        freeAgencyDays: 14,
+        news: [],
+      },
+    });
+
+  // Fixed roll 0: the CPU team's signing chance passes and a cap-room team
+  // signs him at his ask; the over-apron team cannot (cap room needs a
+  // minimum deal, and it has no MLE/TPE available).
+  const room = withFixedRandom(0, () => simulateFreeAgencyDay(build(false)));
+  assert.equal(playerById(room, fa.id).teamId, 'CPU', 'the under-cap team signs him');
+  const rich = build(true);
+  assert.ok(getTeamPayroll('CPU', rich.players, rich.teams) > rich.league.salaryCap * 1.3);
+  const blocked = withFixedRandom(0, () => simulateFreeAgencyDay(rich));
+  assert.equal(playerById(blocked, fa.id).teamId, null, 'the over-apron team cannot sign him');
+});
+
 test('free agency day: a CPU signing offers the player ask (not the base estimate)', () => {
   const me = makeTeam('ME');
   const cpu = makeTeam('CPU');

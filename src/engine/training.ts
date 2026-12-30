@@ -259,7 +259,9 @@ export const AUTO_TRAINING_WEAK_OVR = 72.5;
  * - High for young (avg age <= 25) or weak (avg overall <= 72.5) rosters.
  * - Medium for everyone else.
  * Focus is the rating group (Offense / Defense / Athleticism) with the lowest
- * average rating across the roster; an empty roster gets Offense / Medium.
+ * age-weighted average across players who still have growth left (potential
+ * above overall); younger players and bigger growth gaps count more. An empty
+ * roster gets Offense / Medium.
  */
 export function suggestedTraining(players: Player[]): SuggestedTraining {
   const roster = players.filter((p) => p.teamId);
@@ -271,15 +273,24 @@ export function suggestedTraining(players: Player[]): SuggestedTraining {
       : profile.avgAge <= AUTO_TRAINING_YOUNG_AGE || profile.avgOvr <= AUTO_TRAINING_WEAK_OVR
         ? 'high'
         : 'medium';
+  const growers = roster.filter((p) => p.ratings.potential > p.ratings.overall);
+  const focusPool = growers.length > 0 ? growers : roster;
+  const weightFor = (p: Player) => {
+    const gap = Math.max(0, p.ratings.potential - p.ratings.overall);
+    const ageWeight = p.age <= 25 ? 1.5 : p.age >= 31 ? 0.7 : 1;
+    return ageWeight * Math.min(2, 1 + gap / 12);
+  };
+  const totalWeight = focusPool.reduce((sum, p) => sum + weightFor(p), 0);
   let focus: TrainingFocusArea = 'offense';
   let lowest = Infinity;
   for (const key of TRAINING_FOCUS_AREAS) {
     const keys = TRAINING_FOCUS_RATINGS[key];
     let sum = 0;
-    for (const p of roster) {
-      for (const rating of keys) sum += p.ratings[rating];
+    for (const p of focusPool) {
+      const w = weightFor(p);
+      for (const rating of keys) sum += p.ratings[rating] * w;
     }
-    const avg = sum / (roster.length * keys.length);
+    const avg = sum / (totalWeight * keys.length);
     if (avg < lowest) {
       lowest = avg;
       focus = key;

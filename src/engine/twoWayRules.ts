@@ -9,6 +9,9 @@
  */
 import type { Player } from './types';
 
+/** Most two-way players a team can carry on top of its 15-man roster. */
+export const MAX_TWO_WAY_PLAYERS = 2;
+
 /** True when the player's contract is a two-way deal. */
 export function isTwoWayPlayer(player: Player): boolean {
   return player.contract.twoWay === true;

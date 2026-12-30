@@ -16,6 +16,7 @@ import {
   capScaleFor,
   extendPlayerContract,
   getExtensionAsk,
+  maxSalaryFor,
   validateTrade,
 } from '../src/engine/gmActions';
 import { resignPlayer } from '../src/engine/offseason';
@@ -181,6 +182,27 @@ test('extendPlayerContract: NTC demands the premium and stamps the clause', () =
   assert.equal(signed.contract.annualSalary, premium);
 });
 
+test('extendPlayerContract: NTC premium is capped at the maximum salary', () => {
+  const { teams } = world();
+  const p = makePlayer({ id: 'maxext', teamId: 'strong', ovr: 94, age: 25, salaryM: 30, years: 2 });
+  const players = [...roster('strong', 80, 's').filter((x) => x.id !== 'maxext'), p];
+  const capScale = capScaleFor(CAP);
+  const max = maxSalaryFor(CAP);
+  const ask = getExtensionAsk(p, capScale, 2);
+  assert.ok(ask <= max, `${ask} vs ${max}`);
+  assert.ok(ntcAdjustedSalary(ask) > max, 'the NTC premium would exceed the max');
+
+  const full = extendPlayerContract(p.id, 'strong', players, CAP, teams, {
+    years: 2,
+    salary: max,
+    noTrade: true,
+  });
+  assert.equal(full.ok, true, full.error);
+  const signed = full.data!.find((x) => x.id === p.id)!;
+  assert.equal(signed.contract.annualSalary, max);
+  assert.equal(signed.contract.noTrade, true);
+});
+
 function resignSnapshot(player: Player): LeagueSnapshot {
   const team = makeTeam('user', { wins: 30, losses: 52 });
   const off: OffseasonState = {
@@ -225,6 +247,30 @@ test('resignPlayer: NTC premium is enforced and the clause is stamped', () => {
   assert.equal(plain.ok, true);
   const plainSigned = plain.data!.players.find((x) => x.id === p.id)!;
   assert.equal(plainSigned.contract.noTrade, undefined);
+});
+
+test('resignPlayer: NTC ask is capped at the maximum salary', () => {
+  const p = makePlayer({ id: 'rsmax', teamId: 'user', ovr: 94, age: 25, salaryM: 30, years: 1 });
+  const snap = resignSnapshot(p);
+  const max = maxSalaryFor(CAP);
+  const base = resignPlayer(snap, p.id, 2);
+  assert.equal(base.ok, true, base.error);
+  const baseAsk = base.data!.players.find((x) => x.id === p.id)!.contract.annualSalary;
+  assert.ok(baseAsk <= max, `${baseAsk} vs ${max}`);
+  assert.ok(ntcAdjustedSalary(baseAsk) > max, 'the NTC premium would exceed the max');
+
+  // Offering the max with an NTC is accepted (the ask is capped at the max).
+  const full = resignPlayer(snap, p.id, 2, max, true);
+  assert.equal(full.ok, true, full.error);
+  const signed = full.data!.players.find((x) => x.id === p.id)!;
+  assert.equal(signed.contract.annualSalary, max);
+  assert.equal(signed.contract.noTrade, true);
+
+  // Without an explicit offer the automatic NTC deal also stays at the max.
+  const auto = resignPlayer(snap, p.id, 2, undefined, true);
+  assert.equal(auto.ok, true, auto.error);
+  const autoSigned = auto.data!.players.find((x) => x.id === p.id)!;
+  assert.ok(autoSigned.contract.annualSalary <= max, `${autoSigned.contract.annualSalary}`);
 });
 
 test('submitFreeAgentOffer: stores the no-trade flag on the offer', () => {

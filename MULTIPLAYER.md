@@ -146,6 +146,18 @@ minute. A concurrent revision change is retried on the next invocation. The late
 120 box scores are shared per league and cached on devices that refresh. Older
 scores remain available on devices that already saved them.
 
+Idle-league lifecycle: an unpaused league with no claimed-GM action for a full
+season (`pauseIdleLeagueIfIdle`) auto-pauses on the next tick and stamps
+`leagues.idle_paused_at`. Any claimed GM's later action (or a new member
+joining, or an operator `--resume`) revives it and clears the timer. Idle-paused
+leagues older than 10 days are deleted by the sweep, which also removes their
+`league_creation_keys`, `league_join_attempts`, per-league `clock_kv` rows and
+`draft-push` dedupe records. Manual pauses (`idle_paused_at` null) are never
+auto-deleted or revived by actions. The scan includes `idle_paused_at not null`
+rows so revival does not depend on the 10-minute `updated_at` window. Both the
+Edge Function (`scripts/clockEdge.ts`) and the Node runner
+(`scripts/runLeagueClock.ts`) call the shared `src/storage/leagueClockTick.ts`.
+
 ### Cloud data layout (2026-12-28)
 
 - `leagues.state_json` no longer carries `sharedBoxScores` — it holds only

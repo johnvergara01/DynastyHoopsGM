@@ -16,16 +16,17 @@ import {
   LEAGUE_TEAM_NAMES,
   secondaryPositionFor,
 } from '../engine/generateLeague';
+import { motivationForId } from '../engine/motivation';
 import { maybeStartPlayoffs } from '../engine/playoffs';
 import { newsItemKey } from '../utils/news';
-import type { LeagueSnapshot, Team, TeamStrategy } from '../engine/types';
+import type { FranchiseDirection, LeagueSnapshot, Team, TeamStrategy } from '../engine/types';
 
 /**
  * Current storage schema version for `LeagueSnapshot`. Bump this and add a new
  * step to MIGRATION_STEPS whenever the snapshot shape changes. Saves without
  * a `schemaVersion` are version 0.
  */
-export const CURRENT_SCHEMA_VERSION = 25;
+export const CURRENT_SCHEMA_VERSION = 27;
 
 /**
  * v0 -> v1: all backfills that existed before schemaVersion was introduced
@@ -371,6 +372,51 @@ export function migrateV24ToV25(snapshot: LeagueSnapshot): LeagueSnapshot {
   return { ...snapshot, leagueAlerts: snapshot.leagueAlerts ?? [] };
 }
 
+/**
+ * v25 -> v26: every player gains a motivation (money, winning, stats, loyalty
+ * or security) from a deterministic hash of his id. Players that already have
+ * one keep it.
+ */
+export function migrateV25ToV26(snapshot: LeagueSnapshot): LeagueSnapshot {
+  if (snapshot.players.every((p) => p.motivation !== undefined)) return snapshot;
+  return {
+    ...snapshot,
+    players: snapshot.players.map((p) =>
+      p.motivation === undefined ? { ...p, motivation: motivationForId(p.id) } : p
+    ),
+  };
+}
+
+/** v26 -> v27: team statuses split into contending, buying, selling and rebuilding. */
+export function migrateV26ToV27(snapshot: LeagueSnapshot): LeagueSnapshot {
+  if (!snapshot.teams.some((t) => t.franchisePlan)) return snapshot;
+  const mapDirection = (team: Team, value: string | undefined): FranchiseDirection => {
+    if (value === 'contender') return 'contending';
+    if (value === 'bubble') {
+      const gp = team.wins + team.losses;
+      return gp > 0 && team.wins / gp < 0.5 ? 'selling' : 'buying';
+    }
+    return value as FranchiseDirection;
+  };
+  return {
+    ...snapshot,
+    teams: snapshot.teams.map((t) => {
+      if (!t.franchisePlan) return t;
+      const plan = t.franchisePlan;
+      return {
+        ...t,
+        franchisePlan: {
+          direction: mapDirection(t, plan.direction as string),
+          ...(plan.pending !== undefined
+            ? { pending: mapDirection(t, plan.pending as string) }
+            : {}),
+          ...(plan.observations !== undefined ? { observations: plan.observations } : {}),
+        },
+      };
+    }),
+  };
+}
+
 export type SnapshotMigration = (snapshot: LeagueSnapshot) => LeagueSnapshot;
 
 /** Ordered migrations: MIGRATION_STEPS[i] upgrades version i to i + 1. */
@@ -400,6 +446,8 @@ export const MIGRATION_STEPS: SnapshotMigration[] = [
   migrateV22ToV23,
   migrateV23ToV24,
   migrateV24ToV25,
+  migrateV25ToV26,
+  migrateV26ToV27,
 ];
 
 /**

@@ -52,6 +52,8 @@ export interface LeagueState {
   serverManagedClock?: boolean;
   /** ISO time when the scheduled league clock was paused. */
   clockPausedAt?: string;
+  /** ISO time the server paused this league for inactivity (from the leagues row; read-only). */
+  idlePausedAt?: string;
   /** GM id allowed to pause/resume/advance the shared clock (first GM to issue a command). */
   commissionerUserId?: string;
   /** Pending in-app clock command for the scheduled runner to consume. */
@@ -200,6 +202,19 @@ export interface WaiverEntry {
   formerTeamId: string;
   waivedGameDay: number;
   expiresGameDay: number;
+}
+
+/**
+ * What the trade market knows about one draft class: its final pick order once
+ * the lottery has run, and how strong the class is (1 = average class).
+ */
+export interface DraftPickMarket {
+  /** Draft year the order and class belong to */
+  draftYear: number;
+  /** Final order for that draft (lottery, protections and swaps applied) */
+  order?: DraftPick[];
+  /** Class strength multiplier on pick value (1 = average class) */
+  classStrength: number;
 }
 
 /** Preview of the next rookie class, shown in League > Draft and used by the draft. */
@@ -550,11 +565,14 @@ export interface DeadMoneyEntry {
   yearsRemaining: number;
 }
 
+/** Team intent for this season: contend, buy help, sell vets, or rebuild. */
+export type FranchiseDirection = 'contending' | 'buying' | 'selling' | 'rebuilding';
+
 export interface Team {
   /** CPU strategy persists across management cycles to reduce abrupt changes. */
   franchisePlan?: {
-    direction: 'contender' | 'bubble' | 'rebuilding';
-    pending?: 'contender' | 'bubble' | 'rebuilding';
+    direction: FranchiseDirection;
+    pending?: FranchiseDirection;
     observations?: number;
   };
   id: string;
@@ -590,6 +608,17 @@ export interface Team {
   tradeBlockIds?: string[];
   /** Ordered prospects used for automatic live draft picks. */
   draftWatchlistIds?: string[];
+  /** Recent CPU offers sent to this team, used to avoid repeated targets. */
+  cpuOfferMemory?: {
+    seasonYear: number;
+    gameDay: number;
+    playerIds: string[];
+  };
+  /** Roles promised by the team this season; kept promises lift morale, broken ones hurt it. */
+  rolePromises?: {
+    playerId: string;
+    role: 'starter' | 'sixthMan';
+  }[];
 }
 
 export interface PlayerRatings {
@@ -704,6 +733,8 @@ export interface PlayerAwards {
   allNba?: number;
 }
 
+export type PlayerMotivation = 'money' | 'winning' | 'stats' | 'loyalty' | 'security';
+
 export interface Player {
   /** CPU trade cooldown after a recent acquisition. */
   cpuTradeCooldown?: { seasonYear: number; throughDay: number };
@@ -736,10 +767,14 @@ export interface Player {
   injuryHistory?: InjuryHistoryEntry[];
   /** Games missed this season due to injury (reset each offseason) */
   gamesMissed?: number;
+  /** Games left on a return-from-injury minutes ramp (2 when he first comes back) */
+  injuryReturnGames?: number;
   /** True while the player is on the waiver wire (cannot be signed) */
   onWaivers?: boolean;
   /** Morale 0-100 (absent = 70). Updated each game day from role, wins and playing time. */
   morale?: number;
+  /** Off-court priority that shapes morale, contract asks and free agency (absent = neutral). */
+  motivation?: PlayerMotivation;
   /** Last club for free-agent continuity preferences. */
   lastTeamId?: string;
   /** Set when the team bought out this contract; he cannot re-sign with them that season */

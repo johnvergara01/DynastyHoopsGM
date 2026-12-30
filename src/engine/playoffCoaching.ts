@@ -62,8 +62,16 @@ export function playoffAdjustedRoster(
   );
   const rankOf = new Map(ranked.map((p, i) => [p.id, i]));
   return roster.map((p) => {
+    if (p.rotationMinutes <= 0) return p;
+    // A player just back from injury gets a short minutes ramp in the playoffs.
+    if ((p.injuryReturnGames ?? 0) > 0) {
+      return {
+        ...p,
+        rotationMinutes: Math.max(0, Math.min(20, Math.round(p.rotationMinutes * 0.65))),
+      };
+    }
     const rank = rankOf.get(p.id) ?? roster.length;
-    if (rank < coreSize || p.rotationMinutes <= 0) return p;
+    if (rank < coreSize) return p;
     // Scale down only — the 3-minute floor must never raise a deep bench
     // player's target above his regular-season allocation.
     const scaled = Math.max(3, Math.round(p.rotationMinutes * benchFactor));

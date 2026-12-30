@@ -1,5 +1,87 @@
 import { GameSimulationResult, simulateGame } from './simulateGame';
+import { matchupStrategy, profileForRotation } from './teamStyle';
 import { LeagueState, Player, ScheduledGame, Team } from './types';
+
+/** CPU-controlled teams adapt their game plan to the opponent; human teams do not. */
+function cpuGameTeam(team: Team, ownProfile: ReturnType<typeof profileForRotation>, opponent: Team, opponentProfile: ReturnType<typeof profileForRotation>): Team {
+  const cpuControlled = !team.ownerUserId || Boolean(team.cpuAutopilot);
+  if (!cpuControlled) return team;
+  return {
+    ...team,
+    strategy: matchupStrategy(team.strategy, ownProfile, opponentProfile, opponent.strategy),
+  };
+}
+
+const topEightStrength = (roster: Player[]): number => {
+  const top = roster
+    .map((p) => p.ratings.overall)
+    .sort((a, b) => b - a)
+    .slice(0, 8);
+  return top.length ? top.reduce((sum, v) => sum + v, 0) / top.length : 0;
+};
+
+/**
+ * CPU load management for one game: rest older or tired players in easy games
+ * and on back-to-backs, and limit minutes for players just back from injury.
+ * Human teams keep their own settings. Returns per-game copies; stored
+ * rotation minutes and lineups are never changed.
+ */
+function cpuRestPlan(
+  team: Team,
+  roster: Player[],
+  opponent: Team,
+  opponentRoster: Player[],
+  schedule: ScheduledGame[],
+  targetDay: number
+): { team: Team; roster: Player[] } {
+  const cpuControlled = !team.ownerUserId || Boolean(team.cpuAutopilot);
+  if (!cpuControlled) return { team, roster };
+  const playedYesterday =
+    targetDay > 1 &&
+    schedule.some(
+      (g) =>
+        g.gameDay === targetDay - 1 &&
+        (g.homeTeamId === team.id || g.awayTeamId === team.id)
+    );
+  const oppGames = opponent.wins + opponent.losses;
+  const oppWinPct = oppGames > 0 ? opponent.wins / oppGames : 0.5;
+  const strengthGap = topEightStrength(roster) - topEightStrength(opponentRoster);
+  const easyGame = (oppGames >= 10 && oppWinPct <= 0.4) || strengthGap >= 3;
+  const healthy = roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0);
+  const resting = new Set<string>();
+  if (healthy.length >= 9) {
+    for (const p of [...healthy].sort((a, b) => b.age - a.age || (b.fatigue ?? 0) - (a.fatigue ?? 0))) {
+      if (resting.size >= 2 || healthy.length - resting.size <= 8) break;
+      const fatigue = p.fatigue ?? 0;
+      const needsRest =
+        (p.age >= 33 && (playedYesterday || easyGame) && fatigue >= 8) ||
+        (p.age >= 30 && playedYesterday && fatigue >= 25) ||
+        (fatigue >= 60 && (playedYesterday || easyGame));
+      if (needsRest) resting.add(p.id);
+    }
+  }
+  if (resting.size === 0 && !healthy.some((p) => (p.injuryReturnGames ?? 0) > 0)) {
+    return { team, roster };
+  }
+  const adjustedRoster = roster.map((p) => {
+    if (resting.has(p.id)) return { ...p, rotationMinutes: 0 };
+    if ((p.injuryReturnGames ?? 0) > 0 && p.rotationMinutes > 0) {
+      return { ...p, rotationMinutes: Math.min(20, Math.round(p.rotationMinutes * 0.65)) };
+    }
+    return p;
+  });
+  const activeIds = new Set(adjustedRoster.filter((p) => !resting.has(p.id)).map((p) => p.id));
+  const startingIds = (team.startingLineupIds ?? []).filter((id) => activeIds.has(id));
+  if (startingIds.length < 5) {
+    for (const p of [...adjustedRoster]
+      .filter((p) => activeIds.has(p.id) && !startingIds.includes(p.id))
+      .sort((a, b) => b.rotationMinutes - a.rotationMinutes || b.ratings.overall - a.ratings.overall)) {
+      startingIds.push(p.id);
+      if (startingIds.length >= 5) break;
+    }
+  }
+  return { team: { ...team, startingLineupIds: startingIds }, roster: adjustedRoster };
+}
 
 /** A team needs at least this many players to field a lineup. */
 export const MIN_PLAYABLE_ROSTER = 5;
@@ -391,7 +473,13 @@ export function simulateCurrentGameDay(
       };
     }
 
-    const sim = simulateGame(homeTeam, awayTeam, homeRoster, awayRoster);
+    const homeAdjusted = cpuRestPlan(homeTeam, homeRoster, awayTeam, awayRoster, schedule, targetDay);
+    const awayAdjusted = cpuRestPlan(awayTeam, awayRoster, homeTeam, homeRoster, schedule, targetDay);
+    const homeProfile = profileForRotation(homeAdjusted.roster);
+    const awayProfile = profileForRotation(awayAdjusted.roster);
+    const homeGameTeam = cpuGameTeam(homeAdjusted.team, homeProfile, awayTeam, awayProfile);
+    const awayGameTeam = cpuGameTeam(awayAdjusted.team, awayProfile, homeTeam, homeProfile);
+    const sim = simulateGame(homeGameTeam, awayGameTeam, homeAdjusted.roster, awayAdjusted.roster);
     results[game.id] = sim;
     playedTeamIds.add(homeTeam.id);
     playedTeamIds.add(awayTeam.id);
@@ -427,6 +515,9 @@ export function simulateCurrentGameDay(
       player.seasonStats.ftAttempted += box.ftAttempted;
       // Carry in-game fatigue forward so rest days and back-to-backs matter
       player.fatigue = box.fatigueEnd ?? player.fatigue;
+      if (box.minutes > 0 && (player.injuryReturnGames ?? 0) > 0) {
+        player.injuryReturnGames = Math.max(0, (player.injuryReturnGames ?? 0) - 1);
+      }
     }
 
     // Count games missed by players already injured before this game
@@ -446,6 +537,7 @@ export function simulateCurrentGameDay(
             daysRemaining: inj.daysRemaining,
             seasonEnding: inj.seasonEnding,
           };
+          player.injuryReturnGames = 0;
           player.injuryHistory = [
             ...(player.injuryHistory ?? []),
             {

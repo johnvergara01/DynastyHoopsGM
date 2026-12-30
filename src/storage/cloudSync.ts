@@ -68,6 +68,32 @@ export async function fetchServerTime(allowRemote = true): Promise<ServerTimeRes
   };
 }
 
+/**
+ * Describes a missing league row. RLS hides a league from a removed member,
+ * so a missing row can mean an idle-deleted league or removed access: check
+ * this user's own membership row to pick the right message.
+ */
+async function missingLeagueError(
+  supabase: SupabaseClient,
+  userId: string,
+  leagueId: string
+): Promise<{ errorCode: 'access_removed' | 'league_not_found'; error: string }> {
+  try {
+    const { data } = await supabase
+      .from('league_members')
+      .select('removed_at')
+      .eq('league_id', leagueId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (data && (data as { removed_at?: unknown }).removed_at) {
+      return { errorCode: 'access_removed', error: cloudErrorMessage('access_removed') };
+    }
+  } catch {
+    // Fall through to the deleted-league message.
+  }
+  return { errorCode: 'league_not_found', error: cloudErrorMessage('league_not_found') };
+}
+
 function buildCloudMeta(snapshot: LeagueSnapshot, stateJson: CloudStateJson) {
   return {
     name: snapshot.league.name,
@@ -154,8 +180,7 @@ export async function pushSnapshotToCloud(
         return {
           synced: false,
           terminal: true,
-          errorCode: 'not_found',
-          error: 'This league is no longer available.',
+          ...(await missingLeagueError(supabase, session.userId, snapshot.league.id)),
         };
       }
       expectedRev = (existing.rev as number | undefined) ?? 0;
@@ -184,8 +209,7 @@ export async function pushSnapshotToCloud(
         return {
           synced: false,
           terminal: true,
-          errorCode: 'access_denied',
-          error: cloudErrorMessage('access_denied'),
+          ...(await missingLeagueError(supabase, session.userId, snapshot.league.id)),
         };
       }
       return { synced: false, conflict: true };
@@ -232,8 +256,7 @@ export async function forcePushSnapshotToCloud(
       return {
         synced: false,
         terminal: true,
-        errorCode: 'not_found',
-        error: 'This league is no longer available.',
+        ...(await missingLeagueError(supabase, session.userId, snapshot.league.id)),
       };
     }
     const expectedRev = (existing.rev as number | undefined) ?? 0;
@@ -364,9 +387,8 @@ export async function pullLeagueFromCloud(
     }
     if (!data) {
       return {
-        error: 'This league is no longer available or your access was removed.',
-        errorCode: 'not_found',
         terminal: true,
+        ...(await missingLeagueError(supabase, session.userId, leagueId)),
       };
     }
 
@@ -581,7 +603,7 @@ export interface JoinCloudLeagueResult {
 /** Joins a shared league by invite code (and optional password). */
 export async function joinLeagueInCloud(
   code: string,
-  opts: { gmId?: string | null; password?: string | null } = {}
+  opts: { gmId?: string | null; password?: string | null; rejoin?: boolean } = {}
 ): Promise<JoinCloudLeagueResult> {
   if (!isSupabaseConfigured) {
     return { ok: false, error: 'Supabase is not configured.', errorCode: 'unconfigured' };
@@ -600,6 +622,7 @@ export async function joinLeagueInCloud(
     code,
     ...(opts.gmId ? { gmId: opts.gmId } : {}),
     ...(opts.password ? { password: opts.password } : {}),
+    ...(opts.rejoin ? { rejoin: true } : {}),
   });
   if (!result.ok) {
     return {
@@ -620,6 +643,7 @@ export async function joinLeagueInCloud(
 export type MembershipFailureCode =
   | 'needs_password'
   | 'invalid_code_or_password'
+  | 'league_not_found'
   | 'access_removed'
   | 'access_denied'
   | 'not_found'
@@ -648,6 +672,9 @@ function membershipFailure(result: JoinCloudLeagueResult): MembershipResult {
   }
   if (code === 'not_found') {
     return { ok: false, code: 'not_found', message: result.error ?? cloudErrorMessage(code) };
+  }
+  if (code === 'league_not_found') {
+    return { ok: false, code: 'league_not_found', message: result.error ?? cloudErrorMessage(code) };
   }
   if (code === 'offline' || result.offline) {
     return { ok: false, code: 'offline', message: result.error ?? cloudErrorMessage('offline') };
@@ -713,7 +740,7 @@ export async function ensureLeagueMembership(
       message: info.message,
     };
   }
-  const joined = await joinLeagueInCloud(leagueId, { gmId });
+  const joined = await joinLeagueInCloud(leagueId, { gmId, rejoin: true });
   if (joined.ok) return { ok: true, role: joined.role ?? 'member' };
   return membershipFailure(joined);
 }
@@ -724,7 +751,7 @@ export async function joinSavedLeague(
   gmId: string,
   password: string
 ): Promise<MembershipResult> {
-  const joined = await joinLeagueInCloud(leagueId, { gmId, password });
+  const joined = await joinLeagueInCloud(leagueId, { gmId, password, rejoin: true });
   if (joined.ok) return { ok: true, role: joined.role ?? 'member' };
   if (joined.errorCode === 'invalid_code_or_password') {
     return {
@@ -861,6 +888,9 @@ export async function checkAndAdvanceServerDays(
   /** A local snapshot/box-score save failed after the advance */
   saveFailed?: boolean;
   saveError?: string;
+  /** Terminal cloud access error (league deleted, membership removed, 403) */
+  accessError?: string;
+  accessErrorCode?: string;
 }> {
   const serverTime = serverTimeOverride ?? (await fetchServerTime());
   if (snapshot.league.serverManagedClock) {
@@ -938,11 +968,26 @@ export async function checkAndAdvanceServerDays(
   let conflict = false;
   let saveFailed = false;
   let saveError: string | undefined;
+  let accessError: string | undefined;
+  let accessErrorCode: string | undefined;
   if (daysSimulated > 0 || draftChanged) {
     let pulledFresh = false;
     if (leagueCloud) {
       const push = await pushSnapshotToCloud(current);
       cloudSynced = push.synced;
+      if (push.terminal) {
+        // League deleted or access removed: discard this batch's simulated
+        // days and skip the local save, then surface the real error instead
+        // of treating it as an offline push.
+        accessError = push.error ?? cloudErrorMessage('league_not_found');
+        accessErrorCode = push.errorCode;
+        current = snapshot;
+        mergedBoxes = { ...existingBoxScores };
+        daysSimulated = 0;
+        draftChanged = false;
+        cloudSynced = false;
+        pulledFresh = true;
+      }
       if (push.synced && push.rev !== undefined) {
         current = { ...current, cloudRev: push.rev };
       }
@@ -1015,10 +1060,11 @@ export async function checkAndAdvanceServerDays(
   return {
     snapshot: current,
     boxScores: mergedBoxes,
-    daysSimulated: conflict ? 0 : daysSimulated,
+    daysSimulated: conflict || accessError ? 0 : daysSimulated,
     serverTime,
     cloudSynced,
     conflict,
     ...(saveFailed ? { saveFailed: true, saveError } : {}),
+    ...(accessError ? { accessError, accessErrorCode } : {}),
   };
 }

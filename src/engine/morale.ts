@@ -9,6 +9,7 @@
  *
  * Everything here is deterministic (no Math.random) so tests are stable.
  */
+import { expectedRotationMinutes, getMotivation, rolePromiseKept } from './motivation';
 import type { LeagueSnapshot, Player, Team } from './types';
 
 export const MORALE_BASELINE = 70;
@@ -96,18 +97,57 @@ export function refusesContract(player: Player): boolean {
  */
 export function moraleTarget(player: Player, team: Team | undefined): number {
   if (!team) return MORALE_BASELINE;
+  // Motivation changes what drives morale: winning-first players ride the
+  // team record harder (and do not mind a smaller role), stats-first players
+  // ride their minutes harder (and care less about wins), money-first players
+  // care about neither. Loyal players stay happier; security-minded players
+  // want a long deal.
+  let winMult = 1;
+  let minutesMult = 1;
+  let flat = 0;
+  switch (getMotivation(player)) {
+    case 'winning':
+      winMult = 1.6;
+      minutesMult = 0.7;
+      break;
+    case 'stats':
+      winMult = 0.6;
+      minutesMult = 1.6;
+      break;
+    case 'money':
+      winMult = 0.4;
+      minutesMult = 0.5;
+      break;
+    case 'loyalty':
+      winMult = 0.8;
+      flat = 6;
+      break;
+    case 'security':
+      winMult = 0.8;
+      minutesMult = 0.8;
+      flat =
+        player.contract.yearsRemaining >= 3
+          ? 4
+          : player.contract.yearsRemaining <= 1
+            ? -6
+            : 0;
+      break;
+  }
+  const promise = rolePromiseKept(player, team);
+  if (promise === true) flat += 4;
+  else if (promise === false) flat -= 14;
   const games = team.wins + team.losses;
   const winPct = games > 0 ? team.wins / games : 0.5;
-  const winFactor = clamp((winPct - 0.5) * 40, -20, 20);
+  const winFactor = clamp((winPct - 0.5) * 40 * winMult, -26, 26);
   let minutesFactor: number;
   if (player.rotationMinutes <= 0) {
-    minutesFactor = -15;
+    minutesFactor = -15 * minutesMult;
   } else {
     // A 70 OVR player expects ~16 minutes; each overall point adds ~0.9 min.
-    const expected = clamp(16 + (player.ratings.overall - 70) * 0.9, 0, 34);
-    minutesFactor = clamp((player.rotationMinutes - expected) * 0.6, -20, 12);
+    const expected = expectedRotationMinutes(player);
+    minutesFactor = clamp((player.rotationMinutes - expected) * 0.6, -20, 12) * minutesMult;
   }
-  return clamp(Math.round(MORALE_BASELINE + winFactor + minutesFactor), 20, MORALE_MAX);
+  return clamp(Math.round(MORALE_BASELINE + flat + winFactor + minutesFactor), 20, MORALE_MAX);
 }
 
 /**

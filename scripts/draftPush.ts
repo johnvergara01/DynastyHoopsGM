@@ -44,6 +44,12 @@ function fileStore(statePath: string): PushStateStore {
   };
 }
 
+/** File-backed push state, or null when this runner has no state path configured. */
+export function nodePushStore(): PushStateStore | null {
+  const statePath = process.env.DRAFT_PUSH_STATE_PATH;
+  return statePath ? fileStore(statePath) : null;
+}
+
 /** Optional delivery for opted-in device routes (snapshot registrations plus operator overrides). */
 export async function deliverDraftPush(snapshot: LeagueSnapshot) {
   const statePath = process.env.DRAFT_PUSH_STATE_PATH;

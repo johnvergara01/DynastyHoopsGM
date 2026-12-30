@@ -27,6 +27,7 @@ import {
   getTeamPayroll,
   midLevelExceptionAmount,
 } from '../src/engine/gmActions';
+import { validateUserRosterForSeason } from '../src/engine/offseason';
 import type { LeagueSnapshot, OffseasonState, Player, Team, WaiverEntry } from '../src/engine/types';
 import { makePlayer, makeSnapshotShell, makeTeam } from './helpers';
 
@@ -597,17 +598,51 @@ test('processWaiversDay: CPU claims inherit the contract and clear former-team d
   assert.deepEqual(cleared.contract, NO_CONTRACT);
 });
 
-test('waivePlayerToWire: rejected outside the regular season', () => {
-  const world = makeWorld({ day: 3 });
+test('waivePlayerToWire: offseason waive clears the player at once and frees a roster spot', () => {
+  const world = makeWorld({ day: 3, rosterSizes: { USR: 16 } });
+  const inOffseason = { ...world, offseason: {} as OffseasonState };
+  assert.match(validateUserRosterForSeason(inOffseason) ?? '', /Waive 1/);
+
+  const res = waivePlayerToWire(inOffseason, 'USR-0');
+  assert.ok(res.ok && res.data, res.error);
+  const out = res.data;
+  const waived = out.players.find((p) => p.id === 'USR-0');
+  assert.ok(waived);
+  assert.equal(waived.teamId, null);
+  assert.equal(waived.lastTeamId, 'USR');
+  assert.equal(waived.onWaivers, false);
+  assert.deepEqual(waived.contract, NO_CONTRACT);
+  // No waiver entry outside the regular season.
+  assert.equal(out.waivers?.length ?? 0, 0);
+  // Dead money stays on the team cap for the remaining seasons.
+  const usr = out.teams.find((t) => t.id === 'USR');
+  assert.deepEqual(usr?.deadMoney, [
+    { playerId: 'USR-0', annualSalary: 3_000_000, yearsRemaining: 2 },
+  ]);
+  assert.equal(getTeamPayroll('USR', out.players, out.teams), 15 * 3_000_000 + 3_000_000);
+  // The standard roster drops to 15 and the season can start.
+  assert.equal(out.players.filter((p) => p.teamId === 'USR').length, 15);
+  assert.equal(validateUserRosterForSeason(out), null);
+});
+
+test('waivePlayerToWire: playoffs waive clears the player at once and keeps other waiver entries', () => {
+  const world = makeWorld({ day: 3, entries: [entryFor('other', 5)] });
   const inPlayoffs = {
     ...world,
     playoffs: { seasonYear: 2026, round: 1 as const, seeds: {}, series: [], championId: null },
   };
-  const playoffRes = waivePlayerToWire(inPlayoffs, 'USR-0');
-  assert.equal(playoffRes.ok, false);
-  assert.match(playoffRes.error ?? '', /regular season/i);
-  const inOffseason = { ...world, offseason: {} as OffseasonState };
-  const offseasonRes = waivePlayerToWire(inOffseason, 'USR-0');
-  assert.equal(offseasonRes.ok, false);
-  assert.match(offseasonRes.error ?? '', /regular season/i);
+  const res = waivePlayerToWire(inPlayoffs, 'USR-0');
+  assert.ok(res.ok && res.data, res.error);
+  const out = res.data;
+  const waived = out.players.find((p) => p.id === 'USR-0');
+  assert.ok(waived);
+  assert.equal(waived.teamId, null);
+  assert.equal(waived.onWaivers, false);
+  assert.deepEqual(waived.contract, NO_CONTRACT);
+  assert.equal(out.waivers?.length, 1);
+  assert.equal(out.waivers?.[0].playerId, 'other');
+  const usr = out.teams.find((t) => t.id === 'USR');
+  assert.deepEqual(usr?.deadMoney, [
+    { playerId: 'USR-0', annualSalary: 3_000_000, yearsRemaining: 2 },
+  ]);
 });

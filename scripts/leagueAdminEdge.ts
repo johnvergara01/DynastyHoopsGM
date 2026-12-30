@@ -466,6 +466,10 @@ async function handleJoinLeague(
   if (leagueError) throw leagueError;
   if (!league) {
     await recordJoinFailure(service, userId, ip, code);
+    // Saved-league auto-rejoin (rejoin: true) gets a clear "deleted" error
+    // so the app can stop retrying and explain that the league is gone. Typed
+    // invite codes keep the generic error so codes stay unenumerable.
+    if (body.rejoin === true) throw new ApiError('league_not_found', 404);
     throw new ApiError('invalid_code_or_password', 400);
   }
   const securityVersion = num(

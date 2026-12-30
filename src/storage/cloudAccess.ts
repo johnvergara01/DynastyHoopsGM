@@ -76,6 +76,7 @@ export type CloudErrorKind =
   | 'update_required'
   | 'rate_limited'
   | 'invalid_code_or_password'
+  | 'league_not_found'
   | 'invalid_input'
   | 'server_error';
 
@@ -212,6 +213,8 @@ export function cloudErrorMessage(code: string, fallback?: string): string {
       return fallback || 'Check the league code, name and password and try again.';
     case 'not_found':
       return 'This league is no longer available.';
+    case 'league_not_found':
+      return 'This league was deleted because it stayed inactive. Create a new league or join another one.';
     case 'offline':
       return 'Could not reach the league server. Check your connection and try again.';
     case 'session_failed':
@@ -227,6 +230,7 @@ export function isTerminalAccessCode(code: string): boolean {
     code === 'access_denied' ||
     code === 'access_removed' ||
     code === 'update_required' ||
+    code === 'league_not_found' ||
     code === 'not_found'
   );
 }

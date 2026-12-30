@@ -465,7 +465,7 @@ security definer
 set search_path = pg_catalog, public
 as $$
 declare
-  v_gm text := coalesce(p_gm_id, '');
+  v_gm text := trim(coalesce(p_gm_id, ''));
   v_state jsonb;
   v_security_version integer := 0;
   v_stored_comm text;
@@ -473,9 +473,13 @@ declare
   v_team jsonb;
   v_out jsonb := '[]'::jsonb;
   v_claimed boolean := false;
+  v_paused_at timestamptz;
+  v_idle_paused_at timestamptz;
+  v_elapsed interval := interval '0';
+  v_new_state jsonb;
 begin
-  select state_json, coalesce(security_version, 0)
-    into v_state, v_security_version
+  select state_json, coalesce(security_version, 0), idle_paused_at
+    into v_state, v_security_version, v_idle_paused_at
   from public.leagues
   where id = p_league_id
   for update;
@@ -548,8 +552,46 @@ begin
   -- and stays null so it cannot point at a different team after the GM moves.
   insert into public.league_members (league_id, user_id, team_id, gm_id, role)
   values (p_league_id, p_user_id, null, v_gm, v_role);
+  v_new_state := jsonb_set(v_state, '{teams}', v_out, true);
+  -- Joining an idle-paused league resumes it: clear the pause, shift pending
+  -- deadlines by the paused time, and cancel the idle deletion timer. Otherwise
+  -- the new GM could not resume (not commissioner) and the league would still
+  -- be deleted while they are playing. A manual pause (idle_paused_at is null)
+  -- stays paused; only an idle pause is undone on join.
+  if v_idle_paused_at is not null then
+    if v_state is not null and jsonb_typeof(v_state->'clockPausedAt') = 'string' then
+      begin
+        v_paused_at := (v_state->>'clockPausedAt')::timestamptz;
+      exception when others then
+        v_paused_at := null;
+      end;
+    end if;
+    if v_paused_at is null then
+      v_paused_at := v_idle_paused_at;
+    end if;
+  end if;
+  if v_paused_at is not null then
+    v_elapsed := now() - v_paused_at;
+    if v_elapsed < interval '0' then v_elapsed := interval '0'; end if;
+    v_new_state := v_new_state - 'clockPausedAt';
+    if jsonb_typeof(v_new_state->'offseason'->'draftClock'->'deadline') = 'string' then
+      begin
+        v_new_state := jsonb_set(
+          v_new_state,
+          '{offseason,draftClock,deadline}',
+          to_jsonb((v_new_state->'offseason'->'draftClock'->>'deadline')::timestamptz + v_elapsed)
+        );
+      exception when others then
+        null;
+      end;
+    end if;
+  end if;
   update public.leagues
-    set state_json = jsonb_set(state_json, '{teams}', v_out, true),
+    set state_json = v_new_state,
+        next_sim_timestamp = case when v_paused_at is not null
+          then next_sim_timestamp + v_elapsed else next_sim_timestamp end,
+        clock_paused = case when v_paused_at is not null then false else clock_paused end,
+        idle_paused_at = case when v_paused_at is not null then null else idle_paused_at end,
         rev = rev + 1,
         updated_at = now()
     where id = p_league_id;
@@ -941,6 +983,11 @@ alter table public.leagues add column if not exists clock_command_pending boolea
 -- Paused clocks keep next_sim_timestamp in the past, so without this flag a
 -- paused league would match the tick's due-filter every minute forever.
 alter table public.leagues add column if not exists clock_paused boolean not null default false;
+-- Idle-league cleanup: set by the clock runner when it auto-pauses a league
+-- for a season without GM actions. Cleared on resume. Leagues with this
+-- timestamp older than 10 days are deleted by the clock sweep.
+alter table public.leagues add column if not exists idle_paused_at timestamptz;
+create index if not exists leagues_idle_paused_idx on public.leagues (idle_paused_at) where idle_paused_at is not null;
 
 update public.leagues set
   draft_active = coalesce(state_json->'offseason'->>'phase' = 'draft', false),
@@ -1083,7 +1130,13 @@ revoke all on function public.get_server_time() from public;
 grant usage on schema public to anon, authenticated;
 
 grant select on public.leagues to authenticated;
-grant update on public.leagues to authenticated;
+-- Column-level update grant: members can write the snapshot and clock flags,
+-- but not security_version or idle_paused_at (a member could otherwise set an
+-- old idle timestamp and get every league deleted by the cleanup sweep).
+revoke update on public.leagues from authenticated;
+grant update (name, season_year, current_game_day, next_sim_timestamp,
+  sim_interval_hours, salary_cap, state_json, rev, updated_at, draft_active,
+  clock_command_pending, clock_paused) on public.leagues to authenticated;
 grant select on public.league_members to authenticated;
 grant select, insert, update, delete on public.league_shared_box_scores to authenticated;
 grant select, insert, update, delete on public.league_box_scores to authenticated;

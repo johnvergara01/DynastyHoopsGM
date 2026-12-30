@@ -1,9 +1,9 @@
-import { estimateFreeAgentSalary, getTeamDirection } from './gmActions';
-import { Player, Position, Team } from './types';
+import { estimateFreeAgentSalary, getTeamDirection, TeamDirectionOptions } from './gmActions';
+import { FranchiseDirection, Player, Position, Team } from './types';
 
 export { prospectCeilingRange } from './prospectScouting';
 
-export type TeamMode = 'contender' | 'bubble' | 'rebuilding';
+export type TeamMode = FranchiseDirection;
 
 export interface TradeBlockEntry {
   player: Player;
@@ -31,20 +31,25 @@ export const TEAM_MODE_INFO: Record<
   TeamMode,
   { label: string; summary: string }
 > = {
-  contender: {
-    label: 'CONTENDER',
+  contending: {
+    label: 'CONTENDING',
     summary:
       'Chasing a title. Protects its core and only moves pieces for a clearly better return.',
   },
-  bubble: {
-    label: 'PLAYOFF BUBBLE',
+  buying: {
+    label: 'BUYING',
     summary:
-      'On the bubble. Will sell expiring vets or buy if the price is right — nothing desperate.',
+      'Pushing for the playoffs. Will trade picks or depth for help at a position of need.',
+  },
+  selling: {
+    label: 'SELLING',
+    summary:
+      'Outside the playoff picture. Will move veterans and expiring contracts for youth and picks.',
   },
   rebuilding: {
     label: 'REBUILDING',
     summary:
-      'Tanking for the future. Moving veterans and expiring contracts for youth and picks.',
+      'Building for the future. Moving veterans and expiring contracts for youth and picks.',
   },
 };
 
@@ -54,18 +59,22 @@ export const TEAM_MODE_INFO: Record<
  * badge and the trade math cannot disagree. Without `players` it falls back to
  * the raw record after 10 games.
  */
-export function teamModeOf(team: Team, players?: Player[]): TeamMode {
+export function teamModeOf(
+  team: Team,
+  players?: Player[],
+  options?: TeamDirectionOptions
+): TeamMode {
   if (players && players.length > 0) {
-    const dir = getTeamDirection(team.id, [team], players);
+    const dir = getTeamDirection(team.id, [team], players, options);
     if (dir) return dir.mode;
   }
   const gp = team.wins + team.losses;
-  if (gp >= 10) {
-    const pct = team.wins / gp;
-    if (pct >= 0.58) return 'contender';
-    if (pct <= 0.42) return 'rebuilding';
-  }
-  return 'bubble';
+  if (gp === 0) return 'buying';
+  const pct = team.wins / gp;
+  if (pct >= 0.58) return 'contending';
+  if (pct >= 0.5) return 'buying';
+  if (pct > 0.42) return 'selling';
+  return 'rebuilding';
 }
 
 /**
@@ -76,12 +85,13 @@ export function teamModeOf(team: Team, players?: Player[]): TeamMode {
 export function scoutTeam(
   teamId: string,
   teams: Team[],
-  players: Player[]
+  players: Player[],
+  options?: TeamDirectionOptions
 ): ScoutReport | null {
   const team = teams.find((t) => t.id === teamId);
   if (!team) return null;
 
-  const direction = getTeamDirection(teamId, teams, players);
+  const direction = getTeamDirection(teamId, teams, players, options);
   const mode = direction?.mode ?? teamModeOf(team, players);
   const info = TEAM_MODE_INFO[mode];
   const earlyRead = team.wins + team.losses < 10;
@@ -113,7 +123,7 @@ export function scoutTeam(
     if (p.age >= 31) {
       score += 3;
       reasons.push('aging vet');
-    } else if (p.age >= 28 && mode !== 'contender') {
+    } else if (p.age >= 28 && mode !== 'contending') {
       score += 1;
       reasons.push('veteran');
     }
@@ -141,7 +151,7 @@ export function scoutTeam(
       score += 2;
       reasons.push('logjam');
     }
-    if (p.ratings.overall <= 62 && mode !== 'contender') {
+    if (p.ratings.overall <= 62 && mode !== 'contending') {
       score += 1;
       reasons.push('depth piece');
     }
@@ -188,8 +198,8 @@ export function scoutTeam(
   const targets: TradeTargetEntry[] = [];
   const seen = new Set<string>();
 
-  if (mode === 'rebuilding') {
-    // Rebuilders hunt young upside anywhere on the league, not positional fits
+  if (mode === 'rebuilding' || mode === 'selling') {
+    // Rebuilders and sellers hunt young upside anywhere on the league, not positional fits
     const youth = players
       .filter(
         (p) =>
@@ -214,7 +224,7 @@ export function scoutTeam(
       });
     }
   } else {
-    // Contenders/bubble teams chase upgrades at their weakest positions
+    // Contending/buying/selling teams chase upgrades at their weakest positions
     for (const pos of weakest) {
       const teamBest = bestAtPos.get(pos) ?? 0;
       const candidates = players

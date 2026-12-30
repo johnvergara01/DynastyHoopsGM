@@ -6,6 +6,7 @@ import {
   estimateFreeAgentSalary,
   firstApronLine,
   getContractCapHit,
+  getTeamDirection,
   getTeamPayroll,
   MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
@@ -54,21 +55,15 @@ export function getWaiverClaimRank(snapshot: LeagueSnapshot): number | null {
 }
 
 /**
- * Waives a user player to the wire: keeps his contract as dead money on the
- * team's cap and adds the waiver-wire entry (3 game days) in one snapshot step.
+ * Waives a user player: keeps his contract as dead money on the team's cap.
+ * In the regular season he goes on the waiver wire (3 game days); in the
+ * playoffs or offseason no waiver days run, so he clears at once: his contract
+ * is removed and he becomes an unsigned free agent.
  */
 export function waivePlayerToWire(
   snapshot: LeagueSnapshot,
   playerId: string
 ): ActionResult<LeagueSnapshot> {
-  // Waiver entries only process on regular-season days, so waiving in the
-  // playoffs or offseason would leave the player stuck on waivers.
-  if (snapshot.offseason || snapshot.playoffs) {
-    return {
-      ok: false,
-      error: 'Waivers are only processed during the regular season.',
-    };
-  }
   const res = waivePlayer(
     playerId,
     snapshot.userTeamId,
@@ -77,6 +72,32 @@ export function waivePlayerToWire(
   );
   if (!res.ok || !res.data) {
     return { ok: false, error: res.error ?? 'Could not waive the player.' };
+  }
+  const existing = (snapshot.waivers ?? []).filter((w) => w.playerId !== playerId);
+  const immediate = Boolean(snapshot.offseason || snapshot.playoffs);
+  if (immediate) {
+    // No waiver entries process outside the regular season, so the player
+    // clears immediately with an empty contract.
+    const players = res.data.players.map((p) =>
+      p.id === playerId
+        ? {
+            ...p,
+            lastTeamId: p.lastTeamId ?? snapshot.userTeamId,
+            onWaivers: false,
+            contract: { ...NO_CONTRACT },
+          }
+        : p
+    );
+    return {
+      ok: true,
+      data: {
+        ...snapshot,
+        players,
+        teams: res.data.teams,
+        ...(existing.length > 0 ? { waivers: existing } : {}),
+        lastSyncedAt: new Date().toISOString(),
+      },
+    };
   }
   const day = snapshot.league.currentGameDay;
   const entry: WaiverEntry = {
@@ -91,10 +112,7 @@ export function waivePlayerToWire(
       ...snapshot,
       players: res.data.players,
       teams: res.data.teams,
-      waivers: [
-        ...(snapshot.waivers ?? []).filter((w) => w.playerId !== playerId),
-        entry,
-      ],
+      waivers: [...existing, entry],
       lastSyncedAt: new Date().toISOString(),
     },
   };
@@ -307,6 +325,41 @@ export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult
       }
       if (claimedToday.has(team.id)) continue;
       if ((rosterCountByTeam.get(team.id) ?? 0) >= CPU_WAIVER_ROSTER_CAP) continue;
+      // CPU teams claim with a plan: rebuilding teams take young upside,
+      // contending teams add ready depth or fill a hole, and teams skip a
+      // player who would only sit behind a young player at the same spot.
+      const roster = players.filter((p) => p.teamId === team.id && !isTwoWayPlayer(p));
+      const covers = (r: Player) =>
+        r.position === player.position || r.secondaryPosition === player.position;
+      const depth = roster.filter(covers).length;
+      const need = depth <= 2;
+      const ovrs = roster.map((r) => r.ratings.overall).sort((a, b) => b - a);
+      const direction = getTeamDirection(team.id, snapshot.teams, players, {
+        salaryCap: cap,
+        futurePicks: snapshot.futurePicks ?? [],
+      })?.mode ?? 'buying';
+      const developing = direction === 'rebuilding' || direction === 'selling';
+      const upside = player.ratings.potential - player.ratings.overall;
+      // Very low-rated prospects belong on two-way deals, not on a 15-man
+      // standard contract. Skip them unless they can already play.
+      if (player.ratings.overall < 65) continue;
+      let useful = true;
+      if (developing) {
+        const youngAtPosition = roster.some(
+          (r) => covers(r) && r.age <= 24 && (r.ratings.potential >= 78 || r.ratings.overall >= 74)
+        );
+        const blocksYoung = youngAtPosition && player.age >= 27 && player.ratings.overall <= 79;
+        useful =
+          !blocksYoung &&
+          ((player.age <= 25 && (upside >= 3 || player.ratings.overall >= 68)) ||
+            (need && player.age <= 29));
+      } else {
+        const rotationCut = ovrs[9] ?? ovrs[ovrs.length - 1] ?? 0;
+        useful =
+          (need && player.ratings.overall >= (ovrs[ovrs.length - 1] ?? 0) - 2) ||
+          (player.ratings.overall >= rotationCut - 1 && player.age <= 35);
+      }
+      if (!useful) continue;
 
       const contract = claimedContract(player, capScale);
       // CPU claims follow the same cap rules as a signing: true setup under the

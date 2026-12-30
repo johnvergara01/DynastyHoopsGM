@@ -11,6 +11,7 @@ import { onlyLocalPrefsDiffer } from '../storage/snapshotDiff';
 import { rebaseSnapshot } from '../storage/snapshotMerge';
 import { alertPersistSaveIssue, alertSaveFailed, type AlertFn } from './alerts';
 import { pruneBoxScores } from './boxScores';
+import { LeagueAccessTracker, type DeadLeagueInfo } from './leagueAccessTracker';
 
 export interface CloudPushResult {
   synced: boolean;
@@ -67,7 +68,7 @@ export interface PersistControllerDeps {
   /** Persists/clears the unsynced marker for the active league namespace. */
   setUnsyncedFlag?: (leagueId: string | null) => Promise<void> | void;
   /** Shown once when the cloud reports a terminal access error (401/403/missing). */
-  onAccessError?: (message: string) => void;
+  onAccessError?: (message: string, code?: string, leagueId?: string) => void;
   setTimeoutFn?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimeoutFn?: (handle: ReturnType<typeof setTimeout>) => void;
   /** Debounce for prefs-only cloud pushes (default 1200 ms). */
@@ -92,8 +93,14 @@ export class PersistController {
   pendingPush: LeagueSnapshot | null = null;
   /** True while the Sync Conflict alert waits for the user's choice. */
   conflictPromptOpen = false;
-  /** Terminal access alert already shown this session. */
-  accessErrorShown = false;
+  /**
+   * Single owner for terminal access-failure state: permanent failures stop
+   * cloud work for that league and a league alerts once per session until it
+   * is cleared or a manual recheck re-arms it.
+   */
+  private readonly accessTracker = new LeagueAccessTracker();
+  /** Increments on every emitted access alert (manual Sync detects new alerts). */
+  accessAlertCount = 0;
   /** The pending push must force-overwrite (after Keep Mine failed offline). */
   private pendingForce = false;
 
@@ -168,7 +175,6 @@ export class PersistController {
   resetCloudState(): void {
     this.cloudRev = undefined;
     this.lastSynced = null;
-    this.accessErrorShown = false;
     // In-memory only: another namespace's durable dirty marker stays on disk
     // so switching back to that league later can still recover its change.
     this.pendingPush = null;
@@ -195,7 +201,6 @@ export class PersistController {
    */
   async   prepareForReplace(): Promise<void> {
     this.cancelScheduledPush();
-    this.accessErrorShown = false;
     // Keep the namespace's durable dirty marker: it may belong to a league we
     // are switching away from, and deleting the slot clears it when needed.
     this.pendingPush = null;
@@ -207,22 +212,63 @@ export class PersistController {
 
   // ---- Terminal access errors ---------------------------------------------
 
-  private showAccessError(message: string): void {
-    if (this.accessErrorShown) return;
-    this.accessErrorShown = true;
-    if (this.deps.onAccessError) this.deps.onAccessError(message);
+  /** Cached permanent failure for a league (skip cloud work), or null. */
+  deadLeagueInfo(leagueId: string): DeadLeagueInfo | null {
+    return this.accessTracker.deadInfo(leagueId);
+  }
+
+  /** Clears one league's failure after a successful check or join. */
+  clearAccessFailure(leagueId: string): void {
+    this.accessTracker.clear(leagueId);
+  }
+
+  /** Clears every cached failure (slot switch, restore, new league). */
+  clearAllAccessFailures(): void {
+    this.accessTracker.clearAll();
+  }
+
+  /** Manual Sync recheck: the league may alert one more time. */
+  armAccessRecheck(leagueId: string): void {
+    this.accessTracker.armRecheck(leagueId);
+  }
+
+  /**
+   * Records a terminal access failure and alerts once per league (until the
+   * league is cleared or re-armed). Returns true when an alert was emitted.
+   */
+  reportAccessFailure(leagueId: string, code: string, message: string): boolean {
+    if (!this.accessTracker.recordFailure(leagueId, code, message)) return false;
+    this.accessAlertCount += 1;
+    if (this.deps.onAccessError) this.deps.onAccessError(message, code, leagueId);
     else this.deps.alert('League Unavailable', message);
+    return true;
+  }
+
+  private showAccessError(message: string, code?: string, leagueId?: string): void {
+    const id = leagueId ?? this.latest?.league.id ?? 'unknown';
+    this.reportAccessFailure(id, code ?? 'terminal', message);
   }
 
   /**
    * A 401/403/not-found push is terminal: clear the queued change, stop
    * retrying and show one clear message instead of staying Offline forever.
    */
-  private handleTerminalPush(push: { terminal?: boolean; error?: string }): boolean {
+  private handleTerminalPush(
+    push: {
+      terminal?: boolean;
+      error?: string;
+      errorCode?: string;
+    },
+    leagueId?: string
+  ): boolean {
     if (!push.terminal) return false;
     this.setPendingPush(null);
     this.deps.onOfflineChange(false);
-    this.showAccessError(push.error ?? 'This league is no longer available.');
+    this.showAccessError(
+      push.error ?? 'This league is no longer available.',
+      push.errorCode,
+      leagueId
+    );
     return true;
   }
 
@@ -285,7 +331,7 @@ export class PersistController {
         if (!this.deps.isCloudEnabled()) return;
         this.setPendingPush(effective);
         const push = await this.deps.pushSnapshotToCloud(effective);
-        if (this.handleTerminalPush(push)) return;
+        if (this.handleTerminalPush(push, effective.league.id)) return;
         if (push.conflict) {
           // Cloud state is newer: try a silent three-way rebase first (remote
           // sim progress + local team action usually touch disjoint fields),
@@ -354,7 +400,7 @@ export class PersistController {
         if (!this.deps.isCloudEnabled()) return;
         this.setPendingPush(effective);
         const push = await this.deps.pushSnapshotToCloud(effective);
-        if (this.handleTerminalPush(push)) return;
+        if (this.handleTerminalPush(push, effective.league.id)) return;
         if (push.conflict) {
           const resolved = await this.resolveConflict(effective, this.seq);
           if (!resolved) {
@@ -422,7 +468,7 @@ export class PersistController {
       const push = force
         ? await this.deps.forcePushSnapshotToCloud(effective)
         : await this.deps.pushSnapshotToCloud(effective);
-      if (this.handleTerminalPush(push)) return false;
+      if (this.handleTerminalPush(push, effective.league.id)) return false;
       if (!force && push.conflict) {
         const resolved = await this.resolveConflict(effective, seq);
         if (!resolved) {
@@ -490,7 +536,11 @@ export class PersistController {
     if (pulled.terminal) {
       this.clearPendingPush();
       this.deps.onOfflineChange(false);
-      this.showAccessError(pulled.error ?? 'This league is no longer available.');
+      this.showAccessError(
+        pulled.error ?? 'This league is no longer available.',
+        pulled.errorCode,
+        effective.league.id
+      );
       return true;
     }
     if (!pulled.snapshot) return false;
@@ -511,7 +561,7 @@ export class PersistController {
 
     const merged = rebase.snapshot;
     const push = await this.deps.pushSnapshotToCloud(merged);
-    if (this.handleTerminalPush(push)) return true;
+    if (this.handleTerminalPush(push, merged.league.id)) return true;
     if (push.conflict) return false;
     if (!push.synced) {
       // Couldn't reach the cloud — keep the merged change and retry on reconnect.
@@ -556,8 +606,17 @@ export class PersistController {
   async refreshFromCloudAfterServerChange(): Promise<LeagueSnapshot | null> {
     if (!this.deps.isCloudEnabled()) return null;
     if (this.pendingPush) {
+      const alertsBefore = this.accessAlertCount;
       await this.retryPendingPush();
-      if (this.pendingPush || this.conflictPromptOpen) return null;
+      // A terminal retry cleared the queue and already alerted: stop instead
+      // of pulling (which could alert again for a different error code).
+      if (
+        this.pendingPush ||
+        this.conflictPromptOpen ||
+        this.accessAlertCount > alertsBefore
+      ) {
+        return null;
+      }
     }
     const initial = this.latest;
     if (!initial) return null;
@@ -578,7 +637,11 @@ export class PersistController {
       if (!pulled.snapshot) {
         if (pulled.terminal) {
           this.deps.onOfflineChange(false);
-          this.showAccessError(pulled.error ?? 'This league is no longer available.');
+          this.showAccessError(
+            pulled.error ?? 'This league is no longer available.',
+            pulled.errorCode,
+            leagueId
+          );
         }
         return;
       }
@@ -634,13 +697,13 @@ export class PersistController {
     // Run on the save/push queue so a save queued after the prompt cannot
     // interleave with the pull and overwrite it with old-league data.
     this.conflictPromptOpen = false;
-    this.setPendingPush(null);
     const job = this.chain.then(async () => {
       const pulled = await this.deps.pullLeagueFromCloud(
         effective.league.id,
         effective.userTeamId
       );
       if (pulled.snapshot) {
+        this.setPendingPush(null);
         this.latest = pulled.snapshot;
         this.lastSynced = pulled.snapshot;
         this.cloudRev = pulled.snapshot.cloudRev;
@@ -650,9 +713,18 @@ export class PersistController {
         );
         if (pulled.saveFailed) alertSaveFailed(this.deps.alert, pulled.saveError);
       } else if (pulled.terminal) {
+        this.setPendingPush(null);
         this.deps.onOfflineChange(false);
-        this.showAccessError(pulled.error ?? 'This league is no longer available.');
+        this.showAccessError(
+          pulled.error ?? 'This league is no longer available.',
+          pulled.errorCode,
+          effective.league.id
+        );
       } else {
+        // The user chose to discard the local change. Do not keep a pending
+        // push: retrying it on reconnect would reverse that choice. The normal
+        // cloud-rev check pulls the newer row once the device is back online.
+        this.setPendingPush(null);
         this.deps.onOfflineChange(true);
         this.deps.alert(
           'Sync Failed',
@@ -684,7 +756,7 @@ export class PersistController {
           ? { ...base, cloudRev: effective.cloudRev }
           : base;
       const forced = await this.deps.forcePushSnapshotToCloud(toPush);
-      if (this.handleTerminalPush(forced)) return;
+      if (this.handleTerminalPush(forced, toPush.league.id)) return;
       if (!forced.synced) {
         this.deps.onOfflineChange(true);
         // Keep it queued as a force push so reconnecting finishes the overwrite.

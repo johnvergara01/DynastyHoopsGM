@@ -146,8 +146,9 @@ test('generateCpuTradeOffer: a user trade-block player is targeted more often an
   const userRoster = world.players
     .filter((p) => p.teamId === world.userTeamId)
     .sort((a, b) => b.ratings.overall - a.ratings.overall);
-  // A mid-rotation player on a movable contract: valuable enough for a legal, accepted CPU offer.
-  const target = userRoster[Math.min(6, userRoster.length - 1)];
+  // A mid-rotation player on a movable contract: valuable enough for a legal,
+  // accepted CPU offer under the four team statuses.
+  const target = userRoster[Math.min(4, userRoster.length - 1)];
   assert.ok(target, 'user roster has a tradeable player');
 
   const runSeries = (tagged: boolean) => {

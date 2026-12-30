@@ -5,6 +5,7 @@
  * money, winning, role, morale and age — and returns a human-readable reason
  * for the news ticker.
  */
+import { getMotivation } from './motivation';
 import type { Player } from './types';
 
 export interface PlayerOptionContext {
@@ -46,6 +47,10 @@ export function decidePlayerOption(
   const games = Math.max(1, p.seasonStats.gamesPlayed);
   const mpg = p.seasonStats.minutes / games;
   const rotationTarget = Math.max(1, p.rotationMinutes);
+  const motivation = getMotivation(p);
+  const moneyMult = motivation === 'money' ? 1.5 : 1;
+  const winningMult = motivation === 'winning' ? 1.8 : 1;
+  const roleMult = motivation === 'stats' ? 1.6 : 1;
 
   let leave = 0;
   let stay = 0;
@@ -64,32 +69,39 @@ export function decidePlayerOption(
   // -- Money ---------------------------------------------------------------
   const askRatio = ctx.optionSalary > 0 ? ctx.marketAsk / ctx.optionSalary : 2;
   if (askRatio > 1.15) {
-    const weight = clamp((askRatio - 1.15) * 1.6, 0.1, 0.4);
+    const weight = clamp((askRatio - 1.15) * 1.6, 0.1, 0.4) * moneyMult;
     add('leave', weight, 'a bigger contract elsewhere');
   } else if (askRatio > 1.0) {
-    add('stay', 0.1, 'the option pays close to his market rate');
+    add('stay', 0.1 * moneyMult, 'the option pays close to his market rate');
   } else {
-    add('stay', 0.25, 'the open market offers less than the option');
+    add('stay', 0.25 * moneyMult, 'the open market offers less than the option');
   }
 
   // -- Winning -------------------------------------------------------------
   const gamesPlayedTotal = ctx.teamWins + ctx.teamLosses;
   const winPct = gamesPlayedTotal > 0 ? ctx.teamWins / gamesPlayedTotal : 0.5;
   if (ctx.playoffResult === 'Champions') {
-    add('stay', 0.3, 'he just won it all here');
+    add('stay', 0.3 * winningMult, 'he just won it all here');
   } else if (SUCCESS_RESULTS.has(ctx.playoffResult)) {
-    add('stay', 0.18, 'this team is a real contender');
+    add('stay', 0.18 * winningMult, 'this team is a real contender');
   } else if (ctx.playoffResult === 'Missed the playoffs' && winPct < 0.45) {
-    add('leave', 0.18, 'he wants to play for a contender');
+    add('leave', 0.18 * winningMult, 'he wants to play for a contender');
   } else if (winPct >= 0.6) {
-    add('stay', 0.08, 'the team is winning');
+    add('stay', 0.08 * winningMult, 'the team is winning');
   }
 
   // -- Role ----------------------------------------------------------------
   if (mpg >= rotationTarget * 0.9) {
-    add('stay', 0.15, 'he has a full role here');
+    add('stay', 0.15 * roleMult, 'he has a full role here');
   } else if (mpg < rotationTarget * 0.5 && p.seasonStats.minutes > 0) {
-    add('leave', 0.22, 'he wants a bigger role');
+    add('leave', 0.22 * roleMult, 'he wants a bigger role');
+  }
+
+  // -- Motivation ----------------------------------------------------------
+  if (motivation === 'loyalty') {
+    add('stay', 0.12, 'he is loyal to this team');
+  } else if (motivation === 'security') {
+    add('stay', 0.08, 'he values the guaranteed deal');
   }
 
   // -- Morale --------------------------------------------------------------

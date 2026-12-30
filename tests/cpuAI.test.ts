@@ -854,7 +854,7 @@ test('runCpuTrades: CPU deals can carry protected picks and swap rights', () => 
     // directional CPU trade path runs.
     const teams = ai.teams.map((t, i) =>
       i === 2
-        ? { ...t, wins: 20, losses: 5, franchisePlan: { direction: 'contender' as const } }
+        ? { ...t, wins: 20, losses: 5, franchisePlan: { direction: 'contending' as const } }
         : i === 1
           ? { ...t, wins: 2, losses: 23, franchisePlan: { direction: 'rebuilding' as const } }
           : t

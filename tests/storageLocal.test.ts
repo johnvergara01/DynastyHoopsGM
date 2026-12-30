@@ -14,10 +14,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import {
   clearLocalData,
+  listStoredBoxScoreIds,
   loadLocalSnapshot,
   onlyLocalPrefsDiffer,
+  saveLocalBoxScores,
   saveLocalSnapshot,
 } from '../src/storage/hybridStore';
+import { MAX_LOCAL_BOX_SCORE_CHARS } from '../src/storage/boxScoreStore';
 import { CURRENT_SCHEMA_VERSION } from '../src/storage/migrations';
 import type {
   LeagueSnapshot,
@@ -498,6 +501,27 @@ test('onlyLocalPrefsDiffer rejects every non-pref snapshot field change', () => 
     ['league.nextSimTimestamp', { ...full, league: { ...full.league, nextSimTimestamp: 'x' } }],
     ['league.simIntervalHours', { ...full, league: { ...full.league, simIntervalHours: 12 } }],
     ['league.salaryCap', { ...full, league: { ...full.league, salaryCap: 1 } }],
+    ['league.draftTimerMinutes', { ...full, league: { ...full.league, draftTimerMinutes: 9 } }],
+    ['league.inactivitySeasons', { ...full, league: { ...full.league, inactivitySeasons: 3 } }],
+    ['league.serverManagedClock', { ...full, league: { ...full.league, serverManagedClock: true } }],
+    ['league.clockPausedAt', { ...full, league: { ...full.league, clockPausedAt: '2027-01-01T00:00:00.000Z' } }],
+    ['league.idlePausedAt', { ...full, league: { ...full.league, idlePausedAt: '2027-01-01T00:00:00.000Z' } }],
+    ['league.commissionerUserId', { ...full, league: { ...full.league, commissionerUserId: 'u-1' } }],
+    [
+      'league.clockCommand',
+      {
+        ...full,
+        league: {
+          ...full.league,
+          clockCommand: {
+            action: 'pause',
+            requestedAt: '2027-01-01T00:00:00.000Z',
+            requestedBy: 'u-1',
+          },
+        },
+      },
+    ],
+    ['league.multiplayer', { ...full, league: { ...full.league, multiplayer: true } }],
     ['userTeamId', { ...full, userTeamId: 'T2' }],
     ['lastSyncedAt', { ...full, lastSyncedAt: 'later' }],
     ['cloudRev', { ...full, cloudRev: 6 }],
@@ -518,10 +542,59 @@ test('onlyLocalPrefsDiffer rejects every non-pref snapshot field change', () => 
       'pendingTradeOffer',
       { ...full, pendingTradeOffer: { ...full.pendingTradeOffer } as LeagueSnapshot['pendingTradeOffer'] },
     ],
+    ['pendingTradeOffers', { ...full, pendingTradeOffers: [] }],
+    ['pendingCpuTrades', { ...full, pendingCpuTrades: [] }],
+    ['pendingUserTrades', { ...full, pendingUserTrades: [] }],
+    ['pendingThreeTeamTrades', { ...full, pendingThreeTeamTrades: [] }],
+    ['leagueAlerts', { ...full, leagueAlerts: [] }],
+    ['prospectScouting', { ...full, prospectScouting: {} }],
+    ['tradeHistory', { ...full, tradeHistory: [] }],
     ['draftPreview', { ...full, draftPreview: { ...full.draftPreview! } }],
     ['sharedBoxScores', { ...full, sharedBoxScores: {} }],
   ];
   for (const [label, variant] of variants) {
     assert.equal(onlyLocalPrefsDiffer(full, variant), false, `${label} change must not be prefs-only`);
   }
+});
+
+test('box score store enforces the character budget and drops the oldest games', async () => {
+  const boxes: Record<string, { blob: string }> = {};
+  for (let i = 0; i < 60; i++) boxes[`g-${i}`] = { blob: 'x'.repeat(50_000) };
+  const kept = await saveLocalBoxScores(boxes as never);
+  assert.ok(kept, 'box scores saved');
+  assert.ok(kept!.length < 60, 'old games are trimmed');
+  assert.equal(kept![kept!.length - 1], 'g-59', 'newest game is kept');
+  assert.equal(memory.get('dynastyhoopsgm:box:g-0'), undefined, 'oldest game row removed');
+  const prefix = 'dynastyhoopsgm:box:';
+  const chars = kept!.reduce(
+    (sum, id) => sum + prefix.length + id.length + (memory.get(prefix + id)?.length ?? 0),
+    0
+  );
+  assert.ok(chars <= MAX_LOCAL_BOX_SCORE_CHARS, `stored ${chars} chars exceeds budget`);
+});
+
+test('loading a snapshot trims an oversized box-score store so saves work again', async () => {
+  const snapshot = makeTestSnapshot();
+  assert.equal((await saveLocalSnapshot(snapshot)).ok, true);
+  // Simulate an old save that filled storage with hundreds of box scores.
+  const ids: string[] = [];
+  for (let i = 0; i < 80; i++) {
+    ids.push(`g-${i}`);
+    memory.set(`dynastyhoopsgm:box:g-${i}`, JSON.stringify({ blob: 'x'.repeat(55_000) }));
+  }
+  memory.set('dynastyhoopsgm:box:index', JSON.stringify(ids));
+
+  const loaded = await loadLocalSnapshot();
+  assert.ok(loaded.snapshot);
+  const stored = await listStoredBoxScoreIds();
+  assert.ok(stored.length < ids.length, 'loaded store is trimmed');
+  const prefix = 'dynastyhoopsgm:box:';
+  const chars = stored.reduce(
+    (sum, id) => sum + prefix.length + id.length + (memory.get(prefix + id)?.length ?? 0),
+    0
+  );
+  assert.ok(chars <= MAX_LOCAL_BOX_SCORE_CHARS, `stored ${chars} chars exceeds budget`);
+  // The next snapshot save succeeds after the trim.
+  const saved = await saveLocalSnapshot({ ...snapshot, newsSeenKey: 'news-2' });
+  assert.equal(saved.ok, true);
 });

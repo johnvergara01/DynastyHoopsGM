@@ -146,7 +146,7 @@ test('migrateSnapshot: a legacy v0 save gets every backfill and the current sche
   const migrated = migrateSnapshot(before);
 
   assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(CURRENT_SCHEMA_VERSION, 25);
+  assert.equal(CURRENT_SCHEMA_VERSION, 27);
   // v6 -> v7: in-season saves get a preview of the next draft class.
   assert.equal(migrated.draftPreview?.draftYear, 2027);
   assert.equal(migrated.draftPreview?.prospects.length, draftClassSizeFor(16));
@@ -833,4 +833,33 @@ test('createLeagueShellSnapshot stamps the mode and dealing preserves it', async
   const mp = createLeagueShellSnapshot('Shared', 8, 5, true);
   assert.equal(mp.league.multiplayer, true);
   assert.equal(dealLeagueSnapshot(mp).league.multiplayer, true);
+});
+
+test('migrateV26ToV27 maps legacy team statuses to the four new ones', () => {
+  const base = syncedSnapshot();
+  const teams = base.teams.map((t, i) =>
+    i === 0
+      ? {
+          ...t,
+          wins: 10,
+          losses: 20,
+          franchisePlan: { direction: 'bubble' as never },
+        }
+      : i === 1
+        ? {
+            ...t,
+            franchisePlan: {
+              direction: 'contender' as never,
+              pending: 'bubble' as never,
+              observations: 1,
+            },
+          }
+        : t
+  );
+  const migrated = migrateSnapshot({ ...base, teams, schemaVersion: 26 });
+  assert.equal(migrated.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal(migrated.teams[0].franchisePlan?.direction, 'selling');
+  assert.equal(migrated.teams[1].franchisePlan?.direction, 'contending');
+  assert.equal(migrated.teams[1].franchisePlan?.pending, 'buying');
+  assert.equal(migrated.teams[1].franchisePlan?.observations, 1);
 });

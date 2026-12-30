@@ -7,6 +7,7 @@ services:
     environment:
       - EXPO_PUBLIC_SUPABASE_URL
       - EXPO_PUBLIC_SUPABASE_ANON_KEY
+      - SUPABASE_SERVICE_ROLE_KEY
       - DRAFT_PUSH_ROUTES
       - DRAFT_PUSH_STATE_PATH=/clock-data/draft-push.json
     volumes:

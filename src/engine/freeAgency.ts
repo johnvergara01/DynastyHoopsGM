@@ -1,4 +1,6 @@
 import { isHumanTeam } from './teamControl';
+import { projectedPayroll } from './cpuAI';
+import { schemeFitForPlayer } from './teamStyle';
 import {
   ActionResult,
   acceptsContractOffer,
@@ -32,6 +34,7 @@ import {
   MORALE_MIN,
   refusesContract,
 } from './morale';
+import { getMotivation } from './motivation';
 import { isTwoWayPlayer } from './twoWayRules';
 import { cpuWantsNoTradeClause, NTC_SALARY_PREMIUM } from './noTradeClause';
 import { FreeAgentOffer, LeagueSnapshot, OffseasonState, Player, Team } from './types';
@@ -73,18 +76,51 @@ export function freeAgentTeamPreference(player: Player, team: Team, players: Pla
   const ahead = peers.filter((p) => p.ratings.overall >= player.ratings.overall).length;
   const role = Math.max(-1, Math.min(1, 0.8 - ahead * 0.55));
   const direction = team.franchisePlan?.direction;
-  const contention = direction === 'contender' ? 1 : direction === 'rebuilding' ? -1 : 0;
+  const contention = direction === 'contending' ? 1 : direction === 'rebuilding' ? -1 : 0;
   const ageWeight = Math.max(-1, Math.min(1, (player.age - 26) / 7));
   const continuity = player.lastTeamId === team.id ? 1 : 0;
   const security = Math.min(1, Math.max(0, (years - 1) / 3));
-  return Math.max(-0.06, Math.min(0.06, role * 0.025 + contention * ageWeight * 0.025 +
-    continuity * 0.025 + security * 0.01 - 0.005));
+  // Motivation weights the fit: winning-first players care about contention,
+  // stats-first players about their role, loyal players about staying, and
+  // security-minded players about guaranteed years. Money-first players care
+  // mostly about the salary itself, so fit matters less to them.
+  const motivation = getMotivation(player);
+  const contentionTerm =
+    motivation === 'winning' ? contention * 0.05 : contention * ageWeight * 0.025;
+  const roleWeight = motivation === 'stats' ? 0.055 : 0.025;
+  const continuityWeight = motivation === 'loyalty' ? 0.06 : 0.025;
+  const securityWeight = motivation === 'security' ? 0.04 : 0.01;
+  const fitScale = motivation === 'money' ? 0.4 : 1;
+  const bound = motivation ? 0.1 : 0.06;
+  const scheme = schemeFitForPlayer(player, team.strategy);
+  const fit =
+    role * roleWeight + contentionTerm + continuity * continuityWeight + security * securityWeight - 0.005 +
+    (scheme - 1) * 0.25;
+  return Math.max(-bound, Math.min(bound, fit * fitScale));
 }
 
 export interface RivalOffer {
   teamId: string;
   salary: number;
   years: number;
+}
+
+/** True when a multi-year offer would cross the second apron in a later season. */
+function futureCapStrain(
+  team: Team,
+  players: Player[],
+  salary: number,
+  years: number,
+  cap: number,
+  minSalary: number
+): boolean {
+  if (years <= 1 || salary <= minSalary) return false;
+  for (let year = 1; year < Math.min(years, 4); year++) {
+    const base = projectedPayroll(team, players, year);
+    const apron = secondApronLine(cap * Math.pow(1.03, year));
+    if (base <= apron && base + salary > apron) return true;
+  }
+  return false;
 }
 
 /**
@@ -176,12 +212,16 @@ export function bestRivalOffer(
     if (hash01(`${rollKey}:${team.id}`) >= interestChance) continue;
 
     const payroll = payrollByTeam.get(team.id) ?? 0;
-    // CPU teams sometimes offer fewer years than the player prefers (a prove-it deal).
+    // CPU teams sometimes offer fewer years than the player prefers (a prove-it
+    // deal); older players get short deals so the cap sheet stays flexible.
     const teamKey = `${rollKey}:${team.id}`;
-    const years =
+    let years =
       pref.preferredYears > 1 && hash01(`${teamKey}:years`) < 0.3
         ? pref.preferredYears - 1
         : pref.preferredYears;
+    if (player.age <= 25 && pref.preferredYears < 3) years = pref.preferredYears + 1;
+    if (player.age >= 33) years = 1;
+    else if (player.age >= 30) years = Math.min(years, 2);
     const ask = askForYears(years);
     // Minimum deals stay at the player's minimum; everyone else bids 5-15% over the ask.
     const premium = 1.05 + 0.1 * hash01(`${teamKey}:bid`);
@@ -190,6 +230,7 @@ export function bestRivalOffer(
     const salary = Math.min(rawSalary, maxSalary);
     // True cap room only (or a minimum deal) — over-cap signings must use an exception.
     const charge = firstYearCapHit(player.age, salary, years);
+    if (futureCapStrain(team, snapshot.players, salary, years, cap, minSalary)) continue;
     const overSecondApron = payroll > secondApronLine(cap);
     const fitsCap = charge <= minSalary || payroll + charge <= cap;
     // Second apron teams cannot use the MLE or a TPE.
@@ -638,13 +679,22 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     const fitsCap = (charge: number, fa: Player) =>
       charge <= minimumSalaryFor(fa) || teamPayroll + charge <= cap;
     // CPU teams sometimes offer fewer years than the player prefers; the player
-    // accepts the offer only if it meets what he will take on this day.
+    // accepts only if it meets what he will take on this day. Older players get
+    // short deals, and long deals cannot push the team over a future apron.
     const yearsFor = (fa: Player) => {
       const pref = prefYearsFor(fa);
-      if (pref > 1 && hash01(`${fa.id}:${day}:${baseTeam.id}:years`) < 0.3) return pref - 1;
-      return pref;
+      let years = pref > 1 && hash01(`${fa.id}:${day}:${baseTeam.id}:years`) < 0.3 ? pref - 1 : pref;
+      if (fa.age <= 25 && pref < 3) years = pref + 1;
+      if (fa.age >= 33) years = 1;
+      else if (fa.age >= 30) years = Math.min(years, 2);
+      return Math.max(1, Math.min(4, years));
     };
     const overSecondApron = teamPayroll > secondApronLine(cap);
+    const teamRoster = players.filter((p) => p.teamId === baseTeam.id);
+    const positionDepth = (fa: Player) =>
+      teamRoster.filter(
+        (p) => p.position === fa.position || p.secondaryPosition === fa.position
+      ).length;
     const eligible = (fa: Player) => {
       if (isBlockedFromTeam(fa, baseTeam.id, snapshot.league.seasonYear)) return false;
       if (refusesContract(fa)) return false;
@@ -653,6 +703,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       // so young/upside players and off-length deals are not undervalued.
       const sal = askFor(fa, years);
       const charge = firstYearCapHit(fa.age, sal, years);
+      if (futureCapStrain(baseTeam, players, sal, years, cap, minimumSalaryFor(fa))) return false;
       const exceptionFits =
         !overSecondApron &&
         ((baseTeam.tradeExceptionAmount ?? 0) >= charge ||
@@ -664,12 +715,30 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     let targetIdx = -1;
     let bestFit = -Infinity;
     let checked = 0;
-    const teamRoster = players.filter((p) => p.teamId === baseTeam.id);
     for (let i = 0; i < pool.length && checked < 12; i++) {
       const fa = pool[i];
       if (!eligible(fa)) continue;
       checked++;
-      const fit = faValue(fa) + 8 * freeAgentTeamPreference(fa, baseTeam, teamRoster, yearsFor(fa));
+      // Fill positions of need, avoid piling up players at a crowded spot,
+      // value scheme fit, and do not sign a veteran who blocks a young player
+      // at the same position.
+      const needFit = Math.max(-3, 2 - positionDepth(fa));
+      const covers = (p: Player) =>
+        p.position === fa.position || p.secondaryPosition === fa.position;
+      const youngAtPosition = teamRoster.some(
+        (p) =>
+          covers(p) &&
+          p.age <= 24 &&
+          (p.ratings.potential >= 78 || p.ratings.overall >= 74)
+      );
+      const blocksYoung = youngAtPosition && fa.age >= 27 && fa.ratings.overall <= 79;
+      const schemeFit = (schemeFitForPlayer(fa, baseTeam.strategy) - 1) * 30;
+      const fit =
+        faValue(fa) +
+        8 * freeAgentTeamPreference(fa, baseTeam, teamRoster, yearsFor(fa)) +
+        needFit +
+        schemeFit -
+        (blocksYoung ? 4 : 0);
       if (fit > bestFit) { bestFit = fit; targetIdx = i; }
     }
     if (targetIdx === -1) continue;
@@ -744,14 +813,30 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     // Two-way slots are separate from the 15-man roster limit.
     if ((twoWayCountByTeam.get(team.id) ?? 0) >= MAX_TWO_WAY_PLAYERS) continue;
     if (hash01(`${team.id}:${day}:twoway`) >= 0.5) continue;
-    const idx = pool.findIndex(
-      (fa) =>
-        fa.teamId === null &&
-        !fa.onWaivers &&
-        isTwoWayEligible(fa) &&
-        !refusesContract(fa) &&
-        !isBlockedFromTeam(fa, team.id, snapshot.league.seasonYear)
-    );
+    const direction = team.franchisePlan?.direction;
+    const developing = direction === 'rebuilding' || direction === 'selling';
+    let idx = -1;
+    let bestTwoWay = -Infinity;
+    for (let i = 0; i < pool.length; i++) {
+      const fa = pool[i];
+      if (
+        fa.teamId !== null ||
+        fa.onWaivers ||
+        !isTwoWayEligible(fa) ||
+        refusesContract(fa) ||
+        isBlockedFromTeam(fa, team.id, snapshot.league.seasonYear)
+      ) {
+        continue;
+      }
+      const upside = fa.ratings.potential - fa.ratings.overall;
+      const value = developing
+        ? fa.ratings.potential + upside * 0.5 + Math.max(0, 23 - fa.age) * 0.5
+        : fa.ratings.overall + fa.ratings.potential * 0.3 + (schemeFitForPlayer(fa, team.strategy) - 1) * 30;
+      if (value > bestTwoWay) {
+        bestTwoWay = value;
+        idx = i;
+      }
+    }
     if (idx === -1) continue;
     const target = pool[idx];
     const sal = twoWaySalaryFor(cap);

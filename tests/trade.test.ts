@@ -36,7 +36,7 @@ import { runCpuRosterManagement } from '../src/engine/cpuAI';
 import { generateFutureDraftPicks } from '../src/engine/draft';
 import { standardRosterCount } from '../src/engine/twoWayRules';
 import { generateBellCurveLeague } from '../src/engine/generateLeague';
-import type { FutureDraftPick, PickProtection, Player, Team } from '../src/engine/types';
+import type { DraftPick, FutureDraftPick, PickProtection, Player, Team } from '../src/engine/types';
 import { makePick, makePlayer, makeTeam, picksFor, withSeededRandom } from './helpers';
 
 const CAP = 140_000_000;
@@ -721,6 +721,83 @@ test('pick value: roster-strength projection at 0-0 and direction weighting', ()
   const rebValue = draftPickTradeValueForTeam(pick, 'REB', players, teams, seasonYear, salaryCap, ctx);
   const titleValue = draftPickTradeValueForTeam(pick, 'BOT', players, teams, seasonYear, salaryCap, ctx);
   assert.ok(rebValue > titleValue, 'rebuilding team values a pick more than a title team');
+});
+
+test('pick value: lottery order and draft class strength move pick value', () => {
+  const teams = [
+    makeTeam('BAD', { wins: 10, losses: 72 }),
+    makeTeam('GOOD', { wins: 60, losses: 22 }),
+    ...Array.from({ length: 28 }, (_, i) =>
+      makeTeam(`F${String(i).padStart(2, '0')}`, { wins: 41, losses: 41 })
+    ),
+  ];
+  const others = teams.filter((t) => t.id !== 'GOOD' && t.id !== 'BAD');
+  // Final order after the lottery: GOOD jumped to #1, BAD fell to #30.
+  const order: DraftPick[] = [
+    { pick: 1, teamId: 'GOOD', originalTeamId: 'GOOD', round: 1, playerId: null },
+    ...others.map((t, i) => ({
+      pick: i + 2,
+      teamId: t.id,
+      originalTeamId: t.id,
+      round: 1 as const,
+      playerId: null,
+    })),
+    { pick: 30, teamId: 'BAD', originalTeamId: 'BAD', round: 1, playerId: null },
+    ...teams.map((t, i) => ({
+      pick: 31 + i,
+      teamId: t.id,
+      originalTeamId: t.id,
+      round: 2 as const,
+      playerId: null,
+    })),
+  ];
+  const badPick = makePick('bad', 2027, 1, 'BAD');
+  const goodPick = makePick('good', 2027, 1, 'GOOD');
+  // Before the lottery: the worst team's pick projects as the best.
+  const projBad = evaluateDraftPickTradeValue(badPick, teams, 2026);
+  const projGood = evaluateDraftPickTradeValue(goodPick, teams, 2026);
+  assert.ok(projBad > projGood + 10, `${projBad} vs ${projGood}`);
+
+  const market = { draftYear: 2027, order, classStrength: 1 };
+  const lotGood = evaluateDraftPickTradeValue(goodPick, teams, 2026, undefined, undefined, market);
+  const lotBad = evaluateDraftPickTradeValue(badPick, teams, 2026, undefined, undefined, market);
+  // #1 pick with an average class = 24 + 52 = 76; #30 pick = 24.
+  assert.ok(Math.abs(lotGood - 76) < 0.01, `${lotGood}`);
+  assert.ok(Math.abs(lotBad - 24) < 0.01, `${lotBad}`);
+  assert.ok(lotGood > lotBad + 40, `${lotGood} vs ${lotBad}`);
+
+  // Picks for other draft years keep their projections.
+  const nextYear = makePick('ny', 2028, 1, 'BAD');
+  assert.equal(
+    evaluateDraftPickTradeValue(nextYear, teams, 2026, undefined, undefined, market),
+    evaluateDraftPickTradeValue(nextYear, teams, 2026)
+  );
+
+  // Draft class strength scales the pick value.
+  const strong = evaluateDraftPickTradeValue(goodPick, teams, 2026, undefined, undefined, {
+    ...market,
+    classStrength: 1.25,
+  });
+  const weak = evaluateDraftPickTradeValue(goodPick, teams, 2026, undefined, undefined, {
+    ...market,
+    classStrength: 0.8,
+  });
+  assert.ok(Math.abs(strong - 76 * 1.25) < 0.01, `${strong}`);
+  assert.ok(Math.abs(weak - 76 * 0.8) < 0.01, `${weak}`);
+
+  // Second-round picks follow the round-2 order (inverse of round 1).
+  const badSecond = makePick('bad2', 2027, 2, 'BAD');
+  const goodSecond = makePick('good2', 2027, 2, 'GOOD');
+  const lotBad2 = evaluateDraftPickTradeValue(badSecond, teams, 2026, undefined, undefined, market);
+  const lotGood2 = evaluateDraftPickTradeValue(goodSecond, teams, 2026, undefined, undefined, market);
+  assert.ok(lotBad2 > lotGood2, `${lotBad2} vs ${lotGood2}`);
+
+  // The trade context passes the market to team-relative pick values too.
+  const ctxPlain = buildTradeContext(teams, [], [goodPick], 2026, CAP);
+  const ctxMarket = buildTradeContext(teams, [], [goodPick], 2026, CAP, market);
+  const plainVal = draftPickTradeValueForTeam(goodPick, 'GOOD', [], teams, 2026, CAP, ctxPlain);
+  const marketVal = draftPickTradeValueForTeam(goodPick, 'GOOD', [], teams, 2026, CAP, ctxMarket);
+  assert.ok(marketVal > plainVal, `${marketVal} vs ${plainVal}`);
 });
 
 // ---------------------------------------------------------------------------
