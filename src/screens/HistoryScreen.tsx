@@ -2,7 +2,11 @@ import React, { useMemo } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { DisplayText, Text } from '../components/AppText';
 import { Card, EmptyState, Icon, type IconName } from '../components/ui';
-import { computeHistoryRecords } from '../engine/records';
+import {
+  computeHistoryRecords,
+  historyPlayoffResultForTeam,
+  historyRecordForTeam,
+} from '../engine/records';
 import { buildFinalsHistoryEntry } from '../engine/playoffs';
 import { LeagueSnapshot } from '../engine/types';
 import { Theme, TYPE, useTheme } from '../theme';
@@ -81,8 +85,8 @@ export function HistoryScreen({ snapshot }: HistoryScreenProps) {
     [snapshot.hallOfFame]
   );
   const records = useMemo(
-    () => computeHistoryRecords(history),
-    [history]
+    () => computeHistoryRecords(history, snapshot.userTeamId),
+    [history, snapshot.userTeamId]
   );
   const awardCounts = useMemo(() => {
     const entries = history;
@@ -247,8 +251,10 @@ export function HistoryScreen({ snapshot }: HistoryScreenProps) {
               </Text>
             )}
             <Text style={styles.userLine}>
-              Your team: {h.userRecord}
-              {h.userPlayoffResult ? ` • ${h.userPlayoffResult}` : ''}
+              Your team: {historyRecordForTeam(h, snapshot.userTeamId)}
+              {historyPlayoffResultForTeam(h, snapshot.userTeamId)
+                ? ` • ${historyPlayoffResultForTeam(h, snapshot.userTeamId)}`
+                : ''}
             </Text>
           </Card>
         ))

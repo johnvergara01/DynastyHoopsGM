@@ -320,6 +320,8 @@ export default function App() {
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [simSplash, setSimSplash] = useState<GameSplashData | null>(null);
   const [simMilestone, setSimMilestone] = useState<MilestoneData | null>(null);
+  const simMilestoneShownRef = useRef(false);
+  const pendingStopAlertRef = useRef<{ title: string; message: string } | null>(null);
   const [undoOffer, setUndoOffer] = useState<{ snapshot: LeagueSnapshot; label: string } | null>(
     null
   );
@@ -355,8 +357,20 @@ export default function App() {
       saveLocalSnapshot,
       pushSnapshotToCloud,
       forcePushSnapshotToCloud,
-      pullLeagueFromCloud: (leagueId, userTeamId) =>
-        pullLeagueFromCloud(leagueId, userTeamId, true, { includeBoxScores: true }),
+      pullLeagueFromCloud: (leagueId, userTeamId) => {
+        const local = controllerRef.current?.latest ?? snapshotRef.current;
+        return pullLeagueFromCloud(leagueId, userTeamId, true, {
+          includeBoxScores: true,
+          ...(local && local.league.id === leagueId
+            ? {
+                localPrefs: {
+                  watchlistIds: local.watchlistIds,
+                  newsSeenKey: local.newsSeenKey,
+                },
+              }
+            : {}),
+        });
+      },
       saveLocalBoxScores,
       listStoredBoxScoreIds,
       alert: appAlert,
@@ -563,7 +577,13 @@ export default function App() {
             const pulled = await pullLeagueFromCloud(
               startSnap.league.id,
               startSnap.userTeamId,
-              false
+              false,
+              {
+                localPrefs: {
+                  watchlistIds: startSnap.watchlistIds,
+                  newsSeenKey: startSnap.newsSeenKey,
+                },
+              }
             );
             if (
               pulled.snapshot &&
@@ -755,9 +775,28 @@ export default function App() {
     if (!undoOffer) return;
     const previous = undoOffer.snapshot;
     setUndoOffer(null);
+    const current = snapshotRef.current;
+    // Never apply an undo from another league, or after time moved on (a sim
+    // or cloud clock step) since the action being undone.
+    if (
+      !current ||
+      current.league.id !== previous.league.id ||
+      current.league.seasonYear !== previous.league.seasonYear ||
+      current.league.currentGameDay !== previous.league.currentGameDay
+    ) {
+      return;
+    }
     setSnapshot(previous);
     void persist(previous);
   }, [undoOffer, persist]);
+
+  // Switching leagues drops any undo from the league being closed.
+  const activeLeagueIdForUndo = snapshot?.league.id;
+  useEffect(() => {
+    setUndoOffer((cur) =>
+      cur && cur.snapshot.league.id !== activeLeagueIdForUndo ? null : cur
+    );
+  }, [activeLeagueIdForUndo]);
 
   // Cancel a pending prefs-only cloud push when the app unmounts.
   useEffect(() => () => controller.cancelScheduledPush(), [controller]);
@@ -1066,18 +1105,49 @@ export default function App() {
       if (milestone) {
         setSimSplash(null);
         setSimMilestone(milestone);
+        simMilestoneShownRef.current = true;
         return;
       }
       setSimMilestone(null);
+      simMilestoneShownRef.current = false;
       const beforeById = new Map(before.schedule.map((g) => [g.id, g]));
-      const newlyPlayed = after.schedule
-        .filter(
-          (g) =>
-            g.played &&
-            !beforeById.get(g.id)?.played &&
-            (g.homeTeamId === userTeamId || g.awayTeamId === userTeamId)
-        )
-        .sort((a, b) => a.gameDay - b.gameDay || a.id.localeCompare(b.id));
+      const beforePlayoffIds = new Set(
+        (before.playoffs?.series ?? []).flatMap((s) => s.games.map((g) => g.gameId))
+      );
+      const newlyPlayed = [
+        ...after.schedule
+          .filter(
+            (g) =>
+              g.played &&
+              !beforeById.get(g.id)?.played &&
+              (g.homeTeamId === userTeamId || g.awayTeamId === userTeamId)
+          )
+          .map((g) => ({
+            id: g.id,
+            gameDay: g.gameDay,
+            homeTeamId: g.homeTeamId,
+            awayTeamId: g.awayTeamId,
+            homeScore: g.homeScore,
+            awayScore: g.awayScore,
+          })),
+        // Playoff games live on the bracket, not on the regular-season schedule.
+        ...(after.playoffs?.series ?? []).flatMap((s) =>
+          s.games
+            .filter(
+              (g) =>
+                !beforePlayoffIds.has(g.gameId) &&
+                (g.homeTeamId === userTeamId || g.awayTeamId === userTeamId)
+            )
+            .map((g) => ({
+              id: g.gameId,
+              gameDay: g.gameDay,
+              homeTeamId: g.homeTeamId,
+              awayTeamId: g.awayTeamId,
+              homeScore: g.homeScore,
+              awayScore: g.awayScore,
+            }))
+        ),
+      ].sort((a, b) => a.gameDay - b.gameDay || a.id.localeCompare(b.id));
       if (newlyPlayed.length === 0) return;
       const game = newlyPlayed.reduce((a, b) => (b.gameDay >= a.gameDay ? b : a));
       const home = after.teams.find((t) => t.id === game.homeTeamId);
@@ -1112,7 +1182,15 @@ export default function App() {
     [dbg]
   );
   const dismissSplash = useCallback(() => setSimSplash(null), []);
-  const dismissMilestone = useCallback(() => setSimMilestone(null), []);
+  const dismissMilestone = useCallback(() => {
+    setSimMilestone(null);
+    simMilestoneShownRef.current = false;
+    const pending = pendingStopAlertRef.current;
+    if (pending) {
+      pendingStopAlertRef.current = null;
+      appAlert(pending.title, pending.message, [{ text: 'OK' }]);
+    }
+  }, []);
 
   // Shared leagues: only the commissioner advances time by hand (the server
   // clock does it automatically once serverManagedClock flips on).
@@ -1152,11 +1230,15 @@ export default function App() {
         );
         return;
       }
-      appAlert(
-        'Sim stopped',
-        `Stopped after ${simulatedDays} ${simulatedDays === 1 ? 'day' : 'days'} — ${reason.title}.\n\n${reason.message}`,
-        [{ text: 'OK' }]
-      );
+      const title = 'Sim stopped';
+      const message = `Stopped after ${simulatedDays} ${simulatedDays === 1 ? 'day' : 'days'} — ${reason.title}.\n\n${reason.message}`;
+      if (simMilestoneShownRef.current) {
+        // A milestone modal is up: wait for its dismissal so two overlays
+        // never stack on top of each other.
+        pendingStopAlertRef.current = { title, message };
+        return;
+      }
+      appAlert(title, message, [{ text: 'OK' }]);
     },
   });
 
@@ -1173,6 +1255,7 @@ export default function App() {
       Boolean(start && leagueSyncsToCloud(start) && isLeagueCommissioner(start, playerId));
     if (!start || start.players.length === 0 || simulatingRef.current || !allowed) return;
     setSimulatingSafe(true);
+    setUndoOffer(null);
     dbg('Debug: skip to offseason started');
     await runWithBusy('Skipping to offseason...', async () => {
       let current = start;
@@ -1228,7 +1311,11 @@ export default function App() {
         // (or the clock) produced. Skip the push when the cloud read fails:
         // a local-only write would prune rows we couldn't see.
         const recentBoxes = Object.fromEntries(Object.entries(merged).slice(-120));
-        current = { ...current, sharedBoxScores: recentBoxes };
+        // sharedBoxScores is a cloud-league field; a single-player save keeps
+        // its box scores in the local per-game store only.
+        if (leagueSyncsToCloud(current)) {
+          current = { ...current, sharedBoxScores: recentBoxes };
+        }
         rememberBoxIds(merged);
         // Skip to Offseason is a deliberate commissioner action: keep the
         // default persist so the GM's idle-league activity record refreshes.
@@ -1332,7 +1419,7 @@ export default function App() {
     } finally {
       catchingUpRef.current = false;
     }
-  }, [snapshot, boxScores, runWithBusy, catchUpServerDays, controller]);
+  }, [snapshot, boxScores, runWithBusy, catchUpServerDays, controller, rejoinPrompt]);
 
   // Pulls the active cloud league into memory after a server-side membership
   // or role change (remove/promote). The controller runs the pull on the
@@ -1388,7 +1475,13 @@ export default function App() {
               const pulled = await pullLeagueFromCloud(
                 before.league.id,
                 before.userTeamId,
-                false
+                false,
+                {
+                  localPrefs: {
+                    watchlistIds: before.watchlistIds,
+                    newsSeenKey: before.newsSeenKey,
+                  },
+                }
               );
               if (
                 stopped ||
@@ -1557,7 +1650,9 @@ export default function App() {
         // Fetch first without caching: only clear the old multiplayer slot
         // after the join succeeds, and let the claimed snapshot be cached by
         // the persist below instead of writing and immediately deleting it.
-        const res = await pullLeagueFromCloud(joinRes.leagueId, before?.userTeamId ?? '', false, {
+        // Never pass the previous league's team id: userTeamId is not stored in
+        // the cloud row, so it would claim that team id in the new league.
+        const res = await pullLeagueFromCloud(joinRes.leagueId, '', false, {
           includeBoxScores: true,
         });
         if (res.error || !res.snapshot) {
@@ -1736,9 +1831,9 @@ export default function App() {
     setShowMainMenu(false);
     setShowOnboarding(false);
     setActiveTab('hub');
-    updateAppSetting('hubTourSeen', false);
+    // Only the force flag opens the tour; finishing it still marks it seen.
     setHubTourForceOpen(true);
-  }, [snapshot, updateAppSetting]);
+  }, [snapshot]);
 
   const handleRestoreSnapshot = useCallback(
     (restored: LeagueSnapshot) => {
@@ -1944,12 +2039,15 @@ export default function App() {
     const fresh = createLeagueShellSnapshot('Dynasty Hoops GM', 8, 5, false);
     controller.resetCloudState();
     controller.clearAllAccessFailures();
+    await clearPendingLeagueCreation();
     setPendingCreationState(false);
     controller.setLatest(fresh);
     setSnapshot(fresh);
     await saveLocalSnapshot(fresh);
     setBoxScores({});
     setBoxScoreIds(new Set(await listStoredBoxScoreIds(ns)));
+    // A new local league must not keep the previous cloud league's box links.
+    setCloudBoxScoreIds(new Set());
     activeSlotIdRef.current = target;
     setActiveSlotId(target);
     await setActiveSlot(target);
@@ -2032,6 +2130,7 @@ export default function App() {
         await saveLocalSnapshot(fresh);
         setBoxScores({});
         setBoxScoreIds(new Set(await listStoredBoxScoreIds(ns)));
+        setCloudBoxScoreIds(new Set());
         activeSlotIdRef.current = target;
         setActiveSlotId(target);
         await setActiveSlot(target);
@@ -2462,13 +2561,15 @@ export default function App() {
         return { ok: true };
       }
 
-      const attempt = (offerSalary?: number) => {
+      const attempt = (offerSalary?: number, snap: LeagueSnapshot = snapshot) => {
+        const offerTarget = snap.players.find((p) => p.id === playerId);
+        const offerName = playerName(snap.players, playerId);
         let res = signFreeAgent(
           playerId,
-          snapshot.userTeamId,
-          snapshot.players,
-          snapshot.teams,
-          snapshot.league.salaryCap,
+          snap.userTeamId,
+          snap.players,
+          snap.teams,
+          snap.league.salaryCap,
           years,
           false,
           offerSalary
@@ -2478,10 +2579,10 @@ export default function App() {
           // Retry once through the mid-level exception (one over-cap signing per season)
           const retry = signFreeAgent(
             playerId,
-            snapshot.userTeamId,
-            snapshot.players,
-            snapshot.teams,
-            snapshot.league.salaryCap,
+            snap.userTeamId,
+            snap.players,
+            snap.teams,
+            snap.league.salaryCap,
             years,
             true,
             offerSalary
@@ -2492,21 +2593,21 @@ export default function App() {
           }
         }
         if (res.ok && res.data) {
-          const normalSalary = target
-            ? estimateFreeAgentSalary(target, capScaleFor(snapshot.league.salaryCap))
+          const normalSalary = offerTarget
+            ? estimateFreeAgentSalary(offerTarget, capScaleFor(snap.league.salaryCap))
             : 0;
           const outbid = offerSalary !== undefined && offerSalary > normalSalary;
           const next = withNews(
             {
-              ...snapshot,
+              ...snap,
               players: res.data.players,
               teams: res.data.teams,
             },
             [
-              `You sign ${name}${usedMle ? ' (mid-level exception)' : ''}${outbid ? ` — outbid a rival at $${((offerSalary ?? 0) / 1e6).toFixed(1)}M/yr` : ''}`,
+              `You sign ${offerName}${usedMle ? ' (mid-level exception)' : ''}${outbid ? ` — outbid a rival at $${((offerSalary ?? 0) / 1e6).toFixed(1)}M/yr` : ''}`,
             ]
           );
-          offerUndo(snapshot, `Signed ${name}`);
+          offerUndo(snap, `Signed ${offerName}`);
           persist(next);
         }
         return { ok: res.ok, error: res.error };
@@ -2529,7 +2630,9 @@ export default function App() {
               {
                 text: `Sign at $${(winSalary / 1e6).toFixed(1)}M`,
                 onPress: () => {
-                  attempt(winSalary);
+                  // The alert can sit open while the league changes (for example
+                  // a server pull or clock tick): sign against the latest data.
+                  attempt(winSalary, snapshotRef.current ?? snapshot);
                 },
               },
             ]
@@ -2787,9 +2890,15 @@ export default function App() {
 
   /** Picker Cancel/back: return to the menu without dealing (a prior pick stays saved). */
   const handleCancelOnboarding = useCallback(() => {
+    // Cancelling before a team is dealt discards the empty shell (and any
+    // pending multiplayer creation marker) so it cannot sync or prompt later.
+    if (snapshot && snapshot.players.length === 0) {
+      void startFreshShellInFreeSlot();
+      return;
+    }
     setShowOnboarding(false);
     setShowMainMenu(true);
-  }, []);
+  }, [snapshot, startFreshShellInFreeSlot]);
 
   const handleAutoLineup = useCallback(() => {
     if (!snapshot) return;

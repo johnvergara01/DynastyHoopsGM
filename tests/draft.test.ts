@@ -642,6 +642,133 @@ test('getTradeableDraftPicks and syncDraftOrderWithPicks follow the offseason ph
   assert.equal(syncDraftOrderWithPicks(inDraft), inDraft);
 });
 
+test('syncDraftOrderWithPicks resolves protections and swaps created during the lottery', () => {
+  const teams = league30();
+  const picks = generateFutureDraftPicks(teams, 2026);
+  const base = makeSnapshotShell(teams, [], {
+    futurePicks: picks,
+    offseason: {
+      seasonYear: 2026,
+      phase: 'resign',
+      report: { risers: [], fallers: [], userTeam: [], retired: [], retiredCount: 0 },
+      expiringPlayerIds: [],
+      prospects: [],
+      draftOrder: [],
+      lottery: [],
+      freeAgencyDay: 0,
+      freeAgencyDays: 14,
+      news: [],
+    },
+  });
+  const drawn = withSeededRandom(SEED, () =>
+    computeDraftOrder(teams, playoffsFor(idsOf(teams).slice(4)), picks, DRAFT_YEAR)
+  );
+  const lotterySnap: LeagueSnapshot = {
+    ...base,
+    futurePicks: drawn.futurePicks ?? picks,
+    lotteryHistory: drawn.lotteryHistory,
+    offseason: {
+      ...base.offseason!,
+      phase: 'lottery',
+      draftOrder: drawn.order,
+      lottery: drawn.lottery,
+    },
+  };
+  const slotOf = (snap: LeagueSnapshot, teamId: string) =>
+    snap.offseason?.draftOrder.find(
+      (p) => (p.round ?? 1) === 1 && p.originalTeamId === teamId
+    );
+  const t01Slot = slotOf(lotterySnap, 'T01');
+  const t30Slot = slotOf(lotterySnap, 'T30');
+  assert.ok(t01Slot && t30Slot, 'both first-round slots exist');
+  assert.ok(t01Slot.pick <= 4, 'T01 is a lottery team');
+  assert.ok(t30Slot.pick > t01Slot.pick, 'T30 picks after T01');
+
+  const movePick = (
+    snap: LeagueSnapshot,
+    patch: Partial<FutureDraftPick>
+  ): LeagueSnapshot => ({
+    ...snap,
+    futurePicks: (snap.futurePicks ?? []).map((fp) =>
+      fp.seasonYear === DRAFT_YEAR && fp.round === 1 && fp.originalTeamId === 'T01'
+        ? { ...fp, ...patch }
+        : fp
+    ),
+  });
+
+  // 1. Top-4 protected first traded to T30 after the draw: the lottery slot
+  //    stays with T01 and T30 gets T01's next-year first with the protection.
+  const protectedSnap = movePick(lotterySnap, {
+    ownerTeamId: 'T30',
+    protection: { topN: 4, throughYear: DRAFT_YEAR + 1, fallback: 'second' },
+  });
+  const syncedProt = syncDraftOrderWithPicks(protectedSnap);
+  assert.equal(slotOf(syncedProt, 'T01')?.teamId, 'T01');
+  const ownPick = (syncedProt.futurePicks ?? []).find(
+    (fp) => fp.seasonYear === DRAFT_YEAR && fp.round === 1 && fp.originalTeamId === 'T01'
+  );
+  assert.equal(ownPick?.ownerTeamId, 'T01');
+  assert.equal(ownPick?.protection, undefined);
+  const rollover = (syncedProt.futurePicks ?? []).find(
+    (fp) => fp.seasonYear === DRAFT_YEAR + 1 && fp.round === 1 && fp.originalTeamId === 'T01'
+  );
+  assert.equal(rollover?.ownerTeamId, 'T30');
+  assert.equal(rollover?.protection?.topN, 4);
+  assert.equal(rollover?.protection?.throughYear, DRAFT_YEAR + 1);
+
+  // 2. A top-1 protection on a non-#1 lottery slot does not hold: the slot
+  //    conveys to T30 and the protection is cleared.
+  const lotteryOther = drawn.order.find(
+    (p) =>
+      (p.round ?? 1) === 1 &&
+      p.originalTeamId !== 'T01' &&
+      p.originalTeamId !== 'T30' &&
+      (p.originalTeamId ?? '') >= 'T01' &&
+      (p.originalTeamId ?? '') <= 'T04' &&
+      p.pick > 1
+  );
+  const otherId = lotteryOther?.originalTeamId;
+  assert.ok(lotteryOther && otherId, 'another lottery team picks after #1');
+  const conveySnap: LeagueSnapshot = {
+    ...lotterySnap,
+    futurePicks: (lotterySnap.futurePicks ?? []).map((fp) =>
+      fp.seasonYear === DRAFT_YEAR &&
+      fp.round === 1 &&
+      fp.originalTeamId === otherId
+        ? {
+            ...fp,
+            ownerTeamId: 'T30',
+            protection: { topN: 1, throughYear: DRAFT_YEAR, fallback: 'unprotected' as const },
+          }
+        : fp
+    ),
+  };
+  const syncedConv = syncDraftOrderWithPicks(conveySnap);
+  assert.equal(slotOf(syncedConv, otherId)?.teamId, 'T30');
+  const conveyed = (syncedConv.futurePicks ?? []).find(
+    (fp) =>
+      fp.seasonYear === DRAFT_YEAR &&
+      fp.round === 1 &&
+      fp.originalTeamId === otherId
+  );
+  assert.equal(conveyed?.protection, undefined);
+
+  // 3. A swap granted to T30 on T01's better first-round slot is exercised
+  //    against the fixed slot order.
+  const swapSnap = movePick(lotterySnap, {
+    ownerTeamId: 'T01',
+    swap: { holderTeamId: 'T30' },
+  });
+  const syncedSwap = syncDraftOrderWithPicks(swapSnap);
+  assert.equal(slotOf(syncedSwap, 'T01')?.teamId, 'T30');
+  assert.equal(slotOf(syncedSwap, 'T30')?.teamId, 'T01');
+  const swapped = (syncedSwap.futurePicks ?? []).find(
+    (fp) => fp.seasonYear === DRAFT_YEAR && fp.round === 1 && fp.originalTeamId === 'T01'
+  );
+  assert.equal(swapped?.ownerTeamId, 'T30');
+  assert.equal(swapped?.swap, undefined);
+});
+
 // ---------------------------------------------------------------------------
 // 3-2-1 lottery (2027 draft onward, with a Play-In)
 // ---------------------------------------------------------------------------

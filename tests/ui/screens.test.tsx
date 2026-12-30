@@ -263,7 +263,8 @@ describe('RosterScreen', () => {
     await render(<RosterScreen {...props} />);
 
     await fireEvent.press(screen.getByText('Season Stats'));
-    expect(screen.getByText('GP')).toBeTruthy();
+    // The hidden default sort resets to GP, so the GP header shows the sort arrow.
+    expect(screen.getByText(/^GP/)).toBeTruthy();
     expect(screen.getByText('MPG')).toBeTruthy();
     expect(screen.getByText('PPG')).toBeTruthy();
     expect(screen.getByText('RPG')).toBeTruthy();

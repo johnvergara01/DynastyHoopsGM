@@ -36,6 +36,7 @@ import {
 } from './morale';
 import { getMotivation } from './motivation';
 import { isTwoWayPlayer } from './twoWayRules';
+import { addRotationMinutes } from './rotation';
 import { cpuWantsNoTradeClause, NTC_SALARY_PREMIUM } from './noTradeClause';
 import { FreeAgentOffer, LeagueSnapshot, OffseasonState, Player, Team } from './types';
 
@@ -544,12 +545,13 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
         cap,
         snapshot.league.seasonYear
       );
+      const rivalSigningMinutes = addRotationMinutes(players, rivalTeam.id, 8);
       players = players.map((p) =>
         p.id === player.id
           ? {
               ...p,
               teamId: rivalTeam.id,
-              rotationMinutes: 8,
+              rotationMinutes: rivalSigningMinutes,
               contract: {
                 ...rivalContract,
                 ...(rivalNtc ? { noTrade: true } : {}),
@@ -775,10 +777,11 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
       cap,
       snapshot.league.seasonYear
     );
+    const signingMinutes = addRotationMinutes(players, team.id, 8);
     players[idx] = {
       ...target,
       teamId: team.id,
-      rotationMinutes: 8,
+      rotationMinutes: signingMinutes,
       contract: {
         ...newContract,
         ...(grantNtc ? { noTrade: true } : {}),
@@ -841,10 +844,11 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
     const target = pool[idx];
     const sal = twoWaySalaryFor(cap);
     const pIdx = indexById.get(target.id) as number;
+    const twoWayMinutes = addRotationMinutes(players, team.id, 8);
     players[pIdx] = {
       ...target,
       teamId: team.id,
-      rotationMinutes: 8,
+      rotationMinutes: twoWayMinutes,
       fatigue: 0,
       contract: {
         ...buildContract(target.age, sal, 1),
@@ -865,7 +869,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
   const nextOff: OffseasonState = {
     ...off,
     freeAgencyDay: day,
-    news: news.slice(0, 80),
+    news: news.slice(0, 100),
     userOffers: [],
   };
   return { ...snapshot, players, teams, offseason: nextOff };

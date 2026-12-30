@@ -395,7 +395,7 @@ export function SettingsModal({
   return (
     <>
       <ModalShell
-        visible={visible && panel === 'settings'}
+        visible={visible && panel === 'settings' && !backupOpen}
         title="Settings"
         onClose={handleSettingsClose}
         closeLabel="Close settings"

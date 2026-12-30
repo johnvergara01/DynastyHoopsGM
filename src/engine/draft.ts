@@ -673,7 +673,7 @@ function applyContext(snapshot: LeagueSnapshot, ctx: DraftContext): LeagueSnapsh
       ...off,
       prospects: ctx.prospects,
       draftOrder: ctx.order,
-      news: ctx.news.slice(0, 80),
+      news: ctx.news.slice(0, 100),
     },
   };
 }
@@ -791,20 +791,124 @@ export function syncDraftOrderWithPicks(snapshot: LeagueSnapshot): LeagueSnapsho
   const off = snapshot.offseason;
   if (!off || off.phase !== 'lottery' || off.draftOrder.length === 0) return snapshot;
   const draftYear = snapshot.league.seasonYear + 1;
-  const ownerBySlot = new Map<string, string>();
-  for (const fp of snapshot.futurePicks ?? []) {
-    if (fp.seasonYear === draftYear) {
-      ownerBySlot.set(`${fp.round}|${fp.originalTeamId}`, fp.ownerTeamId);
+  const picks = (snapshot.futurePicks ?? []).map((fp) =>
+    fp.protection ? { ...fp, protection: { ...fp.protection } } : { ...fp }
+  );
+  if (!picks.some((fp) => fp.seasonYear === draftYear)) return snapshot;
+  const draftOrder = off.draftOrder.map((slot) => ({ ...slot }));
+  const roundOf = (slot: { round?: 1 | 2; pick: number }): 1 | 2 =>
+    slot.round ?? (slot.pick <= draftOrder.length / 2 ? 1 : 2);
+  const round1Count = draftOrder.filter((s) => roundOf(s) === 1).length;
+  // Lottery slot boundary: the 3-2-1 draw stores all its slots in
+  // lotteryHistory; older leagues keep the non-playoff team count.
+  const draw = (snapshot.lotteryHistory ?? []).find((h) => h.draftYear === draftYear);
+  let lotteryBoundary: number;
+  if (draw) {
+    lotteryBoundary = draw.slots.length;
+  } else {
+    const playoffIds = new Set<string>();
+    for (const s of snapshot.playoffs?.series ?? []) {
+      if (s.round >= 1) {
+        playoffIds.add(s.highSeedId);
+        playoffIds.add(s.lowSeedId);
+      }
     }
+    lotteryBoundary = Math.max(1, snapshot.teams.length - playoffIds.size);
   }
-  if (ownerBySlot.size === 0) return snapshot;
   let changed = false;
-  const draftOrder = off.draftOrder.map((slot) => {
-    const owner = ownerBySlot.get(`${slot.round}|${slot.originalTeamId}`);
-    if (!owner || owner === slot.teamId) return slot;
+
+  // 1. Copy ownership onto the fixed draft slots and resolve protections that
+  //    were added or moved after the lottery draw (same rules as
+  //    computeDraftOrder: protected picks roll over to the next draft).
+  for (const slot of draftOrder) {
+    const round = roundOf(slot);
+    const fp = picks.find(
+      (p) =>
+        p.seasonYear === draftYear &&
+        p.round === round &&
+        p.originalTeamId === slot.originalTeamId
+    );
+    if (!fp) continue;
+    if (slot.teamId !== fp.ownerTeamId) {
+      slot.teamId = fp.ownerTeamId;
+      changed = true;
+    }
+    if (!fp.protection || fp.ownerTeamId === fp.originalTeamId) {
+      if (fp.protection) {
+        fp.protection = undefined;
+        changed = true;
+      }
+      continue;
+    }
+    const prot = fp.protection;
+    const slotNum = round === 1 ? slot.pick : slot.pick - round1Count;
+    const boundary = prot.lottery ? lotteryBoundary : (prot.topN ?? 0);
+    if (slotNum > boundary) {
+      // Conveys to its owner; the protection is used up.
+      fp.protection = undefined;
+      changed = true;
+      continue;
+    }
+    // Protected: the original team keeps the slot and the owner receives the
+    // original team's next-year pick (same protection until the final year).
+    const prevOwner = fp.ownerTeamId;
+    const finalYear = Math.min(prot.throughYear, draftYear + 2);
+    const rollsOn = draftYear < finalYear;
+    const targetRound: 1 | 2 = !rollsOn && prot.fallback === 'second' ? 2 : 1;
+    const target = picks.find(
+      (p) =>
+        p.seasonYear === draftYear + 1 &&
+        p.round === targetRound &&
+        p.originalTeamId === fp.originalTeamId
+    );
+    if (!target || target.ownerTeamId !== fp.originalTeamId) {
+      // Safety net: no valid rollover pick, so the pick conveys after all.
+      fp.protection = undefined;
+      changed = true;
+      continue;
+    }
+    fp.ownerTeamId = fp.originalTeamId;
+    fp.protection = undefined;
+    target.ownerTeamId = prevOwner;
+    target.protection = rollsOn ? { ...prot, throughYear: finalYear } : undefined;
+    slot.teamId = fp.originalTeamId;
     changed = true;
-    return { ...slot, teamId: owner };
-  });
+  }
+
+  // 2. Exercise swap rights granted or changed after the draw, against the
+  //    fixed round-1 slot order (same rules as computeDraftOrder).
+  const exercised: { fp: FutureDraftPick; grantorTeamId: string; holderTeamId: string }[] = [];
+  for (const fp of picks) {
+    if (fp.seasonYear !== draftYear || fp.round !== 1 || !fp.swap) continue;
+    const holderTeamId = fp.swap.holderTeamId;
+    fp.swap = undefined;
+    changed = true;
+    const grantedSlot = draftOrder.find(
+      (s) => roundOf(s) === 1 && s.originalTeamId === fp.originalTeamId
+    );
+    const ownSlot = draftOrder.find(
+      (s) => roundOf(s) === 1 && s.originalTeamId === holderTeamId
+    );
+    if (!grantedSlot || !ownSlot || grantedSlot.pick >= ownSlot.pick) continue;
+    if (ownSlot.teamId !== holderTeamId) continue;
+    if (grantedSlot.teamId !== fp.ownerTeamId) continue;
+    const previousGrantor = grantedSlot.teamId;
+    const previousHolder = ownSlot.teamId;
+    grantedSlot.teamId = previousHolder;
+    ownSlot.teamId = previousGrantor;
+    exercised.push({ fp, grantorTeamId: previousGrantor, holderTeamId });
+  }
+  for (const { fp, grantorTeamId, holderTeamId } of exercised) {
+    fp.ownerTeamId = holderTeamId;
+    const holderOwn = picks.find(
+      (p) =>
+        p.seasonYear === draftYear &&
+        p.round === 1 &&
+        p.originalTeamId === holderTeamId
+    );
+    if (holderOwn) holderOwn.ownerTeamId = grantorTeamId;
+  }
+
   if (!changed) return snapshot;
   const slotByPick = new Map(draftOrder.map((slot) => [slot.pick, slot]));
   const lottery = off.lottery.map((entry) => {
@@ -813,5 +917,5 @@ export function syncDraftOrderWithPicks(snapshot: LeagueSnapshot): LeagueSnapsho
       ? { ...entry, teamId: slot.teamId }
       : entry;
   });
-  return { ...snapshot, offseason: { ...off, draftOrder, lottery } };
+  return { ...snapshot, futurePicks: picks, offseason: { ...off, draftOrder, lottery } };
 }

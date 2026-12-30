@@ -1,9 +1,15 @@
 import { isHumanTeam } from './teamControl';
-import { generateCpuTradeOffer, runCpuRosterManagement, runCpuTrades } from './cpuAI';
+import {
+  generateCpuTradeOffer,
+  restoreCpuRotationsForRecoveredPlayers,
+  runCpuRosterManagement,
+  runCpuTrades,
+} from './cpuAI';
 import {
   buildFinalsHistoryEntry,
   getSeasonPhase,
   maybeStartPlayoffs,
+  roundName,
   simulatePlayoffDay,
 } from './playoffs';
 import {
@@ -22,6 +28,8 @@ import {
   capScaleFor,
   getContractAsk,
   getContractCapHit,
+  getTeamDirection,
+  isBlockedFromTeam,
   MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
   minimumSalaryFor,
@@ -29,6 +37,7 @@ import {
 } from './gmActions';
 import { LeagueNewsItem, LeagueSnapshot, Player, Team } from './types';
 import { applyMoraleDay } from './morale';
+import { addRotationMinutes } from './rotation';
 import { isTwoWayPlayer } from './twoWayRules';
 import { applyTrainingProgress, suggestedTraining } from './training';
 import { draftPickMarket } from './draft';
@@ -229,9 +238,13 @@ function prependNews(
   return [...items, ...(snapshot.news ?? [])].slice(0, MAX_NEWS_ITEMS);
 }
 
-function recoverInjuriesOneDay(players: Player[]): Player[] {
+function recoverInjuriesOneDay(
+  players: Player[],
+  /** Players hurt today: the injury starts today, so it does not tick down yet. */
+  newInjuryIds?: ReadonlySet<string>
+): Player[] {
   return players.map((p) => {
-    if (!p.injury) return p;
+    if (!p.injury || newInjuryIds?.has(p.id)) return p;
     const nextDays = p.injury.daysRemaining - 1;
     return {
       ...p,
@@ -253,7 +266,8 @@ function signPlayoffInjuryReplacements(
   players: Player[],
   salaryCap: number,
   userTeamId: string,
-  aliveTeamIds: Set<string>
+  aliveTeamIds: Set<string>,
+  seasonYear: number
 ): { teams: Team[]; players: Player[]; news: string[] } {
   let nextTeams = teams;
   let nextPlayers = players;
@@ -314,6 +328,7 @@ function signPlayoffInjuryReplacements(
     let usedException: 'tpe' | 'mle' | null = null;
     for (const fa of freeAgents) {
       if (fa.teamId !== null || signedPlayerIds.has(fa.id)) continue;
+      if (isBlockedFromTeam(fa, team.id, seasonYear)) continue;
       const sal = getContractAsk(fa, capScale, 1);
       if (fitsCap(sal, fa)) {
         target = fa;
@@ -341,12 +356,40 @@ function signPlayoffInjuryReplacements(
         t.id === team.id ? { ...t, usedMidLevelException: true } : t
       );
     }
+    // A full 240-minute rotation leaves no room for a new signing: take the
+    // needed minutes from the team's injured players so the replacement can
+    // actually play. The stored rotation stays legal when the star returns.
+    let addedMinutes = addRotationMinutes(nextPlayers, team.id, 8);
+    if (addedMinutes < 8) {
+      let need = 8 - addedMinutes;
+      const cuts = new Map<string, number>();
+      const donors = nextPlayers
+        .filter(
+          (p) =>
+            p.teamId === team.id &&
+            (p.injury?.daysRemaining ?? 0) > 0 &&
+            p.rotationMinutes > 0
+        )
+        .sort((a, b) => b.rotationMinutes - a.rotationMinutes);
+      for (const donor of donors) {
+        if (need <= 0) break;
+        const cut = Math.min(donor.rotationMinutes, need);
+        cuts.set(donor.id, donor.rotationMinutes - cut);
+        need -= cut;
+      }
+      if (cuts.size > 0) {
+        nextPlayers = nextPlayers.map((p) =>
+          cuts.has(p.id) ? { ...p, rotationMinutes: cuts.get(p.id) ?? 0 } : p
+        );
+        addedMinutes = addRotationMinutes(nextPlayers, team.id, 8);
+      }
+    }
     nextPlayers = nextPlayers.map((p) =>
       p.id === signedId
         ? {
             ...p,
             teamId: team.id,
-            rotationMinutes: 8,
+            rotationMinutes: addedMinutes,
             contract: { annualSalary: sal, yearsRemaining: 1, playerOption: false },
           }
         : p
@@ -510,7 +553,8 @@ export function simulateLeagueDay(
         withFatigue,
         current.league.salaryCap,
         current.userTeamId,
-        alive
+        alive,
+        current.league.seasonYear
       );
       nextTeams = filled.teams;
       nextPlayers = filled.players;
@@ -538,12 +582,50 @@ export function simulateLeagueDay(
         ]
       : current.history;
 
+    // Series clinchers, Finals MVP and the championship make the wire at once.
+    const prevWinners = new Map(
+      (current.playoffs.series ?? []).map((s) => [s.id, s.winnerId])
+    );
+    const teamLabel = (teamId: string) => {
+      const t = current.teams.find((x) => x.id === teamId);
+      return t ? `${t.city} ${t.name}` : teamId;
+    };
+    for (const s of out.playoffs.series) {
+      if (!s.winnerId || prevWinners.get(s.id)) continue;
+      const loserId = s.winnerId === s.highSeedId ? s.lowSeedId : s.highSeedId;
+      const winnerWins = s.winnerId === s.highSeedId ? s.highWins : s.lowWins;
+      const loserWins = s.winnerId === s.highSeedId ? s.lowWins : s.highWins;
+      const text =
+        s.round === 0
+          ? `${teamLabel(s.winnerId)} beats ${teamLabel(loserId)} in the Play-In`
+          : `${teamLabel(s.winnerId)} beats ${teamLabel(loserId)} ${winnerWins}-${loserWins} in the ${roundName(s.round)}`;
+      playoffNews.push({
+        text,
+        seasonYear: current.league.seasonYear,
+        gameDay: playoffDay,
+      });
+    }
+    if (out.playoffs.championId && !current.playoffs.championId) {
+      playoffNews.push({
+        text: `${teamLabel(out.playoffs.championId)} win the ${current.league.seasonYear} championship!`,
+        seasonYear: current.league.seasonYear,
+        gameDay: playoffDay,
+      });
+      if (out.playoffs.finalsMvp) {
+        playoffNews.push({
+          text: `${out.playoffs.finalsMvp.name} wins Finals MVP after averaging ${out.playoffs.finalsMvp.statsLine}`,
+          seasonYear: current.league.seasonYear,
+          gameDay: playoffDay,
+        });
+      }
+    }
+
     return {
       snapshot: applyMoraleDay({
         ...current,
         league: out.league,
         teams: nextTeams,
-        players: recoverInjuriesOneDay(nextPlayers),
+        players: recoverInjuriesOneDay(nextPlayers, newInjuryIds),
         playoffs: out.playoffs,
         history,
         news: prependNews(current, playoffNews),
@@ -605,16 +687,20 @@ export function simulateLeagueDay(
     });
   }
 
-  // Roster management stays on its 10-day cadence. Trades and offers run on
-  // cycle days, every 5 days in the 30 days before the deadline, and on
-  // deadline day itself; the window closes for everyone after the deadline.
+  // Roster management stays on its 10-day cadence. Trade talks run only every
+  // 20 days early in the season, every 5 days in the 20 days before the
+  // deadline, and on deadline day itself; the window closes after the deadline.
   const cpuCycleDay = sim.league.currentGameDay % 10 === 0;
   const deadlineTradeDay = isDeadlineDay && !deadlinePassed;
   const preDeadlineTradeDay =
-    !deadlinePassed && !isDeadlineDay && deadlineDay - dayJustPlayed <= 30 &&
+    !deadlinePassed && !isDeadlineDay && deadlineDay - dayJustPlayed <= 20 &&
     dayJustPlayed % 5 === 0;
+  const earlyTradeDay =
+    !deadlinePassed && !isDeadlineDay && !preDeadlineTradeDay &&
+    sim.league.currentGameDay % 20 === 0;
   const runRosterManagement = cpuCycleDay || deadlineTradeDay;
-  const runTradeMarket = !deadlinePassed && (cpuCycleDay || deadlineTradeDay || preDeadlineTradeDay);
+  const runTradeMarket =
+    !deadlinePassed && (deadlineTradeDay || preDeadlineTradeDay || earlyTradeDay);
   if ((runRosterManagement || runTradeMarket) && !diagnostics?.skipCpuManagement) {
     if (runRosterManagement) {
       const ai = runCpuRosterManagement(
@@ -622,19 +708,36 @@ export function simulateLeagueDay(
         nextPlayers,
         sim.league.salaryCap,
         current.userTeamId,
-        pre.futurePicks ?? []
+        pre.futurePicks ?? [],
+        current.league.seasonYear
       );
       const beforeAi = new Map(nextPlayers.map((p) => [p.id, p.teamId]));
       nextWaivers = [
         ...nextWaivers,
         ...ai.waivedPlayerIds.flatMap((playerId) => {
           const formerTeamId = beforeAi.get(playerId);
+          // The wire runs before each day's games, so a player placed on
+          // waivers after today's games first sees tomorrow's waiver run.
+          // Count three full claim days from the next game day.
           return formerTeamId ? [{
-            playerId, formerTeamId, waivedGameDay: dayJustPlayed,
-            expiresGameDay: dayJustPlayed + WAIVER_WINDOW_DAYS,
+            playerId, formerTeamId, waivedGameDay: sim.league.currentGameDay,
+            expiresGameDay: sim.league.currentGameDay + WAIVER_WINDOW_DAYS,
           }] : [];
         }),
       ];
+      // CPU waivers make the wire as soon as the team places the player on it.
+      for (const playerId of ai.waivedPlayerIds) {
+        const formerTeamId = beforeAi.get(playerId);
+        const player = nextPlayers.find((p) => p.id === playerId);
+        const team = nextTeams.find((t) => t.id === formerTeamId);
+        if (team && player) {
+          cpuNews.push({
+            text: `${team.city} ${team.name} placed ${player.firstName} ${player.lastName} on waivers`,
+            seasonYear: current.league.seasonYear,
+            gameDay: dayJustPlayed,
+          });
+        }
+      }
       nextTeams = ai.teams;
       nextPlayers = ai.players;
     }
@@ -648,10 +751,11 @@ export function simulateLeagueDay(
         nextFuturePicks,
         current.userTeamId,
         current.league.seasonYear,
-        deadlineTradeDay ? 5 : cpuCycleDay ? 2 : 1,
+        deadlineTradeDay ? 5 : preDeadlineTradeDay ? 2 : 1,
         sim.league.salaryCap,
         dayJustPlayed,
-        draftMarket
+        draftMarket,
+        deadlineDay
       );
       nextTeams = deals.teams;
       nextPlayers = deals.players;
@@ -662,6 +766,29 @@ export function simulateLeagueDay(
           seasonYear: current.league.seasonYear,
           gameDay: current.league.currentGameDay,
         });
+      }
+      // Trade talks: name a player a CPU team has put on the block.
+      if (preDeadlineTradeDay && Math.random() < 0.6) {
+        const talks = nextTeams
+          .filter((t) => !isHumanTeam(t, current.userTeamId))
+          .map((t) => {
+            const dir = getTeamDirection(t.id, nextTeams, nextPlayers, {
+              salaryCap: sim.league.salaryCap,
+              futurePicks: nextFuturePicks,
+            });
+            const id = dir?.shoppingIds[0];
+            const player = id ? nextPlayers.find((p) => p.id === id) : undefined;
+            return player ? { team: t, player } : null;
+          })
+          .filter((x): x is { team: Team; player: Player } => x !== null);
+        if (talks.length > 0) {
+          const talk = talks[Math.floor(Math.random() * talks.length)];
+          cpuNews.push({
+            text: `TRADE TALKS: ${talk.team.city} ${talk.team.name} have made ${talk.player.firstName} ${talk.player.lastName} available`,
+            seasonYear: current.league.seasonYear,
+            gameDay: dayJustPlayed,
+          });
+        }
       }
     }
 
@@ -733,11 +860,36 @@ export function simulateLeagueDay(
     );
   }
 
+  const regularNewInjuryIds = new Set<string>();
+  for (const res of Object.values(sim.results)) {
+    for (const inj of res.injuries ?? []) regularNewInjuryIds.add(inj.playerId);
+  }
+  const recoveredPlayers = recoverInjuriesOneDay(nextPlayers, regularNewInjuryIds);
+  // A CPU player who was injured when the optimizer last ran has 0 rotation
+  // minutes; when he recovers, rebuild that team's rotation so he plays again
+  // instead of sitting until the next 10-day management cycle.
+  const beforeRecovery = new Map(nextPlayers.map((p) => [p.id, p]));
+  const justRecoveredIds = new Set<string>();
+  for (const p of recoveredPlayers) {
+    if (!p.teamId || p.rotationMinutes !== 0) continue;
+    const priorInjury = beforeRecovery.get(p.id)?.injury;
+    if (priorInjury && priorInjury.daysRemaining > 0 && !p.injury) {
+      justRecoveredIds.add(p.id);
+    }
+  }
+  const recoveredRosters = restoreCpuRotationsForRecoveredPlayers(
+    nextTeams,
+    recoveredPlayers,
+    current.userTeamId,
+    sim.league.salaryCap,
+    nextFuturePicks,
+    justRecoveredIds
+  );
   let next = maybeStartPlayoffs({
     ...pre,
     league: sim.league,
-    teams: nextTeams,
-    players: recoverInjuriesOneDay(nextPlayers),
+    teams: recoveredRosters.teams,
+    players: recoveredRosters.players,
     schedule: sim.schedule,
     futurePicks: nextFuturePicks,
     waivers: nextWaivers,

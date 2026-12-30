@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { Alert, ScrollView, TouchableOpacity, View } from 'react-native';
 import { DisplayText, Text } from '../../components/AppText';
-import { PlayerGameLog } from '../../components/PlayerGameLog';
+import { PlayerGameLog, type LogGame } from '../../components/PlayerGameLog';
+import { BoxScoreModal } from '../../components/BoxScoreModal';
 import { PlayerPortrait } from '../../components/PlayerPortrait';
 import { PlayerRatingsBreakdown } from '../../components/PlayerRatingsBreakdown';
 import { Icon, ModalShell } from '../../components/ui';
@@ -104,6 +105,15 @@ export function PlayerDetailModal({
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const inspectedMotivation = getMotivation(inspectedPlayer);
   const [inspectedTab, setInspectedTab] = useState<'overview' | 'games' | 'actions'>('overview');
+  const [gameLogBox, setGameLogBox] = useState<{
+    game: LogGame;
+    box: GameSimulationResult;
+  } | null>(null);
+  const [prevGameLogPlayerId, setPrevGameLogPlayerId] = useState(inspectedPlayer.id);
+  if (prevGameLogPlayerId !== inspectedPlayer.id) {
+    setPrevGameLogPlayerId(inspectedPlayer.id);
+    setGameLogBox(null);
+  }
   const selectInspectedTab = (tab: 'overview' | 'games' | 'actions') => {
     hapticSelection();
     setInspectedTab(tab);
@@ -123,8 +133,9 @@ export function PlayerDetailModal({
     totalRotationMinutes + (inspectedPlusMinutes - inspectedPlayer.rotationMinutes) <=
       GAME_TEAM_MINUTES;
   return (
-<ModalShell
-        visible={Boolean(inspectedPlayer)}
+    <>
+    <ModalShell
+        visible={Boolean(inspectedPlayer) && !gameLogBox}
         animationType="slide"
         onClose={() => onClose()}
         closeLabel="Close player details"
@@ -489,6 +500,7 @@ export function PlayerDetailModal({
                     playoffs={playoffs}
                     players={players}
                     onLoadBoxScore={onLoadBoxScore}
+                    onOpenBoxScore={setGameLogBox}
                   />
                 </>
               )}
@@ -1002,5 +1014,23 @@ export function PlayerDetailModal({
               )}
               </ScrollView>
       </ModalShell>
+      {/* Sibling (not nested) modal: iOS cannot present two modals at once. */}
+      <BoxScoreModal
+        visible={Boolean(gameLogBox)}
+        title={`${gameLogBox?.game.label ?? ''} Box Score`}
+        awayTeam={
+          gameLogBox ? teams.find((t) => t.id === gameLogBox.game.awayTeamId) : undefined
+        }
+        homeTeam={
+          gameLogBox ? teams.find((t) => t.id === gameLogBox.game.homeTeamId) : undefined
+        }
+        awayScore={gameLogBox?.game.awayScore}
+        homeScore={gameLogBox?.game.homeScore}
+        overtimes={gameLogBox?.game.overtimes ?? gameLogBox?.box.overtimes}
+        box={gameLogBox?.box}
+        players={players}
+        onClose={() => setGameLogBox(null)}
+      />
+    </>
   );
 }

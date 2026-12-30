@@ -100,8 +100,12 @@ export function matchesInjuryFilter(p: Player, filter: InjuryFilter): boolean {
   return true;
 }
 
-/** Count of active filter groups, shown on the FILTERS button and in the header. */
-export function countActiveFilters(f: PlayerFilterState): number {
+/**
+ * Count of active filter groups, shown on the FILTERS button and in the header.
+ * The team and conference filters only apply (and only count) when the current
+ * scope shows the team filter row (`allowTeamFilter`).
+ */
+export function countActiveFilters(f: PlayerFilterState, allowTeamFilter = true): number {
   return (
     (f.searchText.trim() ? 1 : 0) +
     f.posFilters.length +
@@ -113,8 +117,8 @@ export function countActiveFilters(f: PlayerFilterState): number {
     (f.minSalary > SALARY_SLIDER_MIN || f.maxSalary < SALARY_SLIDER_MAX ? 1 : 0) +
     (f.expiringOnly ? 1 : 0) +
     (f.injuryFilter !== 'ANY' ? 1 : 0) +
-    (f.teamFilter ? 1 : 0) +
-    (f.confFilter !== 'ALL' && !f.teamFilter ? 1 : 0) +
+    (allowTeamFilter && f.teamFilter ? 1 : 0) +
+    (allowTeamFilter && f.confFilter !== 'ALL' && !f.teamFilter ? 1 : 0) +
     f.attrFilters.length
   );
 }

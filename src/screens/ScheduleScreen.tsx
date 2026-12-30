@@ -92,6 +92,8 @@ export function ScheduleScreen({
     () => schedule.reduce((m, g) => Math.max(m, g.gameDay), 1),
     [schedule]
   );
+  // A new season (or shorter schedule) can leave the selected day past the end.
+  if (selectedDay > maxDay) setSelectedDay(maxDay);
 
   // The user's next unplayed game (pinned card at the top of the screen).
   const nextUserGame = useMemo(() => {

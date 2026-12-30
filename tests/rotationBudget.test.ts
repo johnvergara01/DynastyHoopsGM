@@ -12,6 +12,7 @@ import { signFreeAgent } from '../src/engine/gmActions';
 import {
   addRotationMinutes,
   clampTeamRotationMinutes,
+  repairStartingLineup,
   teamRotationMinutes,
   TEAM_ROTATION_MINUTES,
 } from '../src/engine/rotation';
@@ -120,4 +121,82 @@ test('optimizeTeamLineupAndRotation: over-limit rosters reset to 240 with a cent
       `the starting five covers ${pos}`
     );
   }
+});
+
+test('repairStartingLineup: replaces a 0-minute starter with an eligible rotation player', () => {
+  const team = makeTeam('AAA');
+  const minutes = [0, 35, 34, 33, 32, 20, 10, 5, 0];
+  const players = minutes.map((m, i) => ({
+    ...makePlayer({
+      id: `AAA-p${i + 1}`,
+      teamId: 'AAA',
+      pos: POSITIONS[i % 5],
+      ovr: 80 - i,
+      age: 26,
+      salaryM: 2,
+      years: 2,
+    }),
+    rotationMinutes: m,
+  }));
+  const withStarters = {
+    ...team,
+    startingLineupIds: ['AAA-p1', 'AAA-p2', 'AAA-p3', 'AAA-p4', 'AAA-p5'],
+  };
+  const repaired = repairStartingLineup(withStarters, players);
+  assert.deepEqual(repaired.startingLineupIds, [
+    'AAA-p2',
+    'AAA-p3',
+    'AAA-p4',
+    'AAA-p5',
+    'AAA-p6',
+  ]);
+  assert.equal(repairStartingLineup(repaired, players), repaired, 'a legal lineup is unchanged');
+
+  const zeros = players.map((p) => ({ ...p, rotationMinutes: 0 }));
+  const fallback = repairStartingLineup({ ...team, startingLineupIds: [] }, zeros);
+  assert.equal(fallback.startingLineupIds.length, 5);
+  assert.deepEqual(fallback.startingLineupIds, [
+    'AAA-p1',
+    'AAA-p2',
+    'AAA-p3',
+    'AAA-p4',
+    'AAA-p5',
+  ]);
+});
+
+test('optimizeTeamLineupAndRotation: every listed starter keeps rotation minutes on a rebuilding team', () => {
+  const team = {
+    ...makeTeam('AAA'),
+    franchisePlan: { direction: 'rebuilding' as const },
+    // The sixth-man promise splices a bench player to slot 6; it must not push
+    // the low-ranked starter out of the 10-man minute list.
+    rolePromises: [{ playerId: 'aaa-g9', role: 'sixthMan' as const }],
+  };
+  const center = makePlayer({
+    id: 'aaa-c',
+    teamId: 'AAA',
+    pos: 'C',
+    ovr: 55,
+    age: 33,
+    salaryM: 2,
+    years: 2,
+  });
+  const others = Array.from({ length: 10 }, (_, i) =>
+    makePlayer({
+      id: `aaa-g${i}`,
+      teamId: 'AAA',
+      pos: i % 2 === 0 ? 'PG' : 'PF',
+      ovr: 80,
+      age: 23,
+      pot: 88,
+      salaryM: 2,
+      years: 2,
+    })
+  );
+  const players = [center, ...others];
+  const out = optimizeTeamLineupAndRotation(team, players, 'rebuilding');
+  assert.ok(out.team.startingLineupIds.includes('aaa-c'), 'the center starts');
+  const updatedCenter = out.players.find((p) => p.id === 'aaa-c');
+  assert.ok((updatedCenter?.rotationMinutes ?? 0) > 0, 'the low-ranked starter keeps minutes');
+  assert.equal(teamRotationMinutes(out.players, 'AAA'), TEAM_ROTATION_MINUTES);
 });

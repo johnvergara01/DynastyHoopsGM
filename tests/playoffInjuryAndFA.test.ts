@@ -69,6 +69,8 @@ function playoffDoubleSignFixture(): { teams: Team[]; players: Player[] } {
           ? { description: 'Sore ankle', daysRemaining: 5, seasonEnding: false }
           : null,
       });
+      // Legal rotation (sum 210) leaves room for an 8-minute injury signing.
+      p.rotationMinutes = i < 5 ? 30 : i < 10 ? 12 : 0;
       players.push(p);
       roster.push(p);
     }

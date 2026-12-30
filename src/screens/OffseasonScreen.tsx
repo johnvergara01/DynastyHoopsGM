@@ -120,7 +120,7 @@ const HELP: Record<HelpTopic, { title: string; lines: string[] }> = {
     title: 'Free Agency',
     lines: [
       'Make an offer to a free agent — he decides when the next free-agency day is simulated, and weighs salary, role, continuity and contract length against rival offers. Players want a certain contract length; the ask rises the further the offer is from it.',
-      `Unhappy players ask for more money, and at ${MORALE_REFUSAL_THRESHOLD} morale or below they refuse to sign. Over the cap you can only sign minimum-salary players (up to 115% of the cap for others).`,
+      `Unhappy players ask for more money, and at ${MORALE_REFUSAL_THRESHOLD} morale or below they refuse to sign. Over the cap, a signing must be a minimum deal, use the mid-level exception or a traded-player exception, or keep payroll within 115% of the cap (the first apron).`,
       'Motivation changes what a free agent values: winning-first players lean toward contenders, stats-first players toward a bigger role, loyal players toward their old team, and security-minded players toward longer deals.',
     ],
   },
@@ -431,7 +431,10 @@ export function OffseasonScreen({
   const renderReport = () => {
     const maxAbsFor = (entries: OffseasonProgressionEntry[]) =>
       Math.max(1, ...entries.map((e) => Math.abs(e.after - e.before)));
-    const userSpan = maxAbsFor(off.report.userTeam);
+    // Shared leagues store every team's progression; show the viewer's team.
+    const userProgression =
+      off.report.teamProgression?.[snapshot.userTeamId] ?? off.report.userTeam;
+    const userSpan = maxAbsFor(userProgression);
     const riserSpan = maxAbsFor(off.report.risers.slice(0, 3));
     const fallerSpan = maxAbsFor(off.report.fallers.slice(0, 3));
     return (
@@ -464,7 +467,7 @@ export function OffseasonScreen({
           )}
 
           <Text style={styles.subTitle}>Your team&apos;s progression</Text>
-          {off.report.userTeam.map((e) => (
+          {userProgression.map((e) => (
             <ProgressionLine key={e.playerId} e={e} maxAbs={userSpan} />
           ))}
 
@@ -1620,7 +1623,7 @@ export function OffseasonScreen({
         {off.news.length === 0 ? (
           emptyRow('info', 'Nothing yet.')
         ) : (
-          off.news.slice(0, 15).map((line, i) => {
+          off.news.map((line, i) => {
             const isUserNews = userNewsPattern.test(line);
             return (
               <Text

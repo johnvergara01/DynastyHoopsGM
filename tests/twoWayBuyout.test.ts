@@ -600,8 +600,9 @@ test('CPU teams fill open two-way slots with young free agents during offseason 
   const teams: Team[] = [makeTeam('AA'), makeTeam('C1'), makeTeam('C2')];
   const players: Player[] = [
     ...makeRoster('AA', 10, { salaryM: 1 }),
-    ...makeRoster('C1', 13, { salaryM: 12 }),
-    ...makeRoster('C2', 13, { salaryM: 12 }),
+    // Legal rotation room so the two-way signings get the 8-minute default.
+    ...makeRoster('C1', 13, { salaryM: 12 }).map((p) => ({ ...p, rotationMinutes: 0 })),
+    ...makeRoster('C2', 13, { salaryM: 12 }).map((p) => ({ ...p, rotationMinutes: 0 })),
     youngFreeAgent('y1', { ovr: 74, pot: 84 }),
     youngFreeAgent('y2', { ovr: 74, pot: 84 }),
     youngFreeAgent('y3', { ovr: 73, pot: 83 }),

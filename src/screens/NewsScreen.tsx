@@ -12,7 +12,12 @@ import { hapticSelection } from '../app/haptics';
 import { LeagueNewsItem, LeagueSnapshot, Team } from '../engine/types';
 import { Theme, TYPE, useTheme } from '../theme';
 import { newsItemKey } from '../utils/news';
-import { newsDestination, type NewsDestination } from '../utils/newsLinks';
+import {
+  matchesNewsTopic,
+  newsDestination,
+  type NewsDestination,
+  type NewsTopic,
+} from '../utils/newsLinks';
 
 interface NewsScreenProps {
   snapshot: LeagueSnapshot;
@@ -22,9 +27,7 @@ interface NewsScreenProps {
   onNavigate?: (destination: NewsDestination) => void;
 }
 
-type Topic = 'ALL' | 'Trades' | 'Injuries' | 'Moves' | 'Milestones' | 'Draft';
-
-const TOPICS: { id: Topic; label: string }[] = [
+const TOPICS: { id: NewsTopic; label: string }[] = [
   { id: 'ALL', label: 'All Topics' },
   { id: 'Trades', label: 'Trades' },
   { id: 'Injuries', label: 'Injuries' },
@@ -35,28 +38,6 @@ const TOPICS: { id: Topic; label: string }[] = [
 ];
 
 const MAX_SHOWN = 300;
-
-/** Matches a news item against the selected topic by keywords in its text. */
-function matchesTopic(text: string, topic: Topic): boolean {
-  if (topic === 'ALL') return true;
-  const s = text.toLowerCase();
-  switch (topic) {
-    case 'Trades':
-      return /\btrade[sd]?\b|\btraded\b|\btrading\b|\bsign-and-trade\b/.test(s);
-    case 'Injuries':
-      return /injur|sidelined|torn|sprain|fracture/.test(s);
-    case 'Moves':
-      return /\bsign(s|ed|ing)?\b|\bwaiv(e|es|ed|ing)?\b|\bbuyout\b|\bbuy out\b|\bextend(s|ed|ing)?\b|\bextension\b|\bre-sign/.test(
-        s
-      );
-    case 'Milestones':
-      return /\bmvp\b|\bdpoy\b|\broy\b|all-star|all-nba|champion|clinch|\brecord|\bmilestone|award|triple-double|career-high/.test(
-        s
-      );
-    case 'Draft':
-      return /\bdraft|\blottery\b|\bprospect/.test(s);
-  }
-}
 
 interface WeeklyRecap {
   startDay: number;
@@ -190,7 +171,13 @@ export function NewsScreen({ snapshot, onMarkAllRead, onNavigate }: NewsScreenPr
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [seasonFilter, setSeasonFilter] = useState<number | 'ALL'>(snapshot.league.seasonYear);
-  const [topicFilter, setTopicFilter] = useState<Topic>('ALL');
+  const [topicFilter, setTopicFilter] = useState<NewsTopic>('ALL');
+  // A server-clock season rollover must not leave the feed stuck on last year.
+  const [prevSeasonYear, setPrevSeasonYear] = useState(snapshot.league.seasonYear);
+  if (prevSeasonYear !== snapshot.league.seasonYear) {
+    setPrevSeasonYear(snapshot.league.seasonYear);
+    setSeasonFilter(snapshot.league.seasonYear);
+  }
 
   const allNews = useMemo<LeagueNewsItem[]>(() => snapshot.news ?? [], [snapshot.news]);
   const teamMap = useMemo(
@@ -209,7 +196,7 @@ export function NewsScreen({ snapshot, onMarkAllRead, onNavigate }: NewsScreenPr
     const all = allNews.filter(
       (n) =>
         (seasonFilter === 'ALL' || n.seasonYear === seasonFilter) &&
-        matchesTopic(n.text, topicFilter)
+        matchesNewsTopic(n.text, topicFilter)
     );
     return all.slice(0, MAX_SHOWN);
   }, [allNews, seasonFilter, topicFilter]);

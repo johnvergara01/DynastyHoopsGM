@@ -1,5 +1,6 @@
 import { ActionResult, MIN_ROSTER_SIZE } from './gmActions';
 import { sanitizeTradeBlock } from './tradeBlock';
+import { repairStartingLineup } from './rotation';
 import { isTwoWayPlayer } from './twoWayRules';
 import type { Player, PlayerContract, Team } from './types';
 
@@ -86,13 +87,6 @@ export function buyoutPlayer(
 
   const updatedTeams = teams.map((t) => {
     if (t.id !== teamId) return t;
-    const filteredStarters = t.startingLineupIds.filter((id) => id !== playerId);
-    if (filteredStarters.length < 5) {
-      const replacement = updatedPlayers
-        .filter((p) => p.teamId === teamId && !filteredStarters.includes(p.id))
-        .sort((a, b) => b.ratings.overall - a.ratings.overall)[0];
-      if (replacement) filteredStarters.push(replacement.id);
-    }
     // Mirror waivePlayer's dead-money convention, discounted by BUYOUT_RATE.
     const deadMoney = (t.deadMoney ?? []).filter((d) => d.playerId !== playerId);
     if (contract.over36) {
@@ -111,11 +105,13 @@ export function buyoutPlayer(
         yearsRemaining: Math.max(1, contract.yearsRemaining),
       });
     }
-    return {
-      ...t,
-      startingLineupIds: filteredStarters,
-      ...(deadMoney.length > 0 || t.deadMoney ? { deadMoney } : {}),
-    };
+    return repairStartingLineup(
+      {
+        ...t,
+        ...(deadMoney.length > 0 || t.deadMoney ? { deadMoney } : {}),
+      },
+      updatedPlayers
+    );
   });
 
   return {

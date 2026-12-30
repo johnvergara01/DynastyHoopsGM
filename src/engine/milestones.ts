@@ -1,3 +1,4 @@
+import { historyPlayoffResultForTeam } from './records';
 import type { LeagueSnapshot, Milestone } from './types';
 
 const isPlayoffBerth = (result?: string) =>
@@ -14,11 +15,12 @@ export function computeMilestones(snapshot: LeagueSnapshot): Milestone[] {
   const out: Milestone[] = [];
 
   const titles = history.filter((h) => h.championTeamId === userTeamId);
-  const runnerUps = history.filter((h) => h.userPlayoffResult === 'Lost in the Finals');
+  const results = history.map((h) => historyPlayoffResultForTeam(h, userTeamId));
+  const runnerUps = history.filter((_, i) => results[i] === 'Lost in the Finals');
   const confFinals = history.filter(
-    (h) => h.userPlayoffResult === 'Lost in the Conference Finals'
+    (_, i) => results[i] === 'Lost in the Conference Finals'
   );
-  const berths = history.filter((h) => isPlayoffBerth(h.userPlayoffResult));
+  const berths = results.filter(isPlayoffBerth);
 
   // Seasonal milestones, newest first
   const seasonal: Milestone[] = [

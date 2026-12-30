@@ -276,8 +276,10 @@ export function DraftScreen({ snapshot, onScout }: DraftScreenProps) {
     (async () => {
       const stored = await readStoredBoard(storageKey);
       if (cancelled) return;
-      if (stored.shortlistIds.length > 0) setShortlistIds(stored.shortlistIds);
-      if (stored.targetIds.length > 0) setTargetIds(stored.targetIds);
+      // Always replace both lists: switching league or draft year must not
+      // carry the previous board's ids into the new storage key.
+      setShortlistIds(stored.shortlistIds);
+      setTargetIds(stored.targetIds);
     })();
     return () => {
       cancelled = true;

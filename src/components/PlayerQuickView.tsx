@@ -162,7 +162,9 @@ export function PlayerQuickView({
                     {p.contract.playerOption ? ' · player option' : ''}
                     {p.contract.teamOption ? ' · team option' : ''}
                     {p.contract.twoWay ? ' · two-way' : ''}
-                    {p.injury ? ` · INJURED: ${p.injury.description} (${p.injury.daysRemaining}d)` : ''}
+                    {p.injury
+                      ? ` · INJURED: ${p.injury.description}${p.injury.seasonEnding ? ' (out for season)' : ` (${p.injury.daysRemaining}d)`}`
+                      : ''}
                   </Text>
                   {p.teamId && (
                     <Text style={styles.qvMorale}>

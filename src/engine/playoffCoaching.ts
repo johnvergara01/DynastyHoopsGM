@@ -54,8 +54,21 @@ export function playoffAdjustedRoster(
   series: PlayoffSeries
 ): Player[] {
   const urgency = playoffUrgency(teamId, series);
-  const coreSize = urgency >= 0.8 ? 8 : urgency >= 0.4 ? 9 : 10;
-  const benchFactor = urgency >= 0.8 ? 0.45 : urgency >= 0.4 ? 0.6 : 0.75;
+  // Reachable urgency values: 0 (normal), 0.25 (coming off a blowout loss),
+  // 0.5 (down 1 late in the series) and 0.75-1 (desperation). Each tier below
+  // must move the rotation, or a blowout loss would have no effect at all.
+  let coreSize = 10;
+  let benchFactor = 0.75;
+  if (urgency >= 0.7) {
+    coreSize = 8;
+    benchFactor = 0.45;
+  } else if (urgency >= 0.45) {
+    coreSize = 9;
+    benchFactor = 0.6;
+  } else if (urgency >= 0.2) {
+    coreSize = 9;
+    benchFactor = 0.7;
+  }
 
   const ranked = [...roster].sort(
     (a, b) => b.rotationMinutes - a.rotationMinutes || b.ratings.overall - a.ratings.overall

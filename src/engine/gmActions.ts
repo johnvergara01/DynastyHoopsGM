@@ -12,7 +12,7 @@ import { schemeFitForPlayer } from './teamStyle';
 import { ntcAdjustedSalary, ntcVetoedPlayers } from './noTradeClause';
 import { isTwoWayPlayer, MAX_TWO_WAY_PLAYERS } from './twoWayRules';
 import { sanitizeTradeBlock } from './tradeBlock';
-import { addRotationMinutes, clampTeamRotationMinutes } from './rotation';
+import { addRotationMinutes, clampTeamRotationMinutes, repairStartingLineup } from './rotation';
 
 /**
  * Minimum overall a player needs at each age to keep his career going. Bad
@@ -496,7 +496,9 @@ export function acceptsContractOffer(
   faDay = 0
 ): boolean {
   if (refusesContract(player)) return false;
-  return salary >= getAcceptableSalary(player, capScale, years, faDay);
+  // Any 1-4 year deal can be offered; the ask rises away from his preferred length.
+  const length = Math.max(1, Math.min(4, Math.round(years)));
+  return salary >= getAcceptableSalary(player, capScale, length, faDay);
 }
 
 /**
@@ -572,6 +574,7 @@ export function signFreeAgent(
     };
   }
 
+  // Any 1-4 year deal can be signed; the ask rises away from his preferred length.
   const contractYears = Math.max(1, Math.min(4, Math.round(years)));
   const contractSalary =
     offerSalary !== undefined && offerSalary > 0
@@ -713,13 +716,6 @@ export function waivePlayer(
 
   const updatedTeams = teams.map((t) => {
     if (t.id !== teamId) return t;
-    const filteredStarters = t.startingLineupIds.filter((id) => id !== playerId);
-    if (filteredStarters.length < 5) {
-      const replacement = updatedPlayers
-        .filter((p) => p.teamId === teamId && !filteredStarters.includes(p.id))
-        .sort((a, b) => b.ratings.overall - a.ratings.overall)[0];
-      if (replacement) filteredStarters.push(replacement.id);
-    }
     const deadMoney = (t.deadMoney ?? []).filter((d) => d.playerId !== playerId);
     const contract = target.contract;
     if (contract.over36) {
@@ -739,14 +735,16 @@ export function waivePlayer(
         yearsRemaining: contract.yearsRemaining,
       });
     }
-    return {
-      ...t,
-      startingLineupIds: filteredStarters,
-      ...(t.tradeBlockIds?.includes(playerId)
-        ? { tradeBlockIds: t.tradeBlockIds.filter((id) => id !== playerId) }
-        : {}),
-      ...(deadMoney.length > 0 || t.deadMoney ? { deadMoney } : {}),
-    };
+    return repairStartingLineup(
+      {
+        ...t,
+        ...(t.tradeBlockIds?.includes(playerId)
+          ? { tradeBlockIds: t.tradeBlockIds.filter((id) => id !== playerId) }
+          : {}),
+        ...(deadMoney.length > 0 || t.deadMoney ? { deadMoney } : {}),
+      },
+      updatedPlayers
+    );
   });
 
   return {
@@ -1418,14 +1416,17 @@ function positionalNeedFactor(p: Player, teamId: string, ctx: TradeContext): num
   const diff = p.ratings.overall - best;
   // Rotation depth still matters, but a player behind a good starter keeps
   // real value as a bench piece or salary matcher instead of a deep discount.
-  let need = clampNum(1 + diff * 0.035, 0.62, 1.25);
-  if (p.ratings.overall <= best - 5) need = Math.min(need, 0.85);
+  let need = clampNum(1 + diff * 0.035, 0.72, 1.25);
+  // A thin position group (fewer than two players who can play it) adds need.
+  const primaryPeers = peers.filter((pl) => positionsOf(pl).includes(p.position));
+  if (primaryPeers.length < 2) need = Math.min(1.25, need + 0.08);
+  if (p.ratings.overall <= best - 5) need = Math.min(need, 0.9);
   if (peers.filter((pl) => pl.ratings.overall >= 62).length >= 3) need *= 0.95;
 
   // Dead-weight discount: a player who would not crack the rotation (below the
   // team's 12th-best OVR) is worth little no matter his pedigree.
   const rotationCutoff = roster[11]?.ratings.overall ?? 55;
-  if (p.ratings.overall <= rotationCutoff - 1) need *= 0.35;
+  if (p.ratings.overall <= rotationCutoff - 1) need *= 0.42;
   return need;
 }
 
@@ -1435,9 +1436,31 @@ function ownTeamFit(p: Player, team: Team, dir: TeamDirection, roster: Player[])
     const core =
       (team.startingLineupIds ?? []).includes(p.id) ||
       roster.slice(0, 5).some((x) => x.id === p.id);
-    if (core) return 1.1;
+    // Win-now teams hold stars hardest; core rotation players carry a premium too.
+    if (core) return p.ratings.overall >= TRADE_STAR_OVR ? 1.22 : 1.12;
   }
+  if (dir.winNowWeight <= 0.3 && p.age <= 24 && p.ratings.overall >= 78) return 1.15;
   return 1;
+}
+
+/** Role, minutes and current-season production adjust value away from pure ratings. */
+function roleProductionFactor(p: Player): number {
+  let factor = 1;
+  if (p.rotationMinutes >= 28) factor += 0.04;
+  else if (p.rotationMinutes > 0 && p.rotationMinutes <= 16) factor -= 0.04;
+  else if (p.rotationMinutes <= 0) factor -= 0.03;
+  const gp = p.seasonStats?.gamesPlayed ?? 0;
+  if (gp >= 10) {
+    const ppg = p.seasonStats.points / gp;
+    const rpg = p.seasonStats.rebounds / gp;
+    const apg = p.seasonStats.assists / gp;
+    const impact = ppg + rpg * 0.8 + apg;
+    // Expected box-score impact grows with overall (about 18 for a 75, 27 for
+    // an 85). A hot or cold season moves value by at most 5%.
+    const expected = (p.ratings.overall - 55) * 0.9;
+    factor += clampNum((impact - expected) / 200, -0.05, 0.05);
+  }
+  return factor;
 }
 
 /**
@@ -1458,14 +1481,17 @@ function playerAssetValues(p: Player, teamId: string, ctx: TradeContext): Player
   const evaluation = p.teamId !== teamId && getYearsInLeague(p) <= 1
     ? { ...p, ratings: scoutedRatings(p, 0.7) } : p;
   const base = playerTradeValue(evaluation);
-  const fit =
-    p.teamId === teamId
-      ? team && dir
-        ? ownTeamFit(p, team, dir, roster)
-        : 1
-      : positionalNeedFactor(p, teamId, ctx);
+  let fit: number;
+  if (p.teamId === teamId) {
+    fit = team && dir ? ownTeamFit(p, team, dir, roster) : 1;
+  } else {
+    fit = positionalNeedFactor(p, teamId, ctx);
+    // Acquiring a true star carries a modest premium: teams pay up for stars.
+    if (p.ratings.overall >= TRADE_STAR_OVR) fit *= 1.08;
+  }
   const scheme = schemeFitForPlayer(p, team?.strategy);
-  const qualityNow = base * ageRiskMultiplier(p.age) * injuryRiskMultiplier(p) * fit * scheme;
+  const qualityNow =
+    base * roleProductionFactor(p) * ageRiskMultiplier(p.age) * injuryRiskMultiplier(p) * fit * scheme;
 
   const fair = estimateFreeAgentSalary(p, capScaleFor(ctx.salaryCap));
   const perYearSurplus =
@@ -1483,8 +1509,17 @@ function playerAssetValues(p: Player, teamId: string, ctx: TradeContext): Player
   const future = qualityFuture + perYearSurplus * control;
   // Contract surplus/deficit counts for every guaranteed year regardless of
   // direction: a bad multi-year deal hurts a win-now team too.
-  const total =
+  let total =
     winNow * qualityNow + (1 - winNow) * qualityFuture + perYearSurplus * guaranteedYears;
+  // Rebuilding teams also value expiring salary as next-season cap relief.
+  if (
+    winNow <= 0.3 &&
+    p.contract.yearsRemaining <= 1 &&
+    p.contract.annualSalary > 0 &&
+    guaranteedYears > 0
+  ) {
+    total += clampNum(p.contract.annualSalary / 5_000_000, 0, 6);
+  }
   const result = { now, future, total };
   ctx.playerValues.set(cacheKey, result);
   return result;
@@ -1496,6 +1531,8 @@ function pickValueForTeam(fp: FutureDraftPick, teamId: string, ctx: TradeContext
   const cached = ctx.pickValues.get(cacheKey);
   if (cached !== undefined) return cached;
   const winNow = ctx.directionByTeam.get(teamId)?.winNowWeight ?? 0.5;
+  // Second-round picks are small filler in real deals, not main value.
+  const roundFactor = fp.round === 2 ? 0.85 : 1;
   const value =
     evaluateDraftPickTradeValue(
       fp,
@@ -1505,7 +1542,8 @@ function pickValueForTeam(fp: FutureDraftPick, teamId: string, ctx: TradeContext
       ctx.teamStrength,
       ctx.draftMarket
     ) *
-    (1 - 0.4 * winNow);
+    (1 - 0.4 * winNow) *
+    roundFactor;
   ctx.pickValues.set(cacheKey, value);
   return value;
 }
@@ -1714,15 +1752,44 @@ export function evaluateTradeAcceptance(
   }
 
   // 3. Best-player premium: giving up a star without a comparable star coming
-  // back costs 1.20x plus two firsts or a blue-chip young player.
+  // back costs 1.20x plus two firsts or a blue-chip young player. A high-upside
+  // young player counts as a comparable star back. A losing team late in the
+  // season lowers its price for a veteran star.
+  const gp = partner.wins + partner.losses;
+  const winPct = gp > 0 ? partner.wins / gp : 0.5;
+  const starAsksOut =
+    bestOut !== null &&
+    bestOut.age >= 29 &&
+    dir.winNowWeight <= 0.3 &&
+    gp >= 40 &&
+    winPct < 0.4;
+  const youngStarBack =
+    bestIn !== null &&
+    bestOut !== null &&
+    bestIn.age <= 24 &&
+    bestIn.ratings.potential >= Math.max(84, bestOut.ratings.overall - 2);
   const comparableStar =
-    bestIn !== null && bestOut !== null && bestIn.ratings.overall >= bestOut.ratings.overall - 2;
+    bestIn !== null &&
+    bestOut !== null &&
+    (bestIn.ratings.overall >= bestOut.ratings.overall - 2 || youngStarBack);
   if (bestOut && dealsStar && !comparableStar) {
-    const futureAssets = incomingFirsts >= 2 || incomingPlayers.some(isBlueChipYoung);
-    if (incoming < outgoing * 1.2 || !futureAssets) {
-      reasons.push(
-        `${bestOut.firstName} ${bestOut.lastName} is a star — they need another star, or a big package of first-round picks and young players`
-      );
+    if (starAsksOut) {
+      const futureAssets = incomingFirsts >= 1 || incomingPlayers.some((x) => x.age <= 25);
+      if (incoming < outgoing * 1.05 || !futureAssets) {
+        reasons.push(
+          `${bestOut.firstName} ${bestOut.lastName} is a veteran star on a losing team — they want fair value and a first-round pick or a young player`
+        );
+      }
+    } else {
+      const futureAssets =
+        incomingFirsts >= 1 ||
+        incomingPlayers.some(isBlueChipYoung) ||
+        incomingPlayers.some((x) => x.age <= 25 && x.ratings.potential >= 82);
+      if (incoming < outgoing * 1.1 || !futureAssets) {
+        reasons.push(
+          `${bestOut.firstName} ${bestOut.lastName} is a star — they need another star, or a big package of first-round picks and young players`
+        );
+      }
     }
   }
 
@@ -1731,7 +1798,11 @@ export function evaluateTradeAcceptance(
     const givesRotationPlayer = outgoingPlayers.some(
       (p) => p.ratings.overall >= TRADE_CORE_OVR
     );
-    if (givesRotationPlayer && incomingNow + 0.01 < outgoingNow) {
+    // A clear upgrade (the best incoming player is better than the best
+    // outgoing player) counts as a win-now return even if total now-value dips.
+    const clearUpgrade =
+      bestIn !== null && bestOut !== null && bestIn.ratings.overall >= bestOut.ratings.overall;
+    if (givesRotationPlayer && incomingNow + 0.01 < outgoingNow && !clearUpgrade) {
       reasons.push('they are trying to win now — they need a win-now player back');
     }
   } else if (dir.winNowWeight <= 0.3) {
@@ -3077,17 +3148,7 @@ export function executeTrade(
       t = { ...t, tradeExceptionAmount: nextTpe(t.tradeExceptionAmount, tpeB, tpeUsedB) };
     }
     if (t.id !== teamAId && t.id !== teamBId) return t;
-    const teamRoster = updatedPlayers
-      .filter((p) => p.teamId === t.id)
-      .sort((a, b) => b.ratings.overall - a.ratings.overall);
-    const validStarters = t.startingLineupIds.filter((id) =>
-      teamRoster.some((p) => p.id === id)
-    );
-    for (const candidate of teamRoster) {
-      if (validStarters.length >= 5) break;
-      if (!validStarters.includes(candidate.id)) validStarters.push(candidate.id);
-    }
-    return { ...t, startingLineupIds: validStarters };
+    return repairStartingLineup(t, updatedPlayers);
   });
 
   return {

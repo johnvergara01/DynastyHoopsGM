@@ -222,7 +222,7 @@ export function respondUserTrade(
         gameDay,
       },
       ...(snapshot.news ?? []),
-    ].slice(0, 60),
+    ].slice(0, 100),
   });
   return { ok: true, executed: true, snapshot: synced };
 }

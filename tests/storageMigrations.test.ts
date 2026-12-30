@@ -115,6 +115,11 @@ function syncedSnapshot(): LeagueSnapshot {
   };
   return makeSnapshotShell(teams, players, {
     schemaVersion: CURRENT_SCHEMA_VERSION,
+    // Private cloud league: prefs travel with the cloud payload.
+    league: {
+      ...makeSnapshotShell(teams, players).league,
+      multiplayer: false,
+    },
     news: [{ text: 'Hello league', seasonYear: 2026, gameDay: 1 }],
     newsSeenKey: '2026|1|Hello league',
     watchlistIds: ['E1-p1'],
@@ -693,7 +698,7 @@ test('cloud push then pull round-trips every field', () => {
     clockPausedAt: undefined,
     commissionerUserId: undefined,
     clockCommand: undefined,
-    multiplayer: undefined,
+    multiplayer: false,
   });
   assert.equal(pulled.schemaVersion, CURRENT_SCHEMA_VERSION);
   assert.deepEqual(pulled.teams, snap.teams);

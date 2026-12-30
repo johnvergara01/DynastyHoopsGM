@@ -75,3 +75,38 @@ test('resignAllExpiring reports an error when nobody will re-sign', () => {
   assert.equal(res.ok, false);
   assert.match(res.error ?? '', /will re-sign/);
 });
+
+test('resignAllExpiring skips deals that would cross the second apron', () => {
+  // $160M in long-term money + a $20M expiring star: any raise pushes past
+  // the $182M second apron (130% of the $140M cap).
+  const core = Array.from({ length: 10 }, (_, i) =>
+    makePlayer({ id: `c${i}`, teamId: 'U1', pos: 'SG', ovr: 78, age: 27, years: 3, salaryM: 16 })
+  );
+  const star = makePlayer({ id: 'star', teamId: 'U1', pos: 'SF', ovr: 86, age: 27, years: 1, salaryM: 20 });
+  const base = resignWorld([...core, star]);
+  const snap: LeagueSnapshot = {
+    ...base,
+    offseason: { ...base.offseason!, expiringPlayerIds: ['star'] },
+  };
+  const res = resignAllExpiring(snap);
+  assert.equal(res.ok, false);
+  assert.match(res.error ?? '', /will re-sign/);
+  assert.deepEqual(snap.offseason?.expiringPlayerIds, ['star']);
+});
+
+test('resignAllExpiring skips a two-way player when the 15-man roster is full', () => {
+  const standard = Array.from({ length: 15 }, (_, i) =>
+    makePlayer({ id: `s${i}`, teamId: 'U1', pos: 'SG', ovr: 70, age: 26, years: 3, salaryM: 2 })
+  );
+  const twoWayBase = makePlayer({ id: 'tw', teamId: 'U1', pos: 'PG', ovr: 74, age: 22, years: 1, salaryM: 1 });
+  const twoWay = { ...twoWayBase, contract: { ...twoWayBase.contract, twoWay: true } };
+  const base = resignWorld([...standard, twoWay]);
+  const snap: LeagueSnapshot = {
+    ...base,
+    offseason: { ...base.offseason!, expiringPlayerIds: ['tw'] },
+  };
+  const res = resignAllExpiring(snap);
+  assert.equal(res.ok, false);
+  assert.match(res.error ?? '', /will re-sign/);
+  assert.deepEqual(snap.offseason?.expiringPlayerIds, ['tw']);
+});

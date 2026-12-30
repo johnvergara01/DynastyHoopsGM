@@ -97,6 +97,10 @@ export interface SeasonHistoryEntry {
   mvpName: string;
   mvpStatsLine: string;
   userRecord: string;
+  /** Record for every team this season, keyed by team id (shared-league safe; absent on older entries) */
+  teamRecords?: Record<string, string>;
+  /** Playoff result for every team this season, keyed by team id (shared-league safe) */
+  teamPlayoffResults?: Record<string, string>;
   /** Finals MVP (added with the day-by-day playoffs; absent on older history entries) */
   finalsMvpName?: string;
   finalsMvpStatsLine?: string;
@@ -381,6 +385,8 @@ export interface OffseasonReport {
   fallers: OffseasonProgressionEntry[];
   /** Every player on the user's team, with their change */
   userTeam: OffseasonProgressionEntry[];
+  /** Progression for every team, keyed by team id (shared leagues resolve the viewer's team) */
+  teamProgression?: Record<string, OffseasonProgressionEntry[]>;
   /** Highest-rated retirees (max 10) */
   retired: OffseasonRetirement[];
   retiredCount: number;

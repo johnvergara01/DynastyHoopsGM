@@ -246,10 +246,16 @@ the `clock_config` row are present in the live project. The function has run
 with no errors (1,112 invocations in 19 hours, ~0.5 s average) and the app's
 cloud connection works. The Node runner is not running there.
 
-Security hardening status (2026-12-28): implemented in code and locally
-checked; the live project still needs the operator steps above (anonymous
-sign-ins, `schema.sql` apply, deploy `league-admin` + hardened `league-clock`,
-`npm run verify:supabase-security`, new app build, then the live RLS lock).
+Security hardening status: live. Anonymous sign-ins are enabled,
+`supabase/schema.sql` is applied (locked member-only RLS, legacy join window
+until 2027-01-27), `league-admin` and hardened `league-clock` were deployed via
+`--use-api`, `CLOCK_CRON_SECRET` matches `clock_config`, and
+`npm run verify:supabase-security` passed 76/76 on 2026-12-29 after the
+2026-12-29 audit fixes. Still to do: install the new app build on real devices
+for a two-device check, announce the required update to players, and set
+legacy passwords before 2027-01-27. Both Edge bundles were rebuilt locally on
+2026-12-30 (schema v27 migration-on-read + engine fixes) and need redeploy to
+the live project.
 
 ## Clock container
 

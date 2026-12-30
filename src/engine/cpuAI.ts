@@ -16,6 +16,7 @@ import {
   getContractLengthPreference,
   getTeamDirection,
   getSalaryFloor,
+  isBlockedFromTeam,
   MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
   MIN_ROSTER_SIZE,
@@ -35,6 +36,7 @@ import { isTwoWayPlayer } from './twoWayRules';
 import { executeThreeTeamTrade, ThreeTeamTradeInput } from './threeTeamTrades';
 import { scoutTeam } from './scouting';
 import { cpuWantsNoTradeClause } from './noTradeClause';
+import { refusesContract } from './morale';
 import { coachNudge, profileForRotation, schemeFitForPlayer, suggestedStrategy } from './teamStyle';
 
 const STARTER_POSITIONS: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
@@ -200,6 +202,20 @@ export function optimizeTeamLineupAndRotation(
       minuteOrder.splice(5, 0, sixth);
     }
   }
+  // Every listed starter keeps a rotation slot: swap any starter sorted out of
+  // the minutes list with the lowest-minute reserve. This runs after the
+  // sixth-man promise so that splice cannot push a starter out of the rotation.
+  for (const id of starterIds) {
+    const starterIdx = minuteOrder.findIndex((p) => p.id === id);
+    if (starterIdx < MINUTE_DISTRIBUTION.length) continue;
+    let swapIdx = MINUTE_DISTRIBUTION.length - 1;
+    while (swapIdx >= 0 && starterIds.includes(minuteOrder[swapIdx].id)) swapIdx -= 1;
+    if (swapIdx >= 0) {
+      const starter = minuteOrder[starterIdx];
+      minuteOrder[starterIdx] = minuteOrder[swapIdx];
+      minuteOrder[swapIdx] = starter;
+    }
+  }
   const minuteMap = new Map<string, number>();
   minuteOrder.forEach((p, idx) => {
     minuteMap.set(p.id, idx < MINUTE_DISTRIBUTION.length ? MINUTE_DISTRIBUTION[idx] : 0);
@@ -218,6 +234,42 @@ export function optimizeTeamLineupAndRotation(
 }
 
 /**
+ * Rebuilds a CPU team's lineup and rotation when an injured player returns.
+ * The optimizer zeroes an injured player's rotation minutes, so without this
+ * a recovered CPU player would sit at 0 minutes until the next 10-day cycle.
+ * Only teams with a just-recovered player in `recoveredIds` are touched.
+ */
+export function restoreCpuRotationsForRecoveredPlayers(
+  teams: Team[],
+  players: Player[],
+  userTeamId: string,
+  salaryCap: number,
+  futurePicks: FutureDraftPick[] = [],
+  recoveredIds: ReadonlySet<string> = new Set()
+): { teams: Team[]; players: Player[] } {
+  if (recoveredIds.size === 0) return { teams, players };
+  const teamIds = new Set<string>();
+  for (const p of players) {
+    if (p.teamId && recoveredIds.has(p.id)) teamIds.add(p.teamId);
+  }
+  if (teamIds.size === 0) return { teams, players };
+  let nextTeams = teams;
+  let nextPlayers = players;
+  for (const teamId of teamIds) {
+    const team = nextTeams.find((t) => t.id === teamId);
+    if (!team || isHumanTeam(team, userTeamId)) continue;
+    const direction = getTeamDirection(teamId, nextTeams, nextPlayers, {
+      salaryCap,
+      futurePicks,
+    })?.mode;
+    const optimized = optimizeTeamLineupAndRotation(team, nextPlayers, direction);
+    nextTeams = nextTeams.map((t) => (t.id === teamId ? optimized.team : t));
+    nextPlayers = optimized.players;
+  }
+  return { teams: nextTeams, players: nextPlayers };
+}
+
+/**
  * Runs CPU AI roster management for all non-user teams:
  * - Signs Free Agents when roster < 13 (within cap or vet min)
  * - Upgrades end-of-bench if a significantly better (+5 OVR) FA is available
@@ -228,7 +280,9 @@ export function runCpuRosterManagement(
   players: Player[],
   salaryCap: number,
   userTeamId: string,
-  futurePicks: FutureDraftPick[] = []
+  futurePicks: FutureDraftPick[] = [],
+  /** League year for season-keyed decisions (buyout blocks, NTC rolls). */
+  seasonYear?: number
 ): { teams: Team[]; players: Player[]; waivedPlayerIds: string[] } {
   let currentPlayers = players.map((p) => ({ ...p }));
   const waivedPlayerIds: string[] = [];
@@ -272,8 +326,15 @@ export function runCpuRosterManagement(
       Math.abs(rank[observed] - rank[previousDirection]) >= 2
         ? { direction: observed }
         : { direction: previousDirection, pending: observed, observations: 1 };
+    const leagueYear = seasonYear ?? team.lastActionSeasonYear ?? 0;
     let freeAgents = currentPlayers
-      .filter((p) => p.teamId === null && !p.onWaivers)
+      .filter(
+        (p) =>
+          p.teamId === null &&
+          !p.onWaivers &&
+          !refusesContract(p) &&
+          !isBlockedFromTeam(p, team.id, seasonYear)
+      )
       .sort((a, b) => {
         const fitValue = (p: Player) => {
           const covers = (r: Player) =>
@@ -345,7 +406,11 @@ export function runCpuRosterManagement(
     // 1. Fill roster to at least 13 players (14 normally, full 15 while under the 90% salary floor)
     const underFloor = payroll < salaryFloor;
     const targetCount = underFloor ? MAX_ROSTER_SIZE : 13;
-    while (roster.length < targetCount && freeAgents.length > 0) {
+    // Two-way players do not count toward the 13/15-man standard roster target.
+    while (
+      roster.filter((p) => !isTwoWayPlayer(p)).length < targetCount &&
+      freeAgents.length > 0
+    ) {
       let affordable: Player | undefined;
       let affordableYears = 1;
       let usedException: 'tpe' | 'mle' | null = null;
@@ -386,7 +451,7 @@ export function runCpuRosterManagement(
         picked,
         pickedContract,
         salaryCap,
-        team.lastActionSeasonYear ?? 0
+        leagueYear
       );
       const charge = firstYearCapHit(picked.age, sal, pickedYears);
       consumeException(usedException, charge);
@@ -456,7 +521,7 @@ export function runCpuRosterManagement(
                 upgrade!,
                 upgradeContract,
                 salaryCap,
-                team.lastActionSeasonYear ?? 0
+                leagueYear
               );
               return { ...p, teamId: team.id, contract: {
                 ...upgradeContract,
@@ -515,6 +580,8 @@ export interface CpuTradeOutcome {
 interface CpuTradePackage {
   buyerPlayers: string[];
   buyerPicks: string[];
+  /** Extra players the seller attaches (young sweetener or unwanted contract) */
+  sellerPlayers: string[];
   sellerPicks: string[];
   /** Protections the buyer ties to its own outgoing first-round picks */
   pickProtections?: Record<string, PickProtection>;
@@ -565,30 +632,41 @@ function acceptsWith(
  * buyer's cost (cheapest first). Caps are small (2 players, 3 picks) so the
  * search stays quick on a phone.
  */
+/** True while a player is in the post-trade cooldown for CPU-to-CPU deals. */
+function onCpuTradeCooldown(p: Player, seasonYear: number, gameDay: number): boolean {
+  const c = p.cpuTradeCooldown;
+  return Boolean(c && c.seasonYear === seasonYear && c.throughDay >= gameDay);
+}
+
 function buildCpuPackages(
   ctx: TradeContext,
   sellerId: string,
   buyerId: string,
-  chip: Player
+  chip: Player,
+  gameDay: number
 ): CpuTradePackage[] {
   const sellerDir = ctx.directionByTeam.get(sellerId);
   const buyerDir = ctx.directionByTeam.get(buyerId);
   if (!sellerDir || !buyerDir) return [];
   const buyerRoster = ctx.rosterByTeam.get(buyerId) ?? [];
   const sellerRoster = ctx.rosterByTeam.get(sellerId) ?? [];
+  // Recently traded players cannot be moved again yet. Payroll and roster
+  // counts above still use the full roster; only the asset pools are filtered.
+  const buyerPool = buyerRoster.filter((p) => !onCpuTradeCooldown(p, ctx.seasonYear, gameDay));
+  const sellerPool = sellerRoster.filter((p) => !onCpuTradeCooldown(p, ctx.seasonYear, gameDay));
 
   // The buyer can offer non-untouchable players: its best bench players plus
   // two cheap contracts that can make the salaries work. For a star, one core
   // player may be included (the acceptance rule requires a star back).
-  const offerable = buyerRoster.filter((p) => !buyerDir.untouchableIds.includes(p.id));
+  const offerable = buyerPool.filter((p) => !buyerDir.untouchableIds.includes(p.id));
   const cheap = [...offerable]
     .sort((a, b) => a.contract.annualSalary - b.contract.annualSalary)
-    .slice(0, 2);
+    .slice(0, 3);
   const pool: Player[] = [];
   const addToPool = (p: Player) => {
     if (!pool.some((x) => x.id === p.id)) pool.push(p);
   };
-  for (const p of [...offerable.slice(0, 5), ...cheap]) addToPool(p);
+  for (const p of [...offerable.slice(0, 8), ...cheap]) addToPool(p);
   // Salary-matching candidates: non-untouchable players whose salary is close
   // to the chip's, so over-cap buyers can send a legal salary back.
   const chipSalaryHint = getContractCapHit(chip.contract);
@@ -598,7 +676,7 @@ function buildCpuPackages(
         Math.abs(getContractCapHit(a.contract) - chipSalaryHint) -
         Math.abs(getContractCapHit(b.contract) - chipSalaryHint)
     )
-    .slice(0, 3)) {
+    .slice(0, 4)) {
     addToPool(p);
   }
   // Low-value fillers: cheap production players whose value can fit a small
@@ -609,14 +687,18 @@ function buildCpuPackages(
         playerTradeValueForTeam(a, buyerId, ctx.players, ctx.teams, ctx.salaryCap, ctx) -
         playerTradeValueForTeam(b, buyerId, ctx.players, ctx.teams, ctx.salaryCap, ctx)
     )
-    .slice(0, 2)) {
+    .slice(0, 3)) {
     addToPool(p);
   }
-  if (chip.ratings.overall >= TRADE_STAR_OVR) {
-    const core = buyerRoster.find(
-      (p) => buyerDir.untouchableIds.includes(p.id) && p.ratings.overall >= 82
-    );
-    if (core && !pool.some((p) => p.id === core.id)) pool.unshift(core);
+  const chipIsStar = chip.ratings.overall >= TRADE_STAR_OVR;
+  if (chipIsStar) {
+    // For a star the buyer can offer one core player plus mid-tier rotation
+    // players; its picks can ride with any of them, not only the core piece.
+    const starBack = buyerPool
+      .filter((p) => buyerDir.untouchableIds.includes(p.id) && p.ratings.overall >= 78)
+      .sort((a, b) => b.ratings.overall - a.ratings.overall)
+      .slice(0, 4);
+    for (const p of [...starBack].reverse()) addToPool(p);
   }
   if (pool.length === 0) return [];
 
@@ -632,7 +714,6 @@ function buildCpuPackages(
   };
   // Best picks first (first-rounders are the currency rebuilding sellers
   // want); candidate packages are still ordered by the buyer's cost.
-  const chipIsStar = chip.ratings.overall >= TRADE_STAR_OVR;
   const buyerPicks = ctx.picks
     .filter((fp) => fp.ownerTeamId === buyerId)
     .sort((a, b) => pickValue(b) - pickValue(a))
@@ -645,6 +726,19 @@ function buildCpuPackages(
       playerPlans.push([pool[i].id, pool[j].id]);
     }
   }
+  if (chipIsStar) {
+    // Three-player salary filler for star deals: cheapest contracts first.
+    const filler = [...pool]
+      .sort((a, b) => a.contract.annualSalary - b.contract.annualSalary)
+      .slice(0, 6);
+    for (let i = 0; i < filler.length; i++) {
+      for (let j = i + 1; j < filler.length; j++) {
+        for (let k = j + 1; k < filler.length; k++) {
+          playerPlans.push([filler[i].id, filler[j].id, filler[k].id]);
+        }
+      }
+    }
+  }
   const pickPlans: string[][] = [[]];
   for (let i = 0; i < buyerPicks.length; i++) {
     pickPlans.push([buyerPicks[i].id]);
@@ -652,6 +746,55 @@ function buildCpuPackages(
       pickPlans.push([buyerPicks[i].id, buyerPicks[j].id]);
       for (let k = j + 1; k < buyerPicks.length; k++) {
         pickPlans.push([buyerPicks[i].id, buyerPicks[j].id, buyerPicks[k].id]);
+      }
+    }
+  }
+
+  // Seller-side add-ons for star deals: a pick, a young sweetener, or an
+  // unwanted contract the seller wants to move with the star.
+  interface SellerAdd {
+    players: string[];
+    picks: string[];
+  }
+  const sellerAdds: SellerAdd[] = [{ players: [], picks: [] }];
+  if (chipIsStar) {
+    const sellerPickPool = ctx.picks
+      .filter((fp) => fp.ownerTeamId === sellerId)
+      .sort((a, b) => pickValue(b) - pickValue(a))
+      .slice(0, 2);
+    for (const fp of sellerPickPool) {
+      sellerAdds.push({ players: [], picks: [fp.id] });
+    }
+    if (sellerPickPool.length >= 2) {
+      sellerAdds.push({
+        players: [],
+        picks: [sellerPickPool[0].id, sellerPickPool[1].id],
+      });
+    }
+    const sellerValueOf = (p: Player) =>
+      playerTradeValueForTeam(p, sellerId, ctx.players, ctx.teams, ctx.salaryCap, ctx);
+    const sellerYoung = sellerPool
+      .filter(
+        (p) => p.id !== chip.id && !sellerDir.untouchableIds.includes(p.id) && p.age <= 25
+      )
+      .sort((a, b) => sellerValueOf(a) - sellerValueOf(b))
+      .slice(0, 2);
+    for (const p of sellerYoung) {
+      sellerAdds.push({ players: [p.id], picks: [] });
+    }
+    const badContract = sellerPool
+      .filter(
+        (p) =>
+          p.id !== chip.id &&
+          !sellerDir.untouchableIds.includes(p.id) &&
+          p.contract.annualSalary >= 12_000_000 &&
+          p.contract.yearsRemaining >= 2
+      )
+      .sort((a, b) => b.contract.annualSalary - a.contract.annualSalary)[0];
+    if (badContract && !sellerYoung.some((p) => p.id === badContract.id)) {
+      sellerAdds.push({ players: [badContract.id], picks: [] });
+      if (sellerPickPool.length > 0) {
+        sellerAdds.push({ players: [badContract.id], picks: [sellerPickPool[0].id] });
       }
     }
   }
@@ -719,24 +862,25 @@ function buildCpuPackages(
   const cap = ctx.salaryCap;
   const apron = secondApronLine(cap);
   const chipSalary = getContractCapHit(chip.contract);
-  const salaryOk = (playerIds: string[]): boolean => {
+  const salaryOk = (playerIds: string[], sellerExtraSalary = 0): boolean => {
     const outBuyer = playerIds.reduce(
       (s, id) => s + getContractCapHit(playerById.get(id)!.contract),
       0
     );
+    const sellerOutSalary = chipSalary + sellerExtraSalary;
     if (playerIds.length === 0) {
-      // Pick-only return: the buyer can only absorb the chip's salary with cap
+      // Pick-only return: the buyer can only absorb the incoming salary with cap
       // room and/or a traded player exception (no TPE above the second apron).
       const capRoom = Math.max(0, cap - buyerPayroll);
       const tpe = buyerPayroll > apron ? 0 : (buyerTeam?.tradeExceptionAmount ?? 0);
-      return chipSalary <= capRoom + tpe;
+      return sellerOutSalary <= capRoom + tpe;
     }
-    const afterBuyer = buyerPayroll - outBuyer + chipSalary;
-    const afterSeller = sellerPayroll - chipSalary + outBuyer;
-    if (afterBuyer > apron && chipSalary > outBuyer) return false;
-    if (afterSeller > apron && outBuyer > chipSalary) return false;
-    if (afterBuyer > cap && chipSalary > outBuyer * 1.25 + 100_000) return false;
-    if (afterSeller > cap && outBuyer > chipSalary * 1.25 + 100_000) return false;
+    const afterBuyer = buyerPayroll - outBuyer + sellerOutSalary;
+    const afterSeller = sellerPayroll - sellerOutSalary + outBuyer;
+    if (afterBuyer > apron && sellerOutSalary > outBuyer) return false;
+    if (afterSeller > apron && outBuyer > sellerOutSalary) return false;
+    if (afterBuyer > cap && sellerOutSalary > outBuyer * 1.25 + 100_000) return false;
+    if (afterSeller > cap && outBuyer > sellerOutSalary * 1.25 + 100_000) return false;
     return true;
   };
   const encumberedForDeal = encumberedPickKeys(ctx.picks);
@@ -765,7 +909,7 @@ function buildCpuPackages(
     let checked = 0;
     for (const { pkg } of plans) {
       // Keep the search bounded on slow phones (the list is cost-ordered).
-      if (checked >= 80) break;
+      if (checked >= (chipIsStar ? 140 : 80)) break;
       const termKey = `${
         pkg.pickProtections
           ? Object.entries(pkg.pickProtections)
@@ -773,14 +917,15 @@ function buildCpuPackages(
               .join(',')
           : ''
       }|${pkg.pickSwaps ? Object.keys(pkg.pickSwaps).join(',') : ''}`;
-      const key = `${pkg.buyerPlayers.join(',')}:${pkg.buyerPicks.join(',')}:${termKey}`;
+      const key = `${pkg.buyerPlayers.join(',')}:${pkg.buyerPicks.join(',')}:${pkg.sellerPlayers.join(',')}:${pkg.sellerPicks.join(',')}:${termKey}`;
       if (seenPlans.has(key)) continue;
       seenPlans.add(key);
       checked += 1;
+      const sellerOut = [chip.id, ...pkg.sellerPlayers];
       const validationError = validateTrade(
         sellerId,
         buyerId,
-        [chip.id],
+        sellerOut,
         pkg.buyerPlayers,
         ctx.players,
         ctx.teams,
@@ -814,14 +959,14 @@ function buildCpuPackages(
           sellerId,
           pkg.buyerPlayers,
           pkg.buyerPicks,
-          [chip.id],
+          sellerOut,
           pkg.sellerPicks,
           pkg.pickSwaps ?? {}
         ) ||
         !acceptsWith(
           planCtx,
           buyerId,
-          [chip.id],
+          sellerOut,
           pkg.sellerPicks,
           pkg.buyerPlayers,
           pkg.buyerPicks,
@@ -892,114 +1037,143 @@ function buildCpuPackages(
 
   const basePlans: PackagePlan[] = [];
   const termPlans: PackagePlan[] = [];
+  const chipStandard = isTwoWayPlayer(chip) ? 0 : 1;
+  const buyerStandard = buyerRoster.filter((p) => !isTwoWayPlayer(p)).length;
+  const sellerStandard = sellerRoster.filter((p) => !isTwoWayPlayer(p)).length;
   for (const pp of playerPlans) {
-    if (!salaryOk(pp)) continue;
     const pc = playerCost(pp, buyerId);
     const ps = playerCost(pp, sellerId);
+    const ppStandard = pp.filter((id) => {
+      const p = playerById.get(id);
+      return p ? !isTwoWayPlayer(p) : false;
+    }).length;
     for (const kp of pickPlans) {
-      // A trade needs at least one outgoing asset from the buyer.
-      if (pp.length + kp.length === 0) continue;
-      // Roster bounds: the buyer takes the chip in and the seller takes the
-      // buyer's players in (a trade may move a team toward a limit, not past it).
-      // Both limits count standard players only (two-way deals are separate).
-      const chipStandard = isTwoWayPlayer(chip) ? 0 : 1;
-      const ppStandard = pp.filter((id) => {
-        const p = playerById.get(id);
-        return p ? !isTwoWayPlayer(p) : false;
-      }).length;
-      const buyerStandard = buyerRoster.filter((p) => !isTwoWayPlayer(p)).length;
-      const sellerStandard = sellerRoster.filter((p) => !isTwoWayPlayer(p)).length;
-      const buyerNewStandard = buyerStandard + chipStandard - ppStandard;
-      const sellerNewStandard = sellerStandard - chipStandard + ppStandard;
-      if (buyerNewStandard > MAX_ROSTER_SIZE && buyerNewStandard > buyerStandard) continue;
-      if (buyerNewStandard < MIN_ROSTER_SIZE && buyerNewStandard < buyerStandard) continue;
-      if (sellerNewStandard > MAX_ROSTER_SIZE && sellerNewStandard > sellerStandard) continue;
-      if (sellerNewStandard < MIN_ROSTER_SIZE && sellerNewStandard < sellerStandard) continue;
-      const baseCost = pc + pickCost(kp, buyerId);
-      const baseSeller = ps + pickCost(kp, sellerId);
-      // Plain package. The buyer must also accept the deal: the incoming
-      // chip value must cover the package. A non-star return never costs the
-      // buyer an unprotected first-round pick (protected-first and swap
-      // variants below still apply).
-      const costsUnprotectedFirst =
-        !chipIsStar &&
-        kp.some((id) => {
-          const fp = pickById.get(id);
-          return fp?.round === 1 && fp.protection === undefined;
-        });
-      if (!costsUnprotectedFirst && baseCost <= chipBuyerValue + 0.01 && baseSeller + 0.01 >= minSellerValue) {
-        basePlans.push({
-          pkg: { buyerPlayers: pp, buyerPicks: kp, sellerPicks: [] },
-          cost: baseCost,
-          sellerValue: baseSeller,
-        });
-      }
-      // Term variants only for near-miss pairs (bounded search).
-      if (baseCost > chipBuyerValue * 1.15 + 5) continue;
-      // Protect the first unprotected buyer own first-round pick in the plan.
-      const protPick = kp
-        .map((id) => pickById.get(id))
-        .find((fp): fp is FutureDraftPick => fp !== undefined && eligibleOwnFirst(fp, buyerId));
-      if (protPick) {
-        const oldBuyerVal = pickValFor(protPick, buyerId);
-        const oldSellerVal = pickValFor(protPick, sellerId);
-        const outgoingForBuyer = kp.map((pickId) => ({ pickId, senderId: buyerId }));
-        for (const protection of protectionOptions(protPick)) {
-          // Skip protected variants that break the rollover rules.
+      for (const sa of sellerAdds) {
+        // A trade needs at least one outgoing asset from the buyer.
+        if (pp.length + kp.length === 0) continue;
+        const saPlayers = sa.players;
+        const saPicks = sa.picks;
+        const saSalary = saPlayers.reduce(
+          (s, id) => s + getContractCapHit(playerById.get(id)!.contract),
+          0
+        );
+        if (!salaryOk(pp, saSalary)) continue;
+        const saStandard = saPlayers.filter((id) => {
+          const p = playerById.get(id);
+          return p ? !isTwoWayPlayer(p) : false;
+        }).length;
+        // Roster bounds: the buyer takes the chip and any seller add-ons in,
+        // the seller takes the buyer's players in (a trade may move a team
+        // toward a limit, not past it). Both limits count standard players only.
+        const buyerNewStandard =
+          buyerStandard + chipStandard + saStandard - ppStandard;
+        const sellerNewStandard =
+          sellerStandard - chipStandard - saStandard + ppStandard;
+        if (buyerNewStandard > MAX_ROSTER_SIZE && buyerNewStandard > buyerStandard) continue;
+        if (buyerNewStandard < MIN_ROSTER_SIZE && buyerNewStandard < buyerStandard) continue;
+        if (sellerNewStandard > MAX_ROSTER_SIZE && sellerNewStandard > sellerStandard) continue;
+        if (sellerNewStandard < MIN_ROSTER_SIZE && sellerNewStandard < sellerStandard) continue;
+        const sellerExtraForBuyer =
+          playerCost(saPlayers, buyerId) + pickCost(saPicks, buyerId);
+        const sellerExtraForSeller =
+          playerCost(saPlayers, sellerId) + pickCost(saPicks, sellerId);
+        const baseCost = pc + pickCost(kp, buyerId) - sellerExtraForBuyer;
+        const baseSeller = ps + pickCost(kp, sellerId) - sellerExtraForSeller;
+        // Plain package. The buyer must also accept the deal: the incoming
+        // assets must cover the package. A non-star return never costs the
+        // buyer an unprotected first-round pick (protected-first and swap
+        // variants below still apply).
+        const costsUnprotectedFirst =
+          !chipIsStar &&
+          kp.some((id) => {
+            const fp = pickById.get(id);
+            return fp?.round === 1 && fp.protection === undefined;
+          });
+        if (
+          !costsUnprotectedFirst &&
+          baseCost <= chipBuyerValue + 0.01 &&
+          baseSeller + 0.01 >= minSellerValue
+        ) {
+          basePlans.push({
+            pkg: {
+              buyerPlayers: pp,
+              buyerPicks: kp,
+              sellerPlayers: saPlayers,
+              sellerPicks: saPicks,
+            },
+            cost: baseCost,
+            sellerValue: baseSeller,
+          });
+        }
+        // Term variants only for near-miss pairs (bounded search).
+        if (baseCost > chipBuyerValue * 1.15 + 5) continue;
+        // Protect the first unprotected buyer own first-round pick in the plan.
+        const protPick = kp
+          .map((id) => pickById.get(id))
+          .find((fp): fp is FutureDraftPick => fp !== undefined && eligibleOwnFirst(fp, buyerId));
+        if (protPick) {
+          const oldBuyerVal = pickValFor(protPick, buyerId);
+          const oldSellerVal = pickValFor(protPick, sellerId);
+          const outgoingForBuyer = kp.map((pickId) => ({ pickId, senderId: buyerId }));
+          for (const protection of protectionOptions(protPick)) {
+            // Skip protected variants that break the rollover rules.
+            if (
+              validateProtectionRules(
+                outgoingForBuyer,
+                { [protPick.id]: protection },
+                ctx.picks,
+                encumberedForDeal
+              )
+            ) {
+              continue;
+            }
+            const protectedPick: FutureDraftPick = { ...protPick, protection: { ...protection } };
+            const cost = baseCost - oldBuyerVal + pickValFor(protectedPick, buyerId);
+            const sellerValue = baseSeller - oldSellerVal + pickValFor(protectedPick, sellerId);
+            if (cost > chipBuyerValue + 0.01 || sellerValue + 0.01 < minSellerValue) continue;
+            termPlans.push({
+              pkg: {
+                buyerPlayers: pp,
+                buyerPicks: kp,
+                sellerPlayers: saPlayers,
+                sellerPicks: saPicks,
+                pickProtections: { [protPick.id]: protection },
+              },
+              cost,
+              sellerValue,
+            });
+          }
+        }
+        // Swap rights: the seller grants the buyer a swap on the seller's own first.
+        for (const { fp: swapPick, value: sv } of sellerSwapValues) {
+          // Skip variants that break the swap rules (for example, the buyer also
+          // sending its own first in that draft, or an already-encumbered pick).
           if (
-            validateProtectionRules(
-              outgoingForBuyer,
-              { [protPick.id]: protection },
+            validateSwapRules(
+              [sellerId, buyerId],
+              kp,
+              { [swapPick.id]: buyerId },
               ctx.picks,
               encumberedForDeal
             )
           ) {
             continue;
           }
-          const protectedPick: FutureDraftPick = { ...protPick, protection: { ...protection } };
-          const cost = baseCost - oldBuyerVal + pickValFor(protectedPick, buyerId);
-          const sellerValue = baseSeller - oldSellerVal + pickValFor(protectedPick, sellerId);
+          const cost = baseCost - sv;
+          const sellerValue = baseSeller + sv * 0.8;
           if (cost > chipBuyerValue + 0.01 || sellerValue + 0.01 < minSellerValue) continue;
           termPlans.push({
             pkg: {
               buyerPlayers: pp,
               buyerPicks: kp,
-              sellerPicks: [],
-              pickProtections: { [protPick.id]: protection },
+              sellerPlayers: saPlayers,
+              sellerPicks: saPicks,
+              pickSwaps: { [swapPick.id]: buyerId },
             },
             cost,
             sellerValue,
           });
         }
-      }
-      // Swap rights: the seller grants the buyer a swap on the seller's own first.
-      for (const { fp: swapPick, value: sv } of sellerSwapValues) {
-        // Skip variants that break the swap rules (for example, the buyer also
-        // sending its own first in that draft, or an already-encumbered pick).
-        if (
-          validateSwapRules(
-            [sellerId, buyerId],
-            kp,
-            { [swapPick.id]: buyerId },
-            ctx.picks,
-            encumberedForDeal
-          )
-        ) {
-          continue;
-        }
-        const cost = baseCost - sv;
-        const sellerValue = baseSeller + sv * 0.8;
-        if (cost > chipBuyerValue + 0.01 || sellerValue + 0.01 < minSellerValue) continue;
-        termPlans.push({
-          pkg: {
-            buyerPlayers: pp,
-            buyerPicks: kp,
-            sellerPicks: [],
-            pickSwaps: { [swapPick.id]: buyerId },
-          },
-          cost,
-          sellerValue,
-        });
       }
     }
   }
@@ -1097,16 +1271,23 @@ function findEvenSwap(
 function findCpuThreeTeamDeal(
   ctx: TradeContext,
   triple: [string, string, string],
-  userTeamId: string
+  userTeamId: string,
+  gameDay: number
 ): CpuThreeTeamDeal | null {
   const [sellerId, buyerId, thirdId] = triple;
   const sellerDir = ctx.directionByTeam.get(sellerId);
   const buyerDir = ctx.directionByTeam.get(buyerId);
   if (!sellerDir || !buyerDir) return null;
   const { players, teams, picks: futurePicks, seasonYear, salaryCap } = ctx;
-  const sellerRoster = ctx.rosterByTeam.get(sellerId) ?? [];
-  const buyerRoster = ctx.rosterByTeam.get(buyerId) ?? [];
-  const thirdRoster = ctx.rosterByTeam.get(thirdId) ?? [];
+  const sellerRoster = (ctx.rosterByTeam.get(sellerId) ?? []).filter(
+    (p) => !onCpuTradeCooldown(p, seasonYear, gameDay)
+  );
+  const buyerRoster = (ctx.rosterByTeam.get(buyerId) ?? []).filter(
+    (p) => !onCpuTradeCooldown(p, seasonYear, gameDay)
+  );
+  const thirdRoster = (ctx.rosterByTeam.get(thirdId) ?? []).filter(
+    (p) => !onCpuTradeCooldown(p, seasonYear, gameDay)
+  );
   if (sellerRoster.length === 0 || buyerRoster.length === 0 || thirdRoster.length === 0) {
     return null;
   }
@@ -1402,6 +1583,117 @@ function describeThreeTeamDeal(
  * deals follow the same value, contract, age and direction logic as user
  * offers. The user's team is never a participant.
  */
+interface CpuSalaryDump {
+  senderId: string;
+  receiverId: string;
+  senderPlayers: string[];
+  senderPicks: string[];
+  receiverPlayers: string[];
+  receiverPicks: string[];
+}
+
+/**
+ * Finds a salary-dump deal: a capped-out CPU team (payroll at or over the cap)
+ * attaches a future pick to a bad multi-year contract, and a CPU team with cap
+ * room absorbs the contract for a second-round pick. The hard trade rules and
+ * the receiver's acceptance rule must pass; the sender chooses the dump for
+ * cap relief.
+ */
+function findCpuSalaryDump(
+  ctx: TradeContext,
+  cpuIds: string[],
+  seasonYear: number,
+  gameDay: number
+): CpuSalaryDump | null {
+  const cap = ctx.salaryCap;
+  const payrollOf = (teamId: string) =>
+    (ctx.rosterByTeam.get(teamId) ?? []).reduce(
+      (s, p) => s + getContractCapHit(p.contract),
+      0
+    ) + (ctx.teamById.get(teamId)?.deadMoney ?? []).reduce((s, d) => s + d.annualSalary, 0);
+  const payroll = new Map(cpuIds.map((id) => [id, payrollOf(id)]));
+  const badContracts = (teamId: string): Player[] => {
+    const dir = ctx.directionByTeam.get(teamId);
+    if (!dir || (payroll.get(teamId) ?? 0) < cap) return [];
+    const roster = (ctx.rosterByTeam.get(teamId) ?? []).filter(
+      (p) => !onCpuTradeCooldown(p, seasonYear, gameDay)
+    );
+    return roster
+      .filter(
+        (p) =>
+          !dir.untouchableIds.includes(p.id) &&
+          p.contract.annualSalary >= 12_000_000 &&
+          p.contract.yearsRemaining >= 2 &&
+          p.age >= 28 &&
+          playerTradeValueForTeam(p, teamId, ctx.players, ctx.teams, cap, ctx) < 50
+      )
+      .sort((a, b) => b.contract.annualSalary - a.contract.annualSalary)
+      .slice(0, 2);
+  };
+  const senders = cpuIds.filter((id) => badContracts(id).length > 0).slice(0, 6);
+  const receivers = cpuIds
+    .filter((id) => (payroll.get(id) ?? 0) < cap - 5_000_000)
+    .sort((a, b) => (payroll.get(a) ?? 0) - (payroll.get(b) ?? 0))
+    .slice(0, 6);
+  if (senders.length === 0 || receivers.length === 0) return null;
+  const pickValue = (fp: FutureDraftPick, teamId: string) =>
+    draftPickTradeValueForTeam(fp, teamId, ctx.players, ctx.teams, seasonYear, cap, ctx);
+  for (const senderId of senders) {
+    // Prefer sending a second-round pick; fall back to the cheapest first.
+    const senderPicks = ctx.picks
+      .filter((fp) => fp.ownerTeamId === senderId)
+      .sort((a, b) => {
+        const rank = (fp: FutureDraftPick) =>
+          fp.round === 2 ? pickValue(fp, senderId) : pickValue(fp, senderId) + 100;
+        return rank(a) - rank(b);
+      })
+      .slice(0, 2);
+    const sweeteners: string[][] = [...senderPicks.map((fp) => [fp.id]), []];
+    for (const bad of badContracts(senderId)) {
+      const senderPlayers = [bad.id];
+      for (const receiverId of receivers) {
+        const receiverPick = ctx.picks
+          .filter((fp) => fp.ownerTeamId === receiverId && fp.round === 2)
+          .sort((a, b) => pickValue(a, receiverId) - pickValue(b, receiverId))[0];
+        if (!receiverPick) continue;
+        const receiverPicks = [receiverPick.id];
+        for (const sweetener of sweeteners) {
+          if (
+            validateTrade(
+              senderId,
+              receiverId,
+              senderPlayers,
+              [],
+              ctx.players,
+              ctx.teams,
+              ctx.picks,
+              sweetener,
+              receiverPicks,
+              cap
+            ) !== null
+          ) {
+            continue;
+          }
+          // The sender chooses the dump for cap relief; the receiver must
+          // still accept the value of the contract and the attached pick.
+          if (!acceptsWith(ctx, receiverId, senderPlayers, sweetener, [], receiverPicks)) {
+            continue;
+          }
+          return {
+            senderId,
+            receiverId,
+            senderPlayers,
+            senderPicks: sweetener,
+            receiverPlayers: [],
+            receiverPicks,
+          };
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export function runCpuTrades(
   teams: Team[],
   players: Player[],
@@ -1411,7 +1703,8 @@ export function runCpuTrades(
   maxTrades = 2,
   salaryCap = 140_000_000,
   gameDay = 0,
-  draftMarket?: DraftPickMarket | null
+  draftMarket?: DraftPickMarket | null,
+  deadlineDay?: number
 ): CpuTradeOutcome {
   let curTeams = teams;
   let curPlayers = players;
@@ -1438,6 +1731,7 @@ export function runCpuTrades(
   const packageCache = new Map<string, CpuTradePackage[]>();
   const evenSwapCache = new Map<string, { aPicks: string[]; bPicks: string[] } | null>();
   let threeTeamTries = 0;
+  let starTries = 0;
   const rebuild = () => {
     ctx = buildTradeContext(curTeams, curPlayers, curPicks, seasonYear, salaryCap, draftMarket);
     packageCache.clear();
@@ -1473,22 +1767,64 @@ export function runCpuTrades(
     return true;
   };
 
-  for (let attempt = 0; attempt < 140 && trades.length < maxTrades; attempt++) {
+  const lateWindow =
+    deadlineDay !== undefined && deadlineDay > 0 && gameDay >= deadlineDay - 14;
+  for (let attempt = 0; attempt < 220 && trades.length < maxTrades; attempt++) {
     const buyers = cpuIds.filter((id) => {
       const d = dirOf(id);
-      return d !== undefined && (d.mode === 'contending' || d.mode === 'buying');
+      if (!d) return false;
+      if (d.mode === 'contending' || d.mode === 'buying') return true;
+      // Near the deadline, play-in teams also look for a small upgrade.
+      return lateWindow && d.tier === 'playin';
     });
     const sellers = cpuIds.filter((id) => {
       const d = dirOf(id);
       return d !== undefined && (d.mode === 'selling' || d.mode === 'rebuilding');
     });
+    // Some trade windows open with a salary-dump deal (bad contract plus a
+    // pick for cap room); at most one try per trade call, on the first attempt.
+    if (attempt === 0 && Math.random() < 0.5) {
+      const dump = findCpuSalaryDump(ctx, cpuIds, seasonYear, gameDay);
+      if (dump) {
+        const res = executeTrade(
+          dump.senderId,
+          dump.receiverId,
+          dump.senderPlayers,
+          dump.receiverPlayers,
+          curPlayers,
+          curTeams,
+          curPicks,
+          dump.senderPicks,
+          dump.receiverPicks,
+          seasonYear,
+          salaryCap
+        );
+        const moved = res.ok && res.data ? acceptMovedPlayers(res.data.players) : null;
+        if (res.ok && res.data && moved) {
+          curPlayers = moved;
+          curTeams = res.data.teams;
+          curPicks = res.data.futurePicks;
+          rebuild();
+          const dumped = curPlayers.find((p) => p.id === dump.senderPlayers[0]);
+          const dumpedName = dumped ? fullName(dumped) : 'a contract';
+          const pickCount = dump.senderPicks.length;
+          const returnPick = dump.receiverPicks.length > 0 ? 'a second-round pick' : 'draft considerations';
+          trades.push(
+            `TRADE: ${teamName(dump.receiverId)} absorbs ${dumpedName} from ${teamName(
+              dump.senderId
+            )}${pickCount > 0 ? ` (with ${pickCount} draft pick${pickCount === 1 ? '' : 's'})` : ''} for ${returnPick}`
+          );
+          continue;
+        }
+      }
+    }
     // Occasionally look for a CPU three-team deal (bounded to two tries per call).
     if (
-      threeTeamTries < 2 &&
+      threeTeamTries < 3 &&
       cpuIds.length >= 3 &&
       buyers.length > 0 &&
       sellers.length > 0 &&
-      Math.random() < 0.2
+      Math.random() < 0.3
     ) {
       const sellerId = randOf(sellers);
       const buyerPool = buyers.filter((id) => id !== sellerId);
@@ -1497,7 +1833,7 @@ export function runCpuTrades(
       if (buyerId && thirdPool.length > 0) {
         threeTeamTries += 1;
         const thirdId = randOf(thirdPool);
-        const deal = findCpuThreeTeamDeal(ctx, [sellerId, buyerId, thirdId], userTeamId);
+        const deal = findCpuThreeTeamDeal(ctx, [sellerId, buyerId, thirdId], userTeamId, gameDay);
         const moved = deal ? acceptMovedPlayers(deal.result.players) : null;
         if (deal && moved) {
           curPlayers = moved;
@@ -1509,10 +1845,73 @@ export function runCpuTrades(
         }
       }
     }
+    // Occasionally target a star deal directly: pick a seller with an
+    // available star and try the most likely buyers until one has a package.
+    let starPreset: { sellerId: string; buyerId: string; chip: Player } | null = null;
+    if (
+      starTries < 2 &&
+      buyers.length > 0 &&
+      sellers.length > 0 &&
+      Math.random() < 0.65
+    ) {
+      const starSellers = sellers.filter((id) => {
+        const d = dirOf(id);
+        return (
+          d !== undefined &&
+          rosterOf(id).some(
+            (p) => !d.untouchableIds.includes(p.id) && p.ratings.overall >= TRADE_STAR_OVR
+          )
+        );
+      });
+      if (starSellers.length > 0) {
+        const sellerId = randOf(starSellers);
+        const sd = dirOf(sellerId);
+        const starChip = sd
+          ? rosterOf(sellerId).find(
+              (p) => !sd.untouchableIds.includes(p.id) && p.ratings.overall >= TRADE_STAR_OVR
+            )
+          : undefined;
+        if (starChip) {
+          // Try the buyers that value the star most first; they are the most
+          // likely to have the salary and assets to make a deal work.
+          const buyerChoices = buyers
+            .filter((id) => id !== sellerId)
+            .map((id) => ({
+              id,
+              value: playerTradeValueForTeam(
+                starChip,
+                id,
+                ctx.players,
+                ctx.teams,
+                ctx.salaryCap,
+                ctx
+              ),
+            }))
+            .sort((a, b) => b.value - a.value);
+          for (const { id: buyerId } of buyerChoices.slice(0, 5)) {
+            const key = `${sellerId}|${buyerId}|${starChip.id}`;
+            let pkgs = packageCache.get(key);
+            if (!pkgs) {
+              pkgs = buildCpuPackages(ctx, sellerId, buyerId, starChip, gameDay);
+              packageCache.set(key, pkgs);
+            }
+            if (pkgs.length > 0) {
+              starTries += 1;
+              starPreset = { sellerId, buyerId, chip: starChip };
+              break;
+            }
+          }
+        }
+      }
+    }
     let aId: string;
     let bId: string;
     let directional = false;
-    if (buyers.length > 0 && sellers.length > 0 && Math.random() < 0.75) {
+    if (starPreset) {
+      aId = starPreset.buyerId;
+      bId = starPreset.sellerId;
+      directional = true;
+    } else if (buyers.length > 0 && sellers.length > 0 && Math.random() < 0.75) {
       aId = randOf(buyers);
       bId = randOf(sellers);
       if (aId === bId) continue;
@@ -1529,48 +1928,63 @@ export function runCpuTrades(
       const sellerDir = dirOf(sellerId);
       const buyerDir = dirOf(buyerId);
       if (!sellerDir || !buyerDir) continue;
-      // Sellers move veterans, expiring deals, and good players outside their
-      // young core; the shopping list comes first.
-      const chips = rosterOf(sellerId).filter(
-        (p) =>
-          !sellerDir.untouchableIds.includes(p.id) &&
-          (sellerDir.shoppingIds.includes(p.id) ||
-            p.contract.yearsRemaining <= 1 ||
-            p.age >= 26 ||
-            p.ratings.overall >= 80)
-      );
-      if (chips.length === 0) continue;
-      // Pick the chip the buyer values most relative to what the seller asks
-      // for him, so both sides are close on value before building packages.
-      const chipPool = chips.slice(0, 12);
-      const chipScores = chipPool
-        .map((p) => {
-          const buyerVal = playerTradeValueForTeam(
-            p, buyerId, ctx.players, ctx.teams, ctx.salaryCap, ctx
-          );
-          const sellerVal = playerTradeValueForTeam(
-            p, sellerId, ctx.players, ctx.teams, ctx.salaryCap, ctx
-          );
-          return { p, score: buyerVal / Math.max(1, sellerVal) };
-        })
-        .sort((a, b) => b.score - a.score);
-      const topChips = chipScores.slice(0, Math.min(3, chipScores.length));
-      const chip = randOf(topChips).p;
+      let chip: Player;
+      if (starPreset) {
+        chip = starPreset.chip;
+      } else {
+        // Sellers move veterans, expiring deals, and good players outside their
+        // young core; the shopping list comes first.
+        const chips = rosterOf(sellerId).filter(
+          (p) =>
+            !sellerDir.untouchableIds.includes(p.id) &&
+            (sellerDir.shoppingIds.includes(p.id) ||
+              p.contract.yearsRemaining <= 1 ||
+              p.age >= 26 ||
+              p.ratings.overall >= 80)
+        );
+        if (chips.length === 0) continue;
+        // Pick the chip the buyer values most relative to what the seller asks
+        // for him, so both sides are close on value before building packages.
+        const chipPool = [...chips]
+          .sort((a, b) => {
+            const aShop = sellerDir.shoppingIds.includes(a.id) ? 1 : 0;
+            const bShop = sellerDir.shoppingIds.includes(b.id) ? 1 : 0;
+            return bShop - aShop;
+          })
+          .slice(0, 16);
+        const chipScores = chipPool
+          .map((p) => {
+            const buyerVal = playerTradeValueForTeam(
+              p, buyerId, ctx.players, ctx.teams, ctx.salaryCap, ctx
+            );
+            const sellerVal = playerTradeValueForTeam(
+              p, sellerId, ctx.players, ctx.teams, ctx.salaryCap, ctx
+            );
+            // Prefer players the seller shops, expiring deals, and good value fits.
+            const shopBonus = sellerDir.shoppingIds.includes(p.id) ? 0.12 : 0;
+            const expiringBonus = p.contract.yearsRemaining <= 1 ? 0.05 : 0;
+            return { p, score: buyerVal / Math.max(1, sellerVal) + shopBonus + expiringBonus };
+          })
+          .sort((a, b) => b.score - a.score);
+        const topChips = chipScores.slice(0, Math.min(5, chipScores.length));
+        chip = randOf(topChips).p;
+      }
 
       const packageKey = `${sellerId}|${buyerId}|${chip.id}`;
       let packages = packageCache.get(packageKey);
       if (!packages) {
-        packages = buildCpuPackages(ctx, sellerId, buyerId, chip);
+        packages = buildCpuPackages(ctx, sellerId, buyerId, chip, gameDay);
         packageCache.set(packageKey, packages);
       }
       if (packages.length === 0) continue;
       // Pick one accepted package at random so protections and swap rights
       // show up alongside plain player/pick deals.
       const pkg = packages[Math.floor(Math.random() * packages.length)];
+      const sellerOutIds = [chip.id, ...pkg.sellerPlayers];
       const res = executeTrade(
         sellerId,
         buyerId,
-        [chip.id],
+        sellerOutIds,
         pkg.buyerPlayers,
         curPlayers,
         curTeams,
@@ -1589,6 +2003,16 @@ export function runCpuTrades(
           .filter((p): p is Player => Boolean(p))
           .map(fullName)
           .join(', ');
+        const attachedNames = pkg.sellerPlayers
+          .map((id) => curPlayers.find((p) => p.id === id))
+          .filter((p): p is Player => Boolean(p))
+          .map(fullName)
+          .join(', ');
+        const returnText = returnNames || 'draft picks';
+        const attachedNote =
+          attachedNames.length > 0
+            ? `; ${teamName(sellerId)} also send ${attachedNames}`
+            : '';
         const pickCount = pkg.buyerPicks.length + pkg.sellerPicks.length;
         const protectedCount = pkg.pickProtections
           ? Object.keys(pkg.pickProtections).length
@@ -1616,7 +2040,7 @@ export function runCpuTrades(
         trades.push(
           `TRADE: ${teamName(buyerId)} acquires ${chipName} from ${teamName(
             sellerId
-          )} for ${returnNames || 'draft picks'}${pickNote}`
+          )} for ${returnText}${pickNote}${attachedNote}`
         );
       }
       continue;
@@ -1807,7 +2231,7 @@ export function generateCpuTradeOffer(
       return null;
     }
     const cpuRoster = (ctx.rosterByTeam.get(cpu.id) ?? []).filter(
-      (p) => !cpuDir.untouchableIds.includes(p.id)
+      (p) => !cpuDir.untouchableIds.includes(p.id) && !onCpuTradeCooldown(p, seasonYear, gameDay)
     );
     if (cpuRoster.length === 0) {
       cpuOfferInfoCache.set(cpu.id, null);
@@ -1941,8 +2365,9 @@ export function generateCpuTradeOffer(
     return info;
   };
 
-  // Swap-right offers are a second pass: a CPU only offers swap rights when no
-  // normal offer is found at all, so they never push out conventional offers.
+  // Swap-right offers are a second pass: a CPU usually tries conventional
+  // offers first, and occasionally looks for a swap-right offer so swap terms
+  // still show up when normal offers are easy to find.
   const buildOffer = (allowSwaps: boolean): PendingTradeOffer | null => {
   for (let attempt = 0; attempt < 40; attempt++) {
     const cpu = cpuTeams[Math.floor(Math.random() * cpuTeams.length)];
@@ -2047,5 +2472,10 @@ export function generateCpuTradeOffer(
   }
   return null;
   };
-  return buildOffer(false) ?? buildOffer(true);
+  const normalOffer = buildOffer(false);
+  if (normalOffer) {
+    if (Math.random() >= 0.1) return normalOffer;
+    return buildOffer(true) ?? normalOffer;
+  }
+  return buildOffer(true);
 }

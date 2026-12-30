@@ -26,6 +26,7 @@ import {
 } from './cloudBoxScores';
 import { buildCloudStateJson, snapshotFromCloudRow, type CloudLeagueRow } from './cloudState';
 import { deleteExpiredIdleLeagues, deleteStaleAnonymousUsers } from './idleLeagueSweep';
+import { migrateSnapshot } from './migrations';
 
 /** Operator-only clock actions for a single-league Node run. */
 export interface ClockOperatorFlags {
@@ -80,7 +81,10 @@ export async function processLeagueRow(
   row: CloudLeagueRow
 ): Promise<void> {
   const { client, now, deadlineMs, operator } = ctx;
-  const original = snapshotFromCloudRow(row, '', new Date(now).toISOString());
+  // Migrate old cloud rows on read: shared leagues may still be on an older
+  // schema (missing motivation, legacy team directions, ...) and must be
+  // stepped with the same data shape as the app.
+  const original = migrateSnapshot(snapshotFromCloudRow(row, '', new Date(now).toISOString()));
   let snapshot = original;
   // A running row can still carry an idle deadline (a force push clears
   // clockPausedAt in state_json but cannot write the column). Clear it so
@@ -111,8 +115,17 @@ export async function processLeagueRow(
     // idle check does not pause the league again on the next tick.
     snapshot = resumed !== snapshot ? recordLeagueResumeAction(resumed, now) : resumed;
   }
+  // Flag columns that disagree with state_json must be rewritten even when the
+  // league is paused (otherwise the early return below would leave the row
+  // selected for work on every tick).
+  const pausedFlagStale =
+    row.clock_paused !== undefined &&
+    row.clock_paused !== Boolean(original.league.clockPausedAt);
   let changed =
-    !original.league.serverManagedClock || snapshot !== original || staleIdleDeadline;
+    !original.league.serverManagedClock ||
+    snapshot !== original ||
+    staleIdleDeadline ||
+    pausedFlagStale;
   snapshot = { ...snapshot, league: { ...snapshot.league, serverManagedClock: true } };
   // Shared box scores live in league_shared_box_scores, not state_json.
   // The ~2MB payload loads lazily: only when a game day may sim (it feeds

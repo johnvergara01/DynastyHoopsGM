@@ -10,8 +10,10 @@
 import {
   getApronTier,
   getContractCapHit,
+  getYearsInLeague,
   firstApronLine,
   getSalaryFloor,
+  minimumSalaryFor,
   secondApronLine,
   MIN_VETERAN_SALARY,
   type ApronTier,
@@ -76,18 +78,18 @@ const escalate = (amount: number) =>
   Math.round((amount * CONTRACT_ESCALATOR_RATE) / 10_000) * 10_000;
 
 /** One league-year rollover for a contract (mirrors `startNextSeason`). */
-function advanceContract(contract: PlayerContract): PlayerContract {
+function advanceContract(contract: PlayerContract, minimumSalary: number): PlayerContract {
   const yearsRemaining = contract.yearsRemaining - 1;
   if (yearsRemaining <= 0) {
     return { ...contract, yearsRemaining: 0 };
   }
+  let next: PlayerContract;
   if (contract.signedThisOffseason) {
     // Deals signed after the last season ended play at the agreed salary once.
     const { signedThisOffseason: _signed, ...stripped } = contract;
-    return { ...stripped, yearsRemaining };
-  }
-  if (contract.annualSalary > MIN_VETERAN_SALARY) {
-    return {
+    next = { ...stripped, yearsRemaining };
+  } else if (contract.annualSalary > MIN_VETERAN_SALARY) {
+    next = {
       ...contract,
       yearsRemaining,
       annualSalary: escalate(contract.annualSalary),
@@ -95,9 +97,16 @@ function advanceContract(contract: PlayerContract): PlayerContract {
         ? { over36: { ...contract.over36, capHit: escalate(contract.over36.capHit) } }
         : {}),
     };
+  } else {
+    // Minimum deals stay flat.
+    next = { ...contract, yearsRemaining };
   }
-  // Minimum deals stay flat.
-  return { ...contract, yearsRemaining };
+  // The rollover raises any standard contract below the current minimum (a
+  // young player's deal reaching the veteran minimum), as startNextSeason does.
+  if (!contract.twoWay && next.annualSalary < minimumSalary) {
+    next = { ...next, annualSalary: minimumSalary };
+  }
+  return next;
 }
 
 /**
@@ -181,7 +190,14 @@ export function projectTeamFinances(
 
     tracked = tracked.map((t) => ({
       player: t.player,
-      contract: advanceContract(t.contract),
+      contract: advanceContract(
+        t.contract,
+        minimumSalaryFor({
+          ...t.player,
+          age: t.player.age + offset + 1,
+          yearsPro: getYearsInLeague(t.player) + offset + 1,
+        })
+      ),
     }));
     cap = Math.round(cap * SALARY_CAP_GROWTH_RATE);
   }

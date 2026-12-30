@@ -65,14 +65,17 @@ export interface CloudStateJson {
 
 /** Field list of the snapshot that travels in `leagues.state_json`. */
 export function buildCloudStateJson(snapshot: LeagueSnapshot): CloudStateJson {
+  // Watchlist and read marker are per-device preferences: shared leagues do
+  // not sync them, so one GM cannot overwrite another GM's prefs.
+  const sharedLeague = snapshot.league.multiplayer !== false;
   return {
     schemaVersion: snapshot.schemaVersion ?? CURRENT_SCHEMA_VERSION,
     teams: snapshot.teams,
     players: snapshot.players,
     schedule: snapshot.schedule,
     news: snapshot.news ?? [],
-    newsSeenKey: snapshot.newsSeenKey ?? null,
-    watchlistIds: snapshot.watchlistIds ?? [],
+    newsSeenKey: sharedLeague ? null : snapshot.newsSeenKey ?? null,
+    watchlistIds: sharedLeague ? [] : snapshot.watchlistIds ?? [],
     futurePicks: snapshot.futurePicks ?? [],
     lotteryHistory: snapshot.lotteryHistory ?? [],
     history: snapshot.history ?? [],
@@ -127,9 +130,12 @@ export function snapshotFromCloudRow(
   row: CloudLeagueRow,
   userTeamId: string,
   lastSyncedAt: string,
-  sharedBoxScores?: NonNullable<LeagueSnapshot['sharedBoxScores']>
+  sharedBoxScores?: NonNullable<LeagueSnapshot['sharedBoxScores']>,
+  /** This device's own prefs, kept for shared leagues (prefs do not sync). */
+  localPrefs?: { watchlistIds?: string[]; newsSeenKey?: string }
 ): LeagueSnapshot {
   const stateJson = row.state_json ?? {};
+  const sharedLeague = stateJson.multiplayer !== false;
   return {
     schemaVersion: stateJson.schemaVersion,
     league: {
@@ -158,8 +164,14 @@ export function snapshotFromCloudRow(
     players: stateJson.players ?? [],
     schedule: stateJson.schedule ?? [],
     news: stateJson.news ?? [],
-    newsSeenKey: stateJson.newsSeenKey ?? undefined,
-    watchlistIds: stateJson.watchlistIds ?? [],
+    // Shared leagues keep this device's own prefs; private cloud leagues
+    // still round-trip prefs through the cloud payload.
+    newsSeenKey: sharedLeague
+      ? localPrefs?.newsSeenKey
+      : stateJson.newsSeenKey ?? undefined,
+    watchlistIds: sharedLeague
+      ? localPrefs?.watchlistIds ?? []
+      : stateJson.watchlistIds ?? [],
     futurePicks: stateJson.futurePicks,
     lotteryHistory: stateJson.lotteryHistory,
     history: stateJson.history ?? [],

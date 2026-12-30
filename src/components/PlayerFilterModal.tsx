@@ -104,7 +104,7 @@ export function PlayerFilterModal({
       attrFilters: prev.attrFilters.map((x) => (x.key === key ? { ...x, min } : x)),
     }));
 
-  const activeFilterCount = countActiveFilters(draft);
+  const activeFilterCount = countActiveFilters(draft, allowTeamFilter);
   const matchCount = useMemo(
     () => filterPlayersByFilters(scopePlayers, teams, draft, allowTeamFilter).length,
     [scopePlayers, teams, draft, allowTeamFilter]

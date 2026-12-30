@@ -61,14 +61,43 @@ test('playoffUrgency: tied series is calm, double-digit deficit is desperate', (
 });
 
 test('playoffUrgency: blowout loss adds urgency late in the series', () => {
-  const blownOut = seriesWith(2, 1, [
+  // Real 5-game series: low is down 2-3 with a 22-point loss in game 5 -> 0.5 + 0.25.
+  const blownOut = seriesWith(3, 2, [
     { homeScore: 101, awayScore: 99, winnerId: 'low' },
     { homeScore: 110, awayScore: 85, winnerId: 'high' },
     { homeScore: 105, awayScore: 88, winnerId: 'high' },
+    { homeScore: 95, awayScore: 112, winnerId: 'low' },
     { homeScore: 112, awayScore: 90, winnerId: 'high' },
   ]);
-  // low is down 1-2 after 4 games with a 22-point loss in game 4 -> 0.5 + 0.25.
   assert.equal(playoffUrgency('low', blownOut), 0.75);
+});
+
+test('playoffUrgency: a blowout loss alone raises urgency, and down 2-3 shortens the bench', () => {
+  // Tied 1-1, then a 20-point loss in game 2: urgency 0.25 (reachable in real play).
+  const blownOutTied = seriesWith(1, 1, [
+    { homeScore: 101, awayScore: 99, winnerId: 'low' },
+    { homeScore: 110, awayScore: 90, winnerId: 'high' },
+  ]);
+  assert.equal(playoffUrgency('low', blownOutTied), 0.25);
+  const tied = roster('low');
+  const normal = playoffAdjustedRoster('low', tied, seriesWith(1, 1));
+  const reeling = playoffAdjustedRoster('low', tied, blownOutTied);
+  assert.equal(minutesOf(normal, 'low-p9'), 15);
+  assert.ok(minutesOf(reeling, 'low-p9') < 15, 'rank 9 loses minutes after a blowout loss');
+  assert.ok(minutesOf(reeling, 'low-p10') < minutesOf(normal, 'low-p10'));
+
+  // Down 2-3 without a blowout: urgency 0.5, 9-man core.
+  const down23 = seriesWith(3, 2, [
+    { homeScore: 101, awayScore: 99, winnerId: 'low' },
+    { homeScore: 104, awayScore: 100, winnerId: 'high' },
+    { homeScore: 104, awayScore: 100, winnerId: 'high' },
+    { homeScore: 101, awayScore: 99, winnerId: 'low' },
+    { homeScore: 104, awayScore: 100, winnerId: 'high' },
+  ]);
+  assert.equal(playoffUrgency('low', down23), 0.5);
+  const shortened = playoffAdjustedRoster('low', tied, down23);
+  assert.equal(minutesOf(shortened, 'low-p8'), 17, 'rank 8 keeps his minutes');
+  assert.ok(minutesOf(shortened, 'low-p9') < 15, 'rank 9 is cut from the core');
 });
 
 test('playoffAdjustedRoster: deep bench loses minutes, starters untouched', () => {
@@ -85,6 +114,17 @@ test('playoffAdjustedRoster: deep bench loses minutes, starters untouched', () =
   // The stored roster is not mutated.
   assert.equal(minutesOf(players, 'high-p10'), 6);
   assert.ok(team.id === 'high');
+});
+
+test('playoffAdjustedRoster: a blowout loss alone shortens the rotation (urgency 0.25 is not a dead tier)', () => {
+  const players = roster('low');
+  const blownOutTied = seriesWith(1, 1, [
+    { homeScore: 101, awayScore: 99, winnerId: 'low' },
+    { homeScore: 110, awayScore: 90, winnerId: 'high' },
+  ]);
+  const adjusted = playoffAdjustedRoster('low', players, blownOutTied);
+  assert.equal(minutesOf(adjusted, 'low-p8'), 17, '9-man core keeps rank 8');
+  assert.equal(minutesOf(adjusted, 'low-p9'), Math.max(3, Math.round(15 * 0.7)));
 });
 
 test('playoffAdjustedRoster: trailing team shortens to an 8-man core', () => {

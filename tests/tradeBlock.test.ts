@@ -198,3 +198,29 @@ test('generateCpuTradeOffer: a user trade-block player is targeted more often an
   );
   assert.ok(blocked.targeting >= 2, 'blocked player is targeted across seeded runs');
 });
+
+test('sanitizeTradeBlock: drops role promises for players who left the team', () => {
+  const { teams, players } = roster();
+  const withPromises = teams.map((t) =>
+    t.id === 'AAA'
+      ? {
+          ...t,
+          rolePromises: [
+            { playerId: 'a1', role: 'starter' as const },
+            { playerId: 'a2', role: 'sixthMan' as const },
+          ],
+        }
+      : t
+  );
+  const moved = players.map((p) => (p.id === 'a2' ? { ...p, teamId: 'BBB' } : p));
+  const clean = sanitizeTradeBlock(withPromises, moved);
+  assert.deepEqual(clean.find((t) => t.id === 'AAA')?.rolePromises, [
+    { playerId: 'a1', role: 'starter' },
+  ]);
+
+  const movedBoth = players.map((p) =>
+    p.teamId === 'AAA' ? { ...p, teamId: 'BBB' } : p
+  );
+  const emptied = sanitizeTradeBlock(withPromises, movedBoth);
+  assert.equal(emptied.find((t) => t.id === 'AAA')?.rolePromises, undefined);
+});

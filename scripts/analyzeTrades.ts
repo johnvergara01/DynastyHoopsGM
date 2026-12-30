@@ -438,6 +438,7 @@ function seededSweeps() {
   const seeds = [20261218, 20261219, 20261220];
   let totalTrades = 0;
   let totalStarTrades = 0;
+  let totalDumps = 0;
   let totalOffers = 0;
   for (const seed of seeds) {
     withSeededRandom(seed, () => {
@@ -452,6 +453,7 @@ function seededSweeps() {
       const userTeamId = ai.teams[0].id;
       const out = runCpuTrades(ai.teams, ai.players, picks, userTeamId, 2026, 6, 140_000_000);
       totalTrades += out.trades.length;
+      totalDumps += out.trades.filter((t) => t.includes(' absorbs ')).length;
       const moved = new Set(
         out.trades
           .map((t) => (t.match(/acquires? ([A-Z][a-z]+ [A-Z][a-z]+)/) ?? [])[1])
@@ -514,57 +516,86 @@ function seededSweeps() {
     });
   }
   check('CPU trades still happen', totalTrades > 0, `${totalTrades} trades across ${seeds.length} leagues`);
+  check('CPU star trades still happen', totalStarTrades > 0, `${totalStarTrades} star deals`);
+  check('CPU salary-dump trades still happen', totalDumps > 0, `${totalDumps} salary dumps`);
   check('CPU offers still happen', totalOffers > 0, `${totalOffers} offers across ${seeds.length} leagues`);
-  console.log(`  totals: ${totalTrades} CPU trades (${totalStarTrades} star deals), ${totalOffers} offers`);
+  console.log(
+    `  totals: ${totalTrades} CPU trades (${totalStarTrades} star deals, ${totalDumps} salary dumps), ${totalOffers} offers`
+  );
 }
 
 function seasonSweep() {
-  console.log('\n=== One seeded season: user offers + news ===');
-  withSeededRandom(20261218, () => {
-    const gen = generateBellCurveLeague(30, 14, 50);
-    const ai = runCpuRosterManagement(
-      gen.teams.map((t) => ({ ...t, ownerUserId: null })),
-      gen.players,
-      140_000_000,
-      '__none__'
-    );
-    const snapshot: LeagueSnapshot = {
-      league: {
-        id: 'trade-sweep',
-        name: 'Trade Sweep',
-        seasonYear: 2026,
-        currentGameDay: 1,
-        nextSimTimestamp: new Date().toISOString(),
-        simIntervalHours: 24,
-        salaryCap: 140_000_000,
-      },
-      teams: ai.teams,
-      players: ai.players,
-      schedule: generateSeasonSchedule(ai.teams, 82, 2026),
-      futurePicks: generateFutureDraftPicks(ai.teams, 2026, 5),
-      userTeamId: ai.teams[0].id,
-      lastSyncedAt: new Date().toISOString(),
-      history: [],
-    };
-    let snap = snapshot;
-    let guard = 0;
-    // The ticker only keeps the latest 100 items, so collect news day by day.
-    const seenNews = new Set<string>();
-    while (!isRegularSeasonComplete(snap.schedule) && guard < 250) {
-      snap = simulateLeagueDay(snap).snapshot;
-      for (const n of snap.news ?? []) seenNews.add(n.text);
-      guard += 1;
-    }
-    const allNews = [...seenNews];
-    const tradeNews = allNews.filter((t) => /^TRADE:/.test(t));
-    const offerNews = allNews.filter((t) => /^TRADE OFFER:/.test(t));
-    check('season completes', isRegularSeasonComplete(snap.schedule));
-    check('CPU trades land in the news ticker', tradeNews.length > 0, `${tradeNews.length} trades, ${offerNews.length} offers`);
-    for (const line of tradeNews.slice(0, 4)) console.log(`    ${line}`);
-    // No seed-level star giveaway: no "TRADE:" news line should move a star without a pick.
-    const giveaway = tradeNews.filter((t) => /acquires .* star/.test(t));
-    check('no obvious giveaway lines', giveaway.length === 0);
-  });
+  console.log('\n=== Seeded seasons: user offers + news ===');
+  // One season can miss a rare CPU trade type (seller add-ons); pool three
+  // seeded seasons so the news-format checks cover all trade flavours.
+  const seasonSeeds = [20261218, 20261219, 20261220];
+  const seenNews = new Set<string>();
+  let completedSeasons = 0;
+  for (const seed of seasonSeeds) {
+    withSeededRandom(seed, () => {
+      const gen = generateBellCurveLeague(30, 14, 50);
+      const ai = runCpuRosterManagement(
+        gen.teams.map((t) => ({ ...t, ownerUserId: null })),
+        gen.players,
+        140_000_000,
+        '__none__'
+      );
+      const snapshot: LeagueSnapshot = {
+        league: {
+          id: 'trade-sweep',
+          name: 'Trade Sweep',
+          seasonYear: 2026,
+          currentGameDay: 1,
+          nextSimTimestamp: new Date().toISOString(),
+          simIntervalHours: 24,
+          salaryCap: 140_000_000,
+        },
+        teams: ai.teams,
+        players: ai.players,
+        schedule: generateSeasonSchedule(ai.teams, 82, 2026),
+        futurePicks: generateFutureDraftPicks(ai.teams, 2026, 5),
+        userTeamId: ai.teams[0].id,
+        lastSyncedAt: new Date().toISOString(),
+        history: [],
+      };
+      let snap = snapshot;
+      let guard = 0;
+      // The ticker only keeps the latest 100 items, so collect news day by day.
+      while (!isRegularSeasonComplete(snap.schedule) && guard < 250) {
+        snap = simulateLeagueDay(snap).snapshot;
+        for (const n of snap.news ?? []) seenNews.add(n.text);
+        guard += 1;
+      }
+      if (isRegularSeasonComplete(snap.schedule)) completedSeasons += 1;
+    });
+  }
+  const allNews = [...seenNews];
+  const tradeNews = allNews.filter((t) => /^TRADE:/.test(t));
+  const offerNews = allNews.filter((t) => /^TRADE OFFER:/.test(t));
+  const talkNews = allNews.filter((t) => /^TRADE TALKS:/.test(t));
+  const dumpNews = tradeNews.filter((t) => t.includes(' absorbs '));
+  const sellerAddNews = tradeNews.filter((t) => t.includes(' also send '));
+  check(
+    'season completes',
+    completedSeasons === seasonSeeds.length,
+    `${completedSeasons}/${seasonSeeds.length} seasons`
+  );
+  check('CPU trades land in the news ticker', tradeNews.length > 0, `${tradeNews.length} trades, ${offerNews.length} offers`);
+  check('trade talks land in the news ticker', talkNews.length > 0, `${talkNews.length} items`);
+  check('salary-dump trades land in the news ticker', dumpNews.length > 0, `${dumpNews.length} deals`);
+  check('seller add-ons land in the news ticker', sellerAddNews.length > 0, `${sellerAddNews.length} deals`);
+  for (const line of tradeNews.slice(0, 4)) console.log(`    ${line}`);
+  // Every CPU trade line must name the players, both teams and the return:
+  // acquires/absorbs (dump or chip deal), even swap, or a three-team leg list.
+  const tradeLineOk = (t: string) =>
+    /^TRADE: .+ (acquires|absorbs) .+ for .+/.test(t) ||
+    /^TRADE: .+ sends .+ to .+ for .+/.test(t) ||
+    /^TRADE: three-team deal — .+ sends .+ to .+; .+ sends .+ to .+/.test(t);
+  check(
+    'trade lines name both sides and the return',
+    tradeNews.every(tradeLineOk),
+    `${tradeNews.filter((t) => !tradeLineOk(t)).length} bad lines`
+  );
 }
 
 function main() {

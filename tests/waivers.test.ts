@@ -28,6 +28,7 @@ import {
   midLevelExceptionAmount,
 } from '../src/engine/gmActions';
 import { validateUserRosterForSeason } from '../src/engine/offseason';
+import { teamRotationMinutes } from '../src/engine/rotation';
 import type { LeagueSnapshot, OffseasonState, Player, Team, WaiverEntry } from '../src/engine/types';
 import { makePlayer, makeSnapshotShell, makeTeam } from './helpers';
 
@@ -645,4 +646,93 @@ test('waivePlayerToWire: playoffs waive clears the player at once and keeps othe
   assert.deepEqual(usr?.deadMoney, [
     { playerId: 'USR-0', annualSalary: 3_000_000, yearsRemaining: 2 },
   ]);
+});
+
+function waivedTwoWay(id: string): Player {
+  return {
+    ...makePlayer({ id, teamId: null, pos: 'SG', ovr: 71, age: 21, salaryM: 0, years: 0 }),
+    onWaivers: true,
+    contract: { annualSalary: 1_000_000, yearsRemaining: 1, playerOption: false, twoWay: true },
+  };
+}
+
+function rosterTwoWay(id: string, teamId: string): Player {
+  return {
+    ...makePlayer({ id, teamId, pos: 'SG', ovr: 68, age: 21, salaryM: 1, years: 1 }),
+    rotationMinutes: 0,
+    contract: { annualSalary: 1_000_000, yearsRemaining: 1, playerOption: false, twoWay: true },
+  };
+}
+
+test('processWaiversDay: a two-way waiver claim respects the two-way slots', () => {
+  // BAD and MID both already carry two two-way players -> neither can claim.
+  const full = makeWorld({
+    day: 1,
+    entries: [entryFor('tw', 5)],
+    waivees: [
+      waivedTwoWay('tw'),
+      rosterTwoWay('bad-tw1', 'BAD'),
+      rosterTwoWay('bad-tw2', 'BAD'),
+      rosterTwoWay('mid-tw1', 'MID'),
+      rosterTwoWay('mid-tw2', 'MID'),
+    ],
+  });
+  const blocked = processWaiversDay(full);
+  assert.equal(blocked.snapshot.players.find((p) => p.id === 'tw')?.teamId, null);
+  assert.equal(blocked.snapshot.waivers?.length, 1);
+
+  // MID has one open two-way slot -> MID claims and keeps the two-way deal.
+  const room = makeWorld({
+    day: 1,
+    entries: [entryFor('tw2', 5)],
+    waivees: [
+      waivedTwoWay('tw2'),
+      rosterTwoWay('bad-tw1', 'BAD'),
+      rosterTwoWay('bad-tw2', 'BAD'),
+      rosterTwoWay('mid-tw1', 'MID'),
+    ],
+  });
+  const out = processWaiversDay(room);
+  const claimed = out.snapshot.players.find((p) => p.id === 'tw2');
+  assert.ok(claimed);
+  assert.equal(claimed.teamId, 'MID');
+  assert.equal(claimed.contract.twoWay, true);
+  assert.equal(
+    out.snapshot.players.filter((p) => p.teamId === 'MID' && p.contract.twoWay).length,
+    2
+  );
+});
+
+test('claimWaiverPlayer: a user with two two-way players cannot claim another two-way player', () => {
+  const world = makeWorld({
+    day: 1,
+    entries: [entryFor('tw', 5)],
+    waivees: [
+      waivedTwoWay('tw'),
+      rosterTwoWay('usr-tw1', 'USR'),
+      rosterTwoWay('usr-tw2', 'USR'),
+    ],
+  });
+  const res = claimWaiverPlayer(world, 'tw');
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'Two-way slots full (2 max).');
+});
+
+test('processWaiversDay: a CPU claim respects the 240-minute rotation budget', () => {
+  const waivee = waiverPlayer('waivee', 71);
+  const world = makeWorld({
+    day: 1,
+    owners: { BAD: 'other-gm' },
+    entries: [entryFor('waivee', 5)],
+    waivees: [waivee],
+  });
+  const fullRotation = world.players.map((p) =>
+    p.teamId === 'MID' ? { ...p, rotationMinutes: 24 } : p
+  );
+  const out = processWaiversDay({ ...world, players: fullRotation });
+  const claimed = out.snapshot.players.find((p) => p.id === 'waivee');
+  assert.ok(claimed);
+  assert.equal(claimed.teamId, 'MID');
+  assert.equal(claimed.rotationMinutes, 0, 'a full rotation gives the claim 0 minutes');
+  assert.equal(teamRotationMinutes(out.snapshot.players, 'MID'), 240);
 });

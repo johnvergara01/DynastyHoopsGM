@@ -117,6 +117,10 @@ export function useCatchUpServerDays(controller: PersistController) {
         // ~2.4MB payload. includeBoxScores is kept for call-site compatibility.
         const pulled = await pullLeagueFromCloud(snap.league.id, snap.userTeamId, false, {
           includeBoxScores: !snap.offseason,
+          localPrefs: {
+            watchlistIds: snap.watchlistIds,
+            newsSeenKey: snap.newsSeenKey,
+          },
         });
         if (pulled.snapshot && seq === controller.seq &&
             (pulled.snapshot.cloudRev ?? 0) >= (snap.cloudRev ?? 0)) {

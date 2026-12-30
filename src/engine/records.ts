@@ -25,6 +25,27 @@ export interface HistoryRecords {
 
 const USER_RECORD_PATTERN = /^(\d+)\s*-\s*(\d+)$/;
 
+/**
+ * The season record for a team. Newer history entries store every team's
+ * record, so shared leagues resolve the viewer's own team; older single-player
+ * entries fall back to the stored `userRecord`.
+ */
+export function historyRecordForTeam(entry: SeasonHistoryEntry, teamId: string): string {
+  const map = entry.teamRecords;
+  if (teamId && map && typeof map[teamId] === 'string') return map[teamId];
+  return entry.userRecord;
+}
+
+/** The playoff result for a team, with the same fallback as the record. */
+export function historyPlayoffResultForTeam(
+  entry: SeasonHistoryEntry,
+  teamId: string
+): string | undefined {
+  const map = entry.teamPlayoffResults;
+  if (teamId && map && typeof map[teamId] === 'string') return map[teamId];
+  return entry.userPlayoffResult;
+}
+
 function cleanText(value: string | undefined): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -85,7 +106,10 @@ function sortCounts(entries: Iterable<[string, number | GroupedCount]>): NameCou
   return rows.sort((a, b) => b.count - a.count || compareNames(a.name, b.name));
 }
 
-export function computeHistoryRecords(history: SeasonHistoryEntry[]): HistoryRecords {
+export function computeHistoryRecords(
+  history: SeasonHistoryEntry[],
+  userTeamId = ''
+): HistoryRecords {
   const titleGroups = new Map<string, GroupedCount>();
   const finalsMap = new Map<string, number>();
   const mvpGroups = new Map<string, GroupedCount>();
@@ -112,8 +136,11 @@ export function computeHistoryRecords(history: SeasonHistoryEntry[]): HistoryRec
       addGrouped(mvpGroups, mvpKey, mvp, entry.seasonYear);
     }
 
-    if (typeof entry.userRecord !== 'string') continue;
-    const record = entry.userRecord.trim();
+    const recordValue = userTeamId
+      ? historyRecordForTeam(entry, userTeamId)
+      : entry.userRecord;
+    if (typeof recordValue !== 'string') continue;
+    const record = recordValue.trim();
     const match = USER_RECORD_PATTERN.exec(record);
     if (!match) continue;
     const wins = Number(match[1]);

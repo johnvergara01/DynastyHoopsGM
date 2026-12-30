@@ -464,7 +464,10 @@ test('beginOffseason: progresses and ages players, retires by rule, grades goals
     assert.equal(p.seasonStats.points, 0);
     assert.equal((p.careerStats?.gamesPlayed ?? 0), before.seasonStats.gamesPlayed);
     assert.equal((p.careerStats?.points ?? 0), before.seasonStats.points);
-    assert.equal(p.peakOverall, Math.max(before.peakOverall ?? before.ratings.overall, before.ratings.overall));
+    assert.equal(
+      p.peakOverall,
+      Math.max(before.peakOverall ?? before.ratings.overall, before.ratings.overall, p.ratings.overall)
+    );
     assert.equal(shouldRetire(p.age, p.ratings.overall), false, `${p.id} should not be retired`);
     assert.equal(
       shouldPlayerRetire(p.age, p.ratings.overall, 1),
@@ -573,6 +576,18 @@ test('beginOffseason: award news covers winners, runner-up debates, and snubs', 
   assert.ok(po.finalsMvp, 'finals MVP exists');
   assert.ok(
     news.includes(`${po.finalsMvp.name} wins Finals MVP after averaging ${po.finalsMvp.statsLine}`)
+  );
+  // When the live wire already announced Finals MVP, beginOffseason does not repeat it.
+  const finalsMvpLine = `${po.finalsMvp.name} wins Finals MVP after averaging ${po.finalsMvp.statsLine}`;
+  const live: LeagueSnapshot = {
+    ...season,
+    news: [{ text: finalsMvpLine, seasonYear: 2026 }],
+  };
+  const again = withSeededRandom(SEED + 77, () => beginOffseason(live).snapshot);
+  assert.equal(
+    (again.news ?? []).filter((n) => n.text === finalsMvpLine).length,
+    1,
+    'Finals MVP news is not duplicated'
   );
   assert.ok(news.includes(`${summary.mvpName} wins 2026 MVP after averaging ${summary.mvpStatsLine}`));
   assert.ok(
@@ -2145,11 +2160,13 @@ test('startNextSeason: new deals play at the agreed salary; older deals get the 
   const w = getFixture();
   const base = makeUserRoom(w.postFa);
   const eligible = base.players.filter((p) => p.teamId === w.userTeamId);
-  assert.ok(eligible.length >= 2, 'fixture has two user players');
+  assert.ok(eligible.length >= 3, 'fixture has three user players');
   const fresh = eligible[0];
   const continuing = eligible[1];
+  const lowPaid = eligible[2];
   const freshSalary = 8_000_000;
   const continuingSalary = 6_000_000;
+  const belowMinimumSalary = 1_300_000;
   const room: LeagueSnapshot = {
     ...base,
     players: base.players.map((p) => {
@@ -2170,6 +2187,14 @@ test('startNextSeason: new deals play at the agreed salary; older deals get the 
           contract: { annualSalary: continuingSalary, yearsRemaining: 2, playerOption: false },
         };
       }
+      if (p.id === lowPaid.id) {
+        return {
+          ...p,
+          age: 27,
+          yearsPro: 3,
+          contract: { annualSalary: belowMinimumSalary, yearsRemaining: 2, playerOption: false },
+        };
+      }
       return p;
     }),
   };
@@ -2177,13 +2202,16 @@ test('startNextSeason: new deals play at the agreed salary; older deals get the 
   assert.ok(res.ok && res.data);
   const nextFresh = res.data.players.find((p) => p.id === fresh.id);
   const nextContinuing = res.data.players.find((p) => p.id === continuing.id);
-  assert.ok(nextFresh && nextContinuing, 'both players stay in the league');
+  const nextLowPaid = res.data.players.find((p) => p.id === lowPaid.id);
+  assert.ok(nextFresh && nextContinuing && nextLowPaid, 'all three players stay in the league');
   assert.equal(nextFresh.contract.annualSalary, freshSalary);
   assert.equal(nextFresh.contract.signedThisOffseason, undefined);
   assert.equal(
     nextContinuing.contract.annualSalary,
     Math.round((continuingSalary * 1.03) / 10_000) * 10_000
   );
+  // Three years of service raises the minimum salary from $1M to $2.1M.
+  assert.equal(nextLowPaid.contract.annualSalary, 2_100_000);
 });
 
 test('beginOffseason: progression is decided from start-of-season ratings and keeps in-season training gains', () => {
@@ -2316,6 +2344,12 @@ test('startNextSeason: simulates the remaining FA days and resets for the new se
   assert.equal(getSeasonPhase(next), 'regular');
   assert.equal(next.userTeamId, w.userTeamId);
   assert.deepEqual(next.history, room.history);
+  // Leftover unsigned free agents must keep an empty contract after rollover.
+  for (const p of next.players) {
+    if (p.teamId === null) {
+      assert.deepEqual(p.contract, NO_CONTRACT, `${p.id} unsigned free agent keeps NO_CONTRACT`);
+    }
+  }
 
   // Teams reset records and exception flags; every team fields a valid starting five.
   assert.equal(next.teams.length, TEAM_COUNT);
@@ -2381,8 +2415,10 @@ test('startNextSeason: simulates the remaining FA days and resets for the new se
   }
 
   // Offseason transaction news carried into the ticker; inputs not mutated.
+  // Carried moves are dated to the new season so the default news feed shows
+  // them (the old season's feed would hide them until the season filter changes).
   assert.ok((next.news ?? []).length > 0);
-  assert.ok(next.news?.some((n) => n.seasonYear === 2026));
+  assert.ok(next.news?.some((n) => n.seasonYear === 2027));
   // News from the free-agency days simulated inside startNextSeason is carried
   // over too (not just the pre-start offseason report).
   const beforeNews = new Set([
@@ -2390,7 +2426,7 @@ test('startNextSeason: simulates the remaining FA days and resets for the new se
     ...(room.offseason?.news ?? []),
   ]);
   const faDayNews = (next.news ?? []).filter(
-    (n) => n.seasonYear === 2026 && !beforeNews.has(n.text)
+    (n) => n.seasonYear === 2027 && !beforeNews.has(n.text)
   );
   assert.ok(faDayNews.length > 0, 'FA-day news from the simulated days is kept');
   assert.ok(room.offseason);
@@ -2661,4 +2697,54 @@ test('offseason clock: offseason steps tick hourly, the new season uses simInter
     seasonStart > 23 * 60 * 60 * 1000 && seasonStart < 25 * 60 * 60 * 1000,
     `new-season interval ~24h, got ${seasonStart}ms`
   );
+});
+
+test('beginOffseason: free agents lose stale contracts and the waiver wire clears', () => {
+  const w = getFixture();
+  const stuck = {
+    ...makePlayer({ id: 'fa-stuck', teamId: null, ovr: 98, age: 27, salaryM: 0, years: 0 }),
+    contract: { annualSalary: 3_600_000, yearsRemaining: 0, playerOption: false },
+    onWaivers: false,
+  };
+  const wire = {
+    ...makePlayer({ id: 'fa-wire', teamId: null, ovr: 97, age: 26, salaryM: 0, years: 0 }),
+    contract: { annualSalary: 2_100_000, yearsRemaining: 2, playerOption: false },
+    onWaivers: true,
+  };
+  const edited: LeagueSnapshot = {
+    ...w.season,
+    players: [...w.season.players, stuck, wire],
+    waivers: [
+      { playerId: 'fa-wire', formerTeamId: w.userTeamId, waivedGameDay: 90, expiresGameDay: 93 },
+    ],
+  };
+  const begun = withSeededRandom(SEED + 51, () => beginOffseason(edited).snapshot);
+  assert.deepEqual(begun.waivers, [], 'waiver wire is empty in the offseason');
+  for (const id of ['fa-stuck', 'fa-wire']) {
+    const player = playerById(begun, id);
+    assert.equal(player.onWaivers, false, `${id} is not on waivers`);
+    assert.deepEqual(player.contract, NO_CONTRACT, `${id} becomes an unsigned free agent`);
+  }
+});
+
+test('beginOffseason: peakOverall records the progression result', () => {
+  const w = getFixture();
+  const beforeById = new Map(w.season.players.map((p) => [p.id, p]));
+  const begun = withSeededRandom(SEED + 53, () => beginOffseason(w.season).snapshot);
+  let roseAbovePeak = 0;
+  for (const p of begun.players) {
+    if (p.peakOverall === undefined) continue;
+    assert.ok(
+      p.peakOverall >= p.ratings.overall,
+      `${p.id}: peak ${p.peakOverall} >= overall ${p.ratings.overall}`
+    );
+    const before = beforeById.get(p.id);
+    if (
+      before &&
+      p.ratings.overall > Math.max(before.peakOverall ?? before.ratings.overall, before.ratings.overall)
+    ) {
+      roseAbovePeak += 1;
+    }
+  }
+  assert.ok(roseAbovePeak > 0, 'fixture has at least one player whose progression sets a new peak');
 });

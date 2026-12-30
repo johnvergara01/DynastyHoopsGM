@@ -15,7 +15,7 @@ import { hapticSelection } from '../app/haptics';
 
 const PAGE_SIZE = 20;
 
-interface LogGame {
+export interface LogGame {
   gameId: string;
   /** e.g. "Day 12" or "Playoffs · East R1 G3" */
   label: string;
@@ -38,6 +38,12 @@ interface PlayerGameLogProps {
   /** Player records for the nested box-score quick view */
   players?: Player[];
   onLoadBoxScore?: (gameId: string) => Promise<GameSimulationResult | null>;
+  /**
+   * When set, a tapped game hands the box score to the owner (for example a
+   * detail modal that must hide itself first) instead of opening a nested
+   * native Modal. iOS cannot present two modals at once.
+   */
+  onOpenBoxScore?: (info: { game: LogGame; box: GameSimulationResult }) => void;
 }
 
 function playoffRoundLabel(round: number): string {
@@ -59,6 +65,7 @@ export function PlayerGameLog({
   playoffs,
   players,
   onLoadBoxScore,
+  onOpenBoxScore,
 }: PlayerGameLogProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -234,7 +241,8 @@ export function PlayerGameLog({
             onPress={() => {
               if (!box) return;
               hapticSelection();
-              setInspected({ game: g, box });
+              if (onOpenBoxScore) onOpenBoxScore({ game: g, box });
+              else setInspected({ game: g, box });
             }}
             accessibilityRole={box ? 'button' : undefined}
             accessibilityLabel={`${g.label} vs ${opp?.abbreviation ?? 'opponent'}${won ? ', win' : lost ? ', loss' : ''}`}
@@ -311,18 +319,20 @@ export function PlayerGameLog({
         {team.city} {team.name} this season.
       </Text>
 
-      <BoxScoreModal
-        visible={Boolean(inspected)}
-        title={`${inspected?.game.label ?? ''} Box Score`}
-        awayTeam={inspected ? teams.find((t) => t.id === inspected.game.awayTeamId) : undefined}
-        homeTeam={inspected ? teams.find((t) => t.id === inspected.game.homeTeamId) : undefined}
-        awayScore={inspected?.game.awayScore}
-        homeScore={inspected?.game.homeScore}
-        overtimes={inspected?.game.overtimes ?? inspected?.box.overtimes}
-        box={inspected?.box}
-        players={players}
-        onClose={() => setInspected(null)}
-      />
+      {!onOpenBoxScore && (
+        <BoxScoreModal
+          visible={Boolean(inspected)}
+          title={`${inspected?.game.label ?? ''} Box Score`}
+          awayTeam={inspected ? teams.find((t) => t.id === inspected.game.awayTeamId) : undefined}
+          homeTeam={inspected ? teams.find((t) => t.id === inspected.game.homeTeamId) : undefined}
+          awayScore={inspected?.game.awayScore}
+          homeScore={inspected?.game.homeScore}
+          overtimes={inspected?.game.overtimes ?? inspected?.box.overtimes}
+          box={inspected?.box}
+          players={players}
+          onClose={() => setInspected(null)}
+        />
+      )}
     </View>
   );
 }

@@ -257,7 +257,7 @@ export function RosterScreen({
   };
 
   const allowTeamFilter = selectedScope === 'ALL_PLAYERS' || selectedScope === 'WATCHLIST';
-  const activeFilterCount = countActiveFilters(filters);
+  const activeFilterCount = countActiveFilters(filters, allowTeamFilter);
 
   const inspectedPlayer = useMemo(
     () => players.find((p) => p.id === inspectedPlayerId) ?? null,
@@ -524,6 +524,12 @@ export function RosterScreen({
       ? cols
       : cols.filter((c) => c.key !== 'rotationMinutes');
   }, [category, selectedScope, userTeamId, advancedColumns]);
+
+  // Never sort by a column that is hidden in the current category/scope.
+  if (!visibleColumns.some((c) => c.key === sortKey)) {
+    setSortKey((visibleColumns[0]?.key as SortKey | undefined) ?? 'overall');
+    setSortAsc(false);
+  }
 
   const scopePlayers = useMemo(() => {
     if (selectedScope === 'FREE_AGENTS') return players.filter(isFreeAgent);
@@ -1616,7 +1622,10 @@ export function RosterScreen({
           watchlistIds={watchlistIds}
           compareIds={compareIds}
           onClose={() => setInspectedPlayerId(null)}
-          onOpenCompare={() => setCompareOpen(true)}
+          onOpenCompare={() => {
+            setInspectedPlayerId(null);
+            setCompareOpen(true);
+          }}
           toggleCompare={toggleCompare}
           onToggleWatchlist={onToggleWatchlist}
           onLoadBoxScore={onLoadBoxScore}

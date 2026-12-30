@@ -450,6 +450,7 @@ test('extra possessions keep the home share when the clock plays past the target
     for (const box of Object.values(sim.boxScores)) {
       if (box.teamId === 'HOM') homeFga += box.fgAttempted;
       else awayFga += box.fgAttempted;
+      assert.ok((box.fouls ?? 0) <= 6, `${box.playerId}: fouls ${box.fouls}`);
     }
   }
   const homeWinPct = homeWins / games;

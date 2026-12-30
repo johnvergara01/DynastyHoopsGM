@@ -55,8 +55,17 @@ export function advanceOffseasonClock(
   snapshot: LeagueSnapshot,
   advanceTimestamp = true
 ): OffseasonClockResult {
-  // Queued CPU trades resolve at the start of the offseason step too.
-  let current = resolveThreeTeamProposals(resolvePendingCpuTrades(snapshot).snapshot);
+  // Queued CPU trades resolve at the start of the offseason step too. Keep the
+  // returned trade news: pendingTrades no longer writes it into the snapshot.
+  const pending = resolvePendingCpuTrades(snapshot);
+  const withPendingNews: LeagueSnapshot =
+    pending.news.length > 0
+      ? {
+          ...pending.snapshot,
+          news: [...pending.news, ...(pending.snapshot.news ?? [])].slice(0, 100),
+        }
+      : pending.snapshot;
+  let current = resolveThreeTeamProposals(withPendingNews);
   const phase = getSeasonPhase(current);
   let next: LeagueSnapshot | null = null;
 

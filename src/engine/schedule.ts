@@ -35,7 +35,12 @@ function cpuRestPlan(
   targetDay: number
 ): { team: Team; roster: Player[] } {
   const cpuControlled = !team.ownerUserId || Boolean(team.cpuAutopilot);
-  if (!cpuControlled) return { team, roster };
+  const hasReturning = roster.some(
+    (p) => (p.injuryReturnGames ?? 0) > 0 && p.rotationMinutes > 0 && !p.injury
+  );
+  // Human teams set their own rest plan, but the post-injury minutes ramp
+  // applies to every team (as it already does in the playoffs).
+  if (!cpuControlled && !hasReturning) return { team, roster };
   const playedYesterday =
     targetDay > 1 &&
     schedule.some(
@@ -49,7 +54,7 @@ function cpuRestPlan(
   const easyGame = (oppGames >= 10 && oppWinPct <= 0.4) || strengthGap >= 3;
   const healthy = roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0);
   const resting = new Set<string>();
-  if (healthy.length >= 9) {
+  if (cpuControlled && healthy.length >= 9) {
     for (const p of [...healthy].sort((a, b) => b.age - a.age || (b.fatigue ?? 0) - (a.fatigue ?? 0))) {
       if (resting.size >= 2 || healthy.length - resting.size <= 8) break;
       const fatigue = p.fatigue ?? 0;
@@ -443,12 +448,22 @@ export function simulateCurrentGameDay(
     const homeRoster = rosterByTeam.get(homeTeam.id) ?? [];
     const awayRoster = rosterByTeam.get(awayTeam.id) ?? [];
 
+    // Count one missed game for every player already injured for this game.
+    const countGamesMissed = () => {
+      for (const p of [...homeRoster, ...awayRoster]) {
+        if (p.injury && p.injury.daysRemaining > 0) {
+          p.gamesMissed = (p.gamesMissed ?? 0) + 1;
+        }
+      }
+    };
+
     // A team that can't field a lineup forfeits. The game is still marked played so
     // the season can always finish. If both teams are short, it's a no-decision.
     const playable = (p: Player) => !p.injury || p.injury.daysRemaining <= 0;
     const homeShort = homeRoster.filter(playable).length < MIN_PLAYABLE_ROSTER;
     const awayShort = awayRoster.filter(playable).length < MIN_PLAYABLE_ROSTER;
     if (homeShort || awayShort) {
+      countGamesMissed();
       if (homeShort && awayShort) {
         return { ...game, played: true, forfeit: true, homeScore: 0, awayScore: 0 };
       }
@@ -522,11 +537,7 @@ export function simulateCurrentGameDay(
 
     // Count games missed by players already injured before this game
     // (injuries applied below happen after this game's lineup was set)
-    for (const p of [...homeRoster, ...awayRoster]) {
-      if (p.injury && p.injury.daysRemaining > 0) {
-        p.gamesMissed = (p.gamesMissed ?? 0) + 1;
-      }
-    }
+    countGamesMissed();
 
     if (sim.injuries) {
       for (const inj of sim.injuries) {

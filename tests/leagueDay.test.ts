@@ -221,7 +221,9 @@ test('simulateLeagueDay: the last regular-season game opens the playoffs', () =>
 // ---------------------------------------------------------------------------
 
 test('simulateLeagueDay: waivers run before the day’s games; user priority pauses CPU claims', () => {
-  const { teams, players } = fourTeamLeague();
+  const { teams, players: basePlayers } = fourTeamLeague();
+  // Leave rotation room (160 of 240 minutes) so the claim gets its 8 minutes.
+  const players = basePlayers.map((p) => ({ ...p, rotationMinutes: 20 }));
   // Day 8 is kept unplayed so the trade deadline (round(8 * 0.75) = 6) is well
   // after day 1 and no CPU activity runs on the day under test.
   const schedule: ScheduledGame[] = [
@@ -688,6 +690,8 @@ function playoffFixture() {
             ? { description: 'Sore ankle', daysRemaining: days, seasonEnding: false }
             : null,
       });
+      // Legal rotation (sum 210) leaves room for an 8-minute injury signing.
+      p.rotationMinutes = i < 5 ? 30 : i < 10 ? 12 : 0;
       players.push(p);
       roster.push(p);
     }
@@ -818,6 +822,20 @@ test('autoCompletePlayoffs: plays out the bracket to a champion', () => {
   assert.equal(getSeasonPhase(final), 'finished');
   const championId = final.playoffs?.championId;
   assert.ok(championId, 'a champion was crowned');
+  // Playoff news appears as it happens: series clinchers and the title.
+  const playoffNews = (final.news ?? []).map((n) => n.text);
+  assert.ok(
+    playoffNews.some((t) => / in the First Round$/.test(t)),
+    'a first-round series result appears in the news'
+  );
+  assert.ok(
+    playoffNews.some((t) => / in the Finals$/.test(t)),
+    'a Finals series result appears in the news'
+  );
+  assert.ok(
+    playoffNews.some((t) => / win the 2026 championship!$/.test(t)),
+    'the championship appears in the news as soon as it is won'
+  );
   assert.ok(teams.some((t) => t.id === championId));
   assert.equal(final.playoffs?.round, 4);
   const finals = final.playoffs?.series.find((s) => s.round === 4);
@@ -849,4 +867,51 @@ test('autoCompletePlayoffs: plays out the bracket to a champion', () => {
   assert.equal(entries.length, 1, 'no duplicate history entries');
   assert.equal(entries[0].championTeamId, championId);
   assert.ok(entries[0].mvpName.length > 0, 'full season awards fill the history entry');
+});
+
+test('simulateLeagueDay: a new injury keeps its full announced duration after the injury day', () => {
+  const teams = [makeTeam('AA'), makeTeam('BB')];
+  const players: Player[] = [];
+  for (const t of teams) {
+    const roster: Player[] = [];
+    for (let i = 0; i < 8; i++) {
+      const p = makePlayer({
+        id: `${t.id}-p${i + 1}`,
+        teamId: t.id,
+        pos: POSITIONS[i % POSITIONS.length],
+        ovr: 72,
+        age: 26,
+        salaryM: 5,
+        years: 2,
+        durability: 1,
+      });
+      p.rotationMinutes = i < 5 ? 32 : 20;
+      roster.push(p);
+      players.push(p);
+    }
+    t.startingLineupIds = roster.slice(0, 5).map((p) => p.id);
+  }
+  const schedule: ScheduledGame[] = [
+    { id: 'g-2026-1-1', gameDay: 1, homeTeamId: 'AA', awayTeamId: 'BB', played: false },
+    { id: 'g-2026-8-1', gameDay: 8, homeTeamId: 'AA', awayTeamId: 'BB', played: false },
+  ];
+  const base = makeSnapshotShell(teams, players, { schedule });
+  let found = false;
+  for (let seed = 1; seed <= 100 && !found; seed++) {
+    const out = withSeededRandom(seed, () => simulateLeagueDay(base, false));
+    const injuries = Object.values(out.results).flatMap((r) => r.injuries ?? []);
+    for (const inj of injuries) {
+      found = true;
+      const after = out.snapshot.players.find((p) => p.id === inj.playerId);
+      assert.ok(after);
+      assert.equal(
+        after.injury?.daysRemaining,
+        inj.daysRemaining,
+        'the injury day does not tick the new injury down'
+      );
+      const history = after.injuryHistory ?? [];
+      assert.equal(history[history.length - 1]?.daysOut, inj.daysRemaining);
+    }
+  }
+  assert.ok(found, 'the seeded fixture produced at least one injury');
 });

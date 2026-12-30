@@ -17,6 +17,7 @@ import {
   generateSeasonSchedule,
   isPastTradeDeadline,
   isRegularSeasonComplete,
+  simulateCurrentGameDay,
   tradeDeadlineDay,
 } from '../src/engine/schedule';
 import type { LeagueState, Player, ScheduledGame, Team } from '../src/engine/types';
@@ -282,4 +283,53 @@ test('forfeitWinScore: scales with top-8 roster strength and clamps to 10-45', (
 
 test('fatigue recovery constant stays at ~22 points per rest day', () => {
   assert.equal(FATIGUE_RECOVERY_PER_REST_DAY, 22);
+});
+
+test('simulateCurrentGameDay: a forfeit still counts games missed for injured players', () => {
+  const teams = [makeTeam('A'), makeTeam('B')];
+  const injury = { description: 'Sore ankle', daysRemaining: 3, seasonEnding: false };
+  const players: Player[] = [];
+  for (let i = 0; i < 8; i++) {
+    players.push(
+      makePlayer({
+        id: `a-${i}`,
+        teamId: 'A',
+        ovr: 75,
+        injury: i < 4 ? { ...injury } : null,
+      })
+    );
+    players.push(
+      makePlayer({
+        id: `b-${i}`,
+        teamId: 'B',
+        ovr: 75,
+        injury: i === 0 ? { ...injury } : null,
+      })
+    );
+  }
+  // A has only 4 healthy players, so it forfeits to B.
+  const league: LeagueState = {
+    id: 'l',
+    name: 'L',
+    seasonYear: 2026,
+    currentGameDay: 1,
+    nextSimTimestamp: new Date(0).toISOString(),
+    simIntervalHours: 24,
+    salaryCap: 140_000_000,
+  };
+  const schedule: ScheduledGame[] = [
+    { id: 'g-1', gameDay: 1, homeTeamId: 'A', awayTeamId: 'B', played: false },
+  ];
+  const out = simulateCurrentGameDay(league, teams, players, schedule, false);
+  const game = out.schedule[0];
+  assert.equal(game.played, true);
+  assert.equal(game.forfeit, true);
+  assert.ok((game.awayScore ?? 0) > 0);
+  assert.equal(game.homeScore, 0);
+  assert.equal(out.teams.find((t) => t.id === 'B')?.wins, 1);
+  assert.equal(out.teams.find((t) => t.id === 'A')?.losses, 1);
+  for (const p of out.players) {
+    const expected = p.id.startsWith('a-') ? Number(p.id.slice(2)) < 4 : p.id === 'b-0';
+    assert.equal(p.gamesMissed ?? 0, expected ? 1 : 0, `${p.id} gamesMissed`);
+  }
 });

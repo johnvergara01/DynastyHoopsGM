@@ -216,7 +216,6 @@ export function resolvePendingCpuTrades(snapshot: LeagueSnapshot): PendingTrades
       teams,
       futurePicks,
       tradeHistory: tradeHistory.slice(0, 30),
-      news: [...news, ...(snapshot.news ?? [])].slice(0, 60),
     });
   } else {
     nextSnapshot = {

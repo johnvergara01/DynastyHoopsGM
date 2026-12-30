@@ -10,6 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { resolvePendingCpuTrades } from '../src/engine/pendingTrades';
+import { advanceOffseasonClock } from '../src/engine/offseasonClock';
 import { simulateLeagueDay } from '../src/engine/leagueDay';
 import type { LeagueSnapshot, PendingCpuTrade, Player, Team } from '../src/engine/types';
 import { makePlayer, makeSnapshotShell, makeTeam } from './helpers';
@@ -232,5 +233,33 @@ test('simulateLeagueDay resolves pending CPU trades at the start of the day', ()
   assert.equal(out.simulated, true);
   assert.deepEqual(out.snapshot.pendingCpuTrades, []);
   assert.equal(out.snapshot.players.find((p) => p.id === 'cpuA')?.teamId, 'U1');
-  assert.ok((out.snapshot.news ?? []).some((n) => n.text.startsWith('Trade:')));
+  const tradeNews = (out.snapshot.news ?? []).filter((n) => n.text.startsWith('Trade:'));
+  assert.equal(tradeNews.length, 1, 'pending CPU trade news appears exactly once');
+});
+
+test('advanceOffseasonClock resolves pending CPU trades and keeps the trade news', () => {
+  const { teams, players } = makeWorld();
+  const base = makeSnapshotShell(teams, players, { pendingCpuTrades: [] });
+  const snap: LeagueSnapshot = {
+    ...base,
+    league: { ...base.league, salaryCap: CAP, currentGameDay: 100 },
+    offseason: { phase: 'draft' } as unknown as NonNullable<LeagueSnapshot['offseason']>,
+    pendingCpuTrades: [
+      offer({
+        id: 'o-clock',
+        fromTeamId: 'U1',
+        toTeamId: 'CPU',
+        fromPlayerIds: ['u1star'],
+        toPlayerIds: ['cpuA'],
+      }),
+    ],
+  };
+
+  const out = advanceOffseasonClock(snap, false);
+
+  assert.equal(out.simulated, false);
+  assert.deepEqual(out.snapshot.pendingCpuTrades, []);
+  assert.equal(out.snapshot.players.find((p) => p.id === 'cpuA')?.teamId, 'U1');
+  const tradeNews = (out.snapshot.news ?? []).filter((n) => n.text.startsWith('Trade:'));
+  assert.equal(tradeNews.length, 1, 'offseason clock keeps pending CPU trade news');
 });

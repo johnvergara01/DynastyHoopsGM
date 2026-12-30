@@ -19,7 +19,7 @@ import { optimizeTeamLineupAndRotation } from '../engine/cpuAI';
 import { generateSeasonSchedule } from '../engine/schedule';
 import { profileForRoster, suggestedStrategy } from '../engine/teamStyle';
 import { suggestedTraining } from '../engine/training';
-import { LeagueSnapshot, LeagueState } from '../engine/types';
+import { LeagueSnapshot, LeagueState, Player } from '../engine/types';
 import { CURRENT_SCHEMA_VERSION } from './migrations';
 
 /** Temporary local id for a new multiplayer league until league-admin returns
@@ -95,10 +95,19 @@ export function dealLeagueSnapshot(
     }
   );
   const seasonYear = shell.league.seasonYear;
+  let dealtPlayers: Player[] = players.map((p) => ({ ...p, seasonStartRatings: { ...p.ratings } }));
+  let dealtTeams = shell.teams;
+  // Every team starts with a legal 240-minute rotation instead of deal-time
+  // defaults that only the user's team would fix on day 1.
+  for (const team of dealtTeams) {
+    const optimized = optimizeTeamLineupAndRotation(team, dealtPlayers);
+    dealtTeams = dealtTeams.map((t) => (t.id === team.id ? optimized.team : t));
+    dealtPlayers = optimized.players;
+  }
   return {
     ...shell,
-    teams: shell.teams,
-    players: players.map((p) => ({ ...p, seasonStartRatings: { ...p.ratings } })),
+    teams: dealtTeams,
+    players: dealtPlayers,
     schedule: generateSeasonSchedule(shell.teams, 82, seasonYear),
     futurePicks: generateFutureDraftPicks(shell.teams, seasonYear, FUTURE_DRAFT_YEARS),
     // The next rookie class is generated now so League > Draft can preview it

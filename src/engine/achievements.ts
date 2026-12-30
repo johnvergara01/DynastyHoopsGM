@@ -3,7 +3,7 @@
  * (season history, roster awards, trades, schedule streaks). No stored state:
  * old saves light up achievements as soon as they load.
  */
-import { computeHistoryRecords } from './records';
+import { historyPlayoffResultForTeam, historyRecordForTeam } from './records';
 import type { LeagueSnapshot, ScheduledGame } from './types';
 
 export interface AchievementProgress {
@@ -88,16 +88,20 @@ export function computeAchievements(snapshot: LeagueSnapshot): Achievement[] {
 
   const titles = history.filter((h) => h.championTeamId === userTeamId);
   const latestTitleYear = titles.reduce((m, h) => Math.max(m, h.seasonYear), 0);
-  const berths = history.filter((h) => isPlayoffBerth(h.userPlayoffResult));
-  const finalsAppearances = history.filter(
-    (h) => h.userPlayoffResult === 'Lost in the Finals'
-  ).length + titles.length;
-  const confFinals = history.filter(
-    (h) => h.userPlayoffResult === 'Lost in the Conference Finals'
-  ).length;
+  const results = history.map((h) => historyPlayoffResultForTeam(h, userTeamId));
+  const berths = results.filter(isPlayoffBerth);
+  const finalsAppearances =
+    results.filter((r) => r === 'Lost in the Finals').length + titles.length;
+  const confFinals = results.filter((r) => r === 'Lost in the Conference Finals').length;
 
-  const records = computeHistoryRecords(history);
-  const bestWins = records.bestUserSeasons[0]?.wins ?? 0;
+  // "50-Win Season" is the most wins in a season, not the best win percentage
+  // (a 49-31 season can have a higher percentage than 50-32).
+  let bestWins = 0;
+  for (const h of history) {
+    const raw = historyRecordForTeam(h, userTeamId);
+    const match = /^(\d+)\s*-\s*(\d+)$/.exec(typeof raw === 'string' ? raw.trim() : '');
+    if (match) bestWins = Math.max(bestWins, Number(match[1]));
+  }
   const streaks = userWinStreaks(snapshot);
 
   const roster = players.filter((p) => p.teamId === userTeamId);

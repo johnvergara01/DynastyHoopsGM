@@ -1148,10 +1148,12 @@ export function simulateGame(
   }
   const homeLineupPrep = buildLineupPrep(homeRoster, homeTeam.startingLineupIds);
   const awayLineupPrep = buildLineupPrep(awayRoster, awayTeam.startingLineupIds);
-  for (const id of homeTeam.startingLineupIds) {
+  // Starters of record are the healthy opening pool the sim actually uses;
+  // an injured or ineligible nominal starter must not be flagged as a starter.
+  for (const id of homeLineupPrep.normal.poolIds) {
     if (boxScores[id]) boxScores[id].isStarter = true;
   }
-  for (const id of awayTeam.startingLineupIds) {
+  for (const id of awayLineupPrep.normal.poolIds) {
     if (boxScores[id]) boxScores[id].isStarter = true;
   }
 
@@ -1558,7 +1560,35 @@ export function simulateGame(
         p.ratings.perimeterDefense * DEFENDER_PERIMETER_WEIGHT +
         p.ratings.steals * DEFENDER_STEAL_WEIGHT;
     }
-    const primaryDefender = defLineup[weightedIndex(defLineup.length)];
+    let primaryDefender = defLineup[weightedIndex(defLineup.length)];
+
+    // A fouled-out defender leaves the floor at once: swap him for an eligible
+    // reserve while the offense keeps the ball. The next possession re-selects
+    // the unit as usual. Returns the player now guarding the ball handler so a
+    // second foul in the same possession is charged to the replacement.
+    const subOutFouledDefender = (fouledOut: Player): Player => {
+      if (fouledOut.id !== primaryDefender.id) return fouledOut;
+      const defRoster = homeHasBall ? awayRoster : homeRoster;
+      const defTeam = homeHasBall ? awayTeam : homeTeam;
+      const defPrep = homeHasBall ? awayLineupPrep : homeLineupPrep;
+      const nextUnit = selectActiveLineup(
+        defRoster,
+        defTeam.startingLineupIds,
+        boxScores,
+        garbageTime,
+        defPrep,
+        clutchTime
+      );
+      const replacement = nextUnit.find(
+        (p) =>
+          (boxScores[p.id]?.fouls ?? 0) < FOUL_OUT_COUNT &&
+          !defLineup.some((q) => q.id === p.id)
+      );
+      if (!replacement) return fouledOut;
+      const idx = defLineup.findIndex((p) => p.id === fouledOut.id);
+      if (idx >= 0) defLineup[idx] = replacement;
+      return replacement;
+    };
 
     // Team foul penalty: last two minutes of the period (real clock).
     const inLastTwo = periodRemaining <= 120;
@@ -1575,15 +1605,19 @@ export function simulateGame(
       ? (offenseLead >= 4 ? 0.82 : secondsLeft <= 20 ? 0.56 : 0.12)
       : 0;
     if (foulChance > 0 && Math.random() < foulChance) {
-      const defenderBox = boxScores[primaryDefender.id];
-      defenderBox.fouls = (defenderBox.fouls ?? 0) + 1;
+      const fouler = primaryDefender;
+      const defenderBox = boxScores[fouler.id];
+      // Cap personal fouls at 6: on a thin roster a fouled-out player stays on
+      // the floor, and he must not keep adding personal fouls past six.
+      defenderBox.fouls = Math.min(FOUL_OUT_COUNT, (defenderBox.fouls ?? 0) + 1);
       if (defenderBox.fouls >= FOUL_OUT_COUNT) {
         if (homeHasBall) awayLineupPrep.hasFoulOuts = true;
         else homeLineupPrep.hasFoulOuts = true;
+        primaryDefender = subOutFouledDefender(fouler);
       }
       const inPenalty = recordTeamFoul();
       if (!inPenalty) {
-        playByPlay.push(`${primaryDefender.lastName} fouls to stop the clock. Inbound.`);
+        playByPlay.push(`${fouler.lastName} fouls to stop the clock. Inbound.`);
         // The offense retains possession after the inbound.
       } else {
         const ftPct = clamp(handler.ratings.freeThrow / 100, FREE_THROW_MIN, FREE_THROW_MAX);
@@ -1597,7 +1631,7 @@ export function simulateGame(
           }
         }
         addPoints(made);
-        playByPlay.push(`${primaryDefender.lastName} intentionally fouls; ${handler.lastName} makes ${made}/2.`);
+        playByPlay.push(`${fouler.lastName} intentionally fouls; ${handler.lastName} makes ${made}/2.`);
         continue;
       }
     }
@@ -1605,12 +1639,17 @@ export function simulateGame(
     // Non-shooting foul: a reach-in or push on the ball handler. It counts as
     // a team foul; in the penalty the handler shoots two, otherwise play goes
     // on with the offense still in control.
-    if (Math.random() < REACH_FOUL_PROB) {
-      const defenderBox = boxScores[primaryDefender.id];
-      defenderBox.fouls = (defenderBox.fouls ?? 0) + 1;
+    if (
+      Math.random() < REACH_FOUL_PROB &&
+      (boxScores[primaryDefender.id].fouls ?? 0) < FOUL_OUT_COUNT
+    ) {
+      const fouler = primaryDefender;
+      const defenderBox = boxScores[fouler.id];
+      defenderBox.fouls = Math.min(FOUL_OUT_COUNT, (defenderBox.fouls ?? 0) + 1);
       if (defenderBox.fouls >= FOUL_OUT_COUNT) {
         if (homeHasBall) awayLineupPrep.hasFoulOuts = true;
         else homeLineupPrep.hasFoulOuts = true;
+        primaryDefender = subOutFouledDefender(fouler);
       }
       const inPenalty = recordTeamFoul();
       if (inPenalty) {
@@ -1626,12 +1665,12 @@ export function simulateGame(
         }
         addPoints(made);
         playByPlay.push(
-          `${primaryDefender.lastName} reaches in; ${handler.lastName} makes ${made}/2 FTs (bonus).`
+          `${fouler.lastName} reaches in; ${handler.lastName} makes ${made}/2 FTs (bonus).`
         );
         continue;
       }
       playByPlay.push(
-        `${primaryDefender.lastName} reaches in on ${handler.lastName}; ${handler.lastName} keeps the ball.`
+        `${fouler.lastName} reaches in on ${handler.lastName}; ${handler.lastName} keeps the ball.`
       );
     }
 
@@ -1881,7 +1920,10 @@ export function simulateGame(
       ) {
         boxScores[passer.id].assists += 1;
       }
-      const defenderFouls = (boxScores[matchupDefender.id].fouls ?? 0) + 1;
+      const defenderFouls = Math.min(
+        FOUL_OUT_COUNT,
+        (boxScores[matchupDefender.id].fouls ?? 0) + 1
+      );
       boxScores[matchupDefender.id].fouls = defenderFouls;
       addPoints(madeFTs);
       if (defenderFouls >= FOUL_OUT_COUNT) {
@@ -2021,7 +2063,12 @@ export function simulateGame(
   }
 
   for (const bs of Object.values(boxScores)) {
-    bs.minutes = Number(bs.minutes.toFixed(1));
+    const rawMinutes = bs.minutes;
+    let minutes = Number(rawMinutes.toFixed(1));
+    // A player who played a few seconds still gets credit for the game and
+    // his stats; keep him above zero minutes after rounding.
+    if (rawMinutes > 0 && minutes === 0) minutes = 0.1;
+    bs.minutes = minutes;
     bs.fatigueEnd = Number(bs.fatigueEnd.toFixed(1));
   }
 

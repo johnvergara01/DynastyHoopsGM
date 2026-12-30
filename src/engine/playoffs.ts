@@ -21,6 +21,33 @@ import {
 } from './types';
 
 export const SERIES_WINS_NEEDED = 4;
+
+/**
+ * Two-way players are removed from playoff rosters, so a listed starter who is
+ * no longer on the eligible roster must be replaced before tip-off. Keeps the
+ * remaining starters and fills open slots with the best available rotation
+ * players (minutes first, then overall).
+ */
+function playoffEligibleStarters(team: Team, roster: Player[]): Team {
+  const onRoster = new Set(roster.map((p) => p.id));
+  const kept = team.startingLineupIds.filter((id) => onRoster.has(id)).slice(0, 5);
+  if (kept.length === 5) {
+    return team.startingLineupIds.length === 5 && kept.every((id, i) => id === team.startingLineupIds[i])
+      ? team
+      : { ...team, startingLineupIds: kept };
+  }
+  const minutes = new Map(roster.map((p) => [p.id, p.rotationMinutes]));
+  const added = roster
+    .filter((p) => !kept.includes(p.id))
+    .sort(
+      (a, b) =>
+        (minutes.get(b.id) ?? 0) - (minutes.get(a.id) ?? 0) ||
+        b.ratings.overall - a.ratings.overall
+    )
+    .slice(0, 5 - kept.length)
+    .map((p) => p.id);
+  return { ...team, startingLineupIds: [...kept, ...added] };
+}
 const PLAYOFF_TEAMS_PER_CONFERENCE = 8;
 /** Play-in tournament (seeds 7-10) needs this many teams per conference. */
 const PLAY_IN_TEAMS_PER_CONFERENCE = 10;
@@ -441,8 +468,18 @@ export function simulatePlayoffDay(
               ),
             }
           : team;
-      const homeSimTeam = cpuSeriesTeam(homeTeam, homeProfile, awayProfile, awayTeam);
-      const awaySimTeam = cpuSeriesTeam(awayTeam, awayProfile, homeProfile, homeTeam);
+      const homeSimTeam = cpuSeriesTeam(
+        playoffEligibleStarters(homeTeam, homeAdjusted),
+        homeProfile,
+        awayProfile,
+        awayTeam
+      );
+      const awaySimTeam = cpuSeriesTeam(
+        playoffEligibleStarters(awayTeam, awayAdjusted),
+        awayProfile,
+        homeProfile,
+        homeTeam
+      );
       const sim = simulateGame(homeSimTeam, awaySimTeam, homeAdjusted, awayAdjusted);
       results[gameId] = sim;
       if (sim.injuries) allInjuries.push(...sim.injuries);
@@ -743,6 +780,10 @@ export function buildFinalsHistoryEntry(
     mvpName: '',
     mvpStatsLine: '',
     userRecord: userTeam ? `${userTeam.wins}-${userTeam.losses}` : '-',
+    teamRecords: Object.fromEntries(teams.map((t) => [t.id, `${t.wins}-${t.losses}`])),
+    teamPlayoffResults: Object.fromEntries(
+      teams.map((t) => [t.id, describeSeasonResult(playoffs, t.id)])
+    ),
     finalsMvpName: playoffs.finalsMvp?.name,
     finalsMvpStatsLine: playoffs.finalsMvp?.statsLine,
     userPlayoffResult: userTeam ? describeSeasonResult(playoffs, userTeam.id) : undefined,

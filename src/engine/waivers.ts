@@ -14,7 +14,7 @@ import {
   secondApronLine,
   waivePlayer,
 } from './gmActions';
-import { isTwoWayPlayer } from './twoWayRules';
+import { isTwoWayPlayer, MAX_TWO_WAY_PLAYERS } from './twoWayRules';
 import { addRotationMinutes } from './rotation';
 import { LeagueSnapshot, Player, Team, WaiverEntry } from './types';
 
@@ -165,7 +165,11 @@ export function claimWaiverPlayer(
     return { ok: false, error: 'The waiver window has already expired.' };
   }
   const roster = snapshot.players.filter((p) => p.teamId === snapshot.userTeamId);
-  if (roster.filter((p) => !isTwoWayPlayer(p)).length >= MAX_ROSTER_SIZE) {
+  if (isTwoWayPlayer(player)) {
+    if (roster.filter((p) => isTwoWayPlayer(p)).length >= MAX_TWO_WAY_PLAYERS) {
+      return { ok: false, error: `Two-way slots full (${MAX_TWO_WAY_PLAYERS} max).` };
+    }
+  } else if (roster.filter((p) => !isTwoWayPlayer(p)).length >= MAX_ROSTER_SIZE) {
     return { ok: false, error: `Roster full (${MAX_ROSTER_SIZE} max).` };
   }
 
@@ -284,11 +288,14 @@ export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult
   // players and teams for every entry and every team.
   const teamById = new Map(teams.map((t) => [t.id, t]));
   const rosterCountByTeam = new Map<string, number>();
+  const twoWayCountByTeam = new Map<string, number>();
   const payrollByTeam = new Map<string, number>();
   for (const p of players) {
     if (!p.teamId) continue;
     if (!isTwoWayPlayer(p)) {
       rosterCountByTeam.set(p.teamId, (rosterCountByTeam.get(p.teamId) ?? 0) + 1);
+    } else {
+      twoWayCountByTeam.set(p.teamId, (twoWayCountByTeam.get(p.teamId) ?? 0) + 1);
     }
     payrollByTeam.set(p.teamId, (payrollByTeam.get(p.teamId) ?? 0) + getContractCapHit(p.contract));
   }
@@ -324,7 +331,11 @@ export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult
         continue;
       }
       if (claimedToday.has(team.id)) continue;
-      if ((rosterCountByTeam.get(team.id) ?? 0) >= CPU_WAIVER_ROSTER_CAP) continue;
+      if (isTwoWayPlayer(player)) {
+        if ((twoWayCountByTeam.get(team.id) ?? 0) >= MAX_TWO_WAY_PLAYERS) continue;
+      } else if ((rosterCountByTeam.get(team.id) ?? 0) >= CPU_WAIVER_ROSTER_CAP) {
+        continue;
+      }
       // CPU teams claim with a plan: rebuilding teams take young upside,
       // contending teams add ready depth or fill a hole, and teams skip a
       // player who would only sit behind a young player at the same spot.
@@ -381,12 +392,13 @@ export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult
           continue;
         }
       }
+      const claimMinutes = addRotationMinutes(players, team.id, 8);
       players = players.map((p) =>
         p.id === entry.playerId
           ? {
               ...p,
               teamId: team.id,
-              rotationMinutes: 8,
+              rotationMinutes: claimMinutes,
               onWaivers: false,
               contract,
             }
@@ -420,7 +432,11 @@ export function processWaiversDay(snapshot: LeagueSnapshot): WaiverProcessResult
         }
       }
       teams = clearDeadMoney(teams, entry.playerId);
-      rosterCountByTeam.set(team.id, (rosterCountByTeam.get(team.id) ?? 0) + 1);
+      if (isTwoWayPlayer(player)) {
+        twoWayCountByTeam.set(team.id, (twoWayCountByTeam.get(team.id) ?? 0) + 1);
+      } else {
+        rosterCountByTeam.set(team.id, (rosterCountByTeam.get(team.id) ?? 0) + 1);
+      }
       payrollByTeam.set(team.id, (payrollByTeam.get(team.id) ?? 0) + charge);
       claimedToday.add(team.id);
       claimed = true;

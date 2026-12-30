@@ -2068,3 +2068,36 @@ test('pick swaps: a team that holds a swap right in a draft cannot grant another
   );
   assert.match(inDeal ?? '', /holds a swap right.*cannot grant/i);
 });
+
+test('evaluateTradeAcceptance: young high-upside player counts as a star back; a losing team cuts a veteran star price', () => {
+  const { teams, players, picks, seasonYear, salaryCap } = buildScenarioWorld();
+  // A 21-year-old 80 OVR wing with 90 potential counts as a comparable star back.
+  const rising = makePlayer({ id: 'rising', teamId: 'BOT', pos: 'SF', ovr: 80, age: 21, pot: 90, salaryM: 12, years: 4 });
+  const youngBack = evaluateTradeAcceptance(
+    'REB', ['rising'], ['bot-2027-1'], ['rebstar'], [], [...players, rising], teams, picks, seasonYear, salaryCap
+  );
+  assert.equal(youngBack.accepted, true, youngBack.reasons.join(' | '));
+  assert.deepEqual(youngBack.reasons, []);
+
+  // A 30-year-old star on a losing team after 40+ games asks for fair value + a future asset,
+  // not the full star premium.
+  const oldStar = makePlayer({ id: 'rebstar', teamId: 'REB', pos: 'SF', ovr: 89, age: 30, salaryM: 30, years: 3 });
+  const latePlayers = players.map((p) => (p.id === 'rebstar' ? oldStar : p));
+  const lateTeams = teams.map((t) => (t.id === 'REB' ? { ...t, wins: 12, losses: 50 } : t));
+  const lowball = evaluateTradeAcceptance(
+    'REB', ['min2'], ['ing-2027-1'], ['rebstar'], [], latePlayers, lateTeams, picks, seasonYear, salaryCap
+  );
+  assert.ok(lowball.reasons.some((r) => /veteran star on a losing team/.test(r)), lowball.reasons.join(' | '));
+  assert.ok(!lowball.reasons.some((r) => /need another star/.test(r)), lowball.reasons.join(' | '));
+  assert.equal(lowball.accepted, false);
+});
+
+test('evaluateTradeAcceptance: a clear win-now upgrade is not blocked by the direction check', () => {
+  const { teams, players, picks, seasonYear, salaryCap } = buildScenarioWorld();
+  const ingStar = makePlayer({ id: 'ingstar', teamId: 'ING', pos: 'SF', ovr: 88, age: 27, salaryM: 28, years: 3 });
+  const acc = evaluateTradeAcceptance(
+    'MIN', ['ingstar'], [], ['min2', 'min3'], [], [...players, ingStar], teams, picks, seasonYear, salaryCap
+  );
+  assert.equal(acc.accepted, true, acc.reasons.join(' | '));
+  assert.deepEqual(acc.reasons, []);
+});

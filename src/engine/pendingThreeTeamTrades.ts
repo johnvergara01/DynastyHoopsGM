@@ -1,5 +1,5 @@
 import { isHumanTeam } from './teamControl';
-import { syncDraftOrderWithPicks } from './draft';
+import { getTradeableDraftPicks, syncDraftOrderWithPicks } from './draft';
 import { getSeasonPhase } from './playoffs';
 import { isPastTradeDeadline } from './schedule';
 import { executeThreeTeamTrade, validateThreeTeamTrade, type ThreeTeamTradeInput } from './threeTeamTrades';
@@ -7,6 +7,14 @@ import type { LeagueSnapshot, PendingThreeTeamTrade } from './types';
 
 const closed = (s: LeagueSnapshot) =>
   getSeasonPhase(s) !== 'offseason' && isPastTradeDeadline(s.league, s.schedule);
+
+/** True when a proposal includes a pick that is no longer tradeable (its draft is over). */
+const hasStalePicks = (s: LeagueSnapshot, offer: PendingThreeTeamTrade) => {
+  const pickIds = offer.legs.flatMap((leg) => leg.pickIds);
+  if (pickIds.length === 0) return false;
+  const tradeable = new Set(getTradeableDraftPicks(s).map((fp) => fp.id));
+  return pickIds.some((id) => !tradeable.has(id));
+};
 
 export function submitThreeTeamProposal(
   s: LeagueSnapshot, input: ThreeTeamTradeInput, id: string, submittedAt: string
@@ -34,6 +42,9 @@ export function respondThreeTeamProposal(
     return { ok: false, error: 'Proposal not available to this team.' };
   }
   if (accept && closed(s)) return { ok: false, error: 'The trade deadline has passed.' };
+  if (accept && hasStalePicks(s, offer)) {
+    return { ok: false, error: 'A pick in this proposal is no longer tradeable.' };
+  }
   const queue = s.pendingThreeTeamTrades ?? [];
   return { ok: true, snapshot: { ...s, pendingThreeTeamTrades: accept
     ? queue.map((p) => p.id === id ? { ...p, approvedTeamIds: [...new Set([...p.approvedTeamIds, teamId])] } : p)
@@ -56,6 +67,8 @@ export function resolveThreeTeamProposals(s: LeagueSnapshot): LeagueSnapshot {
   const waiting: PendingThreeTeamTrade[] = [];
   for (const offer of [...queue].sort((a, b) => a.submittedAt.localeCompare(b.submittedAt) || a.id.localeCompare(b.id))) {
     if (closed(current) || offer.seasonYear !== current.league.seasonYear) continue;
+    // A proposal that still carries a pick from a finished draft can no longer run.
+    if (hasStalePicks(current, offer)) continue;
     const humanIds = offer.teamIds.filter((id) => isHumanTeam(current.teams.find((t) => t.id === id), ''));
     if (humanIds.some((id) => !offer.approvedTeamIds.includes(id))) {
       waiting.push(offer);
@@ -72,7 +85,7 @@ export function resolveThreeTeamProposals(s: LeagueSnapshot): LeagueSnapshot {
     current = syncDraftOrderWithPicks({
       ...current, ...result.data,
       tradeHistory: [{ id: `three-${offer.id}`, seasonYear: current.league.seasonYear, gameDay, summary, kind: 'three-team' as const }, ...(current.tradeHistory ?? [])].slice(0, 30),
-      news: [{ text: summary, seasonYear: current.league.seasonYear, gameDay }, ...(current.news ?? [])].slice(0, 60),
+      news: [{ text: summary, seasonYear: current.league.seasonYear, gameDay }, ...(current.news ?? [])].slice(0, 100),
     });
   }
   return { ...current, pendingThreeTeamTrades: waiting };

@@ -27,7 +27,7 @@ import type { DraftPickMarket, FutureDraftPick, PickProtection, Player, Team } f
 import { pickStateKey } from './pickStateKey';
 import { sanitizeTradeBlock } from './tradeBlock';
 import { isTwoWayPlayer, MAX_TWO_WAY_PLAYERS } from './twoWayRules';
-import { clampTeamRotationMinutes } from './rotation';
+import { clampTeamRotationMinutes, repairStartingLineup } from './rotation';
 
 const CAP = 140_000_000;
 
@@ -454,17 +454,7 @@ export function executeThreeTeamTrade(
         tradeExceptionAmount: grant > 0 ? Math.max(remaining, grant) : remaining,
       };
     }
-    const teamRoster = updatedPlayers
-      .filter((p) => p.teamId === t.id)
-      .sort((a, b) => b.ratings.overall - a.ratings.overall);
-    const validStarters = next.startingLineupIds.filter((id) =>
-      teamRoster.some((p) => p.id === id)
-    );
-    for (const candidate of teamRoster) {
-      if (validStarters.length >= 5) break;
-      if (!validStarters.includes(candidate.id)) validStarters.push(candidate.id);
-    }
-    return { ...next, startingLineupIds: validStarters };
+    return repairStartingLineup(next, updatedPlayers);
   });
 
   return {

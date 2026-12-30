@@ -22,16 +22,35 @@ export function tradeBlockPlayerIds(
   return team.tradeBlockIds.filter((id) => roster.has(id));
 }
 
-/** Drops trade-block ids for players who are no longer on each team's roster. */
+/**
+ * Drops per-team player references (trade-block ids and role promises) for
+ * players who are no longer on that team's roster.
+ */
 export function sanitizeTradeBlock(teams: Team[], players: Player[]): Team[] {
   let changed = false;
   const next = teams.map((t) => {
-    if (!t.tradeBlockIds) return t;
+    if (!t.tradeBlockIds?.length && !t.rolePromises?.length) return t;
     const roster = new Set(players.filter((p) => p.teamId === t.id).map((p) => p.id));
-    const kept = t.tradeBlockIds.filter((id) => roster.has(id));
-    if (kept.length === t.tradeBlockIds.length) return t;
+    const keptBlock = t.tradeBlockIds?.filter((id) => roster.has(id));
+    const keptPromises = t.rolePromises?.filter((promise) => roster.has(promise.playerId));
+    const blockChanged = Boolean(
+      t.tradeBlockIds && keptBlock && keptBlock.length !== t.tradeBlockIds.length
+    );
+    const promisesChanged = Boolean(
+      t.rolePromises && keptPromises && keptPromises.length !== t.rolePromises.length
+    );
+    if (!blockChanged && !promisesChanged) return t;
     changed = true;
-    return { ...t, tradeBlockIds: kept };
+    const copy: Team = { ...t };
+    if (blockChanged) {
+      if (keptBlock && keptBlock.length > 0) copy.tradeBlockIds = keptBlock;
+      else delete copy.tradeBlockIds;
+    }
+    if (promisesChanged) {
+      if (keptPromises && keptPromises.length > 0) copy.rolePromises = keptPromises;
+      else delete copy.rolePromises;
+    }
+    return copy;
   });
   return changed ? next : teams;
 }

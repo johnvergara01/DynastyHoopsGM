@@ -353,7 +353,11 @@ export async function pullLeagueFromCloud(
   leagueId: string,
   userTeamId: string,
   cacheLocally = true,
-  _opts?: { includeBoxScores?: boolean }
+  opts?: {
+    includeBoxScores?: boolean;
+    /** Local device prefs to keep (watchlist / read marker are not synced). */
+    localPrefs?: { watchlistIds?: string[]; newsSeenKey?: string };
+  }
 ): Promise<CloudPullResult> {
   if (!isSupabaseConfigured) {
     return { error: 'Supabase env vars not configured (running in local mode).', errorCode: 'unconfigured' };
@@ -395,7 +399,9 @@ export async function pullLeagueFromCloud(
     const snapshot = snapshotFromCloudRow(
       data as unknown as CloudLeagueRow,
       userTeamId,
-      new Date().toISOString()
+      new Date().toISOString(),
+      undefined,
+      opts?.localPrefs
     );
     // Ids from the side table win; fall back to whatever legacy inline
     // state_json.sharedBoxScores the row still carries.
@@ -994,7 +1000,14 @@ export async function checkAndAdvanceServerDays(
       if (push.conflict) {
         const pulled = await pullLeagueFromCloud(
           current.league.id,
-          current.userTeamId
+          current.userTeamId,
+          true,
+          {
+            localPrefs: {
+              watchlistIds: current.watchlistIds,
+              newsSeenKey: current.newsSeenKey,
+            },
+          }
         );
         if (pulled.snapshot) {
           // Cloud moved on — discard our simulated days and adopt the latest
@@ -1045,13 +1058,21 @@ export async function checkAndAdvanceServerDays(
         if (stored !== null) {
           // recentBoxes is only this device's last-120 — preserveIds keeps
           // the cloud's other games exempt from the prune and in box_ids.
-          void pushSharedBoxScores(
-            session.client,
-            current.league.id,
-            recentBoxes,
-            stored.length ? newBoxIds : undefined,
-            { preserveIds: stored }
-          ).catch(() => {});
+          // Upsert every local game the cloud id list does not have yet (not
+          // just this batch): a failed earlier push is retried here instead of
+          // leaving a permanently missing box score.
+          const upsertIds = stored.length
+            ? Object.keys(recentBoxes).filter((id) => !stored.includes(id))
+            : null;
+          if (upsertIds === null || upsertIds.length > 0) {
+            void pushSharedBoxScores(
+              session.client,
+              current.league.id,
+              recentBoxes,
+              upsertIds ?? undefined,
+              { preserveIds: stored }
+            ).catch(() => {});
+          }
         }
       }
     }
