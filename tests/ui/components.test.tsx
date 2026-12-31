@@ -36,7 +36,7 @@ describe('PlayerQuickView', () => {
     expect(screen.getByText(/Metro Dynamos · PG/)).toBeTruthy();
 
     await fireEvent.press(screen.getByText('Close'));
-    expect(onClose).toHaveBeenCalled();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 
   test('shows the VALUE box when debug valuations are on', async () => {
@@ -48,6 +48,8 @@ describe('PlayerQuickView', () => {
       theme: defaultTheme,
       highContrast: false,
       largeText: false,
+      compact: false,
+      teamAccent: true,
       haptics: true,
       colorBlind: false,
       showValuations: true,
@@ -61,6 +63,8 @@ describe('PlayerQuickView', () => {
       debugActionLog: false,
       setHighContrast: jest.fn(),
       setLargeText: jest.fn(),
+      setCompact: jest.fn(),
+      setTeamAccent: jest.fn(),
       setHaptics: jest.fn(),
       setColorBlind: jest.fn(),
       setShowValuations: jest.fn(),
@@ -148,7 +152,7 @@ describe('BoxScoreModal', () => {
     expect(screen.getByText('Q1 12:00 — Tip-off, Dynamos ball.')).toBeTruthy();
 
     await fireEvent.press(screen.getByText('Close'));
-    expect(onClose).toHaveBeenCalled();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 
   test('shows the archived message when there is no box score and it is not loading', async () => {

@@ -65,7 +65,6 @@ export function OnboardingModal({
       }
       onClose={onCancel ?? onDismiss}
       closeLabel="Close team selection"
-      animationType="fade"
       maxHeight="94%"
       showClose={false}
     >

@@ -8,10 +8,11 @@ import {
   View,
 } from 'react-native';
 import { DisplayText, Text } from '../components/AppText';
-import { Icon } from '../components/ui';
+import { Icon, PulseView, SoftGlow } from '../components/ui';
 import { getSeasonPhase, getTeamPlayoffStatus } from '../engine/playoffs';
 import type { LeagueSnapshot } from '../engine/types';
 import { withAlpha, type Theme } from '../theme';
+import { hapticSelection, hapticSuccess } from './haptics';
 
 export type MilestoneKind = 'champion' | 'playoffs' | 'eliminated' | 'missed';
 
@@ -94,6 +95,11 @@ export function MilestoneBanner({ milestone, onDismiss, theme }: MilestoneBanner
     if (!milestone) return;
     let stopped = false;
     let anim: Animated.CompositeAnimation | null = null;
+    if (milestone.kind === 'champion' || milestone.kind === 'playoffs') {
+      hapticSuccess();
+    } else {
+      hapticSelection();
+    }
     opacity.setValue(0);
     scale.setValue(0.94);
     const run = () => {
@@ -148,10 +154,23 @@ export function MilestoneBanner({ milestone, onDismiss, theme }: MilestoneBanner
           style={[styles.card, { opacity, transform: [{ scale }] }]}
           accessibilityLiveRegion="polite"
         >
+          {(milestone.kind === 'champion' || milestone.kind === 'playoffs') && (
+            <SoftGlow
+              color={accentColor}
+              size={190}
+              opacity={0.38}
+              style={styles.badgeGlow}
+            />
+          )}
           <View style={[styles.topStripe, { backgroundColor: accentColor }]} />
-          <View style={[styles.badge, { backgroundColor: withAlpha(accentColor, 0.16) }]}>
+          <PulseView
+            active={milestone.kind === 'champion' || milestone.kind === 'playoffs'}
+            maxScale={1.09}
+            duration={1000}
+            style={[styles.badge, { backgroundColor: withAlpha(accentColor, 0.16) }]}
+          >
             <Icon name={spec.icon} size={26} color={accentColor} />
-          </View>
+          </PulseView>
           <Text style={styles.eyebrow}>SEASON UPDATE</Text>
           <DisplayText style={[styles.title, { color: accentColor }]}>
             {milestone.title}
@@ -182,6 +201,7 @@ const makeStyles = (t: Theme) =>
       borderRadius: 18,
       borderWidth: 1,
       borderColor: t.border,
+      borderTopColor: t.mode === 'dark' ? withAlpha(t.text, 0.16) : t.border,
       paddingHorizontal: 20,
       paddingTop: 24,
       paddingBottom: 14,
@@ -206,6 +226,11 @@ const makeStyles = (t: Theme) =>
       alignItems: 'center',
       justifyContent: 'center',
       marginBottom: 2,
+    },
+    badgeGlow: {
+      top: -52,
+      left: '50%',
+      marginLeft: -95,
     },
     eyebrow: {
       color: t.textMuted,

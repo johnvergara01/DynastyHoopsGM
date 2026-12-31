@@ -8,7 +8,7 @@ import {
 } from 'react-native';
 import { useFonts, BebasNeue_400Regular } from '@expo-google-fonts/bebas-neue';
 import { DisplayText, Text } from './src/components/AppText';
-import { Icon, Reveal, Skeleton } from './src/components/ui';
+import { Icon, Reveal, ScreenSwap, Skeleton } from './src/components/ui';
 import { SettingsModal } from './src/components/SettingsModal';
 import { EMPTY_IDS, claimTeamForGm, releaseTeamClaim } from './src/app/teamClaims';
 import { AppSettingsModal, type SettingsCloudActions } from './src/app/AppSettingsModal';
@@ -20,6 +20,8 @@ import {
 } from './src/app/cloudAccessFlow';
 import { makeStyles } from './src/app/appStyles';
 import { MultiplayerActionInbox } from './src/components/MultiplayerActionInbox';
+import { QuickSearchModal, type QuickSearchScreen } from './src/components/QuickSearchModal';
+import { PlayerQuickView } from './src/components/PlayerQuickView';
 import { getMultiplayerActions } from './src/engine/multiplayerActions';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -82,6 +84,7 @@ import {
   LeagueNewsItem,
   LeagueSnapshot,
   PickProtection,
+  Player,
   Team,
   TeamStrategy,
   TradeHistoryEntry,
@@ -176,6 +179,11 @@ import {
 import { applyMinutesChange, applyMinutesChanges } from './src/app/lineupRules';
 import { hapticSelection, setHapticsEnabled } from './src/app/haptics';
 import { requestSimReminderPermission, syncSimReminder } from './src/app/localNotifications';
+import {
+  configureSmartNotifications,
+  notifySmartEvents,
+  requestSmartNotificationPermission,
+} from './src/app/smartNotifications';
 import { BusyOverlay } from './src/app/BusyOverlay';
 import {
   GameDaySplash,
@@ -251,6 +259,17 @@ export default function App() {
     source: 'local-clock',
   });
   const [activeTab, setActiveTab] = useState<TabKey>('hub');
+  const TAB_ORDER: Record<TabKey, number> = { hub: 0, roster: 1, trade: 2, league: 3 };
+  const previousTabRef = useRef<TabKey>(activeTab);
+  const tabDirection: -1 | 0 | 1 =
+    activeTab === previousTabRef.current
+      ? 0
+      : TAB_ORDER[activeTab] > TAB_ORDER[previousTabRef.current]
+        ? 1
+        : -1;
+  useEffect(() => {
+    previousTabRef.current = activeTab;
+  }, [activeTab]);
   // Bumped when a draft-push notification is tapped: LeagueScreen jumps to Draft.
   const [leagueDraftSignal, setLeagueDraftSignal] = useState(0);
   // Bumped when a News row links to a League segment (draft / playoffs).
@@ -281,6 +300,12 @@ export default function App() {
         } else if (kind === 'trade-offer' || kind === 'trade-proposal' || kind === 'three-team' || kind === 'deadline' || kind === 'trade-accepted' || kind === 'trade-declined') {
           setActiveTab('trade');
           setShowMainMenu(false);
+        } else if (kind === 'injury') {
+          setActiveTab('roster');
+          setShowMainMenu(false);
+        } else if (kind === 'sim-result') {
+          setActiveTab('hub');
+          setShowMainMenu(false);
         } else {
           return;
         }
@@ -295,6 +320,9 @@ export default function App() {
   }, [pushLeagueId, pushTeamId]);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchPlayer, setSearchPlayer] = useState<Player | null>(null);
+  const [rosterFocus, setRosterFocus] = useState<{ teamId: string; nonce: number } | null>(null);
   const [teamPickerNonce, setTeamPickerNonce] = useState(0);
   const [hubTourForceOpen, setHubTourForceOpen] = useState(false);
   const [tradeTarget, setTradeTarget] = useState<{
@@ -692,8 +720,13 @@ export default function App() {
       ? snapshot.teams.find((t) => t.id === snapshot.userTeamId)?.logo
       : undefined;
   const theme = useMemo(
-    () => buildTheme(resolvedThemeMode, userLogo, appSettings.highContrast),
-    [resolvedThemeMode, userLogo, appSettings.highContrast]
+    () =>
+      buildTheme(
+        resolvedThemeMode,
+        appSettings.teamAccent ? userLogo : null,
+        appSettings.highContrast
+      ),
+    [resolvedThemeMode, userLogo, appSettings.highContrast, appSettings.teamAccent]
   );
   const styles = useMemo(() => makeStyles(theme), [theme]);
 
@@ -1098,6 +1131,12 @@ export default function App() {
       dbg(
         `Sim: ${before.league.seasonYear} day ${before.league.currentGameDay} -> ${after.league.seasonYear} day ${after.league.currentGameDay}`
       );
+      if (
+        appSettingsRef.current.smartNotifications &&
+        !leagueSyncsToCloud(after)
+      ) {
+        void notifySmartEvents(before, after);
+      }
       // Any sim invalidates a pending undo from an earlier roster move.
       setUndoOffer(null);
       const userTeamId = after.userTeamId;
@@ -1538,9 +1577,18 @@ export default function App() {
   const simReminderKey = `${snapshot?.league.id ?? ''}:${snapshot?.league.nextSimTimestamp ?? ''}`;
   useEffect(() => {
     const local = Boolean(snapshot) && !leagueSyncsToCloud(snapshot);
-    void syncSimReminder(snapshot, local && appSettings.autoSimWhileAway);
+    const reminders = local && (appSettings.autoSimWhileAway || appSettings.smartNotifications);
+    void syncSimReminder(snapshot, reminders);
+    if (local && appSettings.smartNotifications) {
+      void configureSmartNotifications();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [simReminderKey, appSettings.autoSimWhileAway, snapshot?.league.id]);
+  }, [
+    simReminderKey,
+    appSettings.autoSimWhileAway,
+    appSettings.smartNotifications,
+    snapshot?.league.id,
+  ]);
 
   // Auto catch-up when the app returns to the foreground — the league
   // keeps simulating on the clock while you're away. Server-managed leagues
@@ -1587,6 +1635,12 @@ export default function App() {
             }
             if (checked.saveFailed) alertSaveFailed(checked.saveError);
             if (checked.daysSimulated > 0 && !checked.accessBlocked) {
+              if (
+                appSettingsRef.current.smartNotifications &&
+                !leagueSyncsToCloud(checked.snapshot)
+              ) {
+                void notifySmartEvents(snap, checked.snapshot);
+              }
               Alert.alert(
                 'Welcome back',
                 `Simulated ${checked.daysSimulated} game day${checked.daysSimulated === 1 ? '' : 's'} while you were away.`
@@ -1784,6 +1838,31 @@ export default function App() {
       }
     },
     [updateAppSetting, persist]
+  );
+
+  const handleToggleSmartNotifications = useCallback(
+    (value: boolean) => {
+      if (!value) {
+        updateAppSetting('smartNotifications', false);
+        return;
+      }
+      void requestSmartNotificationPermission().then((granted) => {
+        if (!granted) {
+          // Keep the setting off when permission is denied or revoked so the
+          // toggle matches what the app can actually deliver.
+          updateAppSetting('smartNotifications', false);
+          Alert.alert(
+            'Notifications off',
+            'Allow notifications for Dynasty Hoops GM in your device or browser settings to turn on smart alerts.'
+          );
+          return;
+        }
+        // The sim-reminder effect reacts to the setting change on its own.
+        updateAppSetting('smartNotifications', true);
+        void configureSmartNotifications();
+      });
+    },
+    [updateAppSetting]
   );
 
   // League alerts opt-in: store (or clear) this franchise's Expo token on the
@@ -2816,10 +2895,11 @@ export default function App() {
         minutes
       );
       if (!updated) return;
+      offerUndo(snapshot, 'Rotation updated');
       persist({ ...snapshot, players: updated });
       markStarterStep('lineup');
     },
-    [snapshot, persist, markStarterStep]
+    [snapshot, persist, markStarterStep, offerUndo]
   );
 
   const handleUpdateMinutesBulk = useCallback(
@@ -2831,10 +2911,11 @@ export default function App() {
         targets
       );
       if (!updated) return;
+      offerUndo(snapshot, 'Lineup updated');
       persist({ ...snapshot, players: updated });
       markStarterStep('lineup');
     },
-    [snapshot, persist, markStarterStep]
+    [snapshot, persist, markStarterStep, offerUndo]
   );
 
   const handleToggleWatchlist = useCallback(
@@ -2855,12 +2936,13 @@ export default function App() {
       if (!snapshot) return { ok: false, error: 'League not loaded.' };
       const res = toggleStarter(playerId, snapshot.userTeamId, snapshot.teams);
       if (res.ok && res.data) {
+        offerUndo(snapshot, 'Lineup updated');
         persist({ ...snapshot, teams: res.data });
         markStarterStep('lineup');
       }
       return { ok: res.ok, error: res.error };
     },
-    [snapshot, persist, markStarterStep]
+    [snapshot, persist, markStarterStep, offerUndo]
   );
 
   const handleDismissOnboarding = useCallback(() => {
@@ -2905,6 +2987,7 @@ export default function App() {
     const userTeam = snapshot.teams.find((t) => t.id === snapshot.userTeamId);
     if (!userTeam) return;
     const optimized = optimizeTeamLineupAndRotation(userTeam, snapshot.players);
+    offerUndo(snapshot, 'Lineup optimized');
     persist({
       ...snapshot,
       teams: snapshot.teams.map((t) =>
@@ -2913,7 +2996,7 @@ export default function App() {
       players: optimized.players,
     });
     markStarterStep('lineup');
-  }, [snapshot, persist, markStarterStep]);
+  }, [snapshot, persist, markStarterStep, offerUndo]);
 
   const handleUpdateTeamStrategy = useCallback(
     (patch: Partial<TeamStrategy>) => {
@@ -3348,6 +3431,8 @@ export default function App() {
       theme,
       highContrast: appSettings.highContrast,
       largeText: appSettings.largeText,
+      compact: appSettings.compact,
+      teamAccent: appSettings.teamAccent,
       haptics: appSettings.haptics,
       colorBlind: appSettings.colorBlind,
       showValuations: appSettings.showValuations,
@@ -3361,6 +3446,8 @@ export default function App() {
       debugActionLog: appSettings.debugActionLog,
       setHighContrast: (v: boolean) => updateAppSetting('highContrast', v),
       setLargeText: (v: boolean) => updateAppSetting('largeText', v),
+      setCompact: (v: boolean) => updateAppSetting('compact', v),
+      setTeamAccent: (v: boolean) => updateAppSetting('teamAccent', v),
       setHaptics: (v: boolean) => updateAppSetting('haptics', v),
       setColorBlind: (v: boolean) => updateAppSetting('colorBlind', v),
       setShowValuations: (v: boolean) => updateAppSetting('showValuations', v),
@@ -3508,6 +3595,8 @@ export default function App() {
         onToggleStopOnEvents: (v) => updateAppSetting('stopSimOnEvents', v),
         autoSimAway: appSettings.autoSimWhileAway,
         onToggleAutoSimAway: handleToggleAutoSimAway,
+        smartNotifications: appSettings.smartNotifications,
+        onToggleSmartNotifications: handleToggleSmartNotifications,
         onSimIntervalChange: handleSimIntervalChange,
         lastLocalSaveAt,
       }}
@@ -3575,7 +3664,7 @@ export default function App() {
               onOpen={(destination) => setActiveTab(destination)}
             />
           )}
-          <Reveal key={activeTab} style={styles.tabReveal}>
+          <ScreenSwap key={activeTab} direction={tabDirection} style={styles.tabReveal}>
           {activeTab === 'hub' && phase === 'offseason' && snapshot.offseason ? (
             <OffseasonTab
               snapshot={snapshot}
@@ -3683,6 +3772,8 @@ export default function App() {
               schedule={snapshot.schedule}
               playoffs={snapshot.playoffs}
               onLoadBoxScore={handleLoadBoxScore}
+              focusTeamId={rosterFocus?.teamId}
+              focusTeamSignal={rosterFocus?.nonce}
             />
           )}
 
@@ -3698,6 +3789,7 @@ export default function App() {
               draftSignal={leagueDraftSignal}
               onNavigateNews={handleNewsNavigate}
               jump={leagueJump}
+              onRefresh={handleSyncServer}
             />
           )}
 
@@ -3755,7 +3847,7 @@ export default function App() {
               onWithdrawUserTrade={handleWithdrawUserTrade}
             />
           )}
-          </Reveal>
+          </ScreenSwap>
         </View>
 
         <TabBar
@@ -3769,6 +3861,8 @@ export default function App() {
             if (key === 'league') markStarterStep('league');
             hapticSelection();
           }}
+          onOpenSearch={() => setSearchOpen(true)}
+          compact={appSettings.compact}
           theme={theme}
         />
 
@@ -3826,6 +3920,54 @@ export default function App() {
           }}
         />
         {settingsModal}
+        {searchOpen && (
+          <QuickSearchModal
+            visible={searchOpen}
+            players={snapshot.players}
+            teams={snapshot.teams}
+            userTeamId={snapshot.userTeamId}
+            onClose={() => setSearchOpen(false)}
+            onSelectPlayer={(player) => setSearchPlayer(player)}
+            onSelectTeam={(team) => {
+              setTradeTarget(null);
+              setLeagueJump(undefined);
+              setRosterFocus({ teamId: team.id, nonce: Date.now() });
+              setActiveTab('roster');
+            }}
+            onSelectScreen={(screen: QuickSearchScreen) => {
+              if (screen === 'settings') {
+                setSettingsOpen(true);
+                return;
+              }
+              if (screen === 'sync') {
+                void handleSyncServer();
+                return;
+              }
+              if (
+                screen === 'standings' ||
+                screen === 'schedule' ||
+                screen === 'draft' ||
+                screen === 'playoffs'
+              ) {
+                setTradeTarget(null);
+                setActiveTab('league');
+                setLeagueJump({ seg: screen, nonce: Date.now() });
+                return;
+              }
+              if (screen !== 'trade') setTradeTarget(null);
+              setLeagueJump(undefined);
+              setActiveTab(screen);
+              if (screen === 'league') markStarterStep('league');
+            }}
+          />
+        )}
+        {searchPlayer && (
+          <PlayerQuickView
+            player={searchPlayer}
+            teams={snapshot.teams}
+            onClose={() => setSearchPlayer(null)}
+          />
+        )}
       </SafeAreaView>
     </SafeAreaProvider>
     </ThemeContext.Provider>

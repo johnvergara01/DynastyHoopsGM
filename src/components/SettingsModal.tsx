@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Platform,
   ScrollView,
@@ -23,6 +24,7 @@ import { Text } from './AppText';
 import { DraftPushSetup } from './DraftPushSetup';
 import { BackupRestoreModal } from './BackupRestoreModal';
 import { HowToPlayModal } from './HowToPlayModal';
+import { LeagueInviteModal } from './LeagueInviteModal';
 import { TeamLogo } from './TeamLogo';
 import { Button, Chip, Icon, type IconName, ModalShell, SectionLabel } from './ui';
 
@@ -72,6 +74,9 @@ interface SettingsModalProps {
   /** Local mode: sim missed game days while away (always on for cloud leagues) */
   autoSimAway?: boolean;
   onToggleAutoSimAway?: (value: boolean) => void;
+  /** Local phone alerts for trade offers, injuries, sim results and next game. */
+  smartNotifications?: boolean;
+  onToggleSmartNotifications?: (value: boolean) => void;
   /** Local leagues: hours between automatic sim days when Sim while away is on. */
   onSimIntervalHours?: (hours: number) => void;
   /** Closes settings and replays the Hub walkthrough. */
@@ -92,7 +97,7 @@ interface SettingsModalProps {
   fromMainMenu?: boolean;
 }
 
-type Panel = 'settings' | 'help' | 'intro' | 'teams';
+type Panel = 'settings' | 'help' | 'intro' | 'teams' | 'invite';
 
 const MONTH_NAMES = [
   'Jan',
@@ -150,6 +155,8 @@ export function SettingsModal({
   onToggleStopOnEvents,
   autoSimAway = false,
   onToggleAutoSimAway,
+  smartNotifications = false,
+  onToggleSmartNotifications,
   onSimIntervalHours,
   onReplayHubTour,
   onRestoreSnapshot,
@@ -167,6 +174,8 @@ export function SettingsModal({
     setMode,
     highContrast,
     largeText,
+    compact,
+    teamAccent,
     haptics,
     colorBlind,
     showValuations,
@@ -180,6 +189,8 @@ export function SettingsModal({
     debugActionLog,
     setHighContrast,
     setLargeText,
+    setCompact,
+    setTeamAccent,
     setHaptics,
     setColorBlind,
     setShowValuations,
@@ -361,7 +372,7 @@ export function SettingsModal({
     icon: IconName,
     label: string,
     onPress: () => void,
-    opts: { disabled?: boolean; a11yLabel?: string; first?: boolean } = {}
+    opts: { disabled?: boolean; a11yLabel?: string; first?: boolean; loading?: boolean } = {}
   ) => (
     <TouchableOpacity
       style={[
@@ -377,9 +388,13 @@ export function SettingsModal({
       }}
       accessibilityRole="button"
       accessibilityLabel={opts.a11yLabel ?? label}
-      accessibilityState={{ disabled: Boolean(opts.disabled) }}
+      accessibilityState={{ disabled: Boolean(opts.disabled), busy: Boolean(opts.loading) }}
     >
-      <Icon name={icon} size={16} color={theme.textMuted} />
+      {opts.loading ? (
+        <ActivityIndicator size="small" color={theme.textMuted} />
+      ) : (
+        <Icon name={icon} size={16} color={theme.textMuted} />
+      )}
       <Text style={styles.actionItemLabel} numberOfLines={1}>
         {label}
       </Text>
@@ -399,7 +414,6 @@ export function SettingsModal({
         title="Settings"
         onClose={handleSettingsClose}
         closeLabel="Close settings"
-        animationType="fade"
         cardStyle={styles.modalGap}
       >
         <ScrollView
@@ -435,6 +449,18 @@ export function SettingsModal({
             largeText,
             setLargeText,
             'Scales in-game text to 115%.'
+          )}
+          {settingToggle(
+            'Team accent colors',
+            teamAccent,
+            setTeamAccent,
+            'Uses your franchise colors for highlights. Turn off for gold.'
+          )}
+          {settingToggle(
+            'Compact layout',
+            compact,
+            setCompact,
+            'Tighter cards, buttons, chips, and tabs.'
           )}
           {settingToggle(
             'Color-blind friendly labels',
@@ -485,6 +511,15 @@ export function SettingsModal({
               stopOnEvents,
               onToggleStopOnEvents,
               'Stops long sims on trade offers, trade deadline, playoffs or season-ending injuries.'
+            )}
+          {showGameSettings &&
+            !leagueCloud &&
+            onToggleSmartNotifications &&
+            settingToggle(
+              'Smart notifications',
+              smartNotifications,
+              onToggleSmartNotifications,
+              'Phone alerts for trade offers, injuries, sim results and your next game.'
             )}
 
           {sectionHead('star', 'FEEDBACK')}
@@ -561,6 +596,7 @@ export function SettingsModal({
                 disabled: !hasLeague || isSyncing,
                 a11yLabel: 'Sync server',
                 first: true,
+                loading: isSyncing,
               })}
             {!leagueCloud &&
               actionItem('download', 'Backup & restore', () => setBackupOpen(true), {
@@ -719,6 +755,9 @@ export function SettingsModal({
                         {actionItem('share', 'Share league code', handleShareLeague, {
                           a11yLabel: 'Share league code',
                           first: true,
+                        })}
+                        {actionItem('qr', 'Show invite QR', () => setPanel('invite'), {
+                          a11yLabel: 'Show invite QR code',
                         })}
                       </View>
                       <Text style={styles.hint}>{MODE_COPY.shareHint}</Text>
@@ -995,13 +1034,21 @@ export function SettingsModal({
         />
       )}
 
+      {panel === 'invite' && visible && (
+        <LeagueInviteModal
+          visible={visible && panel === 'invite'}
+          leagueId={snapshot.league.id}
+          onClose={() => setPanel('settings')}
+          onShare={handleShareLeague}
+        />
+      )}
+
       {panel === 'intro' && (
         <ModalShell
           visible={visible && panel === 'intro'}
           title="Intro Tips"
           onClose={() => setPanel('settings')}
           closeLabel="Close intro tips"
-          animationType="fade"
           cardStyle={styles.modalGap}
         >
           <ScrollView style={styles.settingsScroll}>
@@ -1023,7 +1070,6 @@ export function SettingsModal({
           title="Select Your Franchise"
           onClose={() => setPanel('settings')}
           closeLabel="Close team selection"
-          animationType="slide"
           variant="sheet"
           cardStyle={styles.modalGap}
         >

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Text } from './AppText';
 import { BoxScoreModal } from './BoxScoreModal';
+import { Sparkline } from './charts';
 import { EmptyState } from './ui';
 import { GameSimulationResult } from '../engine/simulateGame';
 import {
@@ -163,6 +164,29 @@ export function PlayerGameLog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visibleGames.map((g) => g.gameId).join(','), onLoadBoxScore]);
 
+  const trend = useMemo(() => {
+    const points: number[] = [];
+    const ratings: number[] = [];
+    for (const g of [...visibleGames].reverse()) {
+      const line = boxes[g.gameId]?.boxScores[player.id];
+      if (!line || line.minutes <= 0) continue;
+      points.push(line.points);
+      ratings.push(
+        Math.round(
+          line.points +
+            line.rebounds * 1.2 +
+            line.assists * 1.5 +
+            line.steals * 2 +
+            line.blocks * 2 -
+            line.turnovers * 0.8
+        )
+      );
+    }
+    return { points: points.slice(-12), ratings: ratings.slice(-12) };
+  }, [visibleGames, boxes, player.id]);
+  const avg = (values: number[]) =>
+    values.length > 0 ? values.reduce((sum, v) => sum + v, 0) / values.length : 0;
+
   if (!teamId || !team) {
     return (
       <EmptyState
@@ -189,6 +213,50 @@ export function PlayerGameLog({
 
   return (
     <View>
+      <View style={styles.trendCard}>
+        <View style={styles.trendHeader}>
+          <Text style={styles.trendTitle}>SEASON TREND</Text>
+          <Text style={styles.trendMeta}>
+            {player.seasonStats.gamesPlayed} GP · OVR {player.ratings.overall}
+          </Text>
+        </View>
+        <View style={styles.trendRow}>
+          <View style={styles.trendTile}>
+            <Text style={styles.trendLabel}>SCORING (PTS)</Text>
+            {trend.points.length > 1 ? (
+              <Sparkline
+                values={trend.points}
+                width={128}
+                height={32}
+                color={theme.accent}
+                accessibilityLabel="Recent scoring trend"
+              />
+            ) : (
+              <Text style={styles.trendEmpty}>Appears as games load</Text>
+            )}
+            <Text style={styles.trendValue}>
+              {trend.points.length > 0 ? `${avg(trend.points).toFixed(1)} avg` : '—'}
+            </Text>
+          </View>
+          <View style={styles.trendTile}>
+            <Text style={styles.trendLabel}>GAME RATING</Text>
+            {trend.ratings.length > 1 ? (
+              <Sparkline
+                values={trend.ratings}
+                width={128}
+                height={32}
+                color={theme.goldLight}
+                accessibilityLabel="Recent game rating trend"
+              />
+            ) : (
+              <Text style={styles.trendEmpty}>Appears as games load</Text>
+            )}
+            <Text style={styles.trendValue}>
+              {trend.ratings.length > 0 ? `${avg(trend.ratings).toFixed(1)} avg` : '—'}
+            </Text>
+          </View>
+        </View>
+      </View>
       <ScrollView
         horizontal
         nestedScrollEnabled
@@ -339,6 +407,37 @@ export function PlayerGameLog({
 
 const makeStyles = (t: Theme) =>
   StyleSheet.create({
+    trendCard: {
+      backgroundColor: withAlpha(t.inset, 0.75),
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: t.borderSoft,
+      padding: 10,
+      gap: 8,
+      marginBottom: 10,
+    },
+    trendHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    trendTitle: { ...TYPE.small, color: t.textMuted, fontWeight: '800', letterSpacing: 0.8 },
+    trendMeta: {
+      ...TYPE.small,
+      color: t.textDim,
+      fontVariant: ['tabular-nums'],
+    },
+    trendRow: { flexDirection: 'row', gap: 10 },
+    trendTile: { flex: 1, gap: 4 },
+    trendLabel: { ...TYPE.small, color: t.textDim, fontSize: 10, fontWeight: '800' },
+    trendValue: {
+      ...TYPE.meta,
+      color: t.text,
+      fontWeight: '800',
+      fontVariant: ['tabular-nums'],
+    },
+    trendEmpty: { ...TYPE.small, color: t.textDim, fontSize: 10 },
     tableScrollContent: { paddingBottom: 2 },
     tableInner: { width: 440 },
     headerRow: {

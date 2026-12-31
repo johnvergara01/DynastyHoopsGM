@@ -43,4 +43,27 @@ export const makeCompareStyles = (t: Theme) => StyleSheet.create({
     textAlign: 'center',
   },
   cmpWin: { color: t.success },
+  cmpTrendHeader: { marginTop: 8, borderBottomWidth: 2, borderBottomColor: t.textFaint },
+  cmpTrendHeadCell: {
+    color: t.textMuted,
+    fontSize: 10,
+    fontWeight: '800',
+    width: 130,
+    textAlign: 'center',
+    letterSpacing: 0.4,
+  },
+  cmpTrendCell: {
+    width: 130,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    paddingHorizontal: 6,
+  },
+  cmpTrendEmpty: { color: t.textDim, fontSize: 12, fontWeight: '700' },
+  cmpTrendAvg: {
+    color: t.textBody,
+    fontSize: 10,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
 });

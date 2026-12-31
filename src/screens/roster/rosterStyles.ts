@@ -7,6 +7,8 @@ export const makeStyles = (t: Theme) => StyleSheet.create({
     backgroundColor: t.bg,
   },
   banner: {
+    position: 'relative',
+    overflow: 'hidden',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -43,6 +45,14 @@ export const makeStyles = (t: Theme) => StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
+  bannerLogoWrap: {
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  bannerLogoGlow: { top: -22, left: -22 },
   bannerTextColumn: {
     flex: 1,
     minWidth: 0,
@@ -57,6 +67,7 @@ export const makeStyles = (t: Theme) => StyleSheet.create({
     fontSize: 12,
     lineHeight: 16,
     marginTop: 2,
+    fontVariant: ['tabular-nums'],
   },
   capDetailsWrap: {
     marginHorizontal: 12,
@@ -95,6 +106,7 @@ export const makeStyles = (t: Theme) => StyleSheet.create({
     padding: 10,
     borderWidth: 1,
     borderColor: t.border,
+    borderTopColor: t.mode === 'dark' ? withAlpha(t.text, 0.14) : t.border,
     gap: 8,
     shadowColor: t.cardShadow.color,
     shadowOpacity: t.cardShadow.opacity,
@@ -647,6 +659,13 @@ export const makeStyles = (t: Theme) => StyleSheet.create({
     textAlign: 'center',
     fontVariant: ['tabular-nums'],
   },
+  growthText: {
+    fontSize: 9,
+    fontWeight: '800',
+    textAlign: 'center',
+    marginTop: 1,
+    fontVariant: ['tabular-nums'],
+  },
   tableSkeleton: {
     padding: 12,
   },
@@ -830,6 +849,11 @@ export const makeStyles = (t: Theme) => StyleSheet.create({
     fontSize: 11,
     fontWeight: '900',
     letterSpacing: 1,
+    marginTop: 2,
+  },
+  detailGrowth: {
+    fontSize: 10,
+    fontWeight: '700',
     marginTop: 2,
   },
   attributesWrap: {
@@ -1023,6 +1047,13 @@ export const makeStyles = (t: Theme) => StyleSheet.create({
     lineHeight: 15,
     marginTop: 10,
   },
+  finderPresetRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 8,
+  },
+  finderPresetChip: { minHeight: 30, paddingVertical: 4, paddingHorizontal: 10 },
   finderScroll: { flexShrink: 1, maxHeight: 480 },
   finderResults: { gap: 8, paddingBottom: 4 },
   finderHint: { color: t.textMuted, fontSize: 13 },

@@ -2,7 +2,8 @@ import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { DisplayText, Text } from '../components/AppText';
 import { BoxScoreModal } from '../components/BoxScoreModal';
-import { Card, Chip, EmptyState, Icon, ModalShell } from '../components/ui';
+import { ShareCardModal } from '../components/ShareCardModal';
+import { Button, Card, Chip, EmptyState, Icon, ModalShell } from '../components/ui';
 import { TeamLogo } from '../components/TeamLogo';
 import { hapticSelection } from '../app/haptics';
 import {
@@ -16,6 +17,7 @@ import {
 } from '../engine/playoffs';
 import { GameSimulationResult } from '../engine/simulateGame';
 import { LeagueSnapshot, PlayoffGame, PlayoffSeries, Team } from '../engine/types';
+import { buildPlayoffBracketCard } from '../utils/shareCards';
 import { Theme, TYPE, useTheme, withAlpha } from '../theme';
 
 interface PlayoffsScreenProps {
@@ -206,7 +208,9 @@ export function PlayoffsScreen({
   const [inspectedGame, setInspectedGame] = useState<PlayoffGame | null>(null);
   const [inspectedBox, setInspectedBox] = useState<GameSimulationResult | undefined>();
   const [boxLoading, setBoxLoading] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const inspectSeq = useRef(0);
+  const shareCard = useMemo(() => buildPlayoffBracketCard(snapshot), [snapshot]);
 
   // Fetch the tapped game's box score on demand
   const inspectGame = useCallback(
@@ -643,6 +647,22 @@ export function PlayoffsScreen({
         </View>
       )}
 
+      {playoffs.series.length > 0 && (
+        <View style={styles.shareRow}>
+          <Button
+            label="Share bracket"
+            icon="share"
+            variant="secondary"
+            onPress={() => {
+              hapticSelection();
+              setShareOpen(true);
+            }}
+            style={styles.shareBtn}
+            accessibilityLabel="Share playoff bracket"
+          />
+        </View>
+      )}
+
       <ScrollView contentContainerStyle={styles.scrollContent}>
         {playoffs.series.length === 0 && (
           <EmptyState
@@ -671,6 +691,13 @@ export function PlayoffsScreen({
         players={snapshot.players}
         onClose={closeInspect}
       />
+      {shareOpen && (
+        <ShareCardModal
+          visible={shareOpen}
+          card={shareCard}
+          onClose={() => setShareOpen(false)}
+        />
+      )}
     </View>
   );
 }
@@ -693,6 +720,14 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   tabChip: { flex: 1, borderRadius: 10 },
   statChip: { flex: 1, borderRadius: 10 },
+  shareRow: {
+    width: '100%',
+    maxWidth: 820,
+    alignSelf: 'center',
+    alignItems: 'flex-end',
+    marginBottom: 8,
+  },
+  shareBtn: { minHeight: 34, paddingVertical: 6, paddingHorizontal: 12 },
 
   banner: {
     borderRadius: 8,

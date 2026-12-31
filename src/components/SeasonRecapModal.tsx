@@ -1,11 +1,14 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
+import { hapticSelection } from '../app/haptics';
 import { describeSeasonResult } from '../engine/playoffs';
 import type { LeagueSnapshot, Player, SeasonGoal, Team } from '../engine/types';
 import { Theme, TYPE, useTheme, withAlpha } from '../theme';
 import { DisplayText, Text } from './AppText';
 import { TeamLogo } from './TeamLogo';
 import { Button, Card, Icon, IconName, ModalShell, SectionLabel } from './ui';
+import { ShareCardModal } from './ShareCardModal';
+import { buildSeasonRecapCard } from '../utils/shareCards';
 
 interface SeasonRecapModalProps {
   visible: boolean;
@@ -67,6 +70,8 @@ function buildLeaders(snapshot: LeagueSnapshot): LeaderGroup[] {
 export function SeasonRecapModal({ visible, onClose, snapshot }: SeasonRecapModalProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
+  const [shareOpen, setShareOpen] = useState(false);
+  const shareCard = useMemo(() => buildSeasonRecapCard(snapshot), [snapshot]);
 
   const {
     seasonYear,
@@ -171,6 +176,7 @@ export function SeasonRecapModal({ visible, onClose, snapshot }: SeasonRecapModa
   }, [snapshot]);
 
   return (
+    <>
     <ModalShell
       visible={visible}
       onClose={onClose}
@@ -355,12 +361,30 @@ export function SeasonRecapModal({ visible, onClose, snapshot }: SeasonRecapModa
 
         <Button
           variant="secondary"
+          icon="share"
+          label="Share recap card"
+          onPress={() => {
+            hapticSelection();
+            setShareOpen(true);
+          }}
+          accessibilityLabel="Share season recap card"
+        />
+        <Button
+          variant="secondary"
           label="Close Recap"
           onPress={onClose}
           accessibilityLabel="Close Season Recap"
         />
       </ScrollView>
     </ModalShell>
+    {shareOpen && (
+      <ShareCardModal
+        visible={shareOpen}
+        card={shareCard}
+        onClose={() => setShareOpen(false)}
+      />
+    )}
+    </>
   );
 }
 

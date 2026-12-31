@@ -2,16 +2,21 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AccessibilityInfo,
   Animated,
+  Easing,
   Modal,
   Pressable,
   StyleSheet,
   View,
+  type StyleProp,
+  type TextStyle,
 } from 'react-native';
 import { DisplayText, Text } from '../components/AppText';
 import { Icon } from '../components/ui';
 import { TeamLogo } from '../components/TeamLogo';
 import type { Team } from '../engine/types';
 import { useTheme, withAlpha, type Theme } from '../theme';
+import { hapticSelection, hapticSuccess } from './haptics';
+import { useReducedMotion } from '../components/menuBackgroundShared';
 
 export interface GameSplashResult {
   gameDay: number;
@@ -37,19 +42,61 @@ interface GameDaySplashProps {
   theme: Theme;
 }
 
+/** Counts a score up from zero; reduced motion shows the final number at once. */
+function CountUpScore({ value, style }: { value: number; style?: StyleProp<TextStyle> }) {
+  const reduced = useReducedMotion();
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    if (reduced) return;
+    let frame = 0;
+    let cancelled = false;
+    const startedAt = Date.now();
+    const tick = () => {
+      if (cancelled) return;
+      const progress = Math.min(1, (Date.now() - startedAt) / 520);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      setShown(Math.round(value * eased));
+      if (progress < 1) {
+        frame = requestAnimationFrame(tick);
+      }
+    };
+    frame = requestAnimationFrame(tick);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
+  }, [value, reduced]);
+  return (
+    <DisplayText style={style} accessibilityLabel={String(value)}>
+      {reduced ? value : shown}
+    </DisplayText>
+  );
+}
+
 /** Short result splash shown after simming when the user's team played. */
 export function GameDaySplash({ data, onDismiss, theme }: GameDaySplashProps) {
   const { colorBlind } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [opacity] = useState(() => new Animated.Value(0));
   const [scale] = useState(() => new Animated.Value(0.92));
+  const [glowOpacity] = useState(() => new Animated.Value(0.35));
+  const [glowScale] = useState(() => new Animated.Value(0.96));
+
+  const hasRecap = (data?.recap?.length ?? 0) > 1;
+  const userIsHome = data ? data.home.id === data.userTeamId : false;
+  const userScore = data ? (userIsHome ? data.homeScore : data.awayScore) : 0;
+  const oppScore = data ? (userIsHome ? data.awayScore : data.homeScore) : 0;
+  const isWin = Boolean(data) && userScore > oppScore;
 
   useEffect(() => {
     if (!data) return;
     let stopped = false;
     let anim: Animated.CompositeAnimation | null = null;
+    let glowLoop: Animated.CompositeAnimation | null = null;
     opacity.setValue(0);
     scale.setValue(0.92);
+    if (isWin) hapticSuccess();
+    else hapticSelection();
     const run = () => {
       anim = Animated.parallel([
         Animated.timing(opacity, { toValue: 1, duration: 170, useNativeDriver: true }),
@@ -61,6 +108,43 @@ export function GameDaySplash({ data, onDismiss, theme }: GameDaySplashProps) {
         }),
       ]);
       anim.start();
+      if (isWin) {
+        glowOpacity.setValue(0.35);
+        glowScale.setValue(0.96);
+        glowLoop = Animated.loop(
+          Animated.parallel([
+            Animated.sequence([
+              Animated.timing(glowOpacity, {
+                toValue: 0.75,
+                duration: 700,
+                easing: Easing.inOut(Easing.ease),
+                useNativeDriver: true,
+              }),
+              Animated.timing(glowOpacity, {
+                toValue: 0.35,
+                duration: 700,
+                easing: Easing.inOut(Easing.ease),
+                useNativeDriver: true,
+              }),
+            ]),
+            Animated.sequence([
+              Animated.timing(glowScale, {
+                toValue: 1.08,
+                duration: 700,
+                easing: Easing.inOut(Easing.ease),
+                useNativeDriver: true,
+              }),
+              Animated.timing(glowScale, {
+                toValue: 0.96,
+                duration: 700,
+                easing: Easing.inOut(Easing.ease),
+                useNativeDriver: true,
+              }),
+            ]),
+          ])
+        );
+        glowLoop.start();
+      }
     };
     AccessibilityInfo.isReduceMotionEnabled()
       .then((reduced) => {
@@ -68,6 +152,8 @@ export function GameDaySplash({ data, onDismiss, theme }: GameDaySplashProps) {
         if (reduced) {
           opacity.setValue(1);
           scale.setValue(1);
+          glowOpacity.setValue(0.55);
+          glowScale.setValue(1);
         } else {
           run();
         }
@@ -77,7 +163,6 @@ export function GameDaySplash({ data, onDismiss, theme }: GameDaySplashProps) {
       });
     // A multi-game recap stays until the user taps it; a single result
     // dismisses on its own after a short beat.
-    const hasRecap = (data.recap?.length ?? 0) > 1;
     const timer = hasRecap
       ? null
       : setTimeout(() => {
@@ -86,15 +171,13 @@ export function GameDaySplash({ data, onDismiss, theme }: GameDaySplashProps) {
     return () => {
       stopped = true;
       anim?.stop();
+      glowLoop?.stop();
       if (timer !== null) clearTimeout(timer);
     };
-  }, [data, onDismiss, opacity, scale]);
+  }, [data, hasRecap, isWin, onDismiss, opacity, scale, glowOpacity, glowScale]);
 
   if (!data) return null;
   const { away, home, awayScore, homeScore, userTeamId } = data;
-  const userIsHome = home.id === userTeamId;
-  const userScore = userIsHome ? homeScore : awayScore;
-  const oppScore = userIsHome ? awayScore : homeScore;
   const outcome = userScore === oppScore ? 'tie' : userScore > oppScore ? 'win' : 'loss';
   const outcomeLabel = outcome === 'win' ? 'WIN' : outcome === 'loss' ? 'LOSS' : 'FINAL';
   const outcomeColor =
@@ -121,6 +204,19 @@ export function GameDaySplash({ data, onDismiss, theme }: GameDaySplashProps) {
         }
       >
         <Animated.View style={[styles.card, { opacity, transform: [{ scale }] }]}>
+          {isWin && (
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                styles.winGlow,
+                {
+                  backgroundColor: withAlpha(theme.success, 0.24),
+                  opacity: glowOpacity,
+                  transform: [{ scale: glowScale }],
+                },
+              ]}
+            />
+          )}
           <View style={[styles.topStripe, { backgroundColor: outcomeColor }]} />
           <View style={styles.tagRow}>
             <Icon name="trophy" size={14} color={theme.goldLight} />
@@ -185,14 +281,13 @@ export function GameDaySplash({ data, onDismiss, theme }: GameDaySplashProps) {
                   {team.city} {team.name}
                 </Text>
               </View>
-              <DisplayText
+              <CountUpScore
+                value={score}
                 style={[
                   styles.score,
                   team.id === userTeamId ? styles.scoreUser : undefined,
                 ]}
-              >
-                {score}
-              </DisplayText>
+              />
             </View>
           ))}
           <Text style={styles.hint}>Tap to continue</Text>
@@ -219,6 +314,7 @@ const makeStyles = (t: Theme) =>
       borderRadius: 18,
       borderWidth: 1,
       borderColor: t.border,
+      borderTopColor: t.mode === 'dark' ? withAlpha(t.text, 0.16) : t.border,
       paddingHorizontal: 18,
       paddingTop: 20,
       paddingBottom: 14,
@@ -235,6 +331,14 @@ const makeStyles = (t: Theme) =>
       left: 0,
       right: 0,
       height: 5,
+    },
+    winGlow: {
+      position: 'absolute',
+      top: -80,
+      left: -40,
+      right: -40,
+      height: 190,
+      borderRadius: 999,
     },
     tagRow: {
       flexDirection: 'row',
@@ -290,6 +394,7 @@ const makeStyles = (t: Theme) =>
       lineHeight: 38,
       textAlign: 'right',
       minWidth: 48,
+      fontVariant: ['tabular-nums'],
     },
     scoreUser: {
       color: t.text,

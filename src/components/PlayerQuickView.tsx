@@ -47,7 +47,6 @@ export function PlayerQuickView({
   return (
     <ModalShell
       visible={player !== null}
-      animationType="fade"
       onClose={onClose}
       closeLabel="Close Player"
       maxHeight="85%"

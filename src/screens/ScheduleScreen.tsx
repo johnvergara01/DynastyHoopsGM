@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   FlatList,
+  RefreshControl,
   StyleSheet,
   TouchableOpacity,
   View,
@@ -27,6 +28,9 @@ interface ScheduleScreenProps {
   onLoadBoxScore?: (gameId: string) => Promise<GameSimulationResult | null>;
   /** Player records, forwarded to the box score for player Quick View */
   players?: Player[];
+  /** Pull-to-refresh state owned by the League screen. */
+  refreshing?: boolean;
+  onRefresh?: () => void | Promise<void>;
 }
 
 export function ScheduleScreen({
@@ -38,6 +42,8 @@ export function ScheduleScreen({
   boxScoreIds,
   onLoadBoxScore,
   players,
+  refreshing = false,
+  onRefresh,
 }: ScheduleScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -257,6 +263,16 @@ export function ScheduleScreen({
         data={games}
         keyExtractor={(g) => g.id}
         contentContainerStyle={styles.listContent}
+        refreshControl={
+          onRefresh ? (
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={theme.accent}
+              colors={[theme.accent]}
+            />
+          ) : undefined
+        }
         ListEmptyComponent={
           <EmptyState icon="info" title="No games on this day." />
         }
@@ -420,9 +436,9 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   teamSide: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
   teamSideRight: { justifyContent: 'flex-end' },
   teamCode: { color: t.text, fontSize: 14, fontWeight: '800' },
-  teamRec: { color: t.textMuted, fontSize: 12 },
+  teamRec: { color: t.textMuted, fontSize: 12, fontVariant: ['tabular-nums'] },
   scoreCenter: { alignItems: 'center', paddingHorizontal: 8 },
-  finalScore: { color: t.success, fontSize: 19 },
+  finalScore: { color: t.success, fontSize: 19, fontVariant: ['tabular-nums'] },
   vsText: { color: t.textDim, fontSize: 14, fontWeight: '700' },
   subTag: { color: t.textMuted, fontSize: 11, marginTop: 2 },
 });

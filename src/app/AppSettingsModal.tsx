@@ -55,6 +55,8 @@ export interface AppSettingsModalProps {
     onToggleStopOnEvents: (value: boolean) => void;
     autoSimAway: boolean;
     onToggleAutoSimAway: (value: boolean) => void;
+    smartNotifications?: boolean;
+    onToggleSmartNotifications?: (value: boolean) => void;
     onSimIntervalChange?: (hours: number) => void;
     lastLocalSaveAt: string | null;
   };
@@ -193,6 +195,8 @@ export function AppSettingsModal({
       onToggleStopOnEvents={prefs.onToggleStopOnEvents}
       autoSimAway={prefs.autoSimAway}
       onToggleAutoSimAway={prefs.onToggleAutoSimAway}
+      smartNotifications={prefs.smartNotifications}
+      onToggleSmartNotifications={prefs.onToggleSmartNotifications}
       onSimIntervalHours={
         !cloud.synced && !snapshot.league.serverManagedClock
           ? prefs.onSimIntervalChange

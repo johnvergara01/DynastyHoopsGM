@@ -1,7 +1,29 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import {
+  Alert,
+  Animated,
+  Easing,
+  ScrollView,
+  StyleSheet,
+  TouchableOpacity,
+  View,
+  type StyleProp,
+  type TextStyle,
+} from 'react-native';
 import { DisplayText, Text } from '../components/AppText';
-import { Button, Chip, EmptyState, Icon, IconButton, ModalShell, Reveal, type IconName } from '../components/ui';
+import {
+  Button,
+  Chip,
+  EmptyState,
+  FlipReveal,
+  Icon,
+  IconButton,
+  ModalShell,
+  Reveal,
+  SoftGlow,
+  type IconName,
+} from '../components/ui';
+import { useReducedMotion } from '../components/menuBackgroundShared';
 import { hapticSelection, hapticSuccess } from '../app/haptics';
 import { PlayerQuickView } from '../components/PlayerQuickView';
 import { PlayerPortrait } from '../components/PlayerPortrait';
@@ -49,7 +71,55 @@ import {
   Player,
   Position,
 } from '../engine/types';
-import { Theme, TYPE, useTheme } from '../theme';
+import { Theme, TYPE, useTheme, withAlpha } from '../theme';
+
+/** Live-draft pick timer; pulses and turns urgent in the last 10 seconds. */
+function PickTimer({
+  secondsLeft,
+  style,
+  urgentStyle,
+}: {
+  secondsLeft: number;
+  style: StyleProp<TextStyle>;
+  urgentStyle?: StyleProp<TextStyle>;
+}) {
+  const reduced = useReducedMotion();
+  const [pulse] = useState(() => new Animated.Value(0));
+  const urgent = secondsLeft <= 10;
+  useEffect(() => {
+    if (!urgent || reduced) {
+      pulse.setValue(0);
+      return;
+    }
+    pulse.setValue(0);
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, {
+          toValue: 1,
+          duration: 450,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulse, {
+          toValue: 0,
+          duration: 450,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [urgent, reduced, pulse]);
+  const scale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.08] });
+  return (
+    <Animated.View style={{ transform: [{ scale }] }}>
+      <Text style={[style, urgent && urgentStyle]}>
+        Pick timer {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')}
+      </Text>
+    </Animated.View>
+  );
+}
 
 interface OffseasonScreenProps {
   onScout?: (id: string) => void;
@@ -228,6 +298,9 @@ export function OffseasonScreen({
     revealed: number;
   } | null>(null);
   const [draftReveal, setDraftReveal] = useState<{ player: Player; pickNumber: number } | null>(null);
+  useEffect(() => {
+    if (draftReveal && draftReveal.pickNumber === 1) hapticSuccess();
+  }, [draftReveal]);
   const [posFilter, setPosFilter] = useState<Position | 'ALL'>('ALL');
   const [showReport, setShowReport] = useState(true);
   const [helpTopic, setHelpTopic] = useState<HelpTopic | null>(null);
@@ -967,9 +1040,11 @@ export function OffseasonScreen({
                       : liveDraft ? 'Waiting for the next pick' : 'Waiting on the CPU'}
                 </Text>
                 {secondsLeft !== null && Number.isFinite(secondsLeft) && (
-                  <Text style={styles.mutedText}>
-                    Pick timer {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')}
-                  </Text>
+                  <PickTimer
+                    secondsLeft={secondsLeft}
+                    style={styles.clockTimer}
+                    urgentStyle={styles.clockTimerUrgent}
+                  />
                 )}
               </View>
               <Text style={styles.clockCount}>
@@ -1677,6 +1752,7 @@ export function OffseasonScreen({
           const shownRows = lotteryReveal.order.slice(0, revealed);
           return (
             <ScrollView style={styles.modalScroll}>
+              <FlipReveal key={`lottery-${revealed}-${lotteryCurrent.teamId}`}>
               <View
                 style={styles.revealHero}
                 accessible
@@ -1699,6 +1775,7 @@ export function OffseasonScreen({
                 </View>
                 <Text style={styles.revealMove}>{movement}</Text>
               </View>
+              </FlipReveal>
 
               {!done ? (
                 <View style={styles.revealBtnCol}>
@@ -1770,6 +1847,15 @@ export function OffseasonScreen({
       >
         {draftReveal && draftRevealEstimate && (
           <ScrollView style={styles.modalScroll}>
+            <FlipReveal key={`draft-${draftReveal.pickNumber}-${draftReveal.player.id}`}>
+            {draftReveal.pickNumber === 1 && (
+              <SoftGlow
+                color={theme.goldLight}
+                size={220}
+                opacity={0.5}
+                style={styles.draftPickGlow}
+              />
+            )}
             <View
               style={styles.revealHero}
               accessible
@@ -1816,6 +1902,7 @@ export function OffseasonScreen({
                 • Ceiling {prospectCeilingRange(draftReveal.player, draftRevealConfidence)}
               </Text>
             </View>
+            </FlipReveal>
             <View style={styles.revealBtnCol}>
               <Button
                 label="Continue"
@@ -1883,6 +1970,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     borderColor: t.border,
+    borderTopColor: t.mode === 'dark' ? withAlpha(t.text, 0.14) : t.border,
     padding: 10,
     shadowColor: t.cardShadow.color,
     shadowOpacity: t.cardShadow.opacity,
@@ -1899,6 +1987,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     borderColor: t.border,
+    borderTopColor: t.mode === 'dark' ? withAlpha(t.text, 0.14) : t.border,
     padding: 10,
     gap: 6,
     shadowColor: t.cardShadow.color,
@@ -2039,7 +2128,16 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   clockBoxUser: { borderWidth: 1, borderColor:t.goldLight, backgroundColor: t.warningSoft },
   clockTitle: { color: t.text, fontSize: 14, fontWeight: '800' },
-  clockCount: { color: t.textMuted, fontSize: 13, fontWeight: '700' },
+  clockCount: { color: t.textMuted, fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  clockTimer: {
+    color: t.textBody,
+    fontSize: 12,
+    fontWeight: '800',
+    marginTop: 2,
+    fontVariant: ['tabular-nums'],
+  },
+  clockTimerUrgent: { color: t.danger },
+  draftPickGlow: { top: -46, left: '50%', marginLeft: -110 },
 
   boardRow: {
     flexDirection: 'row',

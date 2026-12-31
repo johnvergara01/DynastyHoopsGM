@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   FlatList,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   TouchableOpacity,
@@ -25,6 +26,9 @@ interface NewsScreenProps {
   onMarkAllRead?: () => void;
   /** Opens the screen that fits a tappable news row (trade offers, claims, draft, playoffs). */
   onNavigate?: (destination: NewsDestination) => void;
+  /** Pull-to-refresh state owned by the League screen. */
+  refreshing?: boolean;
+  onRefresh?: () => void | Promise<void>;
 }
 
 const TOPICS: { id: NewsTopic; label: string }[] = [
@@ -167,7 +171,13 @@ function buildWeeklyRecap(
   };
 }
 
-export function NewsScreen({ snapshot, onMarkAllRead, onNavigate }: NewsScreenProps) {
+export function NewsScreen({
+  snapshot,
+  onMarkAllRead,
+  onNavigate,
+  refreshing = false,
+  onRefresh,
+}: NewsScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [seasonFilter, setSeasonFilter] = useState<number | 'ALL'>(snapshot.league.seasonYear);
@@ -343,6 +353,16 @@ export function NewsScreen({ snapshot, onMarkAllRead, onNavigate }: NewsScreenPr
       <FlatList
         style={styles.list}
         contentContainerStyle={styles.listContent}
+        refreshControl={
+          onRefresh ? (
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={theme.accent}
+              colors={[theme.accent]}
+            />
+          ) : undefined
+        }
         data={items}
         keyExtractor={(_, i) => itemKeys[i] ?? String(i)}
         ListHeaderComponent={recapCard ?? undefined}

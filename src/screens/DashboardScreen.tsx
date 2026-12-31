@@ -1,5 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Animated,
+  Easing,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  TouchableOpacity,
+  View,
+  type StyleProp,
+  type TextStyle,
+  type ViewStyle,
+} from 'react-native';
 import { hapticSelection, hapticSuccess } from '../app/haptics';
 import { DisplayText, Text } from '../components/AppText';
 import { BoxScoreModal } from '../components/BoxScoreModal';
@@ -8,7 +20,19 @@ import type { StarterChecklistId } from '../app/checklistState';
 import { Sparkline } from '../components/charts';
 import { SeasonRecapModal } from '../components/SeasonRecapModal';
 import { TeamLogo } from '../components/TeamLogo';
-import { Button, EmptyState, Icon, IconButton, Reveal, SectionLabel } from '../components/ui';
+import {
+  Button,
+  Collapsible,
+  EmptyState,
+  GradientOverlay,
+  Icon,
+  IconButton,
+  PulseView,
+  Reveal,
+  SectionLabel,
+  SoftGlow,
+} from '../components/ui';
+import { useReducedMotion } from '../components/menuBackgroundShared';
 import { GameSimulationResult } from '../engine/simulateGame';
 import {
   getPlayoffGamesOnDay,
@@ -21,6 +45,7 @@ import {
 } from '../engine/playoffs';
 import { LeagueSnapshot, OffseasonPhase, Team } from '../engine/types';
 import { tradeDeadlineDay } from '../engine/schedule';
+import { buildWeeklyTeamReport } from '../utils/teamReport';
 import { Theme, TYPE, useTheme, withAlpha } from '../theme';
 
 const OFFSEASON_LABELS: Record<OffseasonPhase, string> = {
@@ -45,7 +70,7 @@ interface DashboardScreenProps {
   canAdvanceTime?: boolean;
   onBeginOffseason: () => void;
   onOpenOffseason: () => void;
-  onSyncServerTime: () => void;
+  onSyncServerTime: () => void | Promise<void>;
   onResumeControl?: () => void;
   /** Opens the shared settings hub. */
   onOpenSettings: () => void;
@@ -111,6 +136,153 @@ function formatCountdown(msRemaining: number): string {
   return `${String(hrs).padStart(2, '0')}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`;
 }
 
+/** Soft fade-and-lift on a changing number, used for the countdown seconds. */
+function TickingText({
+  children,
+  tickKey,
+  style,
+}: {
+  children: React.ReactNode;
+  tickKey: number | string;
+  style?: StyleProp<TextStyle>;
+}) {
+  const reduced = useReducedMotion();
+  const [opacity] = useState(() => new Animated.Value(1));
+  const [translateY] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (reduced) {
+      opacity.setValue(1);
+      translateY.setValue(0);
+      return;
+    }
+    opacity.setValue(0.45);
+    translateY.setValue(2);
+    const anim = Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 150,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(translateY, {
+        toValue: 0,
+        duration: 150,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [tickKey, reduced, opacity, translateY]);
+  return (
+    <Animated.Text style={[style, { opacity, transform: [{ translateY }] }]}>
+      {children}
+    </Animated.Text>
+  );
+}
+
+/** Season-goal progress bar that eases to its new width. */
+function GoalProgress({
+  progress,
+  trackStyle,
+  fillStyle,
+}: {
+  progress: number;
+  trackStyle: StyleProp<ViewStyle>;
+  fillStyle: StyleProp<ViewStyle>;
+}) {
+  const reduced = useReducedMotion();
+  const [value] = useState(() => new Animated.Value(reduced ? progress : 0));
+  useEffect(() => {
+    if (reduced) {
+      value.setValue(progress);
+      return;
+    }
+    const anim = Animated.timing(value, {
+      toValue: progress,
+      duration: 420,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [progress, reduced, value]);
+  const width = value.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0%', '100%'],
+    extrapolate: 'clamp',
+  });
+  return (
+    <View style={trackStyle}>
+      <Animated.View style={[fillStyle, { width }]} />
+    </View>
+  );
+}
+
+/** Sync / clock status dot with a pulsing halo while work is active. */
+function SyncDot({ color, pulsing }: { color: string; pulsing: boolean }) {
+  const reduced = useReducedMotion();
+  const [pulse] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (!pulsing || reduced) {
+      pulse.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, {
+          toValue: 1,
+          duration: 850,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulse, {
+          toValue: 0,
+          duration: 850,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulsing, reduced, pulse]);
+  const scale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.55] });
+  const opacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 0.3] });
+  return (
+    <View style={stylesLocal.dotWrap}>
+      {pulsing && !reduced && (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            stylesLocal.dot,
+            {
+              backgroundColor: color,
+              position: 'absolute',
+              opacity,
+              transform: [{ scale }],
+            },
+          ]}
+        />
+      )}
+      <View style={[stylesLocal.dot, { backgroundColor: color }]} />
+    </View>
+  );
+}
+
+const stylesLocal = StyleSheet.create({
+  dotWrap: { width: 14, height: 14, alignItems: 'center', justifyContent: 'center' },
+  dot: { width: 7, height: 7, borderRadius: 4 },
+});
+
+function formatUpdatedTime(ms: number): string {
+  const date = new Date(ms);
+  let hours = date.getHours();
+  const suffix = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12 || 12;
+  return `${hours}:${String(date.getMinutes()).padStart(2, '0')} ${suffix}`;
+}
+
 export function DashboardScreen({
   snapshot,
   serverTimeSource,
@@ -144,9 +316,12 @@ export function DashboardScreen({
   const { theme } = themeContext;
   const colorBlind = themeContext.colorBlind === true;
   const showSimDetails = themeContext.showSimDetails === true;
-  const styles = useMemo(() => makeStyles(theme), [theme]);
+  const compact = themeContext.compact === true;
+  const styles = useMemo(() => makeStyles(theme, compact), [theme, compact]);
   const { league, teams, schedule, userTeamId } = snapshot;
   const [nowMs, setNowMs] = useState(() => Date.now() + serverOffsetMs);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState(() => Date.now());
   const [inspectedRow, setInspectedRow] = useState<RecentRow | null>(null);
   const [inspectedBox, setInspectedBox] = useState<GameSimulationResult | undefined>();
   const [boxLoading, setBoxLoading] = useState(false);
@@ -163,6 +338,17 @@ export function DashboardScreen({
     return () => clearInterval(timer);
   }, [serverOffsetMs]);
 
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.resolve(onSyncServerTime());
+      setLastUpdatedAt(Date.now());
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   const userTeam = useMemo(
     () => teams.find((t) => t.id === userTeamId) ?? teams[0],
     [teams, userTeamId]
@@ -172,6 +358,8 @@ export function DashboardScreen({
     () => new Map<string, Team>(teams.map((t) => [t.id, t])),
     [teams]
   );
+
+  const weeklyReport = useMemo(() => buildWeeklyTeamReport(snapshot), [snapshot]);
 
   // Unanswered CPU trade offers for the user (legacy single slot + list, by id).
   const incomingCpuOffers = useMemo(() => {
@@ -231,6 +419,18 @@ export function DashboardScreen({
 
   const nextSimMs = Date.parse(league.nextSimTimestamp);
   const msToNextSim = Number.isNaN(nextSimMs) ? NaN : nextSimMs - nowMs;
+  const countdownParts = useMemo(() => {
+    if (!Number.isFinite(msToNextSim) || msToNextSim <= 0) return null;
+    const totalSec = Math.floor(msToNextSim / 1000);
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    return {
+      prefix: `${String(hrs).padStart(2, '0')}h ${String(mins).padStart(2, '0')}m `,
+      seconds: `${String(secs).padStart(2, '0')}s`,
+      tick: secs,
+    };
+  }, [msToNextSim]);
   const remainingDays = useMemo(() => {
     const unplayedDays = new Set(
       schedule.filter((g) => !g.played).map((g) => g.gameDay)
@@ -343,10 +543,9 @@ export function DashboardScreen({
     });
   }, [phase, playoffSlate, todayGames, teamMap, userTeam.id]);
 
-  const userTodayCount = todayRows.filter((r) => r.isUser).length;
-  const visibleTodayRows = showAllToday
-    ? todayRows
-    : todayRows.filter((r) => r.isUser);
+  const userTodayRows = todayRows.filter((r) => r.isUser);
+  const otherTodayRows = todayRows.filter((r) => !r.isUser);
+  const userTodayCount = userTodayRows.length;
 
   // Last day's final scores: playoff games once the bracket exists, with a
   // fallback to the final regular-season slate on the day the playoffs open.
@@ -466,11 +665,53 @@ export function DashboardScreen({
     </TouchableOpacity>
   );
 
+  const renderTodayRow = (r: TodayRow) => (
+    <View key={r.key} style={[styles.gameRow, r.isUser && styles.userGameRow]}>
+      <View style={styles.gameTeamCell}>
+        {r.away && <TeamLogo logo={r.away.logo} size={18} />}
+        <Text style={styles.gameCellTeam} numberOfLines={1}>
+          {r.awayLabel}
+        </Text>
+      </View>
+      <Text style={styles.gameCellAt}>@</Text>
+      <View style={styles.gameTeamCell}>
+        {r.home && <TeamLogo logo={r.home.logo} size={18} />}
+        <Text style={styles.gameCellTeam} numberOfLines={1}>
+          {r.homeLabel}
+        </Text>
+      </View>
+      <Text style={styles.gameStatus}>{r.status}</Text>
+    </View>
+  );
+
   return (
     <>
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={styles.content}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => {
+            void handleRefresh();
+          }}
+          tintColor={theme.accent}
+          colors={[theme.accent]}
+        />
+      }
+    >
       {/* User Franchise Header */}
+      <Reveal fromY={8} delay={0}>
       <View style={styles.franchiseCard}>
+        <GradientOverlay
+          colors={[
+            withAlpha(theme.accent, theme.mode === 'dark' ? 0.3 : 0.2),
+            'rgba(0,0,0,0)',
+            withAlpha(theme.accent, 0.05),
+          ]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+        />
         <View
           pointerEvents="none"
           style={[styles.franchiseStripe, { backgroundColor: theme.accent }]}
@@ -479,7 +720,15 @@ export function DashboardScreen({
           <TeamLogo logo={userTeam.logo} size={132} />
         </View>
         <View style={styles.franchiseRow}>
-          <TeamLogo logo={userTeam.logo} size={50} />
+          <View style={styles.franchiseLogoWrap}>
+            <SoftGlow
+              color={theme.accent}
+              size={96}
+              opacity={theme.mode === 'dark' ? 0.45 : 0.24}
+              style={styles.franchiseLogoGlow}
+            />
+            <TeamLogo logo={userTeam.logo} size={50} />
+          </View>
           <View style={styles.franchiseInfo}>
             <DisplayText style={styles.teamTitle}>
               {userTeam.city} {userTeam.name}
@@ -560,13 +809,94 @@ export function DashboardScreen({
           </View>
         )}
       </View>
+      </Reveal>
+
+      {weeklyReport && (
+        <Reveal fromY={8} delay={20}>
+          <View style={styles.reportCard}>
+            <View style={styles.reportHeader}>
+              <SectionLabel>WEEKLY TEAM REPORT</SectionLabel>
+              <Text style={styles.reportForm}>
+                {weeklyReport.record} · {weeklyReport.streak}
+              </Text>
+            </View>
+            <View style={styles.reportGrid}>
+              <View style={styles.reportStat}>
+                <Text style={styles.reportLabel}>BEST PLAYER</Text>
+                <Text style={styles.reportValue} numberOfLines={1}>
+                  {weeklyReport.bestPlayer.name}
+                </Text>
+                <Text style={styles.reportSub} numberOfLines={2}>
+                  {weeklyReport.bestPlayer.line}
+                </Text>
+              </View>
+              <View style={styles.reportStat}>
+                <Text style={styles.reportLabel}>CAP SPACE</Text>
+                <Text
+                  style={[
+                    styles.reportValue,
+                    weeklyReport.capSpace < 0 && styles.reportValueOver,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {weeklyReport.capLabel}
+                </Text>
+                <Text style={styles.reportSub}>{weeklyReport.lastTen}</Text>
+              </View>
+            </View>
+            <View style={styles.reportNext}>
+              <View style={styles.reportNextText}>
+                <Text style={styles.reportLabel}>NEXT STEP</Text>
+                <Text style={styles.reportNextTitle}>{weeklyReport.nextStep.title}</Text>
+                <Text style={styles.reportSub}>{weeklyReport.nextStep.detail}</Text>
+              </View>
+              {(weeklyReport.nextStep.tab === 'trade'
+                ? onOpenTrade
+                : weeklyReport.nextStep.tab === 'league'
+                  ? onOpenLeague
+                  : onOpenRoster) && (
+                <Button
+                  label={
+                    weeklyReport.nextStep.tab === 'trade'
+                      ? 'Open Trade'
+                      : weeklyReport.nextStep.tab === 'league'
+                        ? 'Open League'
+                        : 'Open Roster'
+                  }
+                  variant="secondary"
+                  onPress={() => {
+                    hapticSelection();
+                    if (weeklyReport.nextStep.tab === 'trade') onOpenTrade?.();
+                    else if (weeklyReport.nextStep.tab === 'league') onOpenLeague?.();
+                    else onOpenRoster?.();
+                  }}
+                  style={styles.reportBtn}
+                />
+              )}
+            </View>
+          </View>
+        </Reveal>
+      )}
 
       {/* Champion banner (season finished) */}
       {phase === 'finished' && playoffs && (
+        <Reveal fromY={8} delay={40}>
         <View style={styles.championCard}>
-          <View style={styles.championBadge}>
+          <SoftGlow
+            color={theme.goldLight}
+            size={180}
+            opacity={0.35}
+            style={styles.championGlow}
+          />
+          <PulseView
+            active
+            minScale={1}
+            maxScale={1.08}
+            duration={1200}
+            style={styles.championBadge}
+          >
             <Icon name="trophy" size={34} color={theme.goldLight} />
-          </View>
+          </PulseView>
           {champion && <TeamLogo logo={champion.logo} size={52} />}
           <Text style={styles.championName}>
             {champion ? `${champion.city} ${champion.name}` : 'League Champions'}
@@ -590,15 +920,22 @@ export function DashboardScreen({
             accessibilityLabel="View Season Recap"
           />
         </View>
+        </Reveal>
       )}
 
       {/* Today card: phase, tonight's game, next sim and the sim controls */}
+      <Reveal fromY={8} delay={40}>
       <View style={[styles.card, styles.todayCard]}>
         <View style={styles.cardHeader}>
           <SectionLabel>{phaseTitle}</SectionLabel>
           <View style={styles.cardHeaderRight}>
             <View style={styles.syncPill}>
-              <View style={[styles.syncDot, { backgroundColor: syncColor }]} />
+              <SyncDot
+                color={syncColor}
+                pulsing={
+                  isSyncing || (Boolean(league.serverManagedClock) && !league.clockPausedAt)
+                }
+              />
               <Text style={styles.syncText}>{syncLabel}</Text>
             </View>
             <IconButton
@@ -622,8 +959,24 @@ export function DashboardScreen({
 
         <View style={styles.statusRow}>
           {autoSimEnabled ? (
-            <Text style={styles.clockLine}>
-              Next sim {formatCountdown(msToNextSim)} · every {league.simIntervalHours}h
+            <Text
+              style={styles.clockLine}
+              accessibilityLabel={`Next sim ${formatCountdown(msToNextSim)} · every ${league.simIntervalHours}h${
+                serverTimeSource === 'local-clock' ? ' (local clock)' : ''
+              }`}
+            >
+              Next sim{' '}
+              {countdownParts ? (
+                <>
+                  {countdownParts.prefix}
+                  <TickingText tickKey={countdownParts.tick} style={styles.clockTick}>
+                    {countdownParts.seconds}
+                  </TickingText>
+                </>
+              ) : (
+                formatCountdown(msToNextSim)
+              )}{' '}
+              · every {league.simIntervalHours}h
               {serverTimeSource === 'local-clock' ? ' (local clock)' : ''}
             </Text>
           ) : (
@@ -642,10 +995,16 @@ export function DashboardScreen({
               hitSlop={8}
               style={isSyncing && styles.disabledBtn}
             >
-              <Text style={styles.linkBtn}>{isSyncing ? 'Syncing…' : 'Sync'}</Text>
+              <View style={styles.syncActionRow}>
+                {isSyncing && <ActivityIndicator size="small" color={theme.accentText} />}
+                <Text style={styles.linkBtn}>{isSyncing ? 'Syncing…' : 'Sync'}</Text>
+              </View>
             </TouchableOpacity>
           )}
         </View>
+        <Text style={styles.updatedText}>
+          {refreshing ? 'Refreshing…' : `Updated ${formatUpdatedTime(lastUpdatedAt)}`}
+        </Text>
 
         {deadlineDay !== undefined &&
           deadlineDaysLeft !== undefined &&
@@ -730,37 +1089,36 @@ export function DashboardScreen({
                 {showMoreSim ? 'Hide options ▴' : 'More sims ▾'}
               </Text>
             </TouchableOpacity>
-            {showMoreSim && (
-              <Reveal style={styles.qolRow}>
-                <Button
-                  variant="secondary"
-                  label="Sim Round"
-                  onPress={() => {
-                    hapticSelection();
-                    onSimulatePlayoffs('round');
-                  }}
-                  disabled={isSyncing}
-                  style={styles.qolBtn}
-                  textStyle={styles.qolBtnText}
-                />
-                <Button
-                  variant="secondary"
-                  label="Sim to Champion"
-                  onPress={() => {
-                    hapticSelection();
-                    onSimulatePlayoffs('end');
-                  }}
-                  disabled={isSyncing}
-                  style={styles.qolBtn}
-                  textStyle={styles.qolBtnText}
-                />
-              </Reveal>
-            )}
+            <Collapsible open={showMoreSim} contentStyle={styles.qolRow}>
+              <Button
+                variant="secondary"
+                label="Sim Round"
+                onPress={() => {
+                  hapticSelection();
+                  onSimulatePlayoffs('round');
+                }}
+                disabled={isSyncing}
+                style={styles.qolBtn}
+                textStyle={styles.qolBtnText}
+              />
+              <Button
+                variant="secondary"
+                label="Sim to Champion"
+                onPress={() => {
+                  hapticSelection();
+                  onSimulatePlayoffs('end');
+                }}
+                disabled={isSyncing}
+                style={styles.qolBtn}
+                textStyle={styles.qolBtnText}
+              />
+            </Collapsible>
           </>
         ) : (
           <>
             <Button
               label={isSyncing ? 'Simulating...' : `Sim Day ${league.currentGameDay}`}
+              loading={isSyncing}
               onPress={() => {
                 hapticSelection();
                 onSimulateDays(1);
@@ -781,49 +1139,49 @@ export function DashboardScreen({
                 {showMoreSim ? 'Hide options ▴' : 'More sims ▾'}
               </Text>
             </TouchableOpacity>
-            {showMoreSim && (
-              <Reveal style={styles.qolRow}>
-                <Button
-                  variant="secondary"
-                  label="7 days"
-                  onPress={() => {
-                    hapticSelection();
-                    onSimulateDays(7);
-                  }}
-                  disabled={isSyncing}
-                  style={styles.qolBtn}
-                  textStyle={styles.qolBtnText}
-                />
-                <Button
-                  variant="secondary"
-                  label="30 days"
-                  onPress={() => {
-                    hapticSelection();
-                    onSimulateDays(30);
-                  }}
-                  disabled={isSyncing}
-                  style={styles.qolBtn}
-                  textStyle={styles.qolBtnText}
-                />
-                <Button
-                  variant="secondary"
-                  label={`Rest of season (${Math.max(1, remainingDays)}d)`}
-                  onPress={() => {
-                    hapticSelection();
-                    onSimulateDays(Math.max(1, remainingDays));
-                  }}
-                  disabled={isSyncing}
-                  style={styles.qolBtn}
-                  textStyle={styles.qolBtnText}
-                />
-              </Reveal>
-            )}
+            <Collapsible open={showMoreSim} contentStyle={styles.qolRow}>
+              <Button
+                variant="secondary"
+                label="7 days"
+                onPress={() => {
+                  hapticSelection();
+                  onSimulateDays(7);
+                }}
+                disabled={isSyncing}
+                style={styles.qolBtn}
+                textStyle={styles.qolBtnText}
+              />
+              <Button
+                variant="secondary"
+                label="30 days"
+                onPress={() => {
+                  hapticSelection();
+                  onSimulateDays(30);
+                }}
+                disabled={isSyncing}
+                style={styles.qolBtn}
+                textStyle={styles.qolBtnText}
+              />
+              <Button
+                variant="secondary"
+                label={`Rest of season (${Math.max(1, remainingDays)}d)`}
+                onPress={() => {
+                  hapticSelection();
+                  onSimulateDays(Math.max(1, remainingDays));
+                }}
+                disabled={isSyncing}
+                style={styles.qolBtn}
+                textStyle={styles.qolBtnText}
+              />
+            </Collapsible>
           </>
         )}
       </View>
+      </Reveal>
 
       {/* Incoming CPU trade offers surfaced on the Hub instead of only the Trade tab */}
       {incomingCpuOffers.length > 0 && onOpenTrade && (
+        <Reveal fromY={8} delay={70}>
         <TouchableOpacity
           activeOpacity={0.8}
           style={[styles.card, styles.offerCard]}
@@ -855,6 +1213,7 @@ export function DashboardScreen({
             </View>
           </View>
         </TouchableOpacity>
+        </Reveal>
       )}
 
       <HubChecklists
@@ -905,6 +1264,7 @@ export function DashboardScreen({
 
       {/* Season Goals (graded at beginOffseason) */}
       {snapshot.seasonGoals && snapshot.seasonGoals.length > 0 && (
+        <Reveal fromY={8} delay={90}>
         <View style={styles.card}>
           <SectionLabel>SEASON GOALS</SectionLabel>
           {snapshot.seasonGoals.map((g) => {
@@ -945,11 +1305,11 @@ export function DashboardScreen({
                   ) : null}
                 </View>
                 {winProgress !== null && (
-                  <View style={styles.goalTrack}>
-                    <View
-                      style={[styles.goalFill, { width: `${Math.round(winProgress * 100)}%` }]}
-                    />
-                  </View>
+                  <GoalProgress
+                    progress={winProgress}
+                    trackStyle={styles.goalTrack}
+                    fillStyle={styles.goalFill}
+                  />
                 )}
                 {graded && g.resultText ? (
                   <Text style={styles.goalSub}>{g.resultText}</Text>
@@ -958,10 +1318,12 @@ export function DashboardScreen({
             );
           })}
         </View>
+        </Reveal>
       )}
 
       {/* Tonight's slate (collapsed to your game; expand to see all) */}
       {(phase === 'regular' || phase === 'playoffs') && (
+        <Reveal fromY={8} delay={110}>
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <SectionLabel>
@@ -981,27 +1343,10 @@ export function DashboardScreen({
             />
           ) : (
             <>
-              {visibleTodayRows.map((r) => (
-                <View
-                  key={r.key}
-                  style={[styles.gameRow, r.isUser && styles.userGameRow]}
-                >
-                  <View style={styles.gameTeamCell}>
-                    {r.away && <TeamLogo logo={r.away.logo} size={18} />}
-                    <Text style={styles.gameCellTeam} numberOfLines={1}>
-                      {r.awayLabel}
-                    </Text>
-                  </View>
-                  <Text style={styles.gameCellAt}>@</Text>
-                  <View style={styles.gameTeamCell}>
-                    {r.home && <TeamLogo logo={r.home.logo} size={18} />}
-                    <Text style={styles.gameCellTeam} numberOfLines={1}>
-                      {r.homeLabel}
-                    </Text>
-                  </View>
-                  <Text style={styles.gameStatus}>{r.status}</Text>
-                </View>
-              ))}
+              {userTodayRows.map(renderTodayRow)}
+              <Collapsible open={showAllToday}>
+                {otherTodayRows.map(renderTodayRow)}
+              </Collapsible>
               {userTodayCount === 0 && !showAllToday && (
                 <EmptyState
                   icon="info"
@@ -1028,16 +1373,18 @@ export function DashboardScreen({
             </>
           )}
         </View>
+        </Reveal>
       )}
 
       {/* Last night's results (your game in full; the rest expand) */}
       {recentRows.length > 0 && (
+        <Reveal fromY={8} delay={130}>
         <View style={styles.card}>
           <SectionLabel>LAST NIGHT</SectionLabel>
           <Reveal key={`recent:${dayKey}`}>{userRecentRows.map(renderRecentRow)}</Reveal>
-          {showAllRecent && (
-            <Reveal>{otherRecentRows.map(renderRecentRow)}</Reveal>
-          )}
+          <Collapsible open={showAllRecent}>
+            {otherRecentRows.map(renderRecentRow)}
+          </Collapsible>
           {otherRecentRows.length > 0 && (
             <TouchableOpacity
               style={styles.moreToggle}
@@ -1059,6 +1406,7 @@ export function DashboardScreen({
             </TouchableOpacity>
           )}
         </View>
+        </Reveal>
       )}
 
     </ScrollView>
@@ -1084,7 +1432,7 @@ export function DashboardScreen({
   );
 }
 
-const makeStyles = (t: Theme) => StyleSheet.create({
+const makeStyles = (t: Theme, compact = false) => StyleSheet.create({
   simDebug: {
     color: t.textBody,
     fontSize: 11,
@@ -1094,9 +1442,9 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   },
   screen: { flex: 1, backgroundColor: t.bg },
   content: {
-    padding: 12,
-    gap: 12,
-    paddingBottom: 28,
+    padding: compact ? 8 : 12,
+    gap: compact ? 8 : 12,
+    paddingBottom: compact ? 20 : 28,
     width: '100%',
     maxWidth: 760,
     alignSelf: 'center',
@@ -1104,11 +1452,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   franchiseCard: {
     backgroundColor: t.card,
     borderRadius: 12,
-    paddingVertical: 14,
-    paddingLeft: 18,
-    paddingRight: 14,
+    paddingVertical: compact ? 10 : 14,
+    paddingLeft: compact ? 14 : 18,
+    paddingRight: compact ? 10 : 14,
     borderWidth: 1,
     borderColor: t.border,
+    borderTopColor: t.mode === 'dark' ? withAlpha(t.text, 0.16) : t.border,
     overflow: 'hidden',
     position: 'relative',
     shadowColor: t.cardShadow.color,
@@ -1131,6 +1480,14 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     opacity: 0.08,
   },
   franchiseRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  franchiseLogoWrap: {
+    width: 50,
+    height: 50,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  franchiseLogoGlow: { top: -23, left: -23 },
   franchiseInfo: { flex: 1 },
   teamTitle: {
     color: t.text,
@@ -1173,9 +1530,10 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   card: {
     backgroundColor: t.card,
     borderRadius: 12,
-    padding: 12,
+    padding: compact ? 9 : 12,
     borderWidth: 1,
     borderColor: t.border,
+    borderTopColor: t.mode === 'dark' ? withAlpha(t.text, 0.14) : t.border,
     shadowColor: t.cardShadow.color,
     shadowOpacity: t.cardShadow.opacity,
     shadowRadius: t.cardShadow.radius,
@@ -1186,6 +1544,70 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderTopWidth: 3,
     borderTopColor: t.accent,
   },
+  reportCard: {
+    backgroundColor: t.card,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: t.border,
+    borderTopWidth: 3,
+    borderTopColor: t.goldLight,
+    padding: compact ? 10 : 12,
+    gap: 8,
+    shadowColor: t.cardShadow.color,
+    shadowOpacity: t.cardShadow.opacity,
+    shadowRadius: t.cardShadow.radius,
+    shadowOffset: { width: 0, height: t.cardShadow.offsetY },
+    elevation: t.cardShadow.elevation,
+  },
+  reportHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  reportForm: {
+    color: t.goldLight,
+    fontSize: 12,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  reportGrid: { flexDirection: 'row', gap: 8 },
+  reportStat: {
+    flex: 1,
+    backgroundColor: t.inset,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: t.borderSoft,
+    padding: 8,
+    gap: 2,
+  },
+  reportLabel: {
+    color: t.textDim,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+  },
+  reportValue: {
+    color: t.text,
+    fontSize: 14,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  reportValueOver: { color: t.warning },
+  reportSub: { color: t.textMuted, fontSize: 10, fontWeight: '600', lineHeight: 14 },
+  reportNext: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: withAlpha(t.accent, 0.08),
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: t.accentBorder,
+    padding: 8,
+  },
+  reportNextText: { flex: 1, gap: 2 },
+  reportNextTitle: { color: t.text, fontSize: 13, fontWeight: '800' },
+  reportBtn: { minHeight: 34, paddingVertical: 6, paddingHorizontal: 10 },
   offerCard: {
     borderColor: t.accentBorder,
     backgroundColor: t.accentSoft,
@@ -1219,9 +1641,19 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     ...TYPE.cardTitle,
   },
   countText: { color: t.textDim, ...TYPE.small },
-  syncPill: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  syncPill: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   syncDot: { width: 7, height: 7, borderRadius: 4 },
   syncText: { color: t.textMuted, fontSize: 11, fontWeight: '700' },
+  updatedText: {
+    color: t.textDim,
+    fontSize: 10,
+    fontWeight: '700',
+    textAlign: 'right',
+    marginTop: -8,
+    marginBottom: 8,
+    fontVariant: ['tabular-nums'],
+  },
+  syncActionRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   todayLine: { color: t.text, fontSize: 17, fontWeight: '800', marginTop: 2 },
   statusRow: {
     flexDirection: 'row',
@@ -1231,7 +1663,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     marginTop: 4,
     marginBottom: 12,
   },
-  clockLine: { color: t.textMuted, ...TYPE.meta, flex: 1 },
+  clockLine: { color: t.textMuted, ...TYPE.meta, flex: 1, fontVariant: ['tabular-nums'] },
+  clockTick: { fontVariant: ['tabular-nums'] },
   deadlineLine: { color: t.textDim, ...TYPE.meta, marginTop: 2 },
   linkBtn: { color: t.accentText, ...TYPE.meta, fontWeight: '700' },
   primaryBtn: {
@@ -1302,7 +1735,14 @@ const makeStyles = (t: Theme) => StyleSheet.create({
   gameCellTeam: { color: t.text, fontSize: 13, fontWeight: '700', flexShrink: 1 },
   gameCellAt: { color: t.textDim, fontSize: 12, marginHorizontal: 6 },
   gameStatus: { color: t.textMuted, fontSize: 12, fontWeight: '600' },
-  scoreVal: { color: t.text, fontSize: 14, fontWeight: '800', width: 32, textAlign: 'center' },
+  scoreVal: {
+    color: t.text,
+    fontSize: 14,
+    fontWeight: '800',
+    width: 32,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
+  },
   boxChevron: { marginLeft: 6 },
   emptyBlock: { paddingVertical: 14, paddingHorizontal: 8 },
   statusPill: {
@@ -1329,6 +1769,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     shadowOffset: { width: 0, height: 5 },
     elevation: 6,
   },
+  championGlow: { top: -54, left: '50%', marginLeft: -90 },
   championBadge: {
     width: 60,
     height: 60,

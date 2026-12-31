@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  Animated,
+  Easing,
   NativeScrollEvent,
   NativeSyntheticEvent,
   ScrollView,
@@ -12,7 +14,16 @@ import {
 import { Text } from '../components/AppText';
 import { PlayerFilterModal } from '../components/PlayerFilterModal';
 import { TeamLogo } from '../components/TeamLogo';
-import { EmptyState, Icon, Reveal, Skeleton } from '../components/ui';
+import {
+  Collapsible,
+  EmptyState,
+  GradientOverlay,
+  Icon,
+  Reveal,
+  Skeleton,
+  SoftGlow,
+} from '../components/ui';
+import { useReducedMotion } from '../components/menuBackgroundShared';
 import {
   findTradePackages,
   getSalaryFloor,
@@ -38,6 +49,7 @@ import type { ThreeTeamTradeFinderPackage } from '../engine/threeTeamTrades';
 import { FutureDraftPick, PickProtection, Player, PlayoffState, Position, ScheduledGame, Team, TeamStrategy, TrainingFocus, TrainingIntensity } from '../engine/types';
 import { GameSimulationResult } from '../engine/simulateGame';
 import { ratingGrade, ratingGradeColor, ratingValueColor } from '../utils/grades';
+import { growthAccessibilityLabel, growthText, playerGrowth } from '../utils/playerGrowth';
 import {
   DEF_STYLE_LABELS,
   defStyleOf,
@@ -142,6 +154,9 @@ interface RosterScreenProps {
   playoffs?: PlayoffState | null;
   /** Lazy per-game box-score loader for the game log tab. */
   onLoadBoxScore?: (gameId: string) => Promise<GameSimulationResult | null>;
+  /** Quick search: jump to this team roster when the signal changes. */
+  focusTeamId?: string | null;
+  focusTeamSignal?: number;
 }
 
 export function RosterScreen({
@@ -178,6 +193,8 @@ export function RosterScreen({
   schedule,
   playoffs,
   onLoadBoxScore,
+  focusTeamId,
+  focusTeamSignal,
 }: RosterScreenProps) {
   const { theme, showExactRatings } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -215,8 +232,20 @@ export function RosterScreen({
     }
     return result as Record<SortKey, StyleProp<ViewStyle>>;
   }, [styles, tableColumns]);
+  const [prevFocusSignal, setPrevFocusSignal] = useState(0);
   const [selectedScope, setSelectedScopeState] = useState<string>(userTeamId || teams[0]?.id || 'FREE_AGENTS');
   const [filters, setFilters] = useState<PlayerFilterState>(DEFAULT_PLAYER_FILTERS);
+  if ((focusTeamSignal ?? 0) !== prevFocusSignal) {
+    setPrevFocusSignal(focusTeamSignal ?? 0);
+    if (
+      focusTeamId &&
+      (focusTeamId === 'FREE_AGENTS' || teams.some((team) => team.id === focusTeamId))
+    ) {
+      setSelectedScopeState(focusTeamId);
+      // A team jump from search should show the whole roster, not stale filters.
+      setFilters(DEFAULT_PLAYER_FILTERS);
+    }
+  }
   const [category, setCategory] = useState<RatingCategory>('all');
   const [sortKey, setSortKey] = useState<SortKey>('overall');
   const [sortAsc, setSortAsc] = useState<boolean>(false);
@@ -647,6 +676,23 @@ export function RosterScreen({
   const tableScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   // Y offset of the table inside the page ScrollView content (banner + tools).
   const tableTopRef = useRef(0);
+  const reducedMotion = useReducedMotion();
+  const [tableOpacity] = useState(() => new Animated.Value(1));
+  useEffect(() => {
+    if (reducedMotion) {
+      tableOpacity.setValue(1);
+      return;
+    }
+    tableOpacity.setValue(0.45);
+    const anim = Animated.timing(tableOpacity, {
+      toValue: 1,
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [category, selectedScope, loading, reducedMotion, tableOpacity]);
 
   // Clear the stored sliding window and jump the table to the top. Called from
   // every scope/filter/sort handler so returning to an old filter never restores
@@ -657,6 +703,12 @@ export function RosterScreen({
     setRowWindow(reset);
     tableScrollRef.current?.scrollTo({ y: 0, animated: false });
   };
+  // A team jump from Quick Search switches the scope during render; bring the
+  // page back to the top so the searched team banner is visible.
+  useEffect(() => {
+    if (!focusTeamSignal) return;
+    tableScrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [focusTeamSignal]);
   const rowHeightsRef = useRef<Map<string, number>>(new Map());
   const rowHeightSumRef = useRef(0);
   const rowHeightAvgRef = useRef(ROW_HEIGHT_FALLBACK);
@@ -925,6 +977,7 @@ export function RosterScreen({
                   ? ratingGrade(numVal)
                   : null;
               const display = grade ?? (col.format ? col.format(item) : String(numVal));
+              const growth = col.key === 'overall' ? playerGrowth(item) : null;
               return (
                 <View key={col.key} style={colStyles[col.key]}>
                   <Text
@@ -940,6 +993,17 @@ export function RosterScreen({
                   >
                     {display}
                   </Text>
+                  {growth && growth.delta !== 0 && (
+                    <Text
+                      style={[
+                        styles.growthText,
+                        { color: growth.delta > 0 ? theme.success : theme.danger },
+                      ]}
+                      accessibilityLabel={growthAccessibilityLabel(growth.delta)}
+                    >
+                      {growthText(growth.delta)}
+                    </Text>
+                  )}
                 </View>
               );
             })}
@@ -959,6 +1023,8 @@ export function RosterScreen({
       recordRowHeight,
       onPlayerOpened,
       theme.goldLight,
+      theme.success,
+      theme.danger,
       showExactRatings,
     ]
   );
@@ -1013,9 +1079,15 @@ export function RosterScreen({
           {
             backgroundColor: bannerBg,
             borderColor: withAlpha(bannerFg, 0.16),
+            borderTopColor: withAlpha(bannerFg, 0.42),
           },
         ]}
       >
+        <GradientOverlay
+          colors={[withAlpha('#000000', 0), withAlpha('#000000', 0.34)]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+        />
         <TouchableOpacity
           style={[styles.navArrow, { backgroundColor: withAlpha(bannerFg, 0.16) }]}
           onPress={() => cycleTeam(-1)}
@@ -1030,7 +1102,17 @@ export function RosterScreen({
           onPress={() => setTeamPickerOpen(true)}
           activeOpacity={0.7}
         >
-          {selectedTeam && <TeamLogo logo={selectedTeam.logo} size={32} />}
+          {selectedTeam && (
+            <View style={styles.bannerLogoWrap}>
+              <SoftGlow
+                color={selectedTeam.logo.secondaryColor}
+                size={76}
+                opacity={0.55}
+                style={styles.bannerLogoGlow}
+              />
+              <TeamLogo logo={selectedTeam.logo} size={32} />
+            </View>
+          )}
           <View style={styles.bannerTextColumn}>
             <Text style={[styles.bannerTitle, { color: bannerFg }]}>
               {selectedTeam
@@ -1103,11 +1185,9 @@ export function RosterScreen({
             <Icon name="chevron-right" size={14} color={theme.accentText} />
           </TouchableOpacity>
           </View>
-          {capDetailsOpen && (
-            <Reveal>
-              <Text style={styles.capDetailsText}>{capDetails.join(' · ')}</Text>
-            </Reveal>
-          )}
+          <Collapsible open={capDetailsOpen}>
+            <Text style={styles.capDetailsText}>{capDetails.join(' · ')}</Text>
+          </Collapsible>
         </View>
       )}
 
@@ -1452,33 +1532,35 @@ export function RosterScreen({
               />
             </View>
           </TouchableOpacity>
-          {moreCategoriesOpen && (
-            <Reveal style={styles.groupsReveal}>
-              {(
-                [
-                  { id: 'offense', label: 'Offense' },
-                  { id: 'defense', label: 'Defense' },
-                  { id: 'athleticism', label: 'Athleticism' },
-                ] as const
-              ).map((tab) => (
-                <TouchableOpacity
-                  key={tab.id}
-                  style={[styles.catTab, category === tab.id && styles.catTabActive]}
-                  activeOpacity={0.7}
-                  onPress={() => {
-                    hapticSelection();
-                    setCategory(tab.id);
-                  }}
+          <Collapsible
+            open={moreCategoriesOpen}
+            collapseWidth
+            contentStyle={styles.groupsReveal}
+          >
+            {(
+              [
+                { id: 'offense', label: 'Offense' },
+                { id: 'defense', label: 'Defense' },
+                { id: 'athleticism', label: 'Athleticism' },
+              ] as const
+            ).map((tab) => (
+              <TouchableOpacity
+                key={tab.id}
+                style={[styles.catTab, category === tab.id && styles.catTabActive]}
+                activeOpacity={0.7}
+                onPress={() => {
+                  hapticSelection();
+                  setCategory(tab.id);
+                }}
+              >
+                <Text
+                  style={[styles.catTabText, category === tab.id && styles.catTabTextActive]}
                 >
-                  <Text
-                    style={[styles.catTabText, category === tab.id && styles.catTabTextActive]}
-                  >
-                    {tab.label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </Reveal>
-          )}
+                  {tab.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </Collapsible>
         </ScrollView>
 
         <TouchableOpacity
@@ -1500,8 +1582,8 @@ export function RosterScreen({
         </TouchableOpacity>
       </View>
 
-      <View
-        style={styles.tableWrap}
+      <Animated.View
+        style={[styles.tableWrap, { opacity: tableOpacity }]}
         onLayout={(ev) => {
           tableTopRef.current = ev.nativeEvent.layout.y;
         }}
@@ -1576,7 +1658,7 @@ export function RosterScreen({
           </ScrollView>
         </>
         )}
-      </View>
+      </Animated.View>
       </ScrollView>
 
       {/* Team picker — jump straight to any franchise or free agency */}
@@ -1647,6 +1729,7 @@ export function RosterScreen({
         <TradeFinderModal
           player={finderPlayer}
           teams={teams}
+          players={players}
           userTeamId={userTeamId}
           packages={finderPackages}
           threeTeamPackages={finderThreePackages}
@@ -1694,6 +1777,8 @@ export function RosterScreen({
       <PlayerCompareModal
         visible={compareOpen && comparePlayers.length >= 2}
         players={comparePlayers}
+        schedule={schedule}
+        onLoadBoxScore={onLoadBoxScore}
         onClose={() => setCompareOpen(false)}
         onClear={() => {
           setCompareIds([]);

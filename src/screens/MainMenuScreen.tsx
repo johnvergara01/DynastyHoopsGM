@@ -12,7 +12,14 @@ import { DisplayText, Text } from '../components/AppText';
 import { HowToPlayModal } from '../components/HowToPlayModal';
 import { MenuBackground } from '../components/MenuBackgrounds';
 import { TeamLogo } from '../components/TeamLogo';
-import { Button, Icon, IconButton, SectionLabel } from '../components/ui';
+import {
+  Button,
+  GradientOverlay,
+  Icon,
+  IconButton,
+  SectionLabel,
+  SoftGlow,
+} from '../components/ui';
 import { MODE_COPY } from '../app/helpCopy';
 import { hapticSelection } from '../app/haptics';
 import type { LeagueSnapshot } from '../engine/types';
@@ -137,16 +144,38 @@ export function MainMenuScreen({
   const content = (
     <>
       <View style={styles.heroZone}>
+        <SoftGlow
+          color={heroColor}
+          size={260}
+          opacity={theme.mode === 'dark' ? 0.3 : 0.16}
+          style={styles.heroGlow}
+        />
         <DisplayText style={styles.title}>DYNASTY HOOPS GM</DisplayText>
       </View>
 
       <View style={styles.cardShadow}>
         <View style={styles.card}>
+          <GradientOverlay
+            colors={[
+              withAlpha(heroColor, theme.mode === 'dark' ? 0.24 : 0.12),
+              'rgba(0,0,0,0)',
+            ]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+          />
           <View style={[styles.cardStripe, { backgroundColor: heroColor }]} />
         {hasLeague && userTeam && (
           <>
             <View style={styles.teamRow}>
-              <TeamLogo logo={userTeam.logo} size={48} />
+              <View style={styles.cardLogoWrap}>
+                <SoftGlow
+                  color={heroColor}
+                  size={92}
+                  opacity={theme.mode === 'dark' ? 0.42 : 0.22}
+                  style={styles.cardLogoGlow}
+                />
+                <TeamLogo logo={userTeam.logo} size={48} />
+              </View>
               <View style={styles.teamInfo}>
                 <Text style={styles.teamName}>
                   {userTeam.city} {userTeam.name}
@@ -433,6 +462,13 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     minHeight: 140,
     alignItems: 'center',
     justifyContent: 'center',
+    position: 'relative',
+  },
+  heroGlow: {
+    top: '50%',
+    left: '50%',
+    marginLeft: -130,
+    marginTop: -130,
   },
   tailZone: {
     flex: 1,
@@ -473,6 +509,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     borderRadius: 16,
     borderWidth: 1,
     borderColor: t.border,
+    borderTopColor: t.mode === 'dark' ? withAlpha(t.text, 0.16) : t.border,
     paddingTop: 22,
     paddingBottom: 16,
     paddingHorizontal: 16,
@@ -493,9 +530,17 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     gap: 12,
     marginBottom: 4,
   },
+  cardLogoWrap: {
+    width: 48,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  cardLogoGlow: { top: -22, left: -22 },
   teamInfo: { flex: 1 },
   teamName: { color: t.text, ...TYPE.title, fontSize: 20 },
-  teamMeta: { color: t.textMuted, fontSize: 13, marginTop: 3 },
+  teamMeta: { color: t.textMuted, fontSize: 13, marginTop: 3, fontVariant: ['tabular-nums'] },
   mpBadge: {
     color: t.goldLight,
     fontSize: 10,

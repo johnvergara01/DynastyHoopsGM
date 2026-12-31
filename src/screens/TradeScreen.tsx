@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { DisplayText, Text } from '../components/AppText';
 import { PlayerQuickView } from '../components/PlayerQuickView';
 import { Button, Chip, EmptyState, Icon, ModalShell, Reveal } from '../components/ui';
-import { TYPE, Theme, useTheme } from '../theme';
+import { TYPE, Theme, useTheme, withAlpha } from '../theme';
 import { hapticSelection, hapticSuccess } from '../app/haptics';
 import { ratingValueColor } from '../utils/grades';
 import { TeamLogo } from '../components/TeamLogo';
@@ -3006,6 +3006,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     backgroundColor: t.inset,
     borderWidth: 1,
     borderColor: t.borderSoft,
+    borderTopColor: t.mode === 'dark' ? withAlpha(t.text, 0.14) : t.borderSoft,
     borderRadius: 12,
     padding: 12,
     marginBottom: 10,
@@ -3072,6 +3073,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     padding: 12,
     borderWidth: 1,
     borderColor: t.brand,
+    borderTopColor: t.mode === 'dark' ? withAlpha(t.text, 0.16) : t.brand,
     marginBottom: 12,
     shadowColor: t.cardShadow.color,
     shadowOpacity: t.cardShadow.opacity,
@@ -3188,7 +3190,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   pressed: {
-    opacity: 0.7,
+    opacity: 0.84,
+    transform: [{ scale: 0.98 }],
   },
   feedbackBanner: {
     borderRadius: 8,

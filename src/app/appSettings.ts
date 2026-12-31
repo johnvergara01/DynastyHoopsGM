@@ -9,10 +9,16 @@ export interface AppSettings {
   haptics: boolean;
   highContrast: boolean;
   largeText: boolean;
+  /** Tighter spacing on cards, buttons, chips, and tabs. */
+  compact: boolean;
+  /** Uses the user franchise colors for highlights instead of brand gold. */
+  teamAccent: boolean;
   /** Stops multi-day sims early on trade offers, deadline, playoffs or injuries. */
   stopSimOnEvents: boolean;
   /** Simulates missed game days after 8 hours when away (local mode only; cloud/multiplayer is always on). */
   autoSimWhileAway: boolean;
+  /** Local phone alerts for trade offers, injuries, sim results and next game. */
+  smartNotifications: boolean;
   /** True once the first-run Hub tour has been finished or skipped. */
   hubTourSeen: boolean;
   /** True once the user has ever created or joined a league; hides the fresh-install How to Play button for good. */
@@ -53,8 +59,11 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   haptics: true,
   highContrast: false,
   largeText: false,
+  compact: false,
+  teamAccent: true,
   stopSimOnEvents: true,
   autoSimWhileAway: false,
+  smartNotifications: false,
   hubTourSeen: false,
   hasCreatedLeague: false,
   colorBlind: false,
@@ -120,6 +129,12 @@ export function parseAppSettings(raw: string | null): AppSettings {
           : DEFAULT_APP_SETTINGS.highContrast,
       largeText:
         typeof parsed.largeText === 'boolean' ? parsed.largeText : DEFAULT_APP_SETTINGS.largeText,
+      compact:
+        typeof parsed.compact === 'boolean' ? parsed.compact : DEFAULT_APP_SETTINGS.compact,
+      teamAccent:
+        typeof parsed.teamAccent === 'boolean'
+          ? parsed.teamAccent
+          : DEFAULT_APP_SETTINGS.teamAccent,
       stopSimOnEvents:
         typeof parsed.stopSimOnEvents === 'boolean'
           ? parsed.stopSimOnEvents
@@ -128,6 +143,10 @@ export function parseAppSettings(raw: string | null): AppSettings {
         typeof parsed.autoSimWhileAway === 'boolean'
           ? parsed.autoSimWhileAway
           : DEFAULT_APP_SETTINGS.autoSimWhileAway,
+      smartNotifications:
+        typeof parsed.smartNotifications === 'boolean'
+          ? parsed.smartNotifications
+          : DEFAULT_APP_SETTINGS.smartNotifications,
       hubTourSeen:
         typeof parsed.hubTourSeen === 'boolean'
           ? parsed.hubTourSeen

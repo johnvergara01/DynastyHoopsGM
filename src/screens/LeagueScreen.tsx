@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
+import { Text } from '../components/AppText';
 import { Chip } from '../components/ui';
 import { hapticSelection } from '../app/haptics';
 import { GameSimulationResult } from '../engine/simulateGame';
@@ -33,6 +34,8 @@ interface LeagueScreenProps {
   onNavigateNews?: (destination: NewsDestination) => void;
   /** Opens a specific League segment (e.g. from a news row); nonce triggers it. */
   jump?: { seg: 'news' | 'draft' | 'standings' | 'playoffs' | 'schedule'; nonce: number };
+  /** Refreshes server time / league data (pull to refresh). */
+  onRefresh?: () => void | Promise<void>;
 }
 
 type Seg = 'news' | 'draft' | 'standings' | 'playoffs' | 'schedule' | 'achievements';
@@ -59,11 +62,28 @@ export function LeagueScreen({
   draftSignal,
   onNavigateNews,
   jump,
+  onRefresh,
 }: LeagueScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [seg, setSeg] = useState<Seg>('news');
   const [newsTab, setNewsTab] = useState<NewsTab>('news');
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState(() => Date.now());
+
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.resolve(onRefresh?.());
+      setLastUpdatedAt(Date.now());
+    } finally {
+      setRefreshing(false);
+    }
+  };
+  const refreshControlProps = onRefresh
+    ? { refreshing, onRefresh: handleRefresh }
+    : {};
 
   // A draft-push tap lands here: switch to the Draft board (render-time
   // adjustment, same pattern as the settings team-picker signal).
@@ -112,6 +132,13 @@ export function LeagueScreen({
           />
         ))}
       </ScrollView>
+      {onRefresh && (
+        <View style={styles.updatedRow}>
+          <Text style={styles.updatedText}>
+            {refreshing ? 'Refreshing…' : `Updated ${formatUpdatedTime(lastUpdatedAt)}`}
+          </Text>
+        </View>
+      )}
       <View style={styles.body}>
         {seg === 'news' && (
           <View style={styles.newsWrap}>
@@ -134,6 +161,7 @@ export function LeagueScreen({
                 snapshot={snapshot}
                 onMarkAllRead={onNewsViewed}
                 onNavigate={onNavigateNews}
+                {...refreshControlProps}
               />
             ) : (
               <HistoryScreen snapshot={snapshot} />
@@ -148,6 +176,7 @@ export function LeagueScreen({
             userTeamId={snapshot.userTeamId}
             hallOfFame={snapshot.hallOfFame}
             schedule={snapshot.schedule}
+            {...refreshControlProps}
           />
         )}
         {seg === 'playoffs' && (
@@ -168,6 +197,7 @@ export function LeagueScreen({
             boxScores={boxScores}
             boxScoreIds={boxScoreIds}
             onLoadBoxScore={onLoadBoxScore}
+            {...refreshControlProps}
           />
         )}
         {seg === 'achievements' && <AchievementsScreen snapshot={snapshot} />}
@@ -176,8 +206,23 @@ export function LeagueScreen({
   );
 }
 
+function formatUpdatedTime(ms: number): string {
+  const date = new Date(ms);
+  let hours = date.getHours();
+  const suffix = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12 || 12;
+  return `${hours}:${String(date.getMinutes()).padStart(2, '0')} ${suffix}`;
+}
+
 const makeStyles = (t: Theme) => StyleSheet.create({
   wrap: { flex: 1, backgroundColor: t.bg },
+  updatedRow: { alignItems: 'center', marginTop: 3 },
+  updatedText: {
+    color: t.textDim,
+    fontSize: 10,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   segScroll: { flexGrow: 0 },
   segRow: {
     flexDirection: 'row',

@@ -2,7 +2,8 @@
  * All-time records derived from completed season history. Pure and read-only:
  * no snapshot field is needed, so old saves show records right away.
  */
-import type { SeasonHistoryEntry } from './types';
+import { buildFinalsHistoryEntry } from './playoffs';
+import type { LeagueSnapshot, SeasonHistoryEntry } from './types';
 
 export interface NameCount {
   name: string;
@@ -24,6 +25,27 @@ export interface HistoryRecords {
 }
 
 const USER_RECORD_PATTERN = /^(\d+)\s*-\s*(\d+)$/;
+
+/**
+ * Completed season history plus the provisional Finals entry for a season whose
+ * Finals just ended but whose full history record is not written yet.
+ */
+export function collectSeasonHistory(snapshot: LeagueSnapshot): SeasonHistoryEntry[] {
+  const entries = [...(snapshot.history ?? [])];
+  const playoffs = snapshot.playoffs;
+  if (
+    playoffs?.championId &&
+    !entries.some((h) => h.seasonYear === playoffs.seasonYear)
+  ) {
+    const provisional = buildFinalsHistoryEntry(
+      playoffs,
+      snapshot.teams,
+      snapshot.userTeamId
+    );
+    if (provisional) entries.push(provisional);
+  }
+  return entries;
+}
 
 /**
  * The season record for a team. Newer history entries store every team's

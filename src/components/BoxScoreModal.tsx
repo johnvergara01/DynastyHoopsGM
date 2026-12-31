@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { FlatList, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { DisplayText, Text } from './AppText';
-import { Chip, EmptyState, Icon, ModalShell, Skeleton } from './ui';
+import { Button, Chip, EmptyState, Icon, ModalShell, ScreenSwap, Skeleton } from './ui';
 import { hapticSelection } from '../app/haptics';
 import { TeamLogo } from './TeamLogo';
 import { PlayerQuickView } from './PlayerQuickView';
+import { ShareCardModal } from './ShareCardModal';
+import { buildBoxScoreCard } from '../utils/shareCards';
 import { Sparkline } from './charts';
 import { GameSimulationResult, PlayerBoxScore } from '../engine/simulateGame';
 import { Player, Team } from '../engine/types';
@@ -529,12 +531,14 @@ export function BoxScoreModal({
   const [tab, setTab] = useState<'box' | 'pbp'>('box');
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
   const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
   // Every newly opened game starts on the Box Score tab with the home team
   // selected: closing resets both (the modal instance stays mounted between games).
   const handleClose = () => {
     setTab('box');
     setSelectedTeamId(null);
     setInspectedPlayerId(null);
+    setShareOpen(false);
     onClose();
   };
   const teams = [awayTeam, homeTeam].filter((t): t is Team => Boolean(t));
@@ -553,6 +557,18 @@ export function BoxScoreModal({
   const ot = otLabel(box?.overtimes ?? undefined) || '';
   const hasScore = awayScore !== undefined || homeScore !== undefined;
   const quickViewOpen = inspectedPlayer !== null;
+  const shareCard = useMemo(
+    () =>
+      buildBoxScoreCard({
+        title,
+        awayTeam,
+        homeTeam,
+        awayScore,
+        homeScore,
+        box,
+      }),
+    [title, awayTeam, homeTeam, awayScore, homeScore, box]
+  );
 
   return (
     <>
@@ -575,6 +591,17 @@ export function BoxScoreModal({
                 styles={styles}
               />
               {ot !== '' ? <Text style={styles.scoreOt}>{ot}</Text> : null}
+              <Button
+                variant="secondary"
+                icon="share"
+                label="Share card"
+                onPress={() => {
+                  hapticSelection();
+                  setShareOpen(true);
+                }}
+                accessibilityLabel="Share box score card"
+                style={styles.shareBtn}
+              />
             </>
           ) : null}
 
@@ -612,6 +639,10 @@ export function BoxScoreModal({
             </View>
           )}
 
+          <ScreenSwap
+            key={`${tab}:${box ? 'box' : loading ? 'loading' : 'empty'}`}
+            style={styles.tabSwap}
+          >
           {tab === 'pbp' && box ? (
             pbpLines.length === 0 ? (
               <View style={styles.emptyState}>
@@ -687,17 +718,32 @@ export function BoxScoreModal({
               style={styles.emptyState}
             />
           )}
+          </ScreenSwap>
     </ModalShell>
     <PlayerQuickView
       player={inspectedPlayer}
       teams={teams}
       onClose={() => setInspectedPlayerId(null)}
     />
+    {shareOpen && (
+      <ShareCardModal
+        visible={shareOpen}
+        card={shareCard}
+        onClose={() => setShareOpen(false)}
+      />
+    )}
     </>
   );
 }
 
 const makeStyles = (t: Theme) => StyleSheet.create({
+  shareBtn: {
+    alignSelf: 'flex-start',
+    minHeight: 34,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    marginBottom: 8,
+  },
   scoreboard: {
     backgroundColor: t.inset,
     borderRadius: 12,
@@ -739,12 +785,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     textAlign: 'center',
   },
   scorePeriodCell: {
+    fontVariant: ['tabular-nums'],
     width: 26,
     color: t.textBody,
     fontSize: 14,
     fontWeight: '400',
     textAlign: 'center',
-    fontVariant: ['tabular-nums'],
   },
   scoreTotalHeader: {
     width: 36,
@@ -754,12 +800,12 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     textAlign: 'center',
   },
   scoreTotal: {
+    fontVariant: ['tabular-nums'],
     width: 36,
     color: t.text,
     fontSize: 19,
     fontWeight: '400',
     textAlign: 'center',
-    fontVariant: ['tabular-nums'],
   },
   scoreOt: { color: t.textMuted, fontSize: 11, fontWeight: '700', textAlign: 'center', marginBottom: 8 },
   pogCard: {
@@ -825,6 +871,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     gap: 6,
     marginBottom: 12,
   },
+  tabSwap: { flexGrow: 0, flexShrink: 1, minHeight: 0 },
   tabChip: { flex: 1, borderRadius: 10 },
   sectionLabel: {
     color: t.text,

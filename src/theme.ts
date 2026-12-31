@@ -268,6 +268,8 @@ export interface ThemeContextValue {
   /** In-app accessibility preferences (stored outside the league snapshot). */
   highContrast: boolean;
   largeText: boolean;
+  compact: boolean;
+  teamAccent: boolean;
   haptics: boolean;
   colorBlind: boolean;
   /** Debug: shows player and pick valuation numbers in the UI. */
@@ -282,6 +284,8 @@ export interface ThemeContextValue {
   debugActionLog: boolean;
   setHighContrast: (v: boolean) => void;
   setLargeText: (v: boolean) => void;
+  setCompact: (v: boolean) => void;
+  setTeamAccent: (v: boolean) => void;
   setHaptics: (v: boolean) => void;
   setColorBlind: (v: boolean) => void;
   setShowValuations: (v: boolean) => void;
@@ -301,6 +305,8 @@ export const ThemeContext = React.createContext<ThemeContextValue>({
   theme: defaultTheme,
   highContrast: false,
   largeText: false,
+  compact: false,
+  teamAccent: true,
   haptics: true,
   colorBlind: false,
   showValuations: false,
@@ -314,6 +320,8 @@ export const ThemeContext = React.createContext<ThemeContextValue>({
   debugActionLog: false,
   setHighContrast: () => {},
   setLargeText: () => {},
+  setCompact: () => {},
+  setTeamAccent: () => {},
   setHaptics: () => {},
   setColorBlind: () => {},
   setShowValuations: () => {},

@@ -166,6 +166,7 @@ export function HubChecklists({
           label={step.actionLabel}
           variant="secondary"
           disabled={step.disabled}
+          loading={isSyncing && step.id === 'clock'}
           onPress={step.onPress}
           accessibilityLabel={`${step.actionLabel}: ${step.title}`}
           style={styles.stepBtn}

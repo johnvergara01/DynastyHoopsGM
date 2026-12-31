@@ -33,6 +33,11 @@ import { hapticSelection, hapticSuccess } from '../../app/haptics';
 import { clampRotationMinutes, GAME_TEAM_MINUTES } from '../../app/lineupRules';
 import { textOn, useTheme } from '../../theme';
 import { ratingValueColor } from '../../utils/grades';
+import {
+  growthAccessibilityLabel,
+  growthText,
+  playerGrowth,
+} from '../../utils/playerGrowth';
 import { formatHeight, statPerGame } from './rosterTable';
 import { makeStyles } from './rosterStyles';
 
@@ -136,7 +141,6 @@ export function PlayerDetailModal({
     <>
     <ModalShell
         visible={Boolean(inspectedPlayer) && !gameLogBox}
-        animationType="slide"
         onClose={() => onClose()}
         closeLabel="Close player details"
         cardStyle={styles.playerModalCard}
@@ -251,6 +255,30 @@ export function PlayerDetailModal({
                           {inspectedPlayer.ratings.overall}
                         </DisplayText>
                         <Text style={styles.detailStatLabel}>OVR</Text>
+                        {(() => {
+                          const growth = playerGrowth(inspectedPlayer);
+                          if (!growth) return null;
+                          return (
+                            <Text
+                              style={[
+                                styles.detailGrowth,
+                                {
+                                  color:
+                                    growth.delta > 0
+                                      ? theme.success
+                                      : growth.delta < 0
+                                        ? theme.danger
+                                        : theme.textDim,
+                                },
+                              ]}
+                              accessibilityLabel={growthAccessibilityLabel(growth.delta)}
+                            >
+                              {growth.delta === 0
+                                ? 'Same as start'
+                                : `${growthText(growth.delta)} vs start`}
+                            </Text>
+                          );
+                        })()}
                       </View>
                       <View style={[styles.detailStatBox, { borderTopColor: teamColor }]}>
                         <DisplayText

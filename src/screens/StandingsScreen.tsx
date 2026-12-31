@@ -1,18 +1,19 @@
 import React, { useMemo, useState } from 'react';
 import {
   FlatList,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { Text } from '../components/AppText';
-import { Chip, EmptyState, Icon, ModalShell, Skeleton } from '../components/ui';
+import { Chip, EmptyState, Icon, ModalShell, ScreenSwap, SectionLabel, Skeleton } from '../components/ui';
 import { hapticSelection } from '../app/haptics';
 import { TeamLogo } from '../components/TeamLogo';
 import { sortStandings } from '../engine/playoffs';
 import { HallOfFameEntry, Player, ScheduledGame, Team } from '../engine/types';
-import { Theme, useTheme } from '../theme';
+import { Theme, TYPE, useTheme, withAlpha } from '../theme';
 
 interface StandingsScreenProps {
   teams: Team[];
@@ -23,6 +24,9 @@ interface StandingsScreenProps {
   schedule?: ScheduledGame[];
   /** Shows pulsing placeholder rows while standings data is still loading. */
   loading?: boolean;
+  /** Pull-to-refresh state owned by the League screen. */
+  refreshing?: boolean;
+  onRefresh?: () => void | Promise<void>;
 }
 
 type TabMode = 'East' | 'West' | 'Leaders';
@@ -34,12 +38,141 @@ export function StandingsScreen({
   userTeamId,
   schedule,
   loading = false,
+  refreshing = false,
+  onRefresh,
 }: StandingsScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [tab, setTab] = useState<TabMode>('East');
   const [statCat, setStatCat] = useState<StatCategory>('PPG');
   const [tiebreakOpen, setTiebreakOpen] = useState(false);
+  const [compareOpponentId, setCompareOpponentId] = useState<string | null>(null);
+  const [comparePickerOpen, setComparePickerOpen] = useState(false);
+  const [tabDirection, setTabDirection] = useState<-1 | 0 | 1>(0);
+  const tabOrder: Record<TabMode, number> = { East: 0, West: 1, Leaders: 2 };
+  const selectTab = (next: TabMode) => {
+    hapticSelection();
+    if (next === tab) return;
+    setTabDirection(tabOrder[next] > tabOrder[tab] ? 1 : -1);
+    setTab(next);
+  };
+
+  const compareTeams = useMemo(() => {
+    const user = teams.find((t) => t.id === userTeamId);
+    if (!user) return null;
+    const next = (schedule ?? [])
+      .filter(
+        (g) =>
+          !g.played && (g.homeTeamId === userTeamId || g.awayTeamId === userTeamId)
+      )
+      .sort((a, b) => a.gameDay - b.gameDay)[0];
+    const nextId = next
+      ? next.homeTeamId === userTeamId
+        ? next.awayTeamId
+        : next.homeTeamId
+      : undefined;
+    const fallback =
+      teams.find((t) => t.id === nextId) ?? teams.find((t) => t.id !== userTeamId);
+    const opponent =
+      teams.find((t) => t.id === compareOpponentId && t.id !== userTeamId) ?? fallback;
+    if (!opponent) return null;
+    const metrics = (team: Team) => {
+      let pf = 0;
+      let pa = 0;
+      let gp = 0;
+      for (const g of schedule ?? []) {
+        if (!g.played || g.homeScore === undefined || g.awayScore === undefined) continue;
+        if (g.homeTeamId === team.id) {
+          pf += g.homeScore;
+          pa += g.awayScore;
+          gp++;
+        } else if (g.awayTeamId === team.id) {
+          pf += g.awayScore;
+          pa += g.homeScore;
+          gp++;
+        }
+      }
+      const roster = players
+        .filter((p) => p.teamId === team.id)
+        .sort((a, b) => b.ratings.overall - a.ratings.overall)
+        .slice(0, 5);
+      const ovr = roster.length
+        ? roster.reduce((sum, p) => sum + p.ratings.overall, 0) / roster.length
+        : 0;
+      const wl = team.wins + team.losses;
+      return {
+        gp,
+        ppg: gp ? pf / gp : 0,
+        papg: gp ? pa / gp : 0,
+        winPct: wl ? team.wins / wl : 0,
+        ovr,
+      };
+    };
+    return {
+      user,
+      opponent,
+      userStats: metrics(user),
+      opponentStats: metrics(opponent),
+    };
+  }, [compareOpponentId, players, schedule, teams, userTeamId]);
+
+  const compareRows = useMemo(() => {
+    if (!compareTeams) return [];
+    const { userStats: a, opponentStats: b } = compareTeams;
+    const pct = (v: number) => `${Math.round(v * 100)}%`;
+    const num = (v: number) => v.toFixed(1);
+    const rows = [
+      {
+        label: 'Win %',
+        a: a.winPct,
+        b: b.winPct,
+        aLabel: a.winPct > 0 || a.gp > 0 || compareTeams.user.wins > 0 ? pct(a.winPct) : '—',
+        bLabel:
+          b.winPct > 0 || b.gp > 0 || compareTeams.opponent.wins > 0 ? pct(b.winPct) : '—',
+        max: 1,
+      },
+      {
+        label: 'Points / game',
+        a: a.ppg,
+        b: b.ppg,
+        aLabel: a.gp ? num(a.ppg) : '—',
+        bLabel: b.gp ? num(b.ppg) : '—',
+        max: Math.max(a.ppg, b.ppg, 1),
+      },
+      {
+        label: 'Points allowed',
+        a: a.papg,
+        b: b.papg,
+        aLabel: a.gp ? num(a.papg) : '—',
+        bLabel: b.gp ? num(b.papg) : '—',
+        max: Math.max(a.papg, b.papg, 1),
+      },
+      {
+        label: 'Roster rating',
+        a: a.ovr,
+        b: b.ovr,
+        aLabel: a.ovr > 0 ? Math.round(a.ovr).toString() : '—',
+        bLabel: b.ovr > 0 ? Math.round(b.ovr).toString() : '—',
+        max: 100,
+      },
+    ];
+    return rows.map((row) => ({
+      ...row,
+      aPct: Math.max(0, Math.min(100, (row.a / row.max) * 100)),
+      bPct: Math.max(0, Math.min(100, (row.b / row.max) * 100)),
+    }));
+  }, [compareTeams]);
+
+  const pickerTeams = useMemo(
+    () =>
+      [...teams]
+        .filter((t) => t.id !== userTeamId)
+        .sort(
+          (a, b) =>
+            a.city.localeCompare(b.city) || a.name.localeCompare(b.name)
+        ),
+    [teams, userTeamId]
+  );
 
   // Last 10 completed results for each team, newest first.
   const lastTenByTeam = useMemo(() => {
@@ -141,15 +274,17 @@ export function StandingsScreen({
             key={t}
             label={t === 'Leaders' ? 'Leaders' : `${t}ern`}
             active={tab === t}
-            onPress={() => {
-              hapticSelection();
-              setTab(t);
-            }}
+            onPress={() => selectTab(t)}
             style={styles.tabChip}
           />
         ))}
       </View>
 
+      <ScreenSwap
+        key={loading ? 'loading' : tab === 'Leaders' ? `leaders:${statCat}` : tab}
+        direction={tabDirection}
+        style={styles.swap}
+      >
       {loading ? (
         <View style={[styles.tableWrap, styles.skeletonWrap]}>
           <View style={styles.skeletonPad}>
@@ -158,6 +293,75 @@ export function StandingsScreen({
         </View>
       ) : tab !== 'Leaders' ? (
         <>
+        {compareTeams && (
+          <View style={styles.compareCard}>
+            <View style={styles.compareHeader}>
+              <SectionLabel>COMPARE TEAMS</SectionLabel>
+              <Chip
+                label="Change"
+                onPress={() => {
+                  hapticSelection();
+                  setComparePickerOpen(true);
+                }}
+                accessibilityLabel="Change comparison team"
+                style={styles.compareChip}
+              />
+            </View>
+            <View style={styles.compareTeamsRow}>
+              <View style={styles.compareTeamCol}>
+                <TeamLogo logo={compareTeams.user.logo} size={24} />
+                <View>
+                  <Text style={styles.compareTeamAbbr}>{compareTeams.user.abbreviation}</Text>
+                  <Text style={styles.compareTeamMeta}>{compareTeams.user.city}</Text>
+                </View>
+              </View>
+              <Text style={styles.compareVs}>VS</Text>
+              <View style={[styles.compareTeamCol, styles.compareTeamColRight]}>
+                <View style={styles.compareTeamRightInfo}>
+                  <Text style={styles.compareTeamAbbr}>{compareTeams.opponent.abbreviation}</Text>
+                  <Text style={styles.compareTeamMeta}>{compareTeams.opponent.city}</Text>
+                </View>
+                <TeamLogo logo={compareTeams.opponent.logo} size={24} />
+              </View>
+            </View>
+            {compareRows.map((row) => (
+              <View key={row.label} style={styles.compareRow}>
+                <View style={styles.compareValueRow}>
+                  <Text style={styles.compareValue}>{row.aLabel}</Text>
+                  <Text style={styles.compareLabel}>{row.label}</Text>
+                  <Text style={[styles.compareValue, styles.compareValueRight]}>
+                    {row.bLabel}
+                  </Text>
+                </View>
+                <View style={styles.compareBars}>
+                  <View style={styles.compareTrack}>
+                    <View
+                      style={[
+                        styles.compareFill,
+                        {
+                          width: `${row.aPct}%`,
+                          backgroundColor: compareTeams.user.logo.primaryColor,
+                        },
+                      ]}
+                    />
+                  </View>
+                  <View style={styles.compareTrack}>
+                    <View
+                      style={[
+                        styles.compareFill,
+                        styles.compareFillRight,
+                        {
+                          width: `${row.bPct}%`,
+                          backgroundColor: compareTeams.opponent.logo.primaryColor,
+                        },
+                      ]}
+                    />
+                  </View>
+                </View>
+              </View>
+            ))}
+          </View>
+        )}
         <View style={styles.tableWrap}>
           <View style={[styles.row, styles.headerRow]}>
             <Text style={[styles.cell, styles.rkCol, styles.bold]}>RK</Text>
@@ -177,6 +381,16 @@ export function StandingsScreen({
             style={styles.list}
             data={conferenceStandings}
             keyExtractor={(item) => item.team.id}
+            refreshControl={
+              onRefresh ? (
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={onRefresh}
+                  tintColor={theme.accent}
+                  colors={[theme.accent]}
+                />
+              ) : undefined
+            }
             renderItem={({ item }) => {
               const isUser = item.team.id === userTeamId;
               const playoffCutRank = hasPlayIn ? 6 : 8;
@@ -297,6 +511,16 @@ export function StandingsScreen({
             style={styles.list}
             data={leaders}
             keyExtractor={(item) => item.player.id}
+            refreshControl={
+              onRefresh ? (
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={onRefresh}
+                  tintColor={theme.accent}
+                  colors={[theme.accent]}
+                />
+              ) : undefined
+            }
             ListEmptyComponent={
               <EmptyState
                 icon="info"
@@ -344,6 +568,7 @@ export function StandingsScreen({
           />
         </View>
       )}
+      </ScreenSwap>
       </View>
       <ModalShell
         visible={tiebreakOpen}
@@ -369,13 +594,111 @@ export function StandingsScreen({
         ))}
         </ScrollView>
       </ModalShell>
+      {comparePickerOpen && compareTeams && (
+        <ModalShell
+          visible={comparePickerOpen}
+          onClose={() => setComparePickerOpen(false)}
+          closeLabel="Close comparison team picker"
+          title="Compare With"
+          maxHeight="75%"
+          variant="sheet"
+        >
+          <ScrollView style={styles.pickerScroll} nestedScrollEnabled>
+            {pickerTeams.map((team) => {
+              const active = team.id === compareTeams.opponent.id;
+              return (
+                <TouchableOpacity
+                  key={team.id}
+                  style={[styles.pickerRow, active && styles.pickerRowActive]}
+                  activeOpacity={0.75}
+                  onPress={() => {
+                    hapticSelection();
+                    setCompareOpponentId(team.id);
+                    setComparePickerOpen(false);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Compare with ${team.city} ${team.name}`}
+                  accessibilityState={{ selected: active }}
+                >
+                  <TeamLogo logo={team.logo} size={24} />
+                  <View style={styles.pickerInfo}>
+                    <Text style={styles.pickerName} numberOfLines={1}>
+                      {team.city} {team.name}
+                    </Text>
+                    <Text style={styles.pickerMeta}>
+                      {team.abbreviation} · {team.conference} · {team.wins}-{team.losses}
+                    </Text>
+                  </View>
+                  {active && <Icon name="check" size={16} color={theme.accentText} />}
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </ModalShell>
+      )}
     </View>
   );
 }
 
 const makeStyles = (t: Theme) => StyleSheet.create({
+  compareCard: {
+    backgroundColor: t.card,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: t.border,
+    borderTopColor: t.mode === 'dark' ? withAlpha(t.text, 0.14) : t.border,
+    padding: 10,
+    gap: 8,
+  },
+  compareHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  compareChip: { minHeight: 28, paddingVertical: 4, paddingHorizontal: 10 },
+  compareTeamsRow: { flexDirection: 'row', alignItems: 'center' },
+  compareTeamCol: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  compareTeamColRight: { justifyContent: 'flex-end' },
+  compareTeamRightInfo: { alignItems: 'flex-end' },
+  compareTeamAbbr: { ...TYPE.body, color: t.text, fontWeight: '800' },
+  compareTeamMeta: { ...TYPE.small, color: t.textMuted },
+  compareVs: { ...TYPE.small, color: t.textDim, fontWeight: '800', marginHorizontal: 8 },
+  compareRow: { gap: 4 },
+  compareValueRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  compareValue: { ...TYPE.meta, color: t.text, fontWeight: '800', minWidth: 44 },
+  compareValueRight: { textAlign: 'right' },
+  compareLabel: { ...TYPE.small, color: t.textMuted },
+  compareBars: { flexDirection: 'row', gap: 8 },
+  compareTrack: {
+    flex: 1,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: t.inset,
+    overflow: 'hidden',
+  },
+  compareFill: { height: 6, borderRadius: 3 },
+  compareFillRight: { alignSelf: 'flex-end' },
+  pickerScroll: { flexGrow: 0 },
+  pickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: t.borderSoft,
+    marginBottom: 6,
+    backgroundColor: t.inset,
+  },
+  pickerRowActive: { borderColor: t.accentBorder, backgroundColor: t.accentSoft },
+  pickerInfo: { flex: 1, gap: 2 },
+  pickerName: { ...TYPE.body, color: t.text, fontWeight: '700' },
+  pickerMeta: { ...TYPE.small, color: t.textMuted },
   screen: { flex: 1, backgroundColor: t.bg, padding: 10 },
   content: { flex: 1, width: '100%', maxWidth: 820, alignSelf: 'center' },
+  swap: { flex: 1, minHeight: 0 },
   tabRow: { flexDirection: 'row', gap: 6, marginBottom: 10 },
   tabChip: {
     flex: 1,
@@ -390,6 +713,7 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: t.border,
+    borderTopColor: t.mode === 'dark' ? withAlpha(t.text, 0.14) : t.border,
     shadowColor: t.cardShadow.color,
     shadowOpacity: t.cardShadow.opacity,
     shadowRadius: t.cardShadow.radius,

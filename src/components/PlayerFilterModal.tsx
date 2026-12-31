@@ -119,7 +119,6 @@ export function PlayerFilterModal({
   return (
     <ModalShell
       visible
-      animationType="slide"
       onClose={applyAndClose}
       closeLabel="Close Filters"
       maxHeight="88%"

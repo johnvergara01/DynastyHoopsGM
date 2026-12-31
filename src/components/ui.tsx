@@ -1,9 +1,12 @@
-import React, { memo, useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
   AccessibilityInfo,
+  ActivityIndicator,
   Animated,
+  Easing,
   KeyboardAvoidingView,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   StyleSheet,
@@ -13,9 +16,19 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
-import Svg, { Circle, Path, Rect } from 'react-native-svg';
+import Svg, {
+  Circle,
+  Defs,
+  LinearGradient,
+  Path,
+  RadialGradient,
+  Rect,
+  Stop,
+} from 'react-native-svg';
 import { RADIUS, SPACE, textOn, type Theme, useTheme, withAlpha } from '../theme';
+import { hapticSelection } from '../app/haptics';
 import { Text } from './AppText';
+import { useReducedMotion } from './menuBackgroundShared';
 
 // ---------------------------------------------------------------------------
 // Icons
@@ -48,6 +61,8 @@ export type IconName =
   | 'sync'
   | 'share'
   | 'download'
+  | 'search'
+  | 'qr'
   | 'check';
 
 interface IconProps {
@@ -288,6 +303,24 @@ export const Icon = memo(function Icon({ name, size = 20, color }: IconProps) {
         </>
       );
       break;
+    case 'search':
+      body = (
+        <>
+          <Circle cx="10.5" cy="10.5" r="6.5" {...common} />
+          <Path d="m15.5 15.5 5 5" {...common} />
+        </>
+      );
+      break;
+    case 'qr':
+      body = (
+        <>
+          <Rect x="4" y="4" width="6.5" height="6.5" rx="1" {...common} />
+          <Rect x="13.5" y="4" width="6.5" height="6.5" rx="1" {...common} />
+          <Rect x="4" y="13.5" width="6.5" height="6.5" rx="1" {...common} />
+          <Path d="M14 14h2.5v2.5H14zM18 18h2v2h-2zM14 19h2v1.5h-2zM19 14h1.5v2H19z" {...common} />
+        </>
+      );
+      break;
     case 'check':
       body = <Path d="m5 12.5 4.5 4.5L19 7.5" {...common} />;
       break;
@@ -312,9 +345,13 @@ interface CardProps {
 
 /** Standard card surface: card background, 12 radius, border, 12 padding. */
 export function Card({ children, style, padded = true }: CardProps) {
-  const { theme } = useTheme();
+  const { theme, compact } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
-  return <View style={[styles.card, !padded && styles.cardFlush, style]}>{children}</View>;
+  return (
+    <View style={[styles.card, compact && styles.cardCompact, !padded && styles.cardFlush, style]}>
+      {children}
+    </View>
+  );
 }
 
 interface SectionLabelProps {
@@ -361,6 +398,73 @@ export function EmptyState({ icon = 'info', title, hint, style }: EmptyStateProp
 }
 
 // ---------------------------------------------------------------------------
+// PressableScale
+// ---------------------------------------------------------------------------
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+
+interface PressableScaleProps
+  extends Omit<React.ComponentProps<typeof Pressable>, 'style' | 'children'> {
+  style?: StyleProp<ViewStyle>;
+  pressedStyle?: StyleProp<ViewStyle>;
+  pressedScale?: number;
+  children?: React.ReactNode;
+}
+
+/** Pressable that shrinks slightly on press and springs back. */
+export function PressableScale({
+  style,
+  pressedStyle,
+  pressedScale = 0.97,
+  children,
+  disabled,
+  onPressIn,
+  onPressOut,
+  ...rest
+}: PressableScaleProps) {
+  const reduced = useReducedMotion();
+  const [scale] = useState(() => new Animated.Value(1));
+  const [pressed, setPressed] = useState(false);
+
+  useEffect(() => {
+    if (reduced) scale.setValue(1);
+  }, [reduced, scale]);
+
+  const springTo = (value: number) => {
+    if (reduced || disabled) {
+      scale.setValue(1);
+      return;
+    }
+    Animated.spring(scale, {
+      toValue: value,
+      speed: 40,
+      bounciness: 0,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  return (
+    <AnimatedPressable
+      {...rest}
+      disabled={disabled}
+      onPressIn={(event) => {
+        setPressed(true);
+        springTo(pressedScale);
+        onPressIn?.(event);
+      }}
+      onPressOut={(event) => {
+        setPressed(false);
+        springTo(1);
+        onPressOut?.(event);
+      }}
+      style={[style, pressed && pressedStyle, { transform: [{ scale }] }]}
+    >
+      {children}
+    </AnimatedPressable>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Chip
 // ---------------------------------------------------------------------------
 
@@ -389,19 +493,23 @@ export function Chip({
   badge,
   icon,
 }: ChipProps) {
-  const { theme } = useTheme();
+  const { theme, compact } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const tint = active ? theme.accentText : theme.textBody;
   return (
-    <Pressable
-      style={({ pressed }) => [
+    <PressableScale
+      style={[
         styles.chip,
+        compact && styles.chipCompact,
         active && styles.chipActive,
         disabled && styles.disabled,
-        pressed && styles.pressed,
         style,
       ]}
-      onPress={onPress}
+      pressedStyle={styles.pressed}
+      onPress={() => {
+        hapticSelection();
+        onPress();
+      }}
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
@@ -414,7 +522,7 @@ export function Chip({
           <Text style={styles.chipBadgeText}>{badge}</Text>
         </View>
       )}
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -429,6 +537,8 @@ interface ButtonProps {
   onPress: () => void;
   variant?: ButtonVariant;
   disabled?: boolean;
+  /** Shows a spinner beside the label while an action runs. */
+  loading?: boolean;
   accessibilityLabel?: string;
   style?: StyleProp<ViewStyle>;
   textStyle?: StyleProp<TextStyle>;
@@ -441,12 +551,13 @@ export function Button({
   onPress,
   variant = 'primary',
   disabled = false,
+  loading = false,
   accessibilityLabel,
   style,
   textStyle,
   icon,
 }: ButtonProps) {
-  const { theme } = useTheme();
+  const { theme, compact } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const fill =
     variant === 'primary'
@@ -467,23 +578,32 @@ export function Button({
   const borderColor =
     variant === 'secondary' ? theme.border : variant === 'ghost' ? theme.border : 'transparent';
   return (
-    <Pressable
-      style={({ pressed }) => [
+    <PressableScale
+      style={[
         styles.button,
+        compact && styles.buttonCompact,
         { backgroundColor: fill, borderColor },
         variant === 'secondary' && styles.buttonOutline,
         disabled && styles.disabled,
-        pressed && styles.pressed,
         style,
       ]}
-      onPress={onPress}
+      pressedStyle={styles.pressed}
+      onPress={() => {
+        hapticSelection();
+        onPress();
+      }}
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityState={{ disabled, busy: loading }}
     >
-      {icon && <Icon name={icon} size={17} color={foreground} />}
+      {loading ? (
+        <ActivityIndicator size="small" color={foreground} />
+      ) : (
+        icon && <Icon name={icon} size={17} color={foreground} />
+      )}
       <Text style={[styles.buttonText, { color: foreground }, textStyle]}>{label}</Text>
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -510,32 +630,30 @@ export function IconButton({
   disabled = false,
   style,
 }: IconButtonProps) {
-  const { theme } = useTheme();
+  const { theme, compact } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
+  const [pressed, setPressed] = useState(false);
   return (
-    <Pressable
-      style={({ pressed }) => [
-        styles.iconBtn,
-        disabled && styles.disabled,
-        pressed && styles.pressed,
-        style,
-      ]}
-      onPress={onPress}
+    <PressableScale
+      style={[styles.iconBtn, compact && styles.iconBtnCompact, disabled && styles.disabled, style]}
+      pressedStyle={styles.pressed}
+      onPress={() => {
+        hapticSelection();
+        onPress();
+      }}
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       hitSlop={4}
     >
-      {({ pressed }) => (
-        <Icon
-          name={icon}
-          size={size}
-          color={
-            pressed && pressedColor ? pressedColor : color ?? theme.textBody
-          }
-        />
-      )}
-    </Pressable>
+      <Icon
+        name={icon}
+        size={size}
+        color={pressed && pressedColor ? pressedColor : color ?? theme.textBody}
+      />
+    </PressableScale>
   );
 }
 
@@ -571,7 +689,7 @@ export function ModalShell({
   onClose,
   children,
   closeLabel,
-  animationType = 'slide',
+  animationType,
   maxHeight = '88%',
   showClose = true,
   cardStyle,
@@ -580,10 +698,96 @@ export function ModalShell({
 }: ModalShellProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
+  const reduced = useReducedMotion();
   const label = closeLabel ?? (typeof title === 'string' ? `Close ${title}` : 'Close');
   const isSheet = variant === 'sheet';
+  // Center dialogs fade in; bottom sheets slide up.
+  const resolvedAnimation = animationType ?? (isSheet ? 'slide' : 'fade');
+  const [translateY] = useState(() => new Animated.Value(0));
+  const [sheetHeight, setSheetHeight] = useState(420);
+
+  useEffect(() => {
+    translateY.setValue(0);
+  }, [visible, translateY]);
+
+  const animateClose = useCallback(() => {
+    if (!isSheet) {
+      onClose();
+      return;
+    }
+    if (reduced) {
+      translateY.setValue(0);
+      onClose();
+      return;
+    }
+    Animated.timing(translateY, {
+      toValue: Math.max(sheetHeight, 300),
+      duration: 190,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start(() => {
+      translateY.setValue(0);
+      onClose();
+    });
+  }, [isSheet, reduced, translateY, sheetHeight, onClose]);
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_, gesture) =>
+          isSheet && gesture.dy > 5 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+        onPanResponderMove: (_, gesture) => {
+          if (!isSheet) return;
+          translateY.setValue(gesture.dy > 0 ? gesture.dy : gesture.dy * 0.15);
+        },
+        onPanResponderRelease: (_, gesture) => {
+          if (!isSheet) return;
+          const shouldClose = gesture.dy > 80 || gesture.vy > 0.8;
+          if (shouldClose) {
+            animateClose();
+            return;
+          }
+          if (reduced) {
+            translateY.setValue(0);
+            return;
+          }
+          Animated.spring(translateY, {
+            toValue: 0,
+            friction: 7,
+            tension: 80,
+            useNativeDriver: true,
+          }).start();
+        },
+        onPanResponderTerminate: () => {
+          if (isSheet && !reduced) {
+            Animated.spring(translateY, {
+              toValue: 0,
+              friction: 7,
+              tension: 80,
+              useNativeDriver: true,
+            }).start();
+          } else {
+            translateY.setValue(0);
+          }
+        },
+        onPanResponderTerminationRequest: () => true,
+      }),
+    [isSheet, reduced, translateY, animateClose]
+  );
+
+  const backdropOpacity = translateY.interpolate({
+    inputRange: [0, 320],
+    outputRange: [1, 0],
+    extrapolate: 'clamp',
+  });
+
   return (
-    <Modal visible={visible} animationType={animationType} transparent onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      animationType={resolvedAnimation}
+      transparent
+      onRequestClose={animateClose}
+    >
       {/* iOS modals don't resize for the keyboard — pad the overlay so inputs
           near the bottom stay reachable. Android relies on adjustResize. */}
       <KeyboardAvoidingView
@@ -594,23 +798,47 @@ export function ModalShell({
         style={[styles.modalOverlay, isSheet && styles.modalOverlaySheet]}
         importantForAccessibility="yes"
       >
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            StyleSheet.absoluteFill,
+            { backgroundColor: theme.overlayHeavy, opacity: backdropOpacity },
+          ]}
+        />
         {/* Backdrop is a sibling behind the card, so it never wraps a
             ScrollView (a Pressable parent can block touch-drag scrolling on
             Android). */}
         <Pressable
           style={StyleSheet.absoluteFill}
-          onPress={onClose}
+          onPress={animateClose}
           accessibilityLabel={`${label} backdrop`}
           importantForAccessibility="no"
           accessibilityElementsHidden
         />
-        <View
-          style={[styles.modalCard, isSheet && styles.modalCardSheet, { maxHeight }, cardStyle]}
+        <Animated.View
+          style={[
+            styles.modalCard,
+            isSheet && styles.modalCardSheet,
+            { maxHeight },
+            cardStyle,
+            isSheet && { transform: [{ translateY }] },
+          ]}
+          onLayout={(event) => {
+            const next = event.nativeEvent.layout.height;
+            if (Math.abs(next - sheetHeight) > 0.5) setSheetHeight(next);
+          }}
           accessibilityViewIsModal
           importantForAccessibility="yes"
         >
-          {isSheet && <View style={styles.sheetHandle} />}
-          <View style={[styles.modalHeader, headerStyle]}>
+          {isSheet && (
+            <View style={styles.sheetDragArea} {...panResponder.panHandlers}>
+              <View style={styles.sheetHandle} />
+            </View>
+          )}
+          <View
+            style={[styles.modalHeader, headerStyle]}
+            {...(isSheet ? panResponder.panHandlers : {})}
+          >
             <View style={styles.modalTitleWrap}>
               {typeof title === 'string' ? (
                 <Text style={styles.modalTitle} numberOfLines={2}>
@@ -622,7 +850,7 @@ export function ModalShell({
             </View>
             {showClose && (
               <Pressable
-                onPress={onClose}
+                onPress={animateClose}
                 accessibilityRole="button"
                 accessibilityLabel={label}
                 hitSlop={10}
@@ -633,7 +861,7 @@ export function ModalShell({
             )}
           </View>
           {children}
-        </View>
+        </Animated.View>
       </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -649,28 +877,45 @@ interface SkeletonProps {
   style?: StyleProp<ViewStyle>;
 }
 
-/** Pulsing placeholder rows for content that is still loading. */
+/** Pulsing placeholder rows with a moving shimmer while content loads. */
 export function Skeleton({ rows = 4, style }: SkeletonProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [opacity] = useState(() => new Animated.Value(0.35));
+  const [shimmer] = useState(() => new Animated.Value(0));
+  const [reduced, setReduced] = useState(false);
   useEffect(() => {
     let stopped = false;
     let loop: Animated.CompositeAnimation | null = null;
+    let shimmerLoop: Animated.CompositeAnimation | null = null;
     const run = () => {
       loop = Animated.loop(
         Animated.sequence([
-          Animated.timing(opacity, { toValue: 0.75, duration: 650, useNativeDriver: true }),
+          Animated.timing(opacity, { toValue: 0.8, duration: 650, useNativeDriver: true }),
           Animated.timing(opacity, { toValue: 0.35, duration: 650, useNativeDriver: true }),
         ])
       );
       loop.start();
+      shimmer.setValue(0);
+      shimmerLoop = Animated.loop(
+        Animated.timing(shimmer, {
+          toValue: 1,
+          duration: 1400,
+          easing: Easing.linear,
+          useNativeDriver: true,
+        })
+      );
+      shimmerLoop.start();
     };
     AccessibilityInfo.isReduceMotionEnabled()
-      .then((reduced) => {
+      .then((value) => {
         if (stopped) return;
-        if (reduced) opacity.setValue(0.55);
-        else run();
+        if (value) {
+          setReduced(true);
+          opacity.setValue(0.55);
+        } else {
+          run();
+        }
       })
       .catch(() => {
         if (!stopped) run();
@@ -678,8 +923,14 @@ export function Skeleton({ rows = 4, style }: SkeletonProps) {
     return () => {
       stopped = true;
       loop?.stop();
+      shimmerLoop?.stop();
     };
-  }, [opacity]);
+  }, [opacity, shimmer]);
+  const shimmerX = shimmer.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-90, 760],
+  });
+  const shimmerColor = withAlpha(theme.text, theme.mode === 'dark' ? 0.1 : 0.22);
   return (
     <View style={style} accessibilityLabel="Loading content">
       {Array.from({ length: rows }, (_, i) => (
@@ -689,7 +940,17 @@ export function Skeleton({ rows = 4, style }: SkeletonProps) {
             styles.skeletonRow,
             { opacity, width: i % 2 === 0 ? '100%' : '82%' },
           ]}
-        />
+        >
+          {!reduced && (
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                styles.skeletonShimmer,
+                { backgroundColor: shimmerColor, transform: [{ translateX: shimmerX }] },
+              ]}
+            />
+          )}
+        </Animated.View>
       ))}
     </View>
   );
@@ -702,42 +963,374 @@ export function Skeleton({ rows = 4, style }: SkeletonProps) {
 interface RevealProps {
   children: React.ReactNode;
   style?: StyleProp<ViewStyle>;
+  /** Delay before the entrance starts, in ms (used to stagger cards). */
+  delay?: number;
+  /** Vertical offset at the start; positive values slide up into place. */
+  fromY?: number;
+  /** Horizontal offset at the start; positive values slide in from the right. */
+  fromX?: number;
+  duration?: number;
 }
 
 /** Short fade-and-slide entrance for content that expands into view. */
-export function Reveal({ children, style }: RevealProps) {
+export function Reveal({
+  children,
+  style,
+  delay = 0,
+  fromY = -4,
+  fromX = 0,
+  duration = 160,
+}: RevealProps) {
+  const reducedMotion = useReducedMotion();
   const [opacity] = useState(() => new Animated.Value(0));
-  const [translateY] = useState(() => new Animated.Value(-4));
+  const [translateY] = useState(() => new Animated.Value(fromY));
+  const [translateX] = useState(() => new Animated.Value(fromX));
   useEffect(() => {
-    let stopped = false;
-    let anim: Animated.CompositeAnimation | null = null;
-    const run = () => {
-      anim = Animated.parallel([
-        Animated.timing(opacity, { toValue: 1, duration: 160, useNativeDriver: true }),
-        Animated.timing(translateY, { toValue: 0, duration: 160, useNativeDriver: true }),
-      ]);
-      anim.start();
-    };
-    AccessibilityInfo.isReduceMotionEnabled()
-      .then((reduced) => {
-        if (stopped) return;
-        if (reduced) {
-          opacity.setValue(1);
-          translateY.setValue(0);
-        } else {
-          run();
-        }
-      })
-      .catch(() => {
-        if (!stopped) run();
-      });
-    return () => {
-      stopped = true;
-      anim?.stop();
-    };
-  }, [opacity, translateY]);
+    if (reducedMotion) {
+      opacity.setValue(1);
+      translateY.setValue(0);
+      translateX.setValue(0);
+      return;
+    }
+    const anim = Animated.parallel([
+      Animated.timing(opacity, { toValue: 1, duration, delay, useNativeDriver: true }),
+      Animated.timing(translateY, { toValue: 0, duration, delay, useNativeDriver: true }),
+      Animated.timing(translateX, { toValue: 0, duration, delay, useNativeDriver: true }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [opacity, translateY, translateX, delay, duration, reducedMotion]);
   return (
-    <Animated.View style={[{ opacity, transform: [{ translateY }] }, style]}>{children}</Animated.View>
+    <Animated.View
+      style={[{ opacity, transform: [{ translateY }, { translateX }] }, style]}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Collapsible
+// ---------------------------------------------------------------------------
+
+interface CollapsibleProps {
+  open: boolean;
+  children: React.ReactNode;
+  style?: StyleProp<ViewStyle>;
+  contentStyle?: StyleProp<ViewStyle>;
+  duration?: number;
+  /** Also animate width to zero when closed (for inline rows in a horizontal scroll). */
+  collapseWidth?: boolean;
+}
+
+/** Smoothly animates height and opacity when a section opens or closes. */
+export function Collapsible({
+  open,
+  children,
+  style,
+  contentStyle,
+  duration = 200,
+  collapseWidth = false,
+}: CollapsibleProps) {
+  const reduced = useReducedMotion();
+  const [measured, setMeasured] = useState(0);
+  const [measuredWidth, setMeasuredWidth] = useState(0);
+  const [height] = useState(() => new Animated.Value(0));
+  const [width] = useState(() => new Animated.Value(0));
+  const [opacity] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (measured <= 0) return;
+    if (reduced) {
+      height.setValue(open ? measured : 0);
+      opacity.setValue(open ? 1 : 0);
+      return;
+    }
+    const anim = Animated.parallel([
+      Animated.timing(height, {
+        toValue: open ? measured : 0,
+        duration,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: false,
+      }),
+      Animated.timing(opacity, {
+        toValue: open ? 1 : 0,
+        duration: open ? duration : Math.min(140, duration),
+        useNativeDriver: true,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [open, measured, reduced, duration, height, opacity]);
+  useEffect(() => {
+    if (!collapseWidth || measuredWidth <= 0) return;
+    if (reduced) {
+      width.setValue(open ? measuredWidth : 0);
+      return;
+    }
+    const anim = Animated.timing(width, {
+      toValue: open ? measuredWidth : 0,
+      duration,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [collapseWidth, open, measuredWidth, reduced, duration, width]);
+  return (
+    <Animated.View
+      pointerEvents={open ? 'auto' : 'none'}
+      accessibilityElementsHidden={!open}
+      importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
+      style={[
+        style,
+        {
+          height: measured > 0 ? height : open ? undefined : 0,
+          opacity,
+          overflow: 'hidden',
+        },
+        collapseWidth && {
+          width: measuredWidth > 0 ? width : open ? undefined : 0,
+        },
+      ]}
+    >
+      <View
+        style={contentStyle}
+        onLayout={(event) => {
+          const { height: nextHeight, width: nextWidth } = event.nativeEvent.layout;
+          if (Math.abs(nextHeight - measured) > 0.5) setMeasured(nextHeight);
+          if (collapseWidth && Math.abs(nextWidth - measuredWidth) > 0.5) {
+            setMeasuredWidth(nextWidth);
+          }
+        }}
+      >
+        {children}
+      </View>
+    </Animated.View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// ScreenSwap
+// ---------------------------------------------------------------------------
+
+interface ScreenSwapProps {
+  children: React.ReactNode;
+  style?: StyleProp<ViewStyle>;
+  /** -1 slides from the left, 1 from the right, 0 fades in place. */
+  direction?: -1 | 0 | 1;
+}
+
+/** Short fade-and-slide used when switching tabs or sub-tabs. */
+export function ScreenSwap({ children, style, direction = 0 }: ScreenSwapProps) {
+  const reduced = useReducedMotion();
+  const [opacity] = useState(() => new Animated.Value(0));
+  const [translateX] = useState(() => new Animated.Value(reduced ? 0 : direction * 14));
+  useEffect(() => {
+    if (reduced) {
+      opacity.setValue(1);
+      translateX.setValue(0);
+      return;
+    }
+    const anim = Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 180,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(translateX, {
+        toValue: 0,
+        duration: 200,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [opacity, translateX, reduced]);
+  return (
+    <Animated.View style={[style, { opacity, transform: [{ translateX }] }]}>
+      {children}
+    </Animated.View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// FlipReveal
+// ---------------------------------------------------------------------------
+
+interface FlipRevealProps {
+  children: React.ReactNode;
+  style?: StyleProp<ViewStyle>;
+  delay?: number;
+}
+
+/** Card flip-in for lottery and draft pick reveals. */
+export function FlipReveal({ children, style, delay = 0 }: FlipRevealProps) {
+  const reduced = useReducedMotion();
+  const [progress] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (reduced) {
+      progress.setValue(1);
+      return;
+    }
+    const anim = Animated.timing(progress, {
+      toValue: 1,
+      duration: 300,
+      delay,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [progress, delay, reduced]);
+  const opacity = progress.interpolate({
+    inputRange: [0, 0.4, 1],
+    outputRange: [0, 1, 1],
+  });
+  const rotateY = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['-86deg', '0deg'],
+  });
+  const scale = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.94, 1],
+  });
+  return (
+    <Animated.View
+      style={[
+        style,
+        {
+          opacity,
+          backfaceVisibility: 'hidden',
+          transform: [{ perspective: 800 }, { rotateY }, { scale }],
+        },
+      ]}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// PulseView
+// ---------------------------------------------------------------------------
+
+interface PulseViewProps {
+  children: React.ReactNode;
+  style?: StyleProp<ViewStyle>;
+  active?: boolean;
+  minScale?: number;
+  maxScale?: number;
+  duration?: number;
+}
+
+/** Gentle looping scale pulse for badges and live indicators. */
+export function PulseView({
+  children,
+  style,
+  active = true,
+  minScale = 1,
+  maxScale = 1.06,
+  duration = 1100,
+}: PulseViewProps) {
+  const reduced = useReducedMotion();
+  const [scale] = useState(() => new Animated.Value(1));
+  useEffect(() => {
+    if (!active || reduced) {
+      scale.setValue(1);
+      return;
+    }
+    scale.setValue(minScale);
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(scale, {
+          toValue: maxScale,
+          duration: duration / 2,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(scale, {
+          toValue: minScale,
+          duration: duration / 2,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [active, reduced, minScale, maxScale, duration, scale]);
+  return <Animated.View style={[style, { transform: [{ scale }] }]}>{children}</Animated.View>;
+}
+
+// ---------------------------------------------------------------------------
+// Gradients / SoftGlow
+// ---------------------------------------------------------------------------
+
+interface GradientOverlayProps {
+  colors: string[];
+  start?: { x: number; y: number };
+  end?: { x: number; y: number };
+  style?: StyleProp<ViewStyle>;
+}
+
+/** Absolute-fill SVG color blend for hero cards. Needs a non-zero parent size. */
+export function GradientOverlay({
+  colors,
+  start = { x: 0, y: 0 },
+  end = { x: 1, y: 1 },
+  style,
+}: GradientOverlayProps) {
+  const rawId = useId();
+  const id = `grad-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  return (
+    <View pointerEvents="none" style={[StyleSheet.absoluteFill, style]}>
+      <Svg width="100%" height="100%" preserveAspectRatio="none">
+        <Defs>
+          <LinearGradient id={id} x1={start.x} y1={start.y} x2={end.x} y2={end.y}>
+            {colors.map((color, index) => (
+              <Stop
+                key={index}
+                offset={`${Math.round((index / Math.max(1, colors.length - 1)) * 100)}%`}
+                stopColor={color}
+                stopOpacity={1}
+              />
+            ))}
+          </LinearGradient>
+        </Defs>
+        <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${id})`} />
+      </Svg>
+    </View>
+  );
+}
+
+interface SoftGlowProps {
+  color: string;
+  size?: number;
+  opacity?: number;
+  style?: StyleProp<ViewStyle>;
+}
+
+/** Soft radial halo placed behind logos and badges. */
+export function SoftGlow({ color, size = 120, opacity = 0.45, style }: SoftGlowProps) {
+  const rawId = useId();
+  const id = `glow-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  return (
+    <View
+      pointerEvents="none"
+      style={[{ position: 'absolute', width: size, height: size }, style]}
+    >
+      <Svg width={size} height={size}>
+        <Defs>
+          <RadialGradient id={id} cx="50%" cy="50%" r="50%">
+            <Stop offset="0%" stopColor={color} stopOpacity={opacity} />
+            <Stop offset="100%" stopColor={color} stopOpacity={0} />
+          </RadialGradient>
+        </Defs>
+        <Circle cx={size / 2} cy={size / 2} r={size / 2} fill={`url(#${id})`} />
+      </Svg>
+    </View>
   );
 }
 
@@ -752,6 +1345,7 @@ const makeStyles = (t: Theme) =>
       borderRadius: RADIUS.lg,
       borderWidth: 1,
       borderColor: t.border,
+      borderTopColor: t.mode === 'dark' ? withAlpha(t.text, 0.14) : t.border,
       padding: SPACE.lg,
       shadowColor: t.cardShadow.color,
       shadowOpacity: t.cardShadow.opacity,
@@ -759,6 +1353,7 @@ const makeStyles = (t: Theme) =>
       shadowOffset: { width: 0, height: t.cardShadow.offsetY },
       elevation: t.cardShadow.elevation,
     },
+    cardCompact: { padding: SPACE.md },
     cardFlush: { padding: 0 },
     sectionLabelRow: {
       flexDirection: 'row',
@@ -819,6 +1414,11 @@ const makeStyles = (t: Theme) =>
       borderWidth: 1,
       borderColor: t.border,
     },
+    chipCompact: {
+      minHeight: 30,
+      paddingVertical: SPACE.xs,
+      paddingHorizontal: SPACE.md,
+    },
     chipActive: {
       backgroundColor: t.accentSoft,
       borderColor: t.accentBorder,
@@ -850,13 +1450,18 @@ const makeStyles = (t: Theme) =>
       borderRadius: RADIUS.md,
       borderWidth: 1,
     },
+    buttonCompact: {
+      minHeight: 38,
+      paddingVertical: SPACE.md,
+      paddingHorizontal: SPACE.lg,
+    },
     buttonOutline: { borderWidth: 1 },
     buttonText: {
       fontSize: 14,
       fontWeight: '800',
     },
     disabled: { opacity: 0.45 },
-    pressed: { opacity: 0.7 },
+    pressed: { opacity: 0.82 },
     iconBtn: {
       alignItems: 'center',
       justifyContent: 'center',
@@ -867,10 +1472,10 @@ const makeStyles = (t: Theme) =>
       borderWidth: 1,
       borderColor: t.border,
     },
+    iconBtnCompact: { minWidth: 38, minHeight: 38 },
     kavWrap: { flex: 1 },
     modalOverlay: {
       flex: 1,
-      backgroundColor: t.overlayHeavy,
       justifyContent: 'center',
       padding: SPACE.xl,
     },
@@ -884,6 +1489,7 @@ const makeStyles = (t: Theme) =>
       borderRadius: RADIUS.xl,
       borderWidth: 1,
       borderColor: t.border,
+      borderTopColor: t.mode === 'dark' ? withAlpha(t.text, 0.14) : t.border,
       padding: SPACE.xl,
       shadowColor: t.cardShadow.color,
       shadowOpacity: t.cardShadow.opacity,
@@ -899,13 +1505,19 @@ const makeStyles = (t: Theme) =>
       borderBottomWidth: 0,
       paddingBottom: 24,
     },
+    sheetDragArea: {
+      alignSelf: 'stretch',
+      alignItems: 'center',
+      paddingTop: 8,
+      paddingBottom: 6,
+      marginTop: -8,
+    },
     sheetHandle: {
       alignSelf: 'center',
       width: 40,
       height: 4,
       borderRadius: 2,
       backgroundColor: t.border,
-      marginBottom: SPACE.md,
     },
     skeletonRow: {
       height: 30,
@@ -914,6 +1526,16 @@ const makeStyles = (t: Theme) =>
       borderWidth: 1,
       borderColor: t.borderSoft,
       marginBottom: SPACE.md,
+      overflow: 'hidden',
+      position: 'relative',
+    },
+    skeletonShimmer: {
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      left: 0,
+      width: 90,
+      borderRadius: RADIUS.sm,
     },
     modalHeader: {
       flexDirection: 'row',

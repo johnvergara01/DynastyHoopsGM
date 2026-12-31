@@ -1,9 +1,10 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, TouchableOpacity, View } from 'react-native';
 import { Text } from '../../components/AppText';
-import { RatingBar } from '../../components/charts';
+import { RatingBar, Sparkline } from '../../components/charts';
 import { ModalShell } from '../../components/ui';
-import type { Player } from '../../engine/types';
+import type { GameSimulationResult } from '../../engine/simulateGame';
+import type { Player, ScheduledGame } from '../../engine/types';
 import { ratingGrade, ratingGradeColor, ratingValueColor } from '../../utils/grades';
 import { useTheme } from '../../theme';
 import { formatHeight } from './rosterTable';
@@ -82,12 +83,114 @@ interface PlayerCompareModalProps {
   players: Player[];
   onClose: () => void;
   onClear: () => void;
+  schedule?: ScheduledGame[];
+  onLoadBoxScore?: (gameId: string) => Promise<GameSimulationResult | null>;
 }
 
 /** Side-by-side comparison for 2 or 3 players; the best value per row is highlighted. */
-export function PlayerCompareModal({ visible, players, onClose, onClear }: PlayerCompareModalProps) {
+export function PlayerCompareModal({
+  visible,
+  players,
+  onClose,
+  onClear,
+  schedule,
+  onLoadBoxScore,
+}: PlayerCompareModalProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeCompareStyles(theme), [theme]);
+  const [boxes, setBoxes] = useState<Record<string, GameSimulationResult>>({});
+  const loadedKeyRef = useRef('');
+
+  const gameIds = useMemo(() => {
+    if (!schedule || players.length === 0) return [] as string[];
+    const ids = new Set<string>();
+    for (const p of players) {
+      if (!p.teamId) continue;
+      schedule
+        .filter(
+          (g) =>
+            g.played && (g.homeTeamId === p.teamId || g.awayTeamId === p.teamId)
+        )
+        .sort((a, b) => b.gameDay - a.gameDay || b.id.localeCompare(a.id))
+        .slice(0, 12)
+        .forEach((g) => ids.add(g.id));
+    }
+    return [...ids].sort();
+  }, [schedule, players]);
+  const gameIdsKey = gameIds.join(',');
+
+  // Lazily load each compared player's recent box scores for trend charts.
+  useEffect(() => {
+    if (!visible || !onLoadBoxScore || !gameIdsKey || loadedKeyRef.current === gameIdsKey) {
+      return;
+    }
+    let cancelled = false;
+    let completed = false;
+    loadedKeyRef.current = gameIdsKey;
+    void (async () => {
+      const results = await Promise.all(
+        gameIds.map((id) => onLoadBoxScore(id).catch(() => null))
+      );
+      if (cancelled) return;
+      completed = true;
+      if (!results.some((result) => result !== null)) {
+        // Allow a retry on the next open after a transient load failure.
+        loadedKeyRef.current = '';
+        return;
+      }
+      setBoxes((prev) => {
+        // Drop boxes that are no longer in the current game set so a league
+        // switch cannot leak game ids that repeat across saves.
+        const next: Record<string, GameSimulationResult> = {};
+        gameIds.forEach((id, index) => {
+          const result = results[index] ?? prev[id];
+          if (result) next[id] = result;
+        });
+        return next;
+      });
+    })();
+    return () => {
+      cancelled = true;
+      if (!completed && loadedKeyRef.current === gameIdsKey) loadedKeyRef.current = '';
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, gameIdsKey, onLoadBoxScore]);
+
+  const trends = useMemo(() => {
+    return players.map((p) => {
+      const points: number[] = [];
+      const ratings: number[] = [];
+      if (schedule && p.teamId) {
+        const recent = schedule
+          .filter(
+            (g) =>
+              g.played && (g.homeTeamId === p.teamId || g.awayTeamId === p.teamId)
+          )
+          .sort((a, b) => a.gameDay - b.gameDay || a.id.localeCompare(b.id))
+          .slice(-12);
+        for (const g of recent) {
+          const line = boxes[g.id]?.boxScores[p.id];
+          if (!line || line.minutes <= 0) continue;
+          points.push(line.points);
+          ratings.push(
+            Math.round(
+              line.points +
+                line.rebounds * 1.2 +
+                line.assists * 1.5 +
+                line.steals * 2 +
+                line.blocks * 2 -
+                line.turnovers * 0.8
+            )
+          );
+        }
+      }
+      return { points: points.slice(-12), ratings: ratings.slice(-12) };
+    });
+  }, [players, schedule, boxes]);
+  const avg = (values: number[]) =>
+    values.length > 0 ? values.reduce((sum, v) => sum + v, 0) / values.length : 0;
+  const trendColors = [theme.accent, theme.goldLight, theme.success];
+
   if (players.length < 2) return null;
   return (
       <ModalShell
@@ -196,6 +299,47 @@ export function PlayerCompareModal({ visible, players, onClose, onClear }: Playe
                     </View>
                   );
                 })}
+                <View style={[styles.cmpRow, styles.cmpTrendHeader]}>
+                  <Text style={styles.cmpLabel}>TREND</Text>
+                  {players.map((p) => (
+                    <Text key={p.id} style={styles.cmpTrendHeadCell}>
+                      LAST 12
+                    </Text>
+                  ))}
+                </View>
+                {(['points', 'ratings'] as const).map((metricKey) => (
+                  <View key={metricKey} style={styles.cmpRow}>
+                    <Text style={styles.cmpLabel}>
+                      {metricKey === 'points' ? 'PTS' : 'RATING'}
+                    </Text>
+                    {players.map((p, i) => {
+                      const values = trends[i]?.[metricKey] ?? [];
+                      const color = trendColors[i % trendColors.length];
+                      return (
+                        <View key={p.id} style={styles.cmpTrendCell}>
+                          {values.length > 1 ? (
+                            <Sparkline
+                              values={values}
+                              width={114}
+                              height={26}
+                              color={color}
+                              accessibilityLabel={`${p.firstName} ${p.lastName} ${
+                                metricKey === 'points' ? 'scoring' : 'game rating'
+                              } trend`}
+                            />
+                          ) : (
+                            <Text style={styles.cmpTrendEmpty}>—</Text>
+                          )}
+                          {values.length > 0 && (
+                            <Text style={styles.cmpTrendAvg}>
+                              {avg(values).toFixed(1)} avg
+                            </Text>
+                          )}
+                        </View>
+                      );
+                    })}
+                  </View>
+                ))}
               </View>
             </ScrollView>
       </ModalShell>

@@ -1,14 +1,17 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { DisplayText, Text } from '../components/AppText';
-import { Card, EmptyState, Icon, type IconName } from '../components/ui';
+import { ShareCardModal } from '../components/ShareCardModal';
+import { Button, Card, EmptyState, Icon, type IconName } from '../components/ui';
+import { hapticSelection } from '../app/haptics';
 import {
+  collectSeasonHistory,
   computeHistoryRecords,
   historyPlayoffResultForTeam,
   historyRecordForTeam,
 } from '../engine/records';
-import { buildFinalsHistoryEntry } from '../engine/playoffs';
 import { LeagueSnapshot } from '../engine/types';
+import { buildGmCareerCard } from '../utils/shareCards';
 import { Theme, TYPE, useTheme } from '../theme';
 
 interface HistoryScreenProps {
@@ -62,24 +65,14 @@ function topLeaders(players: LeagueSnapshot['hallOfFame'], pick: (p: NonNullable
 export function HistoryScreen({ snapshot }: HistoryScreenProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
+  const [shareOpen, setShareOpen] = useState(false);
+  const shareCard = useMemo(() => buildGmCareerCard(snapshot), [snapshot]);
   const history = useMemo(() => {
-    const entries = [...(snapshot.history ?? [])];
-    const playoffs = snapshot.playoffs;
     // Finished seasons saved before the champion history entry was written still
     // show the champion immediately (until beginOffseason saves the full entry).
-    if (
-      playoffs?.championId &&
-      !entries.some((h) => h.seasonYear === playoffs.seasonYear)
-    ) {
-      const provisional = buildFinalsHistoryEntry(
-        playoffs,
-        snapshot.teams,
-        snapshot.userTeamId
-      );
-      if (provisional) entries.push(provisional);
-    }
+    const entries = collectSeasonHistory(snapshot);
     return entries.sort((a, b) => b.seasonYear - a.seasonYear);
-  }, [snapshot.history, snapshot.playoffs, snapshot.teams, snapshot.userTeamId]);
+  }, [snapshot]);
   const hof = useMemo(
     () => [...(snapshot.hallOfFame ?? [])].sort((a, b) => b.retiredYear - a.retiredYear),
     [snapshot.hallOfFame]
@@ -114,7 +107,21 @@ export function HistoryScreen({ snapshot }: HistoryScreenProps) {
   );
 
   return (
+    <>
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      <View style={styles.shareRow}>
+        <Button
+          label="Share GM card"
+          icon="share"
+          variant="secondary"
+          onPress={() => {
+            hapticSelection();
+            setShareOpen(true);
+          }}
+          style={styles.shareBtn}
+          accessibilityLabel="Share GM career card"
+        />
+      </View>
       <Text style={styles.sectionTitle}>SEASON HISTORY</Text>
       {history.length === 0 ? (
         <EmptyState icon="info" title="No completed seasons yet." />
@@ -489,6 +496,14 @@ export function HistoryScreen({ snapshot }: HistoryScreenProps) {
         ))
       )}
     </ScrollView>
+    {shareOpen && (
+      <ShareCardModal
+        visible={shareOpen}
+        card={shareCard}
+        onClose={() => setShareOpen(false)}
+      />
+    )}
+    </>
   );
 }
 
@@ -509,6 +524,8 @@ const makeStyles = (t: Theme) => StyleSheet.create({
     letterSpacing: 0.5,
     marginTop: 6,
   },
+  shareRow: { alignItems: 'flex-end', marginBottom: 2 },
+  shareBtn: { minHeight: 34, paddingVertical: 6, paddingHorizontal: 12 },
   historyCard: { gap: 4 },
   year: { color: t.accentText, fontSize: 20, lineHeight: 24 },
   cardHeader: {
