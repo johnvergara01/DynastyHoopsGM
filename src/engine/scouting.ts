@@ -1,4 +1,4 @@
-import { estimateFreeAgentSalary, getTeamDirection, TeamDirectionOptions } from './gmActions';
+import { estimateFreeAgentSalary, getTeamDirection, TeamDirectionOptions, TRADE_STAR_OVR } from './gmActions';
 import { FranchiseDirection, Player, Position, Team } from './types';
 
 export { prospectCeilingRange } from './prospectScouting';
@@ -110,8 +110,9 @@ export function scoutTeam(
       : [p.position];
 
   // ---- Trade block: score each rostered player by movability ----
-  // Untouchables (a win-now team's core, a rebuilder's young cornerstones)
-  // never appear on the block — the trade acceptance rule protects them.
+  // Untouchables (a win-now team's core, a seller's or rebuilder's young
+  // cornerstones) never appear on the block — the trade acceptance rule
+  // protects them.
   const untouchable = new Set(direction?.untouchableIds ?? []);
   const block: TradeBlockEntry[] = [];
   for (const p of roster) {
@@ -156,6 +157,10 @@ export function scoutTeam(
       reasons.push('depth piece');
     }
     if (mode === 'rebuilding' && (p.age >= 27 || p.ratings.overall >= 76)) {
+      score += 2;
+    }
+    // Sellers shop veterans and stars; young role players stay out of the block.
+    if (mode === 'selling' && (p.age >= 27 || p.ratings.overall >= TRADE_STAR_OVR)) {
       score += 2;
     }
     if (score <= 0) continue;

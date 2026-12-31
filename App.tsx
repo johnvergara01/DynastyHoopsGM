@@ -2529,7 +2529,7 @@ export default function App() {
   // On a day-1 dealt league a non-random pick re-deals targeted; 'random'
   // just switches franchises on the existing draw.
   const handlePickTeamWithQuality = useCallback(
-    async (teamId: string) => {
+    async (teamId: string, qualityOverride?: TeamQuality, forceRedeal = false) => {
       if (!snapshot) return;
       const teamIndex = snapshot.teams.findIndex((t) => t.id === teamId);
       if (teamIndex < 0) return;
@@ -2550,8 +2550,9 @@ export default function App() {
       const undealt = snapshot.players.length === 0;
       const dayOne = snapshot.league.currentGameDay <= 1;
       // Multiplayer leagues always deal a random draw — no superteam picks.
-      const quality = leagueSyncsToCloud(snapshot) ? 'random' : teamQuality;
-      const wantsDeal = undealt || (quality !== 'random' && dayOne);
+      const quality =
+        qualityOverride ?? (leagueSyncsToCloud(snapshot) ? 'random' : teamQuality);
+      const wantsDeal = undealt || (forceRedeal && dayOne) || (quality !== 'random' && dayOne);
       if (!wantsDeal) {
         await handleSelectUserTeam(teamId);
         return;
@@ -2582,6 +2583,27 @@ export default function App() {
       setBoxScores({});
     },
     [snapshot, teamQuality, playerId, handleSelectUserTeam, persist]
+  );
+
+  // Changing the quality chip after a team was already picked must re-deal
+  // that team with the new quality; otherwise Start Managing keeps the old
+  // roster while the picker shows the new quality.
+  const handleSelectTeamQuality = useCallback(
+    (quality: TeamQuality) => {
+      setTeamQuality(quality);
+      const snap = snapshotRef.current;
+      if (
+        !snap ||
+        !showOnboarding ||
+        leagueSyncsToCloud(snap) ||
+        snap.players.length === 0 ||
+        snap.league.currentGameDay > 1
+      ) {
+        return;
+      }
+      void handlePickTeamWithQuality(snap.userTeamId, quality, true);
+    },
+    [showOnboarding, handlePickTeamWithQuality]
   );
 
   const withNews = useCallback(
@@ -3949,7 +3971,7 @@ export default function App() {
           multiplayer={leagueSyncsToCloud(snapshot)}
           playerId={playerId}
           picked={snapshot.players.length > 0}
-          onSelectQuality={setTeamQuality}
+          onSelectQuality={handleSelectTeamQuality}
           onPickTeam={(teamId) => void handlePickTeamWithQuality(teamId)}
           onDismiss={handleDismissOnboarding}
           onCancel={handleCancelOnboarding}

@@ -23,6 +23,8 @@ import {
   minimumSalaryFor,
   playerTradeValueForTeam,
   secondApronLine,
+  isSellerTeam,
+  tradeAssetWinNowWeight,
   TRADE_STAR_OVR,
   TradeContext,
   validateProtectionRules,
@@ -658,7 +660,8 @@ function buildCpuPackages(
 
   // The buyer can offer non-untouchable players: its best bench players plus
   // two cheap contracts that can make the salaries work. For a star, one core
-  // player may be included (the acceptance rule requires a star back).
+  // player may be included (contenders require a star back; sellers accept
+  // young players and picks instead).
   const offerable = buyerPool.filter((p) => !buyerDir.untouchableIds.includes(p.id));
   const cheap = [...offerable]
     .sort((a, b) => a.contract.annualSalary - b.contract.annualSalary)
@@ -692,6 +695,19 @@ function buildCpuPackages(
     addToPool(p);
   }
   const chipIsStar = chip.ratings.overall >= TRADE_STAR_OVR;
+  if (isSellerTeam(sellerDir)) {
+    // Selling teams want young players back, so the buyer's best young
+    // players are always considered in packages for their veterans.
+    const young = buyerPool
+      .filter((p) => p.age <= 25 && !buyerDir.untouchableIds.includes(p.id))
+      .sort(
+        (a, b) =>
+          playerTradeValueForTeam(b, buyerId, ctx.players, ctx.teams, ctx.salaryCap, ctx) -
+          playerTradeValueForTeam(a, buyerId, ctx.players, ctx.teams, ctx.salaryCap, ctx)
+      )
+      .slice(0, 4);
+    for (const p of young) addToPool(p);
+  }
   if (chipIsStar) {
     // For a star the buyer can offer one core player plus mid-tier rotation
     // players; its picks can ride with any of them, not only the core piece.
@@ -747,6 +763,17 @@ function buildCpuPackages(
       pickPlans.push([buyerPicks[i].id, buyerPicks[j].id]);
       for (let k = j + 1; k < buyerPicks.length; k++) {
         pickPlans.push([buyerPicks[i].id, buyerPicks[j].id, buyerPicks[k].id]);
+        if (chipIsStar) {
+          // Star deals can carry a large pick haul (up to four picks).
+          for (let l = k + 1; l < buyerPicks.length; l++) {
+            pickPlans.push([
+              buyerPicks[i].id,
+              buyerPicks[j].id,
+              buyerPicks[k].id,
+              buyerPicks[l].id,
+            ]);
+          }
+        }
       }
     }
   }
@@ -1006,7 +1033,7 @@ function buildCpuPackages(
     const key = `${teamId}|${pickStateKey(fp)}`;
     let value = teamPickCache.get(key);
     if (value === undefined) {
-      const winNow = ctx.directionByTeam.get(teamId)?.winNowWeight ?? 0.5;
+      const winNow = tradeAssetWinNowWeight(ctx.directionByTeam.get(teamId));
       value = pickValue(fp) * (1 - 0.4 * winNow);
       teamPickCache.set(key, value);
     }
@@ -1418,8 +1445,8 @@ function findCpuThreeTeamDeal(
   ];
   if (buyerAssets.length < 2) return null;
 
-  const sellerWantsFuture = sellerDir.winNowWeight <= 0.3;
-  const thirdWantsFuture = thirdDir !== undefined && thirdDir.winNowWeight <= 0.3;
+  const sellerWantsFuture = isSellerTeam(sellerDir);
+  const thirdWantsFuture = isSellerTeam(thirdDir);
   let executes = 0;
 
   const chipStart = Math.floor(Math.random() * Math.min(2, chips.length));
@@ -2191,7 +2218,7 @@ export function generateCpuTradeOffer(
     const key = `${teamId}|${pickStateKey(fp)}`;
     let value = teamPickValues.get(key);
     if (value === undefined) {
-      const winNow = ctx.directionByTeam.get(teamId)?.winNowWeight ?? 0.5;
+      const winNow = tradeAssetWinNowWeight(ctx.directionByTeam.get(teamId));
       value = pickValue(fp) * (1 - 0.4 * winNow);
       teamPickValues.set(key, value);
     }

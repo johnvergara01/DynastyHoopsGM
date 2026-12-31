@@ -270,9 +270,16 @@ test('validateTrade: roster min/max checks name the team and allow moves toward 
 // ---------------------------------------------------------------------------
 
 function overCapWorld() {
+  // Both teams are buyers: the test checks salary matching and TPE mechanics.
   const teams = [
-    makeTeam('AA', { city: 'Alpha', name: 'Apples', wins: 20, losses: 10 }),
-    makeTeam('BB', { city: 'Beta', name: 'Bears', wins: 18, losses: 12 }),
+    {
+      ...makeTeam('AA', { city: 'Alpha', name: 'Apples', wins: 20, losses: 10 }),
+      franchisePlan: { direction: 'buying' as const },
+    },
+    {
+      ...makeTeam('BB', { city: 'Beta', name: 'Bears', wins: 18, losses: 12 }),
+      franchisePlan: { direction: 'buying' as const },
+    },
   ];
   const players: Player[] = [];
   for (let i = 0; i < 13; i++) {
@@ -600,10 +607,10 @@ test('evaluateTradeAcceptance: rebuilders want future value, contenders want win
   assert.equal(starPremium.accepted, false);
   assert.ok(starPremium.reasons.some((r) => /star/.test(r)), starPremium.reasons.join(' | '));
 
-  // Contender refuses to move a rotation player for two firsts only (core-piece rule).
+  // Contender refuses to move a rotation starter for two firsts only (win-now rule).
   const coreForPicks = evaluate('MIN', [], ['ing-2027-1', 'ing-2029-1'], ['min4']);
   assert.equal(coreForPicks.accepted, false);
-  assert.ok(coreForPicks.reasons.some((r) => /core piece/.test(r)), coreForPicks.reasons.join(' | '));
+  assert.ok(coreForPicks.reasons.some((r) => /trying to win now/.test(r)), coreForPicks.reasons.join(' | '));
 
   // Rebuilder refuses a vet-for-vet swap with no pick or young player coming back.
   const vetSwap = evaluate('REB', ['min6'], [], ['rebvet']);
@@ -638,6 +645,204 @@ test('evaluateTradeAcceptance: a rebuilder young cornerstone needs a big overpay
     lowball.reasons.some((r) => /cornerstone/i.test(r)),
     lowball.reasons.join(' | ')
   );
+});
+
+test('evaluateTradeAcceptance: a selling team trades its star for young players and picks', () => {
+  const seller: Team = {
+    ...makeTeam('SEL', { wins: 13, losses: 17 }),
+    franchisePlan: { direction: 'selling' },
+  };
+  const buyer = makeTeam('BUY', { wins: 22, losses: 8 });
+  const teams = [seller, buyer];
+  const players: Player[] = [
+    makePlayer({ id: 'selstar', teamId: 'SEL', pos: 'SF', ovr: 89, age: 27, salaryM: 30, years: 3 }),
+    makePlayer({ id: 'selcore', teamId: 'SEL', pos: 'SG', ovr: 80, age: 21, pot: 90, salaryM: 8, years: 3 }),
+    makePlayer({ id: 'selvet', teamId: 'SEL', pos: 'PG', ovr: 80, age: 31, salaryM: 20, years: 2 }),
+    makePlayer({ id: 'sel4', teamId: 'SEL', pos: 'PF', ovr: 72, age: 26, salaryM: 6, years: 2 }),
+    makePlayer({ id: 'sel5', teamId: 'SEL', pos: 'C', ovr: 70, age: 24, salaryM: 4, years: 2 }),
+    makePlayer({ id: 'y1', teamId: 'BUY', pos: 'SG', ovr: 79, age: 22, pot: 88, salaryM: 9, years: 3 }),
+    makePlayer({ id: 'y2', teamId: 'BUY', pos: 'PG', ovr: 78, age: 21, pot: 86, salaryM: 8, years: 2 }),
+    makePlayer({ id: 'y3', teamId: 'BUY', pos: 'PF', ovr: 77, age: 23, pot: 84, salaryM: 7, years: 3 }),
+    makePlayer({ id: 'buystar', teamId: 'BUY', pos: 'SF', ovr: 89, age: 27, salaryM: 30, years: 3 }),
+    makePlayer({ id: 'buyvet', teamId: 'BUY', pos: 'C', ovr: 82, age: 28, salaryM: 20, years: 3 }),
+    makePlayer({ id: 'buy5', teamId: 'BUY', pos: 'PF', ovr: 74, age: 25, salaryM: 5, years: 2 }),
+  ];
+  for (const t of teams) {
+    t.startingLineupIds = players
+      .filter((p) => p.teamId === t.id)
+      .sort((a, b) => b.ratings.overall - a.ratings.overall)
+      .slice(0, 5)
+      .map((p) => p.id);
+  }
+  const picks = picksFor(['SEL', 'BUY'], [2027, 2028, 2029, 2030, 2031]);
+  const evaluate = (
+    partner: string,
+    inPlayers: string[],
+    inPicks: string[],
+    outPlayers: string[],
+    outPicks: string[] = []
+  ) =>
+    evaluateTradeAcceptance(
+      partner,
+      inPlayers,
+      inPicks,
+      outPlayers,
+      outPicks,
+      players,
+      teams,
+      picks,
+      2026,
+      CAP
+    );
+
+  const dir = getTeamDirection('SEL', teams, players);
+  assert.ok(dir);
+  assert.equal(dir.mode, 'selling');
+  assert.ok(!dir.untouchableIds.includes('selstar'), 'a selling team veteran star is available');
+  assert.ok(dir.untouchableIds.includes('selcore'), 'a selling team keeps its young cornerstone');
+  assert.ok(dir.shoppingIds.includes('selstar'), 'the star is on the selling block');
+
+  // Three young players + picks for the star: accepted with no star coming back.
+  const packageDeal = evaluate(
+    'SEL',
+    ['y1', 'y2', 'y3'],
+    ['buy-2027-1', 'buy-2028-1', 'buy-2029-1'],
+    ['selstar']
+  );
+  assert.equal(packageDeal.accepted, true, packageDeal.reasons.join(' | '));
+
+  // Lowball packages are still declined.
+  const vetLowball = evaluate('SEL', ['buyvet'], ['buy-2027-1'], ['selstar']);
+  assert.equal(vetLowball.accepted, false);
+  const roleLowball = evaluate('SEL', ['buy5'], ['buy-2027-1'], ['selstar']);
+  assert.equal(roleLowball.accepted, false);
+  assert.ok(
+    roleLowball.reasons.some((r) => /star|more value/.test(r)),
+    roleLowball.reasons.join(' | ')
+  );
+
+  // The young cornerstone still needs a big overpay.
+  const coreLowball = evaluate(
+    'SEL',
+    ['buyvet', 'y1'],
+    ['buy-2027-1', 'buy-2029-1'],
+    ['selcore']
+  );
+  assert.equal(coreLowball.accepted, false);
+  assert.ok(coreLowball.reasons.some((r) => /cornerstone/i.test(r)), coreLowball.reasons.join(' | '));
+
+  // Age 23-24 prospects need 85+ potential (or 80+ OVR) to be cornerstones;
+  // low-upside 23-24 year olds are normal trade assets.
+  const age24Prospect = makePlayer({
+    id: 'selprospect',
+    teamId: 'SEL',
+    pos: 'SF',
+    ovr: 78,
+    age: 24,
+    pot: 83,
+    salaryM: 5,
+    years: 2,
+  });
+  const age24High = makePlayer({
+    id: 'selhigh',
+    teamId: 'SEL',
+    pos: 'SG',
+    ovr: 78,
+    age: 23,
+    pot: 86,
+    salaryM: 5,
+    years: 2,
+  });
+  const age22Prospect = makePlayer({
+    id: 'selkid',
+    teamId: 'SEL',
+    pos: 'PG',
+    ovr: 78,
+    age: 22,
+    pot: 83,
+    salaryM: 5,
+    years: 2,
+  });
+  const withProspects = [...players, age24Prospect, age24High, age22Prospect];
+  const prospectDir = getTeamDirection('SEL', teams, withProspects);
+  assert.ok(prospectDir);
+  assert.ok(!prospectDir.untouchableIds.includes('selprospect'), 'age 24 with 83 potential is movable');
+  assert.ok(prospectDir.untouchableIds.includes('selhigh'), 'age 23 with 86 potential is a cornerstone');
+  assert.ok(prospectDir.untouchableIds.includes('selkid'), 'age 22 with 83 potential is a cornerstone');
+
+  // Selling teams price picks like rebuilders, well above a contending team.
+  const ctx = buildTradeContext(teams, players, picks, 2026, CAP);
+  const pick = picks.find((p) => p.id === 'buy-2027-1');
+  assert.ok(pick);
+  const selPick = draftPickTradeValueForTeam(pick, 'SEL', players, teams, 2026, CAP, ctx);
+  const buyPick = draftPickTradeValueForTeam(pick, 'BUY', players, teams, 2026, CAP, ctx);
+  assert.ok(selPick > buyPick * 1.15, `${selPick} vs ${buyPick}`);
+});
+
+test('evaluateTradeAcceptance: win-now teams trade role starters for upgrades, not picks', () => {
+  const { teams, players, picks, seasonYear, salaryCap } = buildScenarioWorld();
+  const dir = getTeamDirection('MIN', teams, players);
+  assert.ok(dir);
+  // Core star (90 OVR center) stays untouchable; the 79 OVR role starter is movable.
+  assert.ok(dir.untouchableIds.includes('stevens'));
+  assert.ok(!dir.untouchableIds.includes('min4'), 'a role starter is available for an upgrade');
+
+  const upgrade = makePlayer({
+    id: 'ingwing',
+    teamId: 'ING',
+    pos: 'SF',
+    ovr: 83,
+    age: 26,
+    salaryM: 14,
+    years: 3,
+  });
+  const withWing = [...players, upgrade];
+  // A clear upgrade on the wing: accepted.
+  const fairUpgrade = evaluateTradeAcceptance(
+    'MIN',
+    ['ingwing'],
+    [],
+    ['min4'],
+    [],
+    withWing,
+    teams,
+    picks,
+    seasonYear,
+    salaryCap
+  );
+  assert.equal(fairUpgrade.accepted, true, fairUpgrade.reasons.join(' | '));
+
+  // A package of picks only for the same starter is still declined (win-now rule).
+  const picksOnly = evaluateTradeAcceptance(
+    'MIN',
+    [],
+    ['ing-2027-1', 'ing-2029-1'],
+    ['min4'],
+    [],
+    withWing,
+    teams,
+    picks,
+    seasonYear,
+    salaryCap
+  );
+  assert.equal(picksOnly.accepted, false);
+  assert.ok(picksOnly.reasons.some((r) => /trying to win now/.test(r)), picksOnly.reasons.join(' | '));
+
+  // The untouchable core star still needs a star-level player back.
+  const lowballStar = evaluateTradeAcceptance(
+    'MIN',
+    ['ingwing'],
+    ['ing-2027-1'],
+    ['stevens'],
+    [],
+    withWing,
+    teams,
+    picks,
+    seasonYear,
+    salaryCap
+  );
+  assert.equal(lowballStar.accepted, false);
+  assert.ok(lowballStar.reasons.some((r) => /core piece/.test(r)), lowballStar.reasons.join(' | '));
 });
 
 // ---------------------------------------------------------------------------

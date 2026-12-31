@@ -344,8 +344,8 @@ function scenarioChecks() {
     seasonYear,
     salaryCap
   );
-  check('contender declines selling a rotation player for picks only', !contenderForPicks.accepted, `get ${contenderForPicks.incoming.toFixed(0)} / give ${contenderForPicks.outgoing.toFixed(0)}; ${contenderForPicks.reasons.join(' | ')}`);
-  check('contender decline names the core-piece rule', contenderForPicks.reasons.some((r) => /core piece/.test(r)), contenderForPicks.reasons.join(' | '));
+  check('contender declines selling a rotation starter for picks only', !contenderForPicks.accepted, `get ${contenderForPicks.incoming.toFixed(0)} / give ${contenderForPicks.outgoing.toFixed(0)}; ${contenderForPicks.reasons.join(' | ')}`);
+  check('contender decline names the win-now rule', contenderForPicks.reasons.some((r) => /trying to win now/.test(r)), contenderForPicks.reasons.join(' | '));
 
   // --- Rebuilder wants future assets: vet-for-vet swap with no pick/youth is declined.
   const vetSwap = evaluateTradeAcceptance(

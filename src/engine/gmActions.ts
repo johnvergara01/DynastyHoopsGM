@@ -1142,6 +1142,33 @@ const TIER_WIN_NOW_WEIGHT: Record<TeamTier, number> = {
   tank: 0.12,
 };
 
+/** Teams building for the future: selling veterans now or rebuilding. */
+export function isSellerTeam(dir: TeamDirection | undefined): boolean {
+  return dir !== undefined && (dir.mode === 'selling' || dir.mode === 'rebuilding');
+}
+
+/**
+ * Direction weighting used to price trade assets. Selling teams value young
+ * players and draft picks like rebuilders, while their winNowWeight still
+ * describes their place in the standings and rotation plans.
+ */
+export function tradeAssetWinNowWeight(dir: TeamDirection | undefined): number {
+  if (!dir) return 0.5;
+  return isSellerTeam(dir) ? Math.min(dir.winNowWeight, 0.3) : dir.winNowWeight;
+}
+
+/**
+ * Young player a seller (selling or rebuilding) treats as a cornerstone and
+ * keeps unless blown away: age 22 or less with 82+ potential or 80+ OVR, or
+ * age 23-24 with 85+ potential or 80+ OVR. Low-upside 23-24 year olds are
+ * ordinary trade assets, like real teams treat them.
+ */
+function isYoungCornerstone(p: Player): boolean {
+  if (p.age <= 22) return p.ratings.potential >= 82 || p.ratings.overall >= 80;
+  if (p.age <= 24) return p.ratings.potential >= 85 || p.ratings.overall >= 80;
+  return false;
+}
+
 function computeTeamDirection(
   team: Team,
   sortedRoster: Player[],
@@ -1269,9 +1296,16 @@ function computeTeamDirection(
       // A broken promise removes the untouchable tag: the player is available.
       untouchable = false;
     } else if (winNowWeight >= 0.6) {
-      untouchable = starters.includes(p.id) || top5.includes(p.id);
-    } else if (winNowWeight <= 0.3) {
-      untouchable = p.age <= 24 && (p.ratings.potential >= 82 || p.ratings.overall >= 80);
+      // Win-now teams keep their core stars: top-two players at 84+ OVR and
+      // 86+ starters. Role starters and bench players are available for
+      // upgrades or fair packages, like real contenders and buyers.
+      const coreSlot = starters.includes(p.id) || top5.includes(p.id);
+      untouchable =
+        (top2.includes(p.id) && p.ratings.overall >= 84) ||
+        (coreSlot && p.ratings.overall >= TRADE_STAR_OVR);
+    } else if (winNowWeight <= 0.3 || mode === 'selling') {
+      // Rebuilders and sellers keep young cornerstones, not veteran stars.
+      untouchable = isYoungCornerstone(p);
     } else {
       untouchable = top2.includes(p.id) && p.ratings.overall >= 84;
     }
@@ -1282,7 +1316,7 @@ function computeTeamDirection(
     let score = 0;
     if (p.age >= 31) score += 2;
     if (p.contract.yearsRemaining <= 1) score += 2;
-    if (winNowWeight <= 0.3 && (p.age >= 27 || p.ratings.overall >= 78)) score += 2;
+    if ((winNowWeight <= 0.3 || mode === 'selling') && (p.age >= 27 || p.ratings.overall >= 78)) score += 2;
     if (winNowWeight > 0.3 && p.age >= 28 && p.ratings.overall <= 76) score += 1;
     // A broken role promise makes the player a trade candidate.
     if (brokenPromise) score += 3;
@@ -1439,10 +1473,10 @@ function ownTeamFit(p: Player, team: Team, dir: TeamDirection, roster: Player[])
     const core =
       (team.startingLineupIds ?? []).includes(p.id) ||
       roster.slice(0, 5).some((x) => x.id === p.id);
-    // Win-now teams hold stars hardest; core rotation players carry a premium too.
-    if (core) return p.ratings.overall >= TRADE_STAR_OVR ? 1.22 : 1.12;
+    // Win-now teams hold stars hardest; rotation players carry a small premium.
+    if (core) return p.ratings.overall >= TRADE_STAR_OVR ? 1.22 : 1.06;
   }
-  if (dir.winNowWeight <= 0.3 && p.age <= 24 && p.ratings.overall >= 78) return 1.15;
+  if (isSellerTeam(dir) && p.age <= 24 && p.ratings.overall >= 78) return 1.15;
   return 1;
 }
 
@@ -1507,16 +1541,16 @@ function playerAssetValues(p: Player, teamId: string, ctx: TradeContext): Player
   const control = clampNum(guaranteedYears - 1, 0, 3);
   const qualityFuture =
     control > 0 ? qualityNow * (0.45 + 0.35 * control) * ageFutureKeep(p.age) : 0;
-  const winNow = dir?.winNowWeight ?? 0.5;
+  const winNow = tradeAssetWinNowWeight(dir);
   const now = qualityNow + (guaranteedYears > 0 ? perYearSurplus : 0);
   const future = qualityFuture + perYearSurplus * control;
   // Contract surplus/deficit counts for every guaranteed year regardless of
   // direction: a bad multi-year deal hurts a win-now team too.
   let total =
     winNow * qualityNow + (1 - winNow) * qualityFuture + perYearSurplus * guaranteedYears;
-  // Rebuilding teams also value expiring salary as next-season cap relief.
+  // Rebuilders and sellers also value expiring salary as next-season cap relief.
   if (
-    winNow <= 0.3 &&
+    isSellerTeam(dir) &&
     p.contract.yearsRemaining <= 1 &&
     p.contract.annualSalary > 0 &&
     guaranteedYears > 0
@@ -1533,7 +1567,7 @@ function pickValueForTeam(fp: FutureDraftPick, teamId: string, ctx: TradeContext
   const cacheKey = `${teamId}:${pickStateKey(fp)}`;
   const cached = ctx.pickValues.get(cacheKey);
   if (cached !== undefined) return cached;
-  const winNow = ctx.directionByTeam.get(teamId)?.winNowWeight ?? 0.5;
+  const winNow = tradeAssetWinNowWeight(ctx.directionByTeam.get(teamId));
   // Second-round picks are small filler in real deals, not main value.
   const roundFactor = fp.round === 2 ? 0.85 : 1;
   const value =
@@ -1597,14 +1631,14 @@ const isBlueChipYoung = (p: Player): boolean => p.age <= 24 && p.ratings.potenti
 /**
  * Single source of truth for whether a CPU team accepts a trade package.
  * Used by executeTrade, the Trade screen verdict, CPU-vs-CPU trades and CPU
- * offers. Rules:
+ * offers. Rules (tuned to how real teams act in each status):
  *  - value in must cover value out (no lowball slack on star/core/first deals),
- *  - untouchable players need a star-level replacement (or a big overpay for
- *    a rebuilding team's young cornerstone),
- *  - giving up the best player (a star) needs another star or 1.20x plus two
- *    first-round picks / a blue-chip young player,
- *  - direction fit: win-now teams won't move rotation players for futures,
- *    rebuilding teams want future assets and can't be sold only veterans.
+ *  - win-now core stars need a star-level player back; a seller's young
+ *    cornerstone needs a big overpay,
+ *  - sellers (selling or rebuilding) move stars for fair value plus picks or
+ *    young players; win-now teams need another star or a big package,
+ *  - direction fit: win-now teams won't move rotation starters for futures,
+ *    sellers want a first-round pick or young player for core players.
  */
 export function evaluateTradeAcceptance(
   partnerTeamId: string,
@@ -1640,29 +1674,23 @@ export function evaluateTradeAcceptance(
   let outgoing = 0;
   let incomingNow = 0;
   let outgoingNow = 0;
-  let incomingFuture = 0;
-  let outgoingFuture = 0;
   for (const p of incomingPlayers) {
     const v = playerAssetValues(p, partnerTeamId, context);
     incoming += v.total;
     incomingNow += v.now;
-    incomingFuture += v.future;
   }
   for (const p of outgoingPlayers) {
     const v = playerAssetValues(p, partnerTeamId, context);
     outgoing += v.total;
     outgoingNow += v.now;
-    outgoingFuture += v.future;
   }
   for (const fp of incomingPicks) {
     const v = pickValueForTeam(fp, partnerTeamId, context);
     incoming += v;
-    incomingFuture += v;
   }
   for (const fp of outgoingPicks) {
     const v = pickValueForTeam(fp, partnerTeamId, context);
     outgoing += v;
-    outgoingFuture += v;
   }
   // Swap rights: the holder may take the better of the granted pick and its
   // own pick in that draft. A swap granted or transferred to the partner is
@@ -1682,9 +1710,8 @@ export function evaluateTradeAcceptance(
         players,
         context.draftMarket
       );
-      const weighted = swapValue * (1 - 0.4 * dir.winNowWeight);
+      const weighted = swapValue * (1 - 0.4 * tradeAssetWinNowWeight(dir));
       incoming += weighted;
-      incomingFuture += weighted;
     } else if (
       (currentHolder === partnerTeamId && holderId !== partnerTeamId) ||
       (currentHolder === undefined && grantorPick.ownerTeamId === partnerTeamId)
@@ -1699,9 +1726,8 @@ export function evaluateTradeAcceptance(
         players,
         context.draftMarket
       );
-      const weighted = swapValue * (1 - 0.4 * dir.winNowWeight);
+      const weighted = swapValue * (1 - 0.4 * tradeAssetWinNowWeight(dir));
       outgoing += weighted;
-      outgoingFuture += weighted;
     }
   }
 
@@ -1738,7 +1764,7 @@ export function evaluateTradeAcceptance(
   if (outgoingHasUntouchable) {
     for (const p of outgoingPlayers) {
       if (!dir.untouchableIds.includes(p.id)) continue;
-      if (dir.winNowWeight > 0.3) {
+      if (!isSellerTeam(dir) && dir.winNowWeight > 0.3) {
         const replacement = incomingPlayers.find(
           (x) => x.ratings.overall >= Math.max(84, p.ratings.overall - 2)
         );
@@ -1760,13 +1786,14 @@ export function evaluateTradeAcceptance(
     }
   }
 
-  // 3. Best-player premium: giving up a star without a comparable star coming
-  // back costs 1.20x plus two firsts or a blue-chip young player. A high-upside
-  // young player counts as a comparable star back. A losing team late in the
-  // season lowers its price for a veteran star.
+  // 3. Best-player premium. Sellers (selling or rebuilding) trade a star for
+  // a realistic rebuild package: fair value plus picks or young players. A
+  // high-upside young player counts as a comparable star back. Win-now teams
+  // moving a star without one coming back need a big package.
   const gp = partner.wins + partner.losses;
   const winPct = gp > 0 ? partner.wins / gp : 0.5;
-  const starAsksOut =
+  const sellerStar = bestOut !== null && isSellerTeam(dir);
+  const losingVetStar =
     bestOut !== null &&
     bestOut.age >= 29 &&
     dir.winNowWeight <= 0.3 &&
@@ -1782,11 +1809,16 @@ export function evaluateTradeAcceptance(
     bestOut !== null &&
     (bestIn.ratings.overall >= bestOut.ratings.overall - 2 || youngStarBack);
   if (bestOut && dealsStar && !comparableStar) {
-    if (starAsksOut) {
-      const futureAssets = incomingFirsts >= 1 || incomingPlayers.some((x) => x.age <= 25);
+    if (sellerStar) {
+      const futureAssets =
+        incomingFirsts >= 1 ||
+        incomingPlayers.some((x) => x.age <= 25) ||
+        incomingPlayers.some(isBlueChipYoung);
       if (incoming < outgoing * 1.05 || !futureAssets) {
         reasons.push(
-          `${bestOut.firstName} ${bestOut.lastName} is a veteran star on a losing team — they want fair value and a first-round pick or a young player`
+          losingVetStar
+            ? `${bestOut.firstName} ${bestOut.lastName} is a veteran star on a losing team — they want fair value and a first-round pick or a young player`
+            : `${bestOut.firstName} ${bestOut.lastName} is a star — they want fair value plus a first-round pick or young players`
         );
       }
     } else {
@@ -1804,8 +1836,9 @@ export function evaluateTradeAcceptance(
 
   // 4. Direction fit.
   if (dir.winNowWeight >= 0.6) {
+    const partnerStarters = new Set(partner.startingLineupIds ?? []);
     const givesRotationPlayer = outgoingPlayers.some(
-      (p) => p.ratings.overall >= TRADE_CORE_OVR
+      (p) => p.ratings.overall >= TRADE_CORE_OVR || partnerStarters.has(p.id)
     );
     // A clear upgrade (the best incoming player is better than the best
     // outgoing player) counts as a win-now return even if total now-value dips.
@@ -1814,15 +1847,17 @@ export function evaluateTradeAcceptance(
     if (givesRotationPlayer && incomingNow + 0.01 < outgoingNow && !clearUpgrade) {
       reasons.push('they are trying to win now — they need a win-now player back');
     }
-  } else if (dir.winNowWeight <= 0.3) {
+  } else if (isSellerTeam(dir)) {
     const wantsFuture =
       outgoingPlayers.some((p) => p.ratings.overall >= TRADE_CORE_OVR) ||
       outgoingPlayers.some((p) => p.age <= 25 && p.ratings.potential >= 80);
     const hasFutureAsset = incomingFirsts >= 1 || incomingPlayers.some((p) => p.age <= 25);
     if (wantsFuture && !hasFutureAsset) {
-      reasons.push('they are rebuilding — they want a first-round pick or a young player');
-    } else if (outgoingPlayers.length > 0 && incomingFuture + 0.01 < outgoingFuture) {
-      reasons.push('they want more future value in return');
+      reasons.push(
+        dir.mode === 'selling'
+          ? 'they are selling — they want a first-round pick or a young player'
+          : 'they are rebuilding — they want a first-round pick or a young player'
+      );
     }
   }
 
@@ -2166,7 +2201,7 @@ export function findTradePackages(
 
   for (const partnerId of partnerIds) {
     const targetValueForPartner = playerVal(target, partnerId);
-    const partnerWinNow = ctx.directionByTeam.get(partnerId)?.winNowWeight ?? 0.5;
+    const partnerWinNow = tradeAssetWinNowWeight(ctx.directionByTeam.get(partnerId));
     const bundles = userIsSelling
       ? bundlesFor(partnerId, undefined)
       : bundlesFor(userTeamId, target.id);

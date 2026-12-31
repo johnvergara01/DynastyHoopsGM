@@ -92,7 +92,7 @@ function contenderWorld() {
     player('w3', 'WIN', 'SF', 85),
     player('w4', 'WIN', 'PF', 84),
     player('w5', 'WIN', 'C', 83),
-    // A starter outside the top 5: still untouchable in win-now mode.
+    // A starter outside the top 5: a movable veteran, not a core star.
     player('w6', 'WIN', 'PG', 75, { age: 32, years: 1 }),
     // Non-untouchable bench veterans.
     player('w7', 'WIN', 'SG', 72, { age: 33, years: 1 }),
@@ -115,14 +115,15 @@ test('scoutTeam: report shape and untouchables stay off the trade block', () => 
 
   const dir = getTeamDirection('WIN', [team], roster);
   assert.ok(dir);
-  assert.ok(dir.untouchableIds.includes('w6'), 'a starter outside the top 5 is untouchable');
+  assert.ok(dir.untouchableIds.includes('w1'), 'a top-two star is untouchable');
+  assert.ok(dir.untouchableIds.includes('w2'), 'a top-two star is untouchable');
+  assert.ok(!dir.untouchableIds.includes('w6'), 'a role starter is available for upgrades');
   const blockIds = report.tradeBlock.map((e) => e.player.id);
   for (const id of dir.untouchableIds) {
     assert.ok(!blockIds.includes(id), `${id} is untouchable and must not be on the block`);
   }
-  for (const id of ['w1', 'w2', 'w3', 'w4', 'w5', 'w6']) {
-    assert.ok(!blockIds.includes(id), `${id} must not be on the block`);
-  }
+  const w6 = report.tradeBlock.find((e) => e.player.id === 'w6');
+  assert.ok(w6, 'aging expiring role starter is on the block');
 
   const w7 = report.tradeBlock.find((e) => e.player.id === 'w7');
   assert.ok(w7, 'aging expiring bench player is on the block');
