@@ -199,7 +199,8 @@ export function resolvePendingCpuTrades(snapshot: LeagueSnapshot): PendingTrades
         offer.pickProtections ?? {},
         offer.pickSwaps ?? {},
         draftPickMarket(working),
-        lockedYear
+        lockedYear,
+        getSeasonPhase(snapshot) === 'offseason'
       );
       if (!res.ok || !res.data) {
         reject(offer, res.error ?? 'Trade declined.');

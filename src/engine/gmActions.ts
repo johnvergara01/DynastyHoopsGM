@@ -117,6 +117,8 @@ export function getCareerHorizonYears(player: Player): number {
 }
 
 export const MAX_ROSTER_SIZE = 15;
+/** Offseason roster limit: teams can carry 20 standard players before cutting to 15. */
+export const OFFSEASON_MAX_ROSTER_SIZE = 20;
 export const MIN_ROSTER_SIZE = 8;
 /** Absolute minimum annual salary: any player can be signed for this amount. */
 export const MIN_SALARY = 1_000_000;
@@ -548,7 +550,9 @@ export function signFreeAgent(
   /** Current league year, for the same-season buyout block check. */
   seasonYear?: number,
   /** Stamp a no-trade clause on the new deal (caller pays the premium). */
-  noTrade = false
+  noTrade = false,
+  /** Offseason: teams may carry more than the 15-man roster limit until the season starts. */
+  isOffseason = false
 ): ActionResult<{ players: Player[]; teams: Team[] }> {
   const target = players.find((p) => p.id === playerId);
   if (!target) return { ok: false, error: 'Player not found.' };
@@ -566,11 +570,13 @@ export function signFreeAgent(
   }
 
   const teamRoster = players.filter((p) => p.teamId === teamId);
-  // Two-way players do not count toward the 15-man roster limit.
-  if (teamRoster.filter((p) => !isTwoWayPlayer(p)).length >= MAX_ROSTER_SIZE) {
+  // Two-way players do not count toward the roster limit. Teams may carry up
+  // to 20 standard players in the offseason, then 15 during the season.
+  const rosterLimit = isOffseason ? OFFSEASON_MAX_ROSTER_SIZE : MAX_ROSTER_SIZE;
+  if (teamRoster.filter((p) => !isTwoWayPlayer(p)).length >= rosterLimit) {
     return {
       ok: false,
-      error: `Roster full (${MAX_ROSTER_SIZE} max). Waive a player first.`,
+      error: `Roster full (${rosterLimit} max). Waive a player first.`,
     };
   }
 
@@ -681,7 +687,9 @@ export function waivePlayer(
   playerId: string,
   teamId: string,
   players: Player[],
-  teams: Team[]
+  teams: Team[],
+  /** Offseason: teams may go below the minimum roster size and fill later. */
+  isOffseason = false
 ): ActionResult<{ players: Player[]; teams: Team[] }> {
   const target = players.find((p) => p.id === playerId && p.teamId === teamId);
   if (!target) {
@@ -689,7 +697,7 @@ export function waivePlayer(
   }
   // The roster minimum counts standard players only; waiving a two-way player
   // never changes that count.
-  if (!isTwoWayPlayer(target)) {
+  if (!isOffseason && !isTwoWayPlayer(target)) {
     const standardCount = players.filter(
       (p) => p.teamId === teamId && !isTwoWayPlayer(p)
     ).length;
@@ -1907,7 +1915,8 @@ export function buildTradeCounterOffer(
   futurePicks: FutureDraftPick[] = [],
   seasonYear = 2026,
   salaryCap = BASE_SALARY_CAP,
-  draftMarket?: DraftPickMarket | null
+  draftMarket?: DraftPickMarket | null,
+  isOffseason = false
 ): TradeCounter | null {
   const partner = teams.find((t) => t.id === partnerTeamId);
   if (!partner || partner.ownerUserId) return null;
@@ -1939,7 +1948,11 @@ export function buildTradeCounterOffer(
         futurePicks,
         userPicks,
         partnerOutgoingPickIds,
-        salaryCap
+        salaryCap,
+        {},
+        {},
+        undefined,
+        isOffseason
       ) === null
     );
   };
@@ -2047,7 +2060,8 @@ export function findTradePackages(
   seasonYear = 2026,
   salaryCap = BASE_SALARY_CAP,
   maxResults = 5,
-  draftMarket?: DraftPickMarket | null
+  draftMarket?: DraftPickMarket | null,
+  isOffseason = false
 ): TradeFinderPackage[] {
   const target = players.find((p) => p.id === playerId);
   if (!target || !target.teamId) return [];
@@ -2383,7 +2397,9 @@ export function findTradePackages(
           c.partnerPicks,
           salaryCap,
           c.pickProtections ?? {},
-          c.pickSwaps ?? {}
+          c.pickSwaps ?? {},
+          undefined,
+          isOffseason
         ) !== null
       ) {
         continue;
@@ -2810,7 +2826,9 @@ export function validateTrade(
   pickProtections: Record<string, PickProtection> = {},
   pickSwaps: Record<string, string> = {},
   /** Draft in progress: picks in that draft cannot add protections or swap rights. */
-  lockedPickRightsSeasonYear?: number
+  lockedPickRightsSeasonYear?: number,
+  /** Offseason: teams may trade below the minimum roster size and carry up to 20 players. */
+  isOffseason = false
 ): string | null {
   if (teamAId === teamBId) {
     return 'You cannot trade with your own team.';
@@ -2982,23 +3000,25 @@ export function validateTrade(
   const newCountA = rosterCountA - standardOutA + standardOutB;
   const newCountB = rosterCountB - standardOutB + standardOutA;
 
-  // A trade may not push a team past a limit, but it may move a team back toward it
-  // (offseason rosters are often over or under the limits).
+  // A trade may not push a team past a limit, but it may move a team back toward
+  // it (the offseason limit is 20 standard players; the season limit is 15).
+  const rosterLimit = isOffseason ? OFFSEASON_MAX_ROSTER_SIZE : MAX_ROSTER_SIZE;
   if (
-    (newCountA > MAX_ROSTER_SIZE && newCountA > rosterCountA) ||
-    (newCountB > MAX_ROSTER_SIZE && newCountB > rosterCountB)
+    (newCountA > rosterLimit && newCountA > rosterCountA) ||
+    (newCountB > rosterLimit && newCountB > rosterCountB)
   ) {
     const over = [
-      newCountA > MAX_ROSTER_SIZE && newCountA > rosterCountA ? teamALabel : null,
-      newCountB > MAX_ROSTER_SIZE && newCountB > rosterCountB ? teamBLabel : null,
+      newCountA > rosterLimit && newCountA > rosterCountA ? teamALabel : null,
+      newCountB > rosterLimit && newCountB > rosterCountB ? teamBLabel : null,
     ]
       .filter(Boolean)
       .join(' and ');
-    return `Trade exceeds max roster size (${MAX_ROSTER_SIZE}) for ${over}. Two-way players do not count toward the limit.`;
+    return `Trade exceeds max roster size (${rosterLimit}) for ${over}. Two-way players do not count toward the limit.`;
   }
   if (
-    (newCountA < MIN_ROSTER_SIZE && newCountA < rosterCountA) ||
-    (newCountB < MIN_ROSTER_SIZE && newCountB < rosterCountB)
+    !isOffseason &&
+    ((newCountA < MIN_ROSTER_SIZE && newCountA < rosterCountA) ||
+      (newCountB < MIN_ROSTER_SIZE && newCountB < rosterCountB))
   ) {
     const under = [
       newCountA < MIN_ROSTER_SIZE && newCountA < rosterCountA ? teamALabel : null,
@@ -3123,7 +3143,9 @@ export function executeTrade(
   pickProtections: Record<string, PickProtection> = {},
   pickSwaps: Record<string, string> = {},
   draftMarket?: DraftPickMarket | null,
-  lockedPickRightsSeasonYear?: number
+  lockedPickRightsSeasonYear?: number,
+  /** Offseason: teams may trade below the minimum roster size and fill later. */
+  isOffseason = false
 ): ActionResult<{ players: Player[]; teams: Team[]; futurePicks: FutureDraftPick[] }> {
   const validationError = validateTrade(
     teamAId,
@@ -3138,7 +3160,8 @@ export function executeTrade(
     salaryCap,
     pickProtections,
     pickSwaps,
-    lockedPickRightsSeasonYear
+    lockedPickRightsSeasonYear,
+    isOffseason
   );
   if (validationError) {
     return { ok: false, error: validationError };

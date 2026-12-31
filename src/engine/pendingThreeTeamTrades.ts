@@ -40,7 +40,8 @@ export function submitThreeTeamProposal(
     s.teams,
     s.futurePicks ?? [],
     s.league.salaryCap,
-    lockedYearOf(s)
+    lockedYearOf(s),
+    getSeasonPhase(s) === 'offseason'
   );
   if (error) return { ok: false, error };
   const proposal: PendingThreeTeamTrade = {
@@ -101,7 +102,8 @@ export function resolveThreeTeamProposals(s: LeagueSnapshot): LeagueSnapshot {
       offer.proposerTeamId,
       offer.approvedTeamIds,
       draftPickMarket(current),
-      lockedYearOf(current)
+      lockedYearOf(current),
+      getSeasonPhase(current) === 'offseason'
     );
     if (!result.ok || !result.data) continue;
     const gameDay = current.league.currentGameDay;

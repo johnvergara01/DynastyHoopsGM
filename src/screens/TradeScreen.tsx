@@ -59,6 +59,8 @@ interface TradeScreenProps {
   lockedPickRightsSeasonYear?: number;
   /** True once the trade deadline has passed — proposing is disabled */
   tradeDeadlinePassed?: boolean;
+  /** True during the offseason — trades may leave a team below the roster minimum */
+  isOffseason?: boolean;
   /** Regular-season trade deadline game day (undefined during the offseason) */
   tradeDeadlineDay?: number;
   /** Current league game day for the deadline countdown */
@@ -142,6 +144,15 @@ function isSwapRightFor(fp: FutureDraftPick, teamId: string): boolean {
   return fp.swap !== undefined && fp.swap.holderTeamId === teamId && fp.ownerTeamId !== teamId;
 }
 
+/** Draft-time protection choice built from a stored pick protection. */
+function protectionDraftFor(p: PickProtection, fp: FutureDraftPick): PickProtectionDraft {
+  return {
+    range: p.lottery ? 'lottery' : p.topN ?? null,
+    years: Math.max(1, Math.min(3, p.throughYear - fp.seasonYear + 1)),
+    fallback: p.fallback,
+  };
+}
+
 const MODE_DOT: Record<TeamMode, (t: Theme) => string> = {
   contending: (t) => t.success,
   buying: (t) => t.brand,
@@ -159,6 +170,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   draftMarket = null,
   lockedPickRightsSeasonYear,
   tradeDeadlinePassed = false,
+  isOffseason = false,
   tradeDeadlineDay,
   currentGameDay,
   pendingOffer = null,
@@ -277,50 +289,121 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     }
     return state;
   });
+  // A pending CPU offer opens in the trade builder with its assets already
+  // selected, so the GM can review the offer in context, adjust it or counter.
+  // An explicit target (Trade Finder / "Trade for him") wins over the offer.
+  const [offerPrefill] = useState(() => {
+    if (initialThreeTeamTrade || initialPartnerId || !pendingOffer) return null;
+    if (pendingOffer.toTeamId !== userTeamId) return null;
+    const from = pendingOffer.fromTeamId;
+    if (!otherTeams.some((t) => t.id === from)) return null;
+    const playerById = new Map(players.map((p) => [p.id, p]));
+    const pickById = new Map(futurePicks.map((fp) => [fp.id, fp]));
+    const onRoster = (id: string, teamId: string) => playerById.get(id)?.teamId === teamId;
+    const userPlayers = pendingOffer.userPlayerIds.filter((id) => onRoster(id, userTeamId));
+    const partnerPlayers = pendingOffer.cpuPlayerIds.filter((id) => onRoster(id, from));
+    const userPicks = pendingOffer.userPickIds.filter(
+      (id) => pickById.get(id)?.ownerTeamId === userTeamId
+    );
+    const partnerPicks = pendingOffer.cpuPickIds.filter(
+      (id) => pickById.get(id)?.ownerTeamId === from
+    );
+    const userSwapIds: string[] = [];
+    const partnerSwapIds: string[] = [];
+    for (const [pickId, holder] of Object.entries(pendingOffer.pickSwaps ?? {})) {
+      const fp = pickById.get(pickId);
+      if (!fp) continue;
+      if (fp.ownerTeamId === from && holder === userTeamId) {
+        // CPU grants a swap right on its own pick; the pick stays with the CPU.
+        if (!partnerPicks.includes(pickId)) partnerPicks.push(pickId);
+        partnerSwapIds.push(pickId);
+      } else if (fp.ownerTeamId === userTeamId && holder === from) {
+        if (!userPicks.includes(pickId)) userPicks.push(pickId);
+        userSwapIds.push(pickId);
+      }
+    }
+    const userProtections: Record<string, PickProtectionDraft> = {};
+    const partnerProtections: Record<string, PickProtectionDraft> = {};
+    for (const [pickId, prot] of Object.entries(pendingOffer.pickProtections ?? {})) {
+      const fp = pickById.get(pickId);
+      if (!fp) continue;
+      if (fp.ownerTeamId === userTeamId && userPicks.includes(pickId)) {
+        userProtections[pickId] = protectionDraftFor(prot, fp);
+      } else if (fp.ownerTeamId === from && partnerPicks.includes(pickId)) {
+        partnerProtections[pickId] = protectionDraftFor(prot, fp);
+      }
+    }
+    if (
+      userPlayers.length + partnerPlayers.length + userPicks.length + partnerPicks.length ===
+      0
+    ) {
+      return null;
+    }
+    return {
+      partnerId: from,
+      userPlayers,
+      partnerPlayers,
+      userPicks,
+      partnerPicks,
+      userSwapIds,
+      partnerSwapIds,
+      userProtections,
+      partnerProtections,
+    };
+  });
   const [partnerId, setPartnerId] = useState<string>(
     threePrefill
       ? initialThreeTeamTrade!.teamIds[1]
       : initialPartnerId && otherTeams.some((t) => t.id === initialPartnerId)
         ? initialPartnerId
-        : rememberedPartnerId && otherTeams.some((t) => t.id === rememberedPartnerId)
-          ? rememberedPartnerId
-          : otherTeams[0]?.id ?? ''
+        : offerPrefill
+          ? offerPrefill.partnerId
+          : rememberedPartnerId && otherTeams.some((t) => t.id === rememberedPartnerId)
+            ? rememberedPartnerId
+            : otherTeams[0]?.id ?? ''
   );
   const [userSelected, setUserSelected] = useState<string[]>(
-    threePrefill ? threePrefill.userPlayers : initialUserPlayerIds ?? []
+    threePrefill
+      ? threePrefill.userPlayers
+      : initialUserPlayerIds ?? offerPrefill?.userPlayers ?? []
   );
   const [partnerSelected, setPartnerSelected] = useState<string[]>(
-    threePrefill ? threePrefill.partnerPlayers : initialPartnerPlayerIds ?? []
+    threePrefill
+      ? threePrefill.partnerPlayers
+      : initialPartnerPlayerIds ?? offerPrefill?.partnerPlayers ?? []
   );
   const [userSelectedPicks, setUserSelectedPicks] = useState<string[]>(
-    threePrefill ? threePrefill.userPicks : initialUserPickIds ?? []
+    threePrefill
+      ? threePrefill.userPicks
+      : initialUserPickIds ?? offerPrefill?.userPicks ?? []
   );
   const [partnerSelectedPicks, setPartnerSelectedPicks] = useState<string[]>(
-    threePrefill ? threePrefill.partnerPicks : initialPartnerPickIds ?? []
+    threePrefill
+      ? threePrefill.partnerPicks
+      : initialPartnerPickIds ?? offerPrefill?.partnerPicks ?? []
   );
   // Protection chosen for the user's own selected first-round picks.
   const [userPickProtections, setUserPickProtections] = useState<
     Record<string, PickProtectionDraft>
-  >({});
+  >(() => offerPrefill?.userProtections ?? {});
   // User picks whose swap rights go to the partner (the pick stays with the user).
-  const [userPickSwaps, setUserPickSwaps] = useState<string[]>(initialUserPickSwapIds ?? []);
+  const [userPickSwaps, setUserPickSwaps] = useState<string[]>(
+    offerPrefill?.userSwapIds ?? initialUserPickSwapIds ?? []
+  );
   // Partner picks whose swap rights go to the user (the pick stays with the partner).
   const [partnerPickSwaps, setPartnerPickSwaps] = useState<string[]>(
-    initialPartnerPickSwapIds ?? []
+    offerPrefill?.partnerSwapIds ?? initialPartnerPickSwapIds ?? []
   );
   // Protection chosen for the partner's own selected first-round picks.
   const [partnerPickProtections, setPartnerPickProtections] = useState<
     Record<string, PickProtectionDraft>
   >(() => {
+    if (offerPrefill) return offerPrefill.partnerProtections;
     const out: Record<string, PickProtectionDraft> = {};
     for (const [id, p] of Object.entries(initialPartnerPickProtections ?? {})) {
       const fp = futurePicks.find((x) => x.id === id);
       if (!fp) continue;
-      out[id] = {
-        range: p.lottery ? 'lottery' : p.topN ?? null,
-        years: Math.max(1, Math.min(3, p.throughYear - fp.seasonYear + 1)),
-        fallback: p.fallback,
-      };
+      out[id] = protectionDraftFor(p, fp);
     }
     return out;
   });
@@ -943,7 +1026,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         outgoingPartnerPicks,
         salaryCap,
         activeProtections,
-        allSwaps
+        allSwaps,
+        undefined,
+        isOffseason
       ),
     [
       userTeamId,
@@ -958,6 +1043,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       salaryCap,
       activeProtections,
       allSwaps,
+      isOffseason,
     ]
   );
   // No-trade clause preview: how each NTC player feels about his destination.
@@ -1002,7 +1088,8 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             previewPicks,
             seasonYear,
             salaryCap,
-            draftMarket
+            draftMarket,
+            isOffseason
           ),
     [
       tradeError,
@@ -1020,6 +1107,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       seasonYear,
       salaryCap,
       draftMarket,
+      isOffseason,
     ]
   );
   const applyCounter = () => {
@@ -1219,7 +1307,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       players,
       teams,
       futurePicks,
-      salaryCap
+      salaryCap,
+      undefined,
+      isOffseason
     );
   }, [
     threeTeamsValid,
@@ -1232,6 +1322,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     teams,
     futurePicks,
     salaryCap,
+    isOffseason,
   ]);
   // Acceptance verdicts for the two CPU partners (the shared engine rule).
   const threeVerdicts = useMemo(() => {

@@ -86,7 +86,8 @@ export function submitUserTrade(
     snapshot.league.salaryCap,
     offer.pickProtections ?? {},
     offer.pickSwaps ?? {},
-    lockedYear
+    lockedYear,
+    getSeasonPhase(snapshot) === 'offseason'
   );
   if (validationError) return { ok: false, error: validationError };
 
@@ -197,7 +198,8 @@ export function respondUserTrade(
     offer.pickProtections ?? {},
     offer.pickSwaps ?? {},
     draftPickMarket(snapshot),
-    lockedYear
+    lockedYear,
+    getSeasonPhase(snapshot) === 'offseason'
   );
   if (!res.ok || !res.data) {
     return { ok: false, error: res.error ?? 'Trade could not be completed.' };

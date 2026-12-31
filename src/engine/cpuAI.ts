@@ -18,6 +18,7 @@ import {
   getSalaryFloor,
   isBlockedFromTeam,
   MAX_ROSTER_SIZE,
+  OFFSEASON_MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
   MIN_ROSTER_SIZE,
   minimumSalaryFor,
@@ -646,7 +647,8 @@ function buildCpuPackages(
   buyerId: string,
   chip: Player,
   gameDay: number,
-  lockedPickRightsSeasonYear?: number
+  lockedPickRightsSeasonYear?: number,
+  isOffseason = false
 ): CpuTradePackage[] {
   const sellerDir = ctx.directionByTeam.get(sellerId);
   const buyerDir = ctx.directionByTeam.get(buyerId);
@@ -963,7 +965,8 @@ function buildCpuPackages(
         ctx.salaryCap,
         pkg.pickProtections ?? {},
         pkg.pickSwaps ?? {},
-        lockedPickRightsSeasonYear
+        lockedPickRightsSeasonYear,
+        isOffseason
       );
       if (validationError) continue;
       let planCtx: TradeContext;
@@ -1099,10 +1102,11 @@ function buildCpuPackages(
           buyerStandard + chipStandard + saStandard - ppStandard;
         const sellerNewStandard =
           sellerStandard - chipStandard - saStandard + ppStandard;
-        if (buyerNewStandard > MAX_ROSTER_SIZE && buyerNewStandard > buyerStandard) continue;
-        if (buyerNewStandard < MIN_ROSTER_SIZE && buyerNewStandard < buyerStandard) continue;
-        if (sellerNewStandard > MAX_ROSTER_SIZE && sellerNewStandard > sellerStandard) continue;
-        if (sellerNewStandard < MIN_ROSTER_SIZE && sellerNewStandard < sellerStandard) continue;
+        const rosterLimit = isOffseason ? OFFSEASON_MAX_ROSTER_SIZE : MAX_ROSTER_SIZE;
+        if (buyerNewStandard > rosterLimit && buyerNewStandard > buyerStandard) continue;
+        if (!isOffseason && buyerNewStandard < MIN_ROSTER_SIZE && buyerNewStandard < buyerStandard) continue;
+        if (sellerNewStandard > rosterLimit && sellerNewStandard > sellerStandard) continue;
+        if (!isOffseason && sellerNewStandard < MIN_ROSTER_SIZE && sellerNewStandard < sellerStandard) continue;
         const sellerExtraForBuyer =
           playerCost(saPlayers, buyerId) + pickCost(saPicks, buyerId);
         const sellerExtraForSeller =
@@ -1229,7 +1233,8 @@ function findEvenSwap(
   aId: string,
   bId: string,
   pA: Player,
-  pB: Player
+  pB: Player,
+  isOffseason = false
 ): { aPicks: string[]; bPicks: string[] } | null {
   const pickValue = (fp: FutureDraftPick) =>
     draftPickTradeValueForTeam(
@@ -1277,7 +1282,11 @@ function findEvenSwap(
       ctx.picks,
       c.aPicks,
       c.bPicks,
-      ctx.salaryCap
+      ctx.salaryCap,
+      {},
+      {},
+      undefined,
+      isOffseason
     );
     if (validationError) continue;
     if (
@@ -1303,7 +1312,8 @@ function findCpuThreeTeamDeal(
   triple: [string, string, string],
   userTeamId: string,
   gameDay: number,
-  lockedPickRightsSeasonYear?: number
+  lockedPickRightsSeasonYear?: number,
+  isOffseason = false
 ): CpuThreeTeamDeal | null {
   const [sellerId, buyerId, thirdId] = triple;
   const sellerDir = ctx.directionByTeam.get(sellerId);
@@ -1396,8 +1406,9 @@ function findCpuThreeTeamDeal(
       standardCount -
       outPlayers.filter(isStandardId).length +
       inPlayers.filter(isStandardId).length;
-    if (nextStandard > MAX_ROSTER_SIZE && nextStandard > standardCount) return false;
-    if (nextStandard < MIN_ROSTER_SIZE && nextStandard < standardCount) return false;
+    const rosterLimit = isOffseason ? OFFSEASON_MAX_ROSTER_SIZE : MAX_ROSTER_SIZE;
+    if (nextStandard > rosterLimit && nextStandard > standardCount) return false;
+    if (!isOffseason && nextStandard < MIN_ROSTER_SIZE && nextStandard < standardCount) return false;
     return true;
   };
 
@@ -1566,7 +1577,8 @@ function findCpuThreeTeamDeal(
             userTeamId,
             undefined,
             ctx.draftMarket,
-            lockedPickRightsSeasonYear
+            lockedPickRightsSeasonYear,
+            isOffseason
           );
           if (res.ok && res.data) return { input, result: res.data };
         }
@@ -1637,7 +1649,8 @@ function findCpuSalaryDump(
   ctx: TradeContext,
   cpuIds: string[],
   seasonYear: number,
-  gameDay: number
+  gameDay: number,
+  isOffseason = false
 ): CpuSalaryDump | null {
   const cap = ctx.salaryCap;
   const payrollOf = (teamId: string) =>
@@ -1703,7 +1716,11 @@ function findCpuSalaryDump(
               ctx.picks,
               sweetener,
               receiverPicks,
-              cap
+              cap,
+              {},
+              {},
+              undefined,
+              isOffseason
             ) !== null
           ) {
             continue;
@@ -1739,7 +1756,9 @@ export function runCpuTrades(
   gameDay = 0,
   draftMarket?: DraftPickMarket | null,
   deadlineDay?: number,
-  lockedPickRightsSeasonYear?: number
+  lockedPickRightsSeasonYear?: number,
+  /** Offseason: CPU teams may trade below the minimum roster size and fill later. */
+  isOffseason = false
 ): CpuTradeOutcome {
   let curTeams = teams;
   let curPlayers = players;
@@ -1819,7 +1838,7 @@ export function runCpuTrades(
     // Some trade windows open with a salary-dump deal (bad contract plus a
     // pick for cap room); at most one try per trade call, on the first attempt.
     if (attempt === 0 && Math.random() < 0.5) {
-      const dump = findCpuSalaryDump(ctx, cpuIds, seasonYear, gameDay);
+      const dump = findCpuSalaryDump(ctx, cpuIds, seasonYear, gameDay, isOffseason);
       if (dump) {
         const res = executeTrade(
           dump.senderId,
@@ -1836,7 +1855,8 @@ export function runCpuTrades(
           {},
           {},
           draftMarket,
-          lockedPickRightsSeasonYear
+          lockedPickRightsSeasonYear,
+          isOffseason
         );
         const moved = res.ok && res.data ? acceptMovedPlayers(res.data.players) : null;
         if (res.ok && res.data && moved) {
@@ -1877,7 +1897,8 @@ export function runCpuTrades(
           [sellerId, buyerId, thirdId],
           userTeamId,
           gameDay,
-          lockedPickRightsSeasonYear
+          lockedPickRightsSeasonYear,
+          isOffseason
         );
         const moved = deal ? acceptMovedPlayers(deal.result.players) : null;
         if (deal && moved) {
@@ -2031,7 +2052,8 @@ export function runCpuTrades(
           buyerId,
           chip,
           gameDay,
-          lockedPickRightsSeasonYear
+          lockedPickRightsSeasonYear,
+          isOffseason
         );
         packageCache.set(packageKey, packages);
       }
@@ -2055,7 +2077,8 @@ export function runCpuTrades(
         pkg.pickProtections ?? {},
         pkg.pickSwaps ?? {},
         draftMarket,
-        lockedPickRightsSeasonYear
+        lockedPickRightsSeasonYear,
+        isOffseason
       );
       if (applyResult(res)) {
         const chipName = fullName(curPlayers.find((p) => p.id === chip.id) ?? chip);
@@ -2134,7 +2157,7 @@ export function runCpuTrades(
       const swapKey = `${aId}|${bId}|${pA.id}|${pB.id}`;
       let swap = evenSwapCache.get(swapKey);
       if (swap === undefined) {
-        swap = findEvenSwap(ctx, aId, bId, pA, pB);
+        swap = findEvenSwap(ctx, aId, bId, pA, pB, isOffseason);
         evenSwapCache.set(swapKey, swap);
       }
       if (!swap) continue;
@@ -2153,7 +2176,8 @@ export function runCpuTrades(
         {},
         {},
         draftMarket,
-        lockedPickRightsSeasonYear
+        lockedPickRightsSeasonYear,
+        isOffseason
       );
       if (!applyResult(res)) continue;
       const pickNote =
@@ -2187,8 +2211,9 @@ export function generateCpuTradeOffer(
   gameDay: number,
   salaryCap = 140_000_000,
   draftMarket?: DraftPickMarket | null,
-  options?: { avoidPlayerIds?: string[] }
+  options?: { avoidPlayerIds?: string[]; isOffseason?: boolean }
 ): PendingTradeOffer | null {
+  const isOffseason = Boolean(options?.isOffseason);
   const cpuTeams = teams.filter((t) => !isHumanTeam(t, userTeamId));
   if (cpuTeams.length === 0) return null;
   const userTeam = teams.find((t) => t.id === userTeamId);
@@ -2477,7 +2502,9 @@ export function generateCpuTradeOffer(
           plan.cpu,
           salaryCap,
           protections,
-          swaps
+          swaps,
+          undefined,
+          isOffseason
         ) !== null
       ) {
         return;

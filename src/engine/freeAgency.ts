@@ -15,6 +15,7 @@ import {
   isBlockedFromTeam,
   maxSalaryFor,
   MAX_ROSTER_SIZE,
+  OFFSEASON_MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
   minimumSalaryError,
   minimumSalaryFor,
@@ -207,7 +208,7 @@ export function bestRivalOffer(
     if (isHumanTeam(team, snapshot.userTeamId)) continue;
     if (isBlockedFromTeam(player, team.id, off.seasonYear)) continue;
     const rosterCount = rosterCountByTeam.get(team.id) ?? 0;
-    if (rosterCount >= MAX_ROSTER_SIZE) continue;
+    if (rosterCount >= OFFSEASON_MAX_ROSTER_SIZE) continue;
     // Teams with an open rotation spot chase harder than teams with a full roster.
     const interestChance = rosterCount < AI_ROSTER_TARGET ? 0.55 : 0.2;
     if (hash01(`${rollKey}:${team.id}`) >= interestChance) continue;
@@ -263,8 +264,8 @@ export function submitFreeAgentOffer(
   options?: { noTrade?: boolean }
 ): ActionResult<LeagueSnapshot> {
   const off = snapshot.offseason;
-  if (!off || off.phase !== 'freeAgency') {
-    return { ok: false, error: 'Offers can only be made during offseason free agency.' };
+  if (!off) {
+    return { ok: false, error: 'The offseason has not started.' };
   }
   if (off.freeAgencyDay >= off.freeAgencyDays) {
     return { ok: false, error: 'Free agency is over.' };
@@ -307,7 +308,9 @@ export function submitFreeAgentOffer(
     offerYears,
     false,
     offerSalary,
-    snapshot.league.seasonYear
+    snapshot.league.seasonYear,
+    false,
+    true
   );
   if (!direct.ok) {
     const withMle = signFreeAgent(
@@ -319,7 +322,9 @@ export function submitFreeAgentOffer(
       offerYears,
       true,
       offerSalary,
-      snapshot.league.seasonYear
+      snapshot.league.seasonYear,
+      false,
+      true
     );
     if (!withMle.ok) return { ok: false, error: withMle.error ?? direct.error };
   }
@@ -461,7 +466,8 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
         false,
         offer.salary,
         snapshot.league.seasonYear,
-        Boolean(offer.noTrade)
+        Boolean(offer.noTrade),
+        true
       );
       let usedMle = false;
       if (!result.ok) {
@@ -475,7 +481,8 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
           true,
           offer.salary,
           snapshot.league.seasonYear,
-          Boolean(offer.noTrade)
+          Boolean(offer.noTrade),
+          true
         );
         if (retry.ok) {
           result = retry;
@@ -533,7 +540,7 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
         if ((rivalTeam.tradeExceptionAmount ?? 0) >= charge) usedException = 'tpe';
         else if (!rivalTeam.usedMidLevelException && charge <= mle) usedException = 'mle';
       }
-      if (rosterCount >= MAX_ROSTER_SIZE || (!fitsCap && !usedException)) {
+      if (rosterCount >= OFFSEASON_MAX_ROSTER_SIZE || (!fitsCap && !usedException)) {
         news.unshift(`FA Day ${day} - ${name} stays a free agent`);
         continue;
       }

@@ -315,7 +315,9 @@ test('free agency news: a rival signs when the user better offer cannot be compl
         pos: POSITIONS[i % POSITIONS.length],
         ovr: 65,
         age: 27,
-        salaryM: 2.1,
+        // Push the user payroll over the second apron so the signing cannot
+        // be completed (offseason signings may now go over 15 players).
+        salaryM: 18,
         years: 2,
       })
     );
@@ -326,7 +328,7 @@ test('free agency news: a rival signs when the user better offer cannot be compl
     offseason: {
       ...(snap.offseason as NonNullable<LeagueSnapshot['offseason']>),
       // The player accepts this offer and it matches/beats the rival bid, but
-      // the user's 15-man roster cannot complete the signing.
+      // the user's payroll cannot complete the signing.
       userOffers: [{ playerId: fa.id, salary: rival.salary, years: rival.years }],
     },
   };
@@ -342,7 +344,7 @@ test('free agency news: a rival signs when the user better offer cannot be compl
   );
   assert.ok(line, (out.offseason?.news ?? []).join(' | '));
   assert.ok(!line.includes('outbids you'), line);
-  assert.match(line, /your offer: \d+y, \$\d+\.\dM could not be completed: Roster full/);
+  assert.match(line, /your offer: \d+y, \$\d+\.\dM could not be completed: Second apron/);
 });
 
 test('free agency news: a failed user offer with no rival shows the offer terms', () => {
@@ -365,7 +367,8 @@ test('free agency news: a failed user offer with no rival shows the offer terms'
         pos: POSITIONS[i % POSITIONS.length],
         ovr: 65,
         age: 27,
-        salaryM: 2.1,
+        // Over the second apron so the user's offer cannot be completed.
+        salaryM: 18,
         years: 2,
       })
     );
@@ -389,7 +392,7 @@ test('free agency news: a failed user offer with no rival shows the offer terms'
     (n) => n.includes('fell through') && n.includes(fa.id)
   );
   assert.ok(line, (out.offseason?.news ?? []).join(' | '));
-  assert.match(line, /Roster full \(15 max\)/);
+  assert.match(line, /Second apron/);
   assert.match(line, /\(your offer: \d+y, \$\d+\.\dM\)/);
 });
 

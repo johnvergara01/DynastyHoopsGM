@@ -68,7 +68,8 @@ export function waivePlayerToWire(
     playerId,
     snapshot.userTeamId,
     snapshot.players,
-    snapshot.teams
+    snapshot.teams,
+    Boolean(snapshot.offseason)
   );
   if (!res.ok || !res.data) {
     return { ok: false, error: res.error ?? 'Could not waive the player.' };

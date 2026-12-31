@@ -2,7 +2,7 @@ import { isHumanTeam } from './teamControl';
 import { simulateAllStarGame } from './allStarGame';
 import { decidePlayerOption } from './playerOptions';
 import { cpuWantsNoTradeClause, ntcAdjustedSalary } from './noTradeClause';
-import { projectedPayroll, runCpuRosterManagement, runCpuTrades } from './cpuAI';
+import { generateCpuTradeOffer, projectedPayroll, runCpuRosterManagement, runCpuTrades } from './cpuAI';
 import {
   computeDraftOrder,
   draftClassSizeFor,
@@ -10,6 +10,7 @@ import {
   ensureFutureDraftPicks,
   FUTURE_DRAFT_YEARS,
   generateDraftClass,
+  getTradeableDraftPicks,
   simulateDraft,
   syncDraftOrderWithPicks,
 } from './draft';
@@ -48,6 +49,7 @@ import {
   getYearsInLeague,
   MAX_ROSTER_SIZE,
   MIN_ROSTER_SIZE,
+  OFFSEASON_MAX_ROSTER_SIZE,
   MIN_VETERAN_SALARY,
   minimumSalaryError,
   minimumSalaryFor,
@@ -462,6 +464,11 @@ function wrongPhase(snapshot: LeagueSnapshot, phase: OffseasonPhase): string | n
   if (!off) return 'The offseason has not started.';
   if (off.phase !== phase) return 'That step is not available in the current offseason phase.';
   return null;
+}
+
+/** Re-sign actions and team options work in every offseason phase. */
+function offseasonOpen(snapshot: LeagueSnapshot): string | null {
+  return snapshot.offseason ? null : 'The offseason has not started.';
 }
 
 const abbrOf = (teams: Team[], id: string | null): string =>
@@ -1112,7 +1119,7 @@ export function resignPlayer(
   /** Ask for a no-trade clause: raises the salary ask by the NTC premium. */
   noTrade = false
 ): ActionResult<LeagueSnapshot> {
-  const err = wrongPhase(snapshot, 'resign');
+  const err = offseasonOpen(snapshot);
   if (err) return { ok: false, error: err };
   const off = snapshot.offseason as OffseasonState;
 
@@ -1131,21 +1138,22 @@ export function resignPlayer(
   if (wantsOut) {
     return { ok: false, error: `He will not re-sign: ${wantsOut}.` };
   }
-
-  const capScale = capScaleFor(snapshot.league.salaryCap);
-  const length = clamp(Math.round(years), 1, 4);
-  // A two-way player re-signing to a standard deal joins the 15-man roster.
+  // A two-way player re-signing to a standard deal joins the standard roster,
+  // which holds up to 20 players in the offseason.
   if (
     isTwoWayPlayer(player) &&
     snapshot.players.filter(
       (p) => p.teamId === snapshot.userTeamId && !isTwoWayPlayer(p)
-    ).length >= MAX_ROSTER_SIZE
+    ).length >= OFFSEASON_MAX_ROSTER_SIZE
   ) {
     return {
       ok: false,
-      error: `Standard roster full (${MAX_ROSTER_SIZE} max). Waive a player first.`,
+      error: `Standard roster full (${OFFSEASON_MAX_ROSTER_SIZE} max offseason). Waive a player first.`,
     };
   }
+
+  const capScale = capScaleFor(snapshot.league.salaryCap);
+  const length = clamp(Math.round(years), 1, 4);
   // Asking price for that length (higher the further it is from what he prefers).
   const baseAsk = getAcceptableSalary(player, capScale, length, 0);
   const requiredSalary = Math.min(
@@ -1220,7 +1228,7 @@ export function resignPlayer(
  * the GM can handle them one at a time.
  */
 export function resignAllExpiring(snapshot: LeagueSnapshot): ActionResult<LeagueSnapshot> {
-  const err = wrongPhase(snapshot, 'resign');
+  const err = offseasonOpen(snapshot);
   if (err) return { ok: false, error: err };
   const off = snapshot.offseason as OffseasonState;
   const capScale = capScaleFor(snapshot.league.salaryCap);
@@ -1240,8 +1248,7 @@ export function resignAllExpiring(snapshot: LeagueSnapshot): ActionResult<League
     ) {
       continue;
     }
-    // A two-way player re-signing to a standard deal joins the 15-man roster.
-    if (isTwoWayPlayer(p) && standardCount >= MAX_ROSTER_SIZE) continue;
+    if (isTwoWayPlayer(p) && standardCount >= OFFSEASON_MAX_ROSTER_SIZE) continue;
     const length = clamp(getContractLengthPreference(p).preferredYears, 1, 4);
     const salary = getAcceptableSalary(p, capScale, length, 0);
     const newContract = { ...buildContract(p.age, salary, length), signedThisOffseason: true };
@@ -1283,7 +1290,7 @@ export function releaseExpiringPlayer(
   snapshot: LeagueSnapshot,
   playerId: string
 ): ActionResult<LeagueSnapshot> {
-  const err = wrongPhase(snapshot, 'resign');
+  const err = offseasonOpen(snapshot);
   if (err) return { ok: false, error: err };
   const off = snapshot.offseason as OffseasonState;
 
@@ -1324,7 +1331,7 @@ function teamOptionGuard(
   snapshot: LeagueSnapshot,
   playerId: string
 ): { player: Player; off: OffseasonState } | { error: string } {
-  const err = wrongPhase(snapshot, 'resign');
+  const err = offseasonOpen(snapshot);
   if (err) return { error: err };
   const off = snapshot.offseason as OffseasonState;
   const player = snapshot.players.find((p) => p.id === playerId);
@@ -1425,6 +1432,8 @@ function* drawDraftLotterySteps(
   const pendingOptions = new Set(off.playerOptionIds ?? []);
   const pendingTeamOptions = new Set(off.teamOptionIds ?? []);
   const news: string[] = [];
+  const remainingExpiringIds: string[] = [];
+  const remainingTeamOptionIds: string[] = [];
 
   yield { label: 'Draft: CPU re-sign decisions...', snapshot };
   const players: Player[] = [];
@@ -1440,8 +1449,15 @@ function* drawDraftLotterySteps(
     players.push(
       ...chunk.map((p) => {
     if (pendingTeamOptions.has(p.id) && p.teamId !== null) {
-      // Auto-pilot resolution for an undecided user team option: pick it up
-      // when the salary is at most 115% of his market ask, else decline.
+      // Human team options stay open through the rest of the offseason; the
+      // GM can still pick them up or decline them in any phase.
+      const optionTeam = snapshot.teams.find((t) => t.id === p.teamId);
+      if (isHumanTeam(optionTeam, snapshot.userTeamId)) {
+        remainingTeamOptionIds.push(p.id);
+        return p;
+      }
+      // CPU resolution: pick the option up when the salary is at most 115% of
+      // his market ask, else decline.
       const ask = getContractAsk(p, capScaleFor(snapshot.league.salaryCap));
       const name = `${p.firstName} ${p.lastName}`;
       const abbr = abbrOf(snapshot.teams, p.teamId);
@@ -1471,8 +1487,10 @@ function* drawDraftLotterySteps(
     const name = `${p.firstName} ${p.lastName}`;
 
     if (isHuman) {
-      news.push(`You let ${name} walk into free agency`);
-      return releaseToFreeAgency(p);
+      // Keep human expiring players pending; the GM can still re-sign or let
+      // them go in any offseason phase.
+      remainingExpiringIds.push(p.id);
+      return p;
     }
 
     const liveDirection = team
@@ -1581,7 +1599,7 @@ function* drawDraftLotterySteps(
       ...(resolvedPicks ? { futurePicks: resolvedPicks } : {}),
       ...(resolvedLotteryHistory ? { lotteryHistory: resolvedLotteryHistory } : {}),
       offseason: withNews(
-        { ...off, phase: nextPhase, expiringPlayerIds: [], playerOptionIds: [], teamOptionIds: [], prospects, draftOrder: order, lottery },
+        { ...off, phase: nextPhase, expiringPlayerIds: remainingExpiringIds, playerOptionIds: [], teamOptionIds: remainingTeamOptionIds, prospects, draftOrder: order, lottery },
         ...news,
         ...(protectionNotes ?? []).reverse(),
         ...lotteryNews.reverse()
@@ -1664,7 +1682,8 @@ export function runDraftDayCpuTrades(snapshot: LeagueSnapshot): LeagueSnapshot {
     snapshot.league.currentGameDay,
     draftPickMarket(snapshot),
     undefined,
-    draftYear
+    draftYear,
+    true
   );
   const base: LeagueSnapshot = {
     ...snapshot,
@@ -1685,6 +1704,120 @@ export function runDraftDayCpuTrades(snapshot: LeagueSnapshot): LeagueSnapshot {
       news: [...deals.trades, ...updatedOff.news].slice(0, 100),
     },
   };
+}
+
+/**
+ * CPU offseason market activity: CPU teams make trades with each other, and a
+ * CPU team may send a trade offer to a human GM. Runs on offseason phase steps
+ * and free-agency days. The live draft has its own draft-day CPU trades.
+ */
+export function runOffseasonCpuActivity(
+  snapshot: LeagueSnapshot,
+  options: { maxTrades?: number; tradeChance?: number; offerChance?: number } = {}
+): LeagueSnapshot {
+  const off = snapshot.offseason;
+  if (!off || off.phase === 'draft') return snapshot;
+  const { maxTrades = 1, tradeChance = 0.5, offerChance = 0.4 } = options;
+  const seasonYear = snapshot.league.seasonYear;
+  const salaryCap = snapshot.league.salaryCap;
+  let teams = snapshot.teams;
+  let players = snapshot.players;
+  const initialPicks = snapshot.futurePicks ?? [];
+  let futurePicks = initialPicks;
+  const news: string[] = [];
+
+  if (maxTrades > 0 && Math.random() < tradeChance) {
+    const working: LeagueSnapshot = { ...snapshot, teams, players, futurePicks };
+    const tradeable = getTradeableDraftPicks(working);
+    const deals = runCpuTrades(
+      teams,
+      players,
+      tradeable,
+      snapshot.userTeamId,
+      seasonYear,
+      maxTrades,
+      salaryCap,
+      snapshot.league.currentGameDay,
+      draftPickMarket(working),
+      undefined,
+      undefined,
+      true
+    );
+    if (deals.trades.length > 0) {
+      teams = deals.teams;
+      players = deals.players;
+      const moved = new Map(deals.futurePicks.map((fp) => [fp.id, fp]));
+      futurePicks = initialPicks.map((fp) => moved.get(fp.id) ?? fp);
+      news.push(...deals.trades);
+    }
+  }
+
+  // During free agency CPU teams are busy signing players, so offers to the
+  // user are less frequent.
+  const shared = snapshot.userTeamId === '';
+  const targets = shared
+    ? teams.filter((t) => isHumanTeam(t, '')).map((t) => t.id)
+    : [snapshot.userTeamId];
+  let nextOffer = snapshot.pendingTradeOffer ?? null;
+  let nextOffers = [...(snapshot.pendingTradeOffers ?? [])];
+  let offered = false;
+  for (const targetId of targets) {
+    if (Math.random() >= offerChance) continue;
+    const existing = shared
+      ? nextOffers.find((o) => o.toTeamId === targetId)
+      : nextOffer;
+    if (existing) continue;
+    const targetTeam = teams.find((t) => t.id === targetId);
+    if (!targetTeam) continue;
+    const working: LeagueSnapshot = { ...snapshot, teams, players, futurePicks };
+    const memory = targetTeam.cpuOfferMemory;
+    const avoidPlayerIds =
+      memory && memory.seasonYear === seasonYear ? memory.playerIds : [];
+    const offer = generateCpuTradeOffer(
+      teams,
+      players,
+      getTradeableDraftPicks(working),
+      targetId,
+      seasonYear,
+      snapshot.league.currentGameDay,
+      salaryCap,
+      draftPickMarket(working),
+      { avoidPlayerIds, isOffseason: true }
+    );
+    if (!offer) continue;
+    if (shared) nextOffers = [...nextOffers.filter((o) => o.toTeamId !== targetId), offer];
+    else nextOffer = offer;
+    const updatedTarget = {
+      ...targetTeam,
+      cpuOfferMemory: {
+        seasonYear,
+        gameDay: snapshot.league.currentGameDay,
+        playerIds: offer.userPlayerIds,
+      },
+    };
+    teams = teams.map((t) => (t.id === targetId ? updatedTarget : t));
+    offered = true;
+    const cpuTeam = teams.find((t) => t.id === offer.fromTeamId);
+    news.unshift(
+      `TRADE OFFER: ${cpuTeam ? `${cpuTeam.city} ${cpuTeam.name}` : 'A team'} wants to trade with ${updatedTarget.abbreviation}`
+    );
+  }
+
+  const picksChanged = futurePicks !== initialPicks;
+  const changed =
+    teams !== snapshot.teams || players !== snapshot.players || picksChanged;
+  if (!changed && !offered) return snapshot;
+  let nextSnapshot: LeagueSnapshot = {
+    ...snapshot,
+    teams,
+    players,
+    futurePicks,
+    pendingTradeOffer: nextOffer,
+    pendingTradeOffers: nextOffers,
+    offseason: news.length > 0 ? withNews(off, ...news) : off,
+  };
+  if (changed) nextSnapshot = syncDraftOrderWithPicks(nextSnapshot);
+  return nextSnapshot;
 }
 
 // ---------------------------------------------------------------------------
@@ -1713,7 +1846,7 @@ export function advanceToFreeAgency(snapshot: LeagueSnapshot): ActionResult<Leag
       ...drafted,
       players: [...drafted.players, ...undrafted],
       offseason: withNews(
-        { ...off, phase: 'freeAgency', prospects: [], freeAgencyDay: 0, userOffers: [] },
+        { ...off, phase: 'freeAgency', prospects: [], freeAgencyDay: 0, userOffers: off.userOffers ?? [] },
         `Free agency opens: ${drafted.players.filter((p) => p.teamId === null).length + undrafted.length} players available`
       ),
     },
@@ -1740,6 +1873,55 @@ function trimCpuRosters(players: Player[], teams: Team[], userTeamId: string): P
   return next;
 }
 
+/**
+ * Tops up any CPU roster below the minimum standard-player count with the best
+ * available free agents on one-year minimum deals. Used after offseason CPU
+ * trades, which are allowed to leave teams under the minimum.
+ */
+function fillCpuRostersToMinimum(
+  players: Player[],
+  teams: Team[],
+  userTeamId: string,
+  salaryCap: number,
+  seasonYear: number
+): Player[] {
+  let next = players;
+  for (const team of teams) {
+    if (isHumanTeam(team, userTeamId)) continue;
+    let standardCount = next.filter(
+      (p) => p.teamId === team.id && !isTwoWayPlayer(p)
+    ).length;
+    while (standardCount < MIN_ROSTER_SIZE) {
+      const fa = next
+        .filter(
+          (p) =>
+            p.teamId === null &&
+            !p.onWaivers &&
+            !isTwoWayPlayer(p) &&
+            !refusesContract(p) &&
+            !isBlockedFromTeam(p, team.id, seasonYear)
+        )
+        .sort((a, b) => b.ratings.overall - a.ratings.overall)[0];
+      if (!fa) break;
+      const res = signFreeAgent(
+        fa.id,
+        team.id,
+        next,
+        teams,
+        salaryCap,
+        1,
+        false,
+        minimumSalaryFor(fa),
+        seasonYear
+      );
+      if (!res.ok || !res.data) break;
+      next = res.data.players;
+      standardCount += 1;
+    }
+  }
+  return next;
+}
+
 export function validateUserRosterForSeason(snapshot: LeagueSnapshot): string | null {
   const roster = snapshot.players.filter((p) => p.teamId === snapshot.userTeamId);
   // Both roster limits count standard players only; two-way deals are separate.
@@ -1762,11 +1944,56 @@ export function* startNextSeasonSteps(
 ): Generator<OffseasonStep, ActionResult<LeagueSnapshot>, void> {
   const err = wrongPhase(input, 'freeAgency');
   if (err) return { ok: false, error: err };
-  const rosterError = validateUserRosterForSeason(input);
+  // Re-sign decisions can stay open through the offseason now. Close any the
+  // GM left open before the roster check: undecided expiring players walk,
+  // and undecided team options use the same 115% rule as CPU teams.
+  let prepared = input;
+  const prepOff = prepared.offseason as OffseasonState;
+  const openExpiring = new Set(prepOff.expiringPlayerIds);
+  const openOptions = new Set(prepOff.teamOptionIds ?? []);
+  if (openExpiring.size > 0 || openOptions.size > 0) {
+    const capScale = capScaleFor(prepared.league.salaryCap);
+    const news: string[] = [];
+    const players = prepared.players.map((p) => {
+      if (!p.teamId) return p;
+      const team = prepared.teams.find((t) => t.id === p.teamId);
+      if (!isHumanTeam(team, prepared.userTeamId)) return p;
+      if (openOptions.has(p.id)) {
+        const ask = getContractAsk(p, capScale);
+        const name = `${p.firstName} ${p.lastName}`;
+        const abbr = abbrOf(prepared.teams, p.teamId);
+        openOptions.delete(p.id);
+        if (p.contract.annualSalary <= ask * 1.15) {
+          news.push(`${abbr} picks up ${name}'s team option`);
+          return { ...p, contract: clearTeamOption(p.contract) };
+        }
+        news.push(`${abbr} declines ${name}'s team option; he hits free agency`);
+        openExpiring.delete(p.id);
+        return releaseToFreeAgency(p);
+      }
+      if (openExpiring.has(p.id)) {
+        openExpiring.delete(p.id);
+        news.push(`${abbrOf(prepared.teams, p.teamId)} lets ${p.firstName} ${p.lastName} walk into free agency`);
+        return releaseToFreeAgency(p);
+      }
+      return p;
+    });
+    prepared = {
+      ...prepared,
+      players,
+      offseason: {
+        ...prepOff,
+        expiringPlayerIds: [...openExpiring],
+        teamOptionIds: [...openOptions],
+        news: news.length > 0 ? [...news.reverse(), ...prepOff.news].slice(0, 100) : prepOff.news,
+      },
+    };
+  }
+  const rosterError = validateUserRosterForSeason(prepared);
   if (rosterError) return { ok: false, error: rosterError };
 
-  const off0 = input.offseason as OffseasonState;
-  let snapshot = input;
+  const off0 = prepared.offseason as OffseasonState;
+  let snapshot = prepared;
   for (let day = off0.freeAgencyDay; day < off0.freeAgencyDays; day++) {
     yield {
       label: `Finishing free agency — day ${day + 1} of ${off0.freeAgencyDays}...`,
@@ -1833,7 +2060,21 @@ export function* startNextSeasonSteps(
     userTeamId,
     nextSeasonYear,
     3,
-    nextSalaryCap
+    nextSalaryCap,
+    0,
+    undefined,
+    undefined,
+    undefined,
+    true
+  );
+  // Offseason deals may leave a CPU team short of the minimum roster size;
+  // top those rosters up before the season starts.
+  const filledAfterTrades = fillCpuRostersToMinimum(
+    cpuDeals.players,
+    cpuDeals.teams,
+    userTeamId,
+    nextSalaryCap,
+    nextSeasonYear
   );
 
   // Remove unsigned players below the hard floor, including newly generated
@@ -1841,7 +2082,7 @@ export function* startNextSeasonSteps(
   // Buyout blocks only last one season, so the new league year clears them.
   const rotationSafePlayers = cpuDeals.teams.reduce(
     (list, t) => clampTeamRotationMinutes(list, t.id),
-    cpuDeals.players
+    filledAfterTrades
   );
   const keptPlayers = clearBuyoutBlocks(
     rotationSafePlayers.filter(
@@ -2041,8 +2282,19 @@ export function* autoCompleteOffseasonSteps(
     snap = (yield* beginOffseasonSteps(snap)).snapshot;
   }
 
-  if (snap.offseason?.phase === 'resign') {
+  // Re-sign decisions and team options can stay open in any offseason phase;
+  // resolve them here before auto-pilot advances.
+  if (getUserTeamOptionPlayers(snap).length > 0 || getUserExpiringPlayers(snap).length > 0) {
     yield { label: 'Offseason: re-sign decisions...', snapshot: snap };
+    const capScale = capScaleFor(snap.league.salaryCap);
+    for (const p of getUserTeamOptionPlayers(snap)) {
+      const ask = getContractAsk(p, capScale);
+      const res =
+        p.contract.annualSalary <= ask * 1.15
+          ? exerciseTeamOption(snap, p.id)
+          : declineTeamOption(snap, p.id);
+      if (res.ok && res.data) snap = res.data;
+    }
     // Keep useful players, let the rest go
     for (const p of getUserExpiringPlayers(snap)) {
       const keep = p.ratings.overall >= 68;
@@ -2051,6 +2303,8 @@ export function* autoCompleteOffseasonSteps(
         : releaseExpiringPlayer(snap, p.id);
       if (res.ok && res.data) snap = res.data;
     }
+  }
+  if (snap.offseason?.phase === 'resign') {
     yield { label: 'Offseason: draft lottery...', snapshot: snap };
     const res = yield* advanceToDraftSteps(snap);
     if (res.ok && res.data) snap = res.data;

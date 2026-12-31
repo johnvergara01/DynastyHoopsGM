@@ -43,6 +43,7 @@ import {
   getTeamPayroll,
   maxSalaryFor,
   MIN_VETERAN_SALARY,
+  OFFSEASON_MAX_ROSTER_SIZE,
   shouldPlayerRetire,
   shouldRetire,
 } from '../src/engine/gmActions';
@@ -59,6 +60,7 @@ import {
   getUserTeamOptionPlayers,
   releaseExpiringPlayer,
   resignPlayer,
+  runOffseasonCpuActivity,
   startNextSeason,
   validateUserRosterForSeason,
 } from '../src/engine/offseason';
@@ -287,13 +289,13 @@ function makeUserRoom(snap: LeagueSnapshot): LeagueSnapshot {
   };
 }
 
-/** Fills every CPU roster to 15 so no rival offer or CPU signing can happen. */
+/** Fills every CPU roster to the 20-man offseason limit so no rival offer or CPU signing can happen. */
 function fullCpuSnapshot(snap: LeagueSnapshot): LeagueSnapshot {
   const fillers: Player[] = [];
   for (const t of snap.teams) {
     if (t.id === snap.userTeamId) continue;
     const count = snap.players.filter((p) => p.teamId === t.id).length;
-    for (let i = count; i < 15; i++) {
+    for (let i = count; i < OFFSEASON_MAX_ROSTER_SIZE; i++) {
       fillers.push(
         makePlayer({
           id: `filler-${t.id}-${i}`,
@@ -337,7 +339,7 @@ test('offseason actions reject snapshots in the wrong phase', () => {
   assert.equal(startNextSeason(w.season).error, 'The offseason has not started.');
   assert.equal(
     submitFreeAgentOffer(w.season, w.ids.reSign, 5_000_000, 2).error,
-    'Offers can only be made during offseason free agency.'
+    'The offseason has not started.'
   );
 
   // Re-sign phase (advanceToDraft is the valid action that closes this phase).
@@ -345,15 +347,16 @@ test('offseason actions reject snapshots in the wrong phase', () => {
   assert.equal(startNextSeason(w.begun).error, wrong);
   assert.equal(draftProspect(w.begun, 'x').error, 'The draft is not in progress.');
 
-  // Draft phase.
+  // Draft phase. Re-sign actions work in every offseason phase; a player who
+  // is not waiting on a decision is still rejected.
   assert.equal(advanceToDraft(w.advanced).error, wrong);
   assert.equal(startNextSeason(w.advanced).error, wrong);
-  assert.equal(resignPlayer(w.advanced, w.ids.reSign, 2).error, wrong);
+  assert.equal(resignPlayer(w.advanced, w.ids.reSign, 2).error, 'That player is not awaiting a contract decision.');
   assert.equal(draftProspect(w.resigned, 'x').error, 'The draft is not in progress.');
 
   // Free-agency phase.
   assert.equal(draftProspect(w.postFa, 'x').error, 'The draft is not in progress.');
-  assert.equal(resignPlayer(w.postFa, w.ids.reSign, 2).error, wrong);
+  assert.equal(resignPlayer(w.postFa, w.ids.reSign, 2).error, 'That player is not awaiting a contract decision.');
   assert.equal(advanceToDraft(w.postFa).error, wrong);
   assert.equal(advanceToLottery(w.season).error, 'The offseason has not started.');
   assert.equal(advanceToLottery(w.advanced).error, wrong);
@@ -1031,7 +1034,7 @@ test('free agency: low-morale players refuse offers and drift back toward baseli
   assert.equal(playerById(day1, fa.id).morale, MORALE_REFUSAL_THRESHOLD);
 });
 
-test('team options: user picks up or declines; undecided options resolve in advanceToDraft', () => {
+test('team options: user picks up or declines; undecided options stay open through the draft', () => {
   const w = getFixture();
   // Pick a young user-team player (no retirement roll risk under age 30).
   const target = w.season.players
@@ -1099,19 +1102,16 @@ test('team options: user picks up or declines; undecided options resolve in adva
   assert.deepEqual(left.contract, NO_CONTRACT);
   assert.deepEqual(declined.data.offseason?.teamOptionIds ?? [], []);
 
-  // Undecided: advanceToDraft auto-resolves by the 115% rule (same as CPU teams).
+  // Undecided: the option stays open through the draft and free agency.
   const advanced = advanceToDraft(begun);
   assert.ok(advanced.ok && advanced.data, advanced.error);
-  assert.deepEqual(advanced.data.offseason?.teamOptionIds ?? [], []);
-  const ask = getContractAsk(pending, capScaleFor(begun.league.salaryCap));
-  const resolved = playerById(advanced.data, target.id);
-  if (25_000_000 <= ask * 1.15) {
-    assert.equal(resolved.teamId, w.userTeamId);
-    assert.equal(resolved.contract.teamOption, undefined);
-  } else {
-    assert.equal(resolved.teamId, null);
-    assert.deepEqual(resolved.contract, NO_CONTRACT);
-  }
+  assert.deepEqual(advanced.data.offseason?.teamOptionIds ?? [], [target.id]);
+  const stillPending = playerById(advanced.data, target.id);
+  assert.equal(stillPending.teamId, w.userTeamId);
+  assert.equal(stillPending.contract.teamOption, true);
+  const fa = advanceToFreeAgency(advanced.data);
+  assert.ok(fa.ok && fa.data, fa.error);
+  assert.deepEqual(fa.data.offseason?.teamOptionIds ?? [], [target.id]);
 });
 
 // ---------------------------------------------------------------------------
@@ -1174,7 +1174,7 @@ test('advanceToLottery: sets the draw and full draft order, then advanceToDraft 
   const off = lotSnap.offseason;
   assert.ok(off);
   assert.equal(off.phase, 'lottery');
-  assert.equal(off.expiringPlayerIds.length, 0);
+  assert.deepEqual([...off.expiringPlayerIds].sort(), [w.ids.reSign, w.ids.release].sort());
   assert.equal(off.prospects.length, draftClassSizeFor(TEAM_COUNT));
   assert.equal(off.draftOrder.length, TEAM_COUNT * 2);
   assert.equal(off.draftOrder.filter((p) => p.round === 1).length, TEAM_COUNT);
@@ -1211,6 +1211,22 @@ test('autoCompleteOffseason: starting in the lottery phase still finishes the of
   assert.ok((res.history ?? []).length >= 1);
 });
 
+test('runOffseasonCpuActivity: runs outside the live draft and keeps the snapshot intact', () => {
+  const w = getFixture();
+  // The live draft is paused for CPU offseason activity (draft-day trades run separately).
+  assert.equal(runOffseasonCpuActivity(w.advanced), w.advanced);
+  const base = withExtraFas(makeUserRoom(w.postFa), [
+    makePlayer({ id: 'syn-offer', teamId: null, ovr: 80, age: 27, pot: 80, salaryM: 0, years: 0 }),
+  ]);
+  const out = withSeededRandom(SEED + 99, () =>
+    runOffseasonCpuActivity(base, { maxTrades: 1, tradeChance: 1, offerChance: 1 })
+  );
+  assert.equal(out.offseason?.phase, 'freeAgency');
+  assert.equal(out.players.length, base.players.length);
+  assert.equal(out.futurePicks?.length, base.futurePicks?.length);
+  assert.equal(out.teams.length, base.teams.length);
+});
+
 test('draft preview: the class previewed during the season is the class that gets drafted', () => {
   const w = getFixture();
   const draftYear = 2027;
@@ -1244,7 +1260,7 @@ test('draft preview: the class previewed during the season is the class that get
   assert.equal(fresh.data.offseason?.prospects.length, draftClassSizeFor(TEAM_COUNT));
 });
 
-test('advanceToDraft: undecided user expiring players walk; user option auto-resolves', () => {
+test('advanceToDraft: undecided user expiring players stay open; user option auto-resolves', () => {
   const w = getFixture();
   const adv = withSeededRandom(SEED + 10, () => advanceToDraft(w.begun));
   assert.ok(adv.ok && adv.data);
@@ -1252,19 +1268,14 @@ test('advanceToDraft: undecided user expiring players walk; user option auto-res
   const off = snap.offseason;
   assert.ok(off);
   assert.equal(off.phase, 'draft');
-  assert.deepEqual(off.expiringPlayerIds, []);
+  assert.deepEqual([...off.expiringPlayerIds].sort(), [w.ids.reSign, w.ids.release].sort());
 
-  // Left undecided, both expiring user players walk into free agency.
+  // Left undecided, both expiring user players are still on the roster and can
+  // be re-signed or let go in the later offseason phases.
   for (const id of [w.ids.reSign, w.ids.release]) {
-    const before = playerById(w.begun, id);
     const after = playerById(snap, id);
-    assert.equal(after.teamId, null);
-    assert.deepEqual(after.contract, NO_CONTRACT);
-    assert.ok(
-      off.news.some((line) =>
-        line.includes(`You let ${before.firstName} ${before.lastName} walk into free agency`)
-      )
-    );
+    assert.equal(after.teamId, w.userTeamId);
+    assert.equal(after.contract.yearsRemaining, 0);
   }
 
   // The undecided player option is resolved automatically (opt out or exercise).
@@ -1481,13 +1492,16 @@ test('submitFreeAgentOffer: roster, cap and exception dry-runs reject offers tha
     );
   };
 
-  // Roster full (15): rejected before any cap check.
+  // Offseason rosters allow up to 20 standard players.
   const full = topUpUser(base, 15);
   assert.equal(full.players.filter((p) => p.teamId === w.userTeamId).length, 15);
   const fullRes = submitFreeAgentOffer(full, mid.id, midAsk, midPref.preferredYears);
-  assert.equal(fullRes.ok, false);
-  assert.equal(fullRes.error, 'Roster full (15 max). Waive a player first.');
-  assert.equal(fullRes.data, undefined);
+  assert.ok(fullRes.ok && fullRes.data, fullRes.error);
+  const full20 = topUpUser(base, 20);
+  assert.equal(full20.players.filter((p) => p.teamId === w.userTeamId).length, 20);
+  const full20Res = submitFreeAgentOffer(full20, mid.id, midAsk, midPref.preferredYears);
+  assert.equal(full20Res.ok, false);
+  assert.equal(full20Res.error, 'Roster full (20 max). Waive a player first.');
 
   // 13 players at $12.5M = $162.5M payroll: over 115% of the $140M cap, under
   // the 130% apron, no TPE, MLE unused. Clear the fixture's floor-penalty dead

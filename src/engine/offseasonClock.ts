@@ -16,6 +16,7 @@ import {
   autoFixUserRoster,
   beginOffseason,
   runDraftDayCpuTrades,
+  runOffseasonCpuActivity,
   startNextSeason,
 } from './offseason';
 import { resolvePendingCpuTrades } from './pendingTrades';
@@ -103,5 +104,9 @@ export function advanceOffseasonClock(
   }
 
   if (!next) return { snapshot: current, simulated: false };
+  // CPU teams keep making offseason moves after each clock step and FA day.
+  next = runOffseasonCpuActivity(next, {
+    offerChance: next.offseason?.phase === 'freeAgency' ? 0.2 : 0.4,
+  });
   return { snapshot: stampNextSim(next, advanceTimestamp), simulated: true };
 }

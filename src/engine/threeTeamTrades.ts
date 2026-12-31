@@ -10,6 +10,7 @@ import {
   getContractCapHit,
   getTeamPayroll,
   MAX_ROSTER_SIZE,
+  OFFSEASON_MAX_ROSTER_SIZE,
   midLevelExceptionAmount,
   MIN_ROSTER_SIZE,
   pickKey,
@@ -90,7 +91,9 @@ export function validateThreeTeamTrade(
   futurePicks: FutureDraftPick[] = [],
   salaryCap = CAP,
   /** Draft in progress: picks in that draft cannot add protections or swap rights. */
-  lockedPickRightsSeasonYear?: number
+  lockedPickRightsSeasonYear?: number,
+  /** Offseason: teams may trade below the minimum roster size and carry up to 20 players. */
+  isOffseason = false
 ): string | null {
   const teamIds = input.teamIds;
   if (new Set(teamIds).size !== 3) return 'A three-team trade needs three different teams.';
@@ -237,16 +240,18 @@ export function validateThreeTeamTrade(
   );
   if (swapError) return swapError;
 
-  // Roster sizes: a trade may move a team back toward the limits, not past them.
+  // Roster sizes: a trade may move a team back toward the limits, not past them
+  // (offseason limit 20 standard players; season limit 15 and minimum 8).
   for (const id of teamIds) {
     const rosterCount = rosterCountByTeam.get(id) ?? 0;
     const standardOut = (flows.outPlayers.get(id) ?? []).filter((pid) => !twoWayIds.has(pid)).length;
     const standardIn = (flows.inPlayers.get(id) ?? []).filter((pid) => !twoWayIds.has(pid)).length;
     const newCount = rosterCount - standardOut + standardIn;
-    if (newCount > MAX_ROSTER_SIZE && newCount > rosterCount) {
-      return `Trade exceeds max roster size (${MAX_ROSTER_SIZE}) for ${teamLabel(id)}. Two-way players do not count toward the limit.`;
+    const rosterLimit = isOffseason ? OFFSEASON_MAX_ROSTER_SIZE : MAX_ROSTER_SIZE;
+    if (newCount > rosterLimit && newCount > rosterCount) {
+      return `Trade exceeds max roster size (${rosterLimit}) for ${teamLabel(id)}. Two-way players do not count toward the limit.`;
     }
-    if (newCount < MIN_ROSTER_SIZE && newCount < rosterCount) {
+    if (!isOffseason && newCount < MIN_ROSTER_SIZE && newCount < rosterCount) {
       return `Trade leaves ${teamLabel(id)} below ${MIN_ROSTER_SIZE} players.`;
     }
     const twoWayCount = twoWayCountByTeam.get(id) ?? 0;
@@ -374,7 +379,9 @@ export function executeThreeTeamTrade(
   userTeamId?: string,
   approvedTeamIds: string[] = userTeamId ? [userTeamId] : [],
   draftMarket?: DraftPickMarket | null,
-  lockedPickRightsSeasonYear?: number
+  lockedPickRightsSeasonYear?: number,
+  /** Offseason: teams may trade below the minimum roster size and fill later. */
+  isOffseason = false
 ): ActionResult<{ players: Player[]; teams: Team[]; futurePicks: FutureDraftPick[] }> {
   const validationError = validateThreeTeamTrade(
     input,
@@ -382,7 +389,8 @@ export function executeThreeTeamTrade(
     teams,
     futurePicks,
     salaryCap,
-    lockedPickRightsSeasonYear
+    lockedPickRightsSeasonYear,
+    isOffseason
   );
   if (validationError) return { ok: false, error: validationError };
   const teamIds = input.teamIds;
@@ -548,7 +556,8 @@ export function findThreeTeamPackages(
   seasonYear = 2026,
   salaryCap = CAP,
   maxResults = 3,
-  draftMarket?: DraftPickMarket | null
+  draftMarket?: DraftPickMarket | null,
+  isOffseason = false
 ): ThreeTeamTradeFinderPackage[] {
   const target = players.find((p) => p.id === playerId);
   if (!target || !target.teamId) return [];
@@ -782,7 +791,7 @@ export function findThreeTeamPackages(
       ...(options.pickProtections ? { pickProtections: options.pickProtections } : {}),
       ...(options.pickSwaps ? { pickSwaps: options.pickSwaps } : {}),
     };
-    if (validateThreeTeamTrade(input, players, teams, futurePicks, salaryCap) !== null) {
+    if (validateThreeTeamTrade(input, players, teams, futurePicks, salaryCap, undefined, isOffseason) !== null) {
       return false;
     }
     const flows = collectThreeTeamFlows(teamIds, legs);

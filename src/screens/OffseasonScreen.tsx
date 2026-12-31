@@ -44,8 +44,8 @@ import {
   getContractLengthPreference,
   getTeamPayroll,
   isBlockedFromTeam,
-  MAX_ROSTER_SIZE,
   MIN_ROSTER_SIZE,
+  OFFSEASON_MAX_ROSTER_SIZE,
   maxSalaryFor,
   minimumSalaryFor,
 } from '../engine/gmActions';
@@ -319,6 +319,14 @@ export function OffseasonScreen({
   );
 
   const teamMap = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
+  const pendingCpuOffer =
+    snapshot.pendingTradeOffers?.find((o) => o.toTeamId === userTeamId) ??
+    (snapshot.pendingTradeOffer?.toTeamId === userTeamId
+      ? snapshot.pendingTradeOffer
+      : null);
+  const pendingCpuOfferTeam = pendingCpuOffer
+    ? teamMap.get(pendingCpuOffer.fromTeamId)
+    : undefined;
   const userTeam = useMemo(
     () => teams.find((t) => t.id === userTeamId) ?? teams[0],
     [teams, userTeamId]
@@ -561,10 +569,8 @@ export function OffseasonScreen({
     );
   };
 
-  const renderResign = () => (
+  const renderResignDecisions = () => (
     <>
-      {renderReport()}
-
       {teamOptions.length > 0 && (
         <View style={styles.card}>
           <View style={styles.helpHeaderRow}>
@@ -874,7 +880,13 @@ export function OffseasonScreen({
           })
         )}
       </View>
+    </>
+  );
 
+  const renderResign = () => (
+    <>
+      {renderReport()}
+      {renderResignDecisions()}
       {!timeAdvanceLocked && (
       <Button
         label="Continue to the Lottery"
@@ -888,7 +900,7 @@ export function OffseasonScreen({
           if (expiring.length > 0 || teamOptions.length > 0) {
             confirm(
               'Undecided players',
-              `${expiring.length > 0 ? `${expiring.length} expiring player${expiring.length === 1 ? '' : 's'} will leave for free agency. ` : ''}${teamOptions.length > 0 ? `${teamOptions.length} team option${teamOptions.length === 1 ? '' : 's'} will be decided automatically. ` : ''}CPU teams will also decide on their own expiring players.`,
+              `${expiring.length > 0 ? `${expiring.length} expiring player${expiring.length === 1 ? '' : 's'} stays open for re-signing. ` : ''}${teamOptions.length > 0 ? `${teamOptions.length} team option${teamOptions.length === 1 ? '' : 's'} stays open. ` : ''}You can still decide later in the offseason; unresolved players are settled when the next season starts. CPU teams will decide on their own expiring players.`,
               go,
               'Go to Lottery'
             );
@@ -1285,7 +1297,7 @@ export function OffseasonScreen({
             onPress={() => {
               if (!selected) return;
               hapticSelection();
-              if (standardCount >= MAX_ROSTER_SIZE) {
+              if (standardCount >= OFFSEASON_MAX_ROSTER_SIZE) {
                 confirm(
                   'Roster is full',
                   `You already have ${standardCount} players. You'll need to waive someone before the season starts. Draft ${selected.firstName} ${selected.lastName} anyway?`,
@@ -1337,8 +1349,9 @@ export function OffseasonScreen({
         <View style={styles.card}>
           <View style={styles.helpHeaderRow}>
             <Text style={styles.cardTitle}>
-              FREE AGENCY • DAY {Math.min(off.freeAgencyDay + 1, off.freeAgencyDays)}/
-              {off.freeAgencyDays}
+              {off.phase === 'freeAgency'
+                ? `FREE AGENCY • DAY ${Math.min(off.freeAgencyDay + 1, off.freeAgencyDays)}/${off.freeAgencyDays}`
+                : `FREE AGENCY • OPENS AFTER THE DRAFT (DAY ${Math.min(off.freeAgencyDay + 1, off.freeAgencyDays)}/${off.freeAgencyDays})`}
             </Text>
             <TouchableOpacity activeOpacity={0.7}
               style={styles.helpBtn}
@@ -1356,7 +1369,7 @@ export function OffseasonScreen({
           <Text style={styles.mutedText}>
             Make an offer; he weighs it against rival offers.
           </Text>
-          {!timeAdvanceLocked && (
+          {off.phase === 'freeAgency' && !timeAdvanceLocked && (
           <View style={styles.btnRow}>
             <Button
               label="Sim 1 Day"
@@ -1472,7 +1485,8 @@ export function OffseasonScreen({
                         >
                           <Text style={styles.smallBtnText}>{editing ? 'Close' : 'Negotiate'}</Text>
                         </TouchableOpacity>
-                        {onSignTwoWay &&
+                        {off.phase === 'freeAgency' &&
+                          onSignTwoWay &&
                           isTwoWayEligible(p) &&
                           twoWayCount < MAX_TWO_WAY_PLAYERS && (
                             <TouchableOpacity activeOpacity={0.7}
@@ -1616,7 +1630,7 @@ export function OffseasonScreen({
   // -------------------------------------------------------------------------
 
   const rosterOk =
-    standardCount >= MIN_ROSTER_SIZE && standardCount <= MAX_ROSTER_SIZE;
+    standardCount >= MIN_ROSTER_SIZE && standardCount <= OFFSEASON_MAX_ROSTER_SIZE;
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
@@ -1649,11 +1663,11 @@ export function OffseasonScreen({
           <Text style={styles.mutedText}>
             Roster{' '}
             <Text style={rosterOk ? styles.okText : styles.badText}>
-              {standardCount}/{MAX_ROSTER_SIZE}
+              {standardCount}/{OFFSEASON_MAX_ROSTER_SIZE}
               {twoWayCount > 0 ? ` (+${twoWayCount} two-way)` : ''}
             </Text>{' '}
             • Payroll {fmtM(payroll)}
-            {off.phase === 'resign' && expiring.length > 0
+            {expiring.length > 0
               ? ` (${fmtM(committedPayroll)} committed)`
               : ''}
           </Text>
@@ -1678,10 +1692,30 @@ export function OffseasonScreen({
         : clockManaged
           ? <Text style={styles.mutedText}>The league clock advances offseason phases automatically.</Text>
           : !canAdvanceTime && <Text style={styles.mutedText}>Only the league commissioner can advance the offseason.</Text>}
+      {pendingCpuOffer && onOpenTrade && (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>TRADE OFFER</Text>
+          <Text style={styles.mutedText}>
+            {pendingCpuOfferTeam
+              ? `${pendingCpuOfferTeam.city} ${pendingCpuOfferTeam.name}`
+              : 'A CPU team'}{' '}
+            wants to trade with you.
+          </Text>
+          <Button
+            label="Review Trade Offer"
+            disabled={isBusy}
+            onPress={() => {
+              hapticSelection();
+              onOpenTrade();
+            }}
+          />
+        </View>
+      )}
       {off.phase === 'resign' && renderResign()}
       {off.phase === 'lottery' && renderLottery()}
       {off.phase === 'draft' && renderDraft()}
-      {off.phase === 'freeAgency' && renderFreeAgency()}
+      {off.phase !== 'resign' && (expiring.length > 0 || teamOptions.length > 0) && renderResignDecisions()}
+      {renderFreeAgency()}
 
       {!timeAdvanceLocked && (
       <View style={styles.actionRow}>

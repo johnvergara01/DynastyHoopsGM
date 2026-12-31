@@ -39,7 +39,9 @@ export function buyoutPlayer(
   players: Player[],
   teamId: string,
   playerId: string,
-  seasonYear: number
+  seasonYear: number,
+  /** Offseason: teams may go below the minimum roster size and fill later. */
+  isOffseason = false
 ): ActionResult<{ teams: Team[]; players: Player[] }> {
   const team = teams.find((t) => t.id === teamId);
   if (!team) return { ok: false, error: 'Team not found.' };
@@ -51,7 +53,7 @@ export function buyoutPlayer(
   }
   // The roster minimum counts standard players only; releasing a two-way
   // player never changes that count.
-  if (!isTwoWayPlayer(target)) {
+  if (!isOffseason && !isTwoWayPlayer(target)) {
     const standardCount = players.filter(
       (p) => p.teamId === teamId && !isTwoWayPlayer(p)
     ).length;

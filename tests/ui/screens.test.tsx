@@ -8,13 +8,19 @@ import React from 'react';
 import { Alert } from 'react-native';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 
-import type { LeagueSnapshot } from '../../src/engine/types';
+import type { LeagueSnapshot, PendingTradeOffer } from '../../src/engine/types';
 import { DashboardScreen } from '../../src/screens/DashboardScreen';
 import { LeagueScreen } from '../../src/screens/LeagueScreen';
 import { OffseasonScreen } from '../../src/screens/OffseasonScreen';
 import { RosterScreen } from '../../src/screens/RosterScreen';
 import { TradeScreen } from '../../src/screens/TradeScreen';
-import { makeGameBox, makeOffseasonState, makeTestLeague, USER_TEAM_ID } from './fixtures';
+import {
+  makeGameBox,
+  makeOffseasonState,
+  makeTestLeague,
+  PARTNER_TEAM_ID,
+  USER_TEAM_ID,
+} from './fixtures';
 
 describe('DashboardScreen', () => {
   function renderDashboard(overrides: Partial<React.ComponentProps<typeof DashboardScreen>> = {}) {
@@ -428,6 +434,25 @@ describe('TradeScreen', () => {
     await fireEvent.press(screen.getByText('3-Team Trade'));
     expect(screen.getByText('SELECT TRADE PARTNERS')).toBeTruthy();
     expect(screen.queryByText('SELECT TRADE PARTNER')).toBeNull();
+  });
+
+  test('prefills the trade builder with a pending CPU offer', async () => {
+    const offer: PendingTradeOffer = {
+      id: 'o1',
+      fromTeamId: PARTNER_TEAM_ID,
+      toTeamId: USER_TEAM_ID,
+      cpuPlayerIds: [`${PARTNER_TEAM_ID}-p1`],
+      userPlayerIds: [`${USER_TEAM_ID}-p1`],
+      cpuPickIds: [],
+      userPickIds: [],
+      createdGameDay: 1,
+    };
+    const { props } = renderTrade({ pendingOffer: offer });
+    await render(<TradeScreen {...props} />);
+
+    // The offer's player on each side is selected in the builder.
+    expect(screen.getAllByText('✓')).toHaveLength(2);
+    expect(screen.getByText('Harbor Comets')).toBeTruthy();
   });
 });
 

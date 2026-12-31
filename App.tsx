@@ -60,7 +60,7 @@ import {
   withdrawFreeAgentOffer,
 } from './src/engine/freeAgency';
 import { simulateLeagueDay } from './src/engine/leagueDay';
-import { beginOffseasonSteps } from './src/engine/offseason';
+import { beginOffseasonSteps, runOffseasonCpuActivity } from './src/engine/offseason';
 import { getSeasonPhase } from './src/engine/playoffs';
 import { isPastTradeDeadline, tradeDeadlineDay } from './src/engine/schedule';
 import { ensureSeasonGoals, generateSeasonGoals } from './src/engine/seasonGoals';
@@ -2636,18 +2636,10 @@ export default function App() {
       const name = playerName(snapshot.players, playerId);
       const target = snapshot.players.find((p) => p.id === playerId);
 
-      // Outside the offseason free-agency phase, free agents cannot be signed
-      // at once (the re-sign phase is only for the user's own expiring players).
-      if (snapshot.offseason && snapshot.offseason.phase !== 'freeAgency') {
-        return {
-          ok: false,
-          error: 'Free agency opens during the free-agency phase of the offseason.',
-        };
-      }
-
-      // Offseason free agency uses offers: the player decides when the next
-      // free-agency day is simulated (see submitFreeAgentOffer).
-      if (snapshot.offseason?.phase === 'freeAgency' && target) {
+      // During the offseason free agents use offers in every offseason phase:
+      // the player decides when the next free-agency day is simulated (see
+      // submitFreeAgentOffer).
+      if (snapshot.offseason && target) {
         const offerYears = getContractLengthPreference(target).preferredYears;
         const ask = getContractAsk(target, capScaleFor(snapshot.league.salaryCap), offerYears);
         const res = submitFreeAgentOffer(snapshot, playerId, ask, offerYears);
@@ -2673,7 +2665,10 @@ export default function App() {
           snap.league.salaryCap,
           years,
           false,
-          offerSalary
+          offerSalary,
+          snap.league.seasonYear,
+          false,
+          Boolean(snap.offseason)
         );
         let usedMle = false;
         if (!res.ok) {
@@ -2686,7 +2681,10 @@ export default function App() {
             snap.league.salaryCap,
             years,
             true,
-            offerSalary
+            offerSalary,
+            snap.league.seasonYear,
+            false,
+            Boolean(snap.offseason)
           );
           if (retry.ok) {
             res = retry;
@@ -2815,7 +2813,8 @@ export default function App() {
         snapshot.players,
         snapshot.userTeamId,
         playerId,
-        snapshot.league.seasonYear
+        snapshot.league.seasonYear,
+        getSeasonPhase(snapshot) === 'offseason'
       );
       if (res.ok && res.data) {
         const next = withNews(
@@ -3104,6 +3103,7 @@ export default function App() {
       }
       const partner = snapshot.teams.find((t) => t.id === partnerTeamId);
       if (!partner) return { ok: false, error: 'Team not found.' };
+      const isOffseason = getSeasonPhase(snapshot) === 'offseason';
       // Current-draft picks are available only until used; no new pick rights on them.
       const assetError = draftPickAssetError(
         snapshot,
@@ -3158,7 +3158,8 @@ export default function App() {
           snapshot.league.salaryCap,
           pickProtections,
           pickSwaps,
-          lockedPickRightsSeasonYear
+          lockedPickRightsSeasonYear,
+          isOffseason
         );
         if (validationError) return { ok: false, error: validationError };
         const pending: PendingCpuTrade = {
@@ -3197,7 +3198,8 @@ export default function App() {
         pickProtections,
         pickSwaps,
         draftPickMarket(snapshot),
-        lockedPickRightsSeasonYear
+        lockedPickRightsSeasonYear,
+        isOffseason
       );
       if (res.ok && res.data) {
         const userTeam = snapshot.teams.find((t) => t.id === snapshot.userTeamId);
@@ -3324,7 +3326,8 @@ export default function App() {
         snapshot.userTeamId,
         undefined,
         draftPickMarket(snapshot),
-        lockedPickRightsSeasonYear
+        lockedPickRightsSeasonYear,
+        getSeasonPhase(snapshot) === 'offseason'
       );
       if (res.ok && res.data) {
         const abbr = (id: string) => {
@@ -3441,7 +3444,8 @@ export default function App() {
         offer.pickProtections ?? {},
         offer.pickSwaps ?? {},
         draftPickMarket(snapshot),
-        lockedPickRightsSeasonYear
+        lockedPickRightsSeasonYear,
+        getSeasonPhase(snapshot) === 'offseason'
       );
       if (res.ok && res.data) {
         const outgoingNames = offer.userPlayerIds.map((id) =>
@@ -3782,7 +3786,7 @@ export default function App() {
                     setBusyLabel(next.value.label);
                     await new Promise((r) => setTimeout(r, 0));
                   }
-                  await persist(finalized);
+                  await persist(runOffseasonCpuActivity(finalized));
                 });
               }}
               onOpenOffseason={() => setActiveTab('hub')}
@@ -3871,6 +3875,7 @@ export default function App() {
                   ? snapshot.league.seasonYear + 1
                   : undefined
               }
+              isOffseason={phase === 'offseason'}
               tradeDeadlinePassed={
                 phase !== 'offseason' &&
                 isPastTradeDeadline(snapshot.league, snapshot.schedule)

@@ -22,6 +22,7 @@ import {
   resignAllExpiring,
   resignPlayer,
   runDraftDayCpuTrades,
+  runOffseasonCpuActivity,
   startNextSeasonSteps,
 } from '../engine/offseason';
 import type { GameSimulationResult } from '../engine/simulateGame';
@@ -136,7 +137,10 @@ export function OffseasonTab({
             setBusyLabel(next.value.label);
             await new Promise((r) => setTimeout(r, 0));
           }
-          if (current) await persist(current);
+          if (current) {
+            current = runOffseasonCpuActivity(current);
+            await persist(current);
+          }
         });
       }}
       onAdvanceToDraft={() => {
@@ -223,7 +227,7 @@ export function OffseasonTab({
         if (snapshot.league.serverManagedClock || !canAdvanceTime) return;
         if (cloudLeague && snapshot.offseason?.draftOrder.some((p) => !p.playerId)) return;
         const res = advanceToFreeAgency(snapshot);
-        if (res.ok && res.data) persist(res.data);
+        if (res.ok && res.data) persist(runOffseasonCpuActivity(res.data));
         else if (res.error) Alert.alert('Draft', res.error);
       }}
       onSimFreeAgency={(days) => {
@@ -238,6 +242,9 @@ export function OffseasonTab({
             );
             await new Promise((r) => setTimeout(r, 0));
             current = simulateFreeAgencyDay(current);
+          }
+          if (current.offseason?.phase === 'freeAgency') {
+            current = runOffseasonCpuActivity(current, { offerChance: 0.2 });
           }
           await persist(current);
         });

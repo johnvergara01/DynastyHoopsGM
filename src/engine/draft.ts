@@ -830,8 +830,9 @@ export function draftPickAssetError(
  * Re-applies future-pick ownership to the draft order. In the lottery period
  * trades can move picks before the draft starts and protections/swaps are
  * resolved; during the draft, trades can still move picks whose slot has not
- * been used yet. The lottery draw and the original slot order stay fixed;
- * only the picking team changes.
+ * been used yet, and protections/swaps added to those picks resolve against
+ * the remaining slots. The lottery draw and the original slot order stay
+ * fixed; only the picking team changes.
  */
 export function syncDraftOrderWithPicks(snapshot: LeagueSnapshot): LeagueSnapshot {
   const off = snapshot.offseason;
@@ -851,42 +852,14 @@ export function syncDraftOrderWithPicks(snapshot: LeagueSnapshot): LeagueSnapsho
   const draftOrder = off.draftOrder.map((slot) => ({ ...slot }));
   const roundOf = (slot: { round?: 1 | 2; pick: number }): 1 | 2 =>
     draftSlotRound(slot, draftOrder);
+  const isDraft = off.phase === 'draft';
+  const skipUsed = (slot: DraftPick) => isDraft && slot.playerId !== null;
+  const clockPick = isDraft ? off.draftClock?.pick : undefined;
+  const clockTeamBefore =
+    clockPick !== undefined
+      ? draftOrder.find((s) => s.pick === clockPick)?.teamId
+      : undefined;
 
-  // During the draft only unpicked slots move; picks already made stay with
-  // the team that selected the player. Protections and swaps were resolved
-  // when the draft opened, so do not run them again mid-draft.
-  if (off.phase === 'draft') {
-    let changed = false;
-    let resetClock = false;
-    for (const slot of draftOrder) {
-      if (slot.playerId !== null) continue;
-      const round = roundOf(slot);
-      const fp = picks.find(
-        (p) =>
-          p.seasonYear === draftYear &&
-          p.round === round &&
-          p.originalTeamId === slot.originalTeamId
-      );
-      if (!fp) continue;
-      if (slot.teamId !== fp.ownerTeamId) {
-        // A new team on the clock gets a full timer, not the old team's deadline.
-        if (off.draftClock?.pick === slot.pick) resetClock = true;
-        slot.teamId = fp.ownerTeamId;
-        changed = true;
-      }
-    }
-    if (!changed) return snapshot;
-    const slotByPick = new Map(draftOrder.map((slot) => [slot.pick, slot]));
-    const lottery = off.lottery.map((entry) => {
-      const slot = slotByPick.get(entry.pick);
-      return slot && slot.teamId !== entry.teamId
-        ? { ...entry, teamId: slot.teamId }
-        : entry;
-    });
-    const nextOff = { ...off, draftOrder, lottery };
-    if (resetClock) delete nextOff.draftClock;
-    return { ...snapshot, futurePicks: picks, offseason: nextOff };
-  }
   const round1Count = draftOrder.filter((s) => roundOf(s) === 1).length;
   // Lottery slot boundary: the 3-2-1 draw stores all its slots in
   // lotteryHistory; older leagues keep the non-playoff team count.
@@ -908,8 +881,10 @@ export function syncDraftOrderWithPicks(snapshot: LeagueSnapshot): LeagueSnapsho
 
   // 1. Copy ownership onto the fixed draft slots and resolve protections that
   //    were added or moved after the lottery draw (same rules as
-  //    computeDraftOrder: protected picks roll over to the next draft).
+  //    computeDraftOrder: protected picks roll over to the next draft). Used
+  //    slots during the draft stay with the team that made the pick.
   for (const slot of draftOrder) {
+    if (skipUsed(slot)) continue;
     const round = roundOf(slot);
     const fp = picks.find(
       (p) =>
@@ -965,7 +940,8 @@ export function syncDraftOrderWithPicks(snapshot: LeagueSnapshot): LeagueSnapsho
   }
 
   // 2. Exercise swap rights granted or changed after the draw, against the
-  //    fixed round-1 slot order (same rules as computeDraftOrder).
+  //    fixed round-1 slot order (same rules as computeDraftOrder). During the
+  //    draft a swap that involves a used slot is void.
   const exercised: { fp: FutureDraftPick; grantorTeamId: string; holderTeamId: string }[] = [];
   for (const fp of picks) {
     if (fp.seasonYear !== draftYear || fp.round !== 1 || !fp.swap) continue;
@@ -979,6 +955,7 @@ export function syncDraftOrderWithPicks(snapshot: LeagueSnapshot): LeagueSnapsho
       (s) => roundOf(s) === 1 && s.originalTeamId === holderTeamId
     );
     if (!grantedSlot || !ownSlot || grantedSlot.pick >= ownSlot.pick) continue;
+    if (grantedSlot.playerId !== null || ownSlot.playerId !== null) continue;
     if (ownSlot.teamId !== holderTeamId) continue;
     if (grantedSlot.teamId !== fp.ownerTeamId) continue;
     const previousGrantor = grantedSlot.teamId;
@@ -1006,5 +983,11 @@ export function syncDraftOrderWithPicks(snapshot: LeagueSnapshot): LeagueSnapsho
       ? { ...entry, teamId: slot.teamId }
       : entry;
   });
-  return { ...snapshot, futurePicks: picks, offseason: { ...off, draftOrder, lottery } };
+  const nextOff = { ...off, draftOrder, lottery };
+  if (isDraft && clockPick !== undefined) {
+    // A new team on the clock gets a full timer, not the old team's deadline.
+    const clockTeamAfter = draftOrder.find((s) => s.pick === clockPick)?.teamId;
+    if (clockTeamAfter !== clockTeamBefore) delete nextOff.draftClock;
+  }
+  return { ...snapshot, futurePicks: picks, offseason: nextOff };
 }

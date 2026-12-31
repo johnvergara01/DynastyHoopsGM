@@ -220,6 +220,48 @@ test('validateTrade: roster min/max checks name the team and allow moves toward 
   const underMin = validateTrade('SML', 'OTH', ['sml-0', 'sml-1'], ['oth-2'], players, teams);
   assert.equal(underMin, 'Trade leaves Small Club below 8 players.');
 
+  // Offseason: teams may trade below the 8-man minimum and fill out later.
+  const offseason = validateTrade(
+    'SML',
+    'OTH',
+    ['sml-0', 'sml-1'],
+    ['oth-2'],
+    players,
+    teams,
+    [],
+    [],
+    [],
+    CAP,
+    {},
+    {},
+    undefined,
+    true
+  );
+  assert.equal(offseason, null);
+  const gmTeams = teams.map((t) => ({ ...t, ownerUserId: 'gm-test' }));
+  const executed = executeTrade(
+    'SML',
+    'OTH',
+    ['sml-0', 'sml-1'],
+    ['oth-2'],
+    players,
+    gmTeams,
+    [],
+    [],
+    [],
+    2026,
+    CAP,
+    {},
+    {},
+    null,
+    undefined,
+    true
+  );
+  assert.equal(executed.ok, true, executed.error);
+  if (executed.ok && executed.data) {
+    assert.equal(standardRosterCount(executed.data.players, 'SML'), 7);
+  }
+
   // OVER is at 16 and sends 2 for 1 -> lands at 15: allowed even though it changed.
   const backToward = validateTrade(
     'OVER',
@@ -2415,29 +2457,33 @@ test('evaluateTradeAcceptance: a clear win-now upgrade is not blocked by the dir
 
 test('validateTrade: picks in the draft in progress cannot add protections or swap rights', () => {
   const teams = [makeTeam('AA'), makeTeam('BB')];
-  const picks = picksFor(['AA', 'BB'], [2027]);
+  const picks = picksFor(['AA', 'BB'], [2027, 2028]);
+  const a = makePlayer({ id: 'aa-player', teamId: 'AA', pos: 'SF', ovr: 70, age: 26, salaryM: 2, years: 2 });
+  const b = makePlayer({ id: 'bb-player', teamId: 'BB', pos: 'SF', ovr: 70, age: 26, salaryM: 2, years: 2 });
+  const players = [a, b];
   const protErr = validateTrade(
     'AA',
     'BB',
-    [],
-    [],
-    [],
+    [a.id],
+    [b.id],
+    players,
     teams,
     picks,
-    [],
+    ['aa-2027-1'],
     [],
     CAP,
     { 'aa-2027-1': { topN: 4, throughYear: 2027, fallback: 'unprotected' } },
     {},
-    2027
+    2027,
+    true
   );
   assert.match(protErr ?? '', /current draft/);
   const swapErr = validateTrade(
     'AA',
     'BB',
-    [],
-    [],
-    [],
+    [a.id],
+    [b.id],
+    players,
     teams,
     picks,
     [],
@@ -2445,9 +2491,59 @@ test('validateTrade: picks in the draft in progress cannot add protections or sw
     CAP,
     {},
     { 'aa-2027-1': 'BB' },
-    2027
+    2027,
+    true
   );
   assert.match(swapErr ?? '', /current draft/);
+});
+
+test('validateTrade: offseason keeps salary matching and Stepien but allows up to 20 players', () => {
+  const teams = [makeTeam('AA'), makeTeam('BB')];
+  const picks = picksFor(['AA', 'BB'], [2027, 2028]);
+  // Salary matching: AA sends 12M and takes back 24M while both teams are over the cap.
+  const salaryA = Array.from({ length: 12 }, (_, i) =>
+    makePlayer({ id: `saa${i}`, teamId: 'AA', pos: 'SG', ovr: 70, age: 26, salaryM: 12, years: 2 })
+  );
+  const salaryB = Array.from({ length: 12 }, (_, i) =>
+    makePlayer({ id: `sbb${i}`, teamId: 'BB', pos: 'SG', ovr: 70, age: 26, salaryM: 12, years: 2 })
+  );
+  const salPlayers = [...salaryA, ...salaryB];
+  assert.match(
+    validateTrade('AA', 'BB', [salaryA[0].id], [salaryB[0].id, salaryB[1].id], salPlayers, teams, picks, [], [], CAP, {}, {}, undefined, true) ?? '',
+    /125% \+ \$100K/
+  );
+
+  // Stepien: AA sends consecutive first-round picks and gets no first back.
+  assert.match(
+    validateTrade('AA', 'BB', [salaryA[0].id], [salaryB[0].id], salPlayers, teams, picks, ['aa-2027-1', 'aa-2028-1'], []) ?? '',
+    /Stepien/
+  );
+  assert.match(
+    validateTrade('AA', 'BB', [salaryA[0].id], [salaryB[0].id], salPlayers, teams, picks, ['aa-2027-1', 'aa-2028-1'], [], CAP, {}, {}, undefined, true) ?? '',
+    /Stepien/
+  );
+
+  // 15 -> 16 is allowed in the offseason; 20 -> 21 is over the offseason limit.
+  const maxA = Array.from({ length: 15 }, (_, i) =>
+    makePlayer({ id: `maa${i}`, teamId: 'AA', pos: 'SG', ovr: 70, age: 26, salaryM: 2, years: 2 })
+  );
+  const maxB = Array.from({ length: 10 }, (_, i) =>
+    makePlayer({ id: `mbb${i}`, teamId: 'BB', pos: 'SG', ovr: 70, age: 26, salaryM: 2, years: 2 })
+  );
+  assert.equal(
+    validateTrade('AA', 'BB', [maxA[0].id], [maxB[0].id, maxB[1].id], [...maxA, ...maxB], teams, picks, [], [], CAP, {}, {}, undefined, true),
+    null
+  );
+  const overA = Array.from({ length: 20 }, (_, i) =>
+    makePlayer({ id: `moa${i}`, teamId: 'AA', pos: 'SG', ovr: 70, age: 26, salaryM: 2, years: 2 })
+  );
+  const overB = Array.from({ length: 10 }, (_, i) =>
+    makePlayer({ id: `mob${i}`, teamId: 'BB', pos: 'SG', ovr: 70, age: 26, salaryM: 2, years: 2 })
+  );
+  assert.match(
+    validateTrade('AA', 'BB', [overA[0].id], [overB[0].id, overB[1].id], [...overA, ...overB], teams, picks, [], [], CAP, {}, {}, undefined, true) ?? '',
+    /max roster size \(20\)/
+  );
 });
 
 test('validateProtectionRules: a swap holder can trade its own first while transferring the swap right', () => {
