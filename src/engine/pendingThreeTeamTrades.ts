@@ -1,5 +1,5 @@
 import { isHumanTeam } from './teamControl';
-import { getTradeableDraftPicks, syncDraftOrderWithPicks } from './draft';
+import { draftPickAssetError, draftPickMarket, syncDraftOrderWithPicks } from './draft';
 import { getSeasonPhase } from './playoffs';
 import { isPastTradeDeadline } from './schedule';
 import { executeThreeTeamTrade, validateThreeTeamTrade, type ThreeTeamTradeInput } from './threeTeamTrades';
@@ -8,13 +8,16 @@ import type { LeagueSnapshot, PendingThreeTeamTrade } from './types';
 const closed = (s: LeagueSnapshot) =>
   getSeasonPhase(s) !== 'offseason' && isPastTradeDeadline(s.league, s.schedule);
 
-/** True when a proposal includes a pick that is no longer tradeable (its draft is over). */
+/** True when a proposal includes a pick or pick right that is no longer allowed. */
 const hasStalePicks = (s: LeagueSnapshot, offer: PendingThreeTeamTrade) => {
   const pickIds = offer.legs.flatMap((leg) => leg.pickIds);
-  if (pickIds.length === 0) return false;
-  const tradeable = new Set(getTradeableDraftPicks(s).map((fp) => fp.id));
-  return pickIds.some((id) => !tradeable.has(id));
+  return (
+    draftPickAssetError(s, pickIds, offer.pickProtections ?? {}, offer.pickSwaps ?? {}) !== null
+  );
 };
+
+const lockedYearOf = (s: LeagueSnapshot): number | undefined =>
+  s.offseason?.phase === 'draft' ? s.league.seasonYear + 1 : undefined;
 
 export function submitThreeTeamProposal(
   s: LeagueSnapshot, input: ThreeTeamTradeInput, id: string, submittedAt: string
@@ -24,7 +27,21 @@ export function submitThreeTeamProposal(
   if ((s.pendingThreeTeamTrades ?? []).some((p) => p.id === id)) {
     return { ok: false, error: 'This proposal already exists.' };
   }
-  const error = validateThreeTeamTrade(input, s.players, s.teams, s.futurePicks ?? [], s.league.salaryCap);
+  const assetError = draftPickAssetError(
+    s,
+    input.legs.flatMap((leg) => leg.pickIds),
+    input.pickProtections ?? {},
+    input.pickSwaps ?? {}
+  );
+  if (assetError) return { ok: false, error: assetError };
+  const error = validateThreeTeamTrade(
+    input,
+    s.players,
+    s.teams,
+    s.futurePicks ?? [],
+    s.league.salaryCap,
+    lockedYearOf(s)
+  );
   if (error) return { ok: false, error };
   const proposal: PendingThreeTeamTrade = {
     ...input, id, proposerTeamId: s.userTeamId, approvedTeamIds: [s.userTeamId],
@@ -74,8 +91,18 @@ export function resolveThreeTeamProposals(s: LeagueSnapshot): LeagueSnapshot {
       waiting.push(offer);
       continue;
     }
-    const result = executeThreeTeamTrade(offer, current.players, current.teams, current.futurePicks ?? [],
-      current.league.seasonYear, current.league.salaryCap, offer.proposerTeamId, offer.approvedTeamIds);
+    const result = executeThreeTeamTrade(
+      offer,
+      current.players,
+      current.teams,
+      current.futurePicks ?? [],
+      current.league.seasonYear,
+      current.league.salaryCap,
+      offer.proposerTeamId,
+      offer.approvedTeamIds,
+      draftPickMarket(current),
+      lockedYearOf(current)
+    );
     if (!result.ok || !result.data) continue;
     const gameDay = current.league.currentGameDay;
     const summary = 'Three-team trade: ' + offer.legs.map((leg) => {
@@ -87,6 +114,15 @@ export function resolveThreeTeamProposals(s: LeagueSnapshot): LeagueSnapshot {
       tradeHistory: [{ id: `three-${offer.id}`, seasonYear: current.league.seasonYear, gameDay, summary, kind: 'three-team' as const }, ...(current.tradeHistory ?? [])].slice(0, 30),
       news: [{ text: summary, seasonYear: current.league.seasonYear, gameDay }, ...(current.news ?? [])].slice(0, 100),
     });
+  }
+  // Keep the same snapshot object when every proposal is still waiting, so
+  // callers can use object identity to see whether the queue changed.
+  if (
+    current === s &&
+    waiting.length === queue.length &&
+    queue.every((offer) => waiting.some((w) => w.id === offer.id))
+  ) {
+    return s;
   }
   return { ...current, pendingThreeTeamTrades: waiting };
 }

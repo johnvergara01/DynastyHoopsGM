@@ -23,6 +23,7 @@ import {
   playerTradeValue,
   playerTradeValueForTeam,
   signFreeAgent,
+  validateProtectionRules,
   validateSwapRules,
   validateTrade,
 } from '../src/engine/gmActions';
@@ -1420,6 +1421,111 @@ test('pick swaps: acquired firsts can carry swap rights and a granted swap is an
   assert.ok(asHolder.incoming > 0, 'the holder gets incoming swap value');
 });
 
+test('pick swaps: the holder can trade the swap right, but the pick stays with its owner', () => {
+  const teams = [
+    makeTeam('AA', { city: 'Alpha', name: 'Apples', wins: 5, losses: 25 }),
+    makeTeam('BB', { city: 'Beta', name: 'Bears', wins: 20, losses: 10 }),
+    makeTeam('CC', { city: 'Gamma', name: 'Gators', wins: 12, losses: 18 }),
+  ];
+  const players: Player[] = [];
+  for (const t of ['AA', 'BB', 'CC']) {
+    for (let i = 0; i < 10; i++) {
+      players.push(makePlayer({ id: `${t.toLowerCase()}-p${i}`, teamId: t, ovr: 70, salaryM: 2, years: 2 }));
+    }
+  }
+  const basePicks = picksFor(['AA', 'BB', 'CC'], [2027, 2028]);
+  // BB holds the swap right on AA's 2027 first.
+  const picks = basePicks.map((p) =>
+    p.id === 'aa-2027-1' ? { ...p, swap: { holderTeamId: 'BB' } } : p
+  );
+
+  // BB transfers the swap right to CC for CC's 2028 second-round pick.
+  assert.equal(
+    validateTrade('BB', 'CC', [], [], players, teams, picks, [], ['cc-2028-2'], CAP, {}, {
+      'aa-2027-1': 'CC',
+    }),
+    null
+  );
+  const claimed = teams.map((t) => (t.id === 'CC' ? { ...t, ownerUserId: 'gm-cc' } : t));
+  const res = executeTrade(
+    'BB',
+    'CC',
+    [],
+    [],
+    players,
+    claimed,
+    picks,
+    [],
+    ['cc-2028-2'],
+    2026,
+    CAP,
+    {},
+    { 'aa-2027-1': 'CC' }
+  );
+  assert.ok(res.ok && res.data, res.error);
+  const moved = res.data.futurePicks.find((p) => p.id === 'aa-2027-1');
+  assert.equal(moved?.ownerTeamId, 'AA', 'the pick stays with the granting team');
+  assert.deepEqual(moved?.swap, { holderTeamId: 'CC' });
+  assert.equal(res.data.futurePicks.find((p) => p.id === 'cc-2028-2')?.ownerTeamId, 'BB');
+
+  // Only the current holder can trade the swap right (AA owns the pick).
+  const ownerTries = validateTrade('AA', 'CC', [], [], players, teams, picks, ['aa-2028-1'], ['cc-2028-2'], CAP, {}, {
+    'aa-2027-1': 'CC',
+  });
+  assert.match(ownerTries ?? '', /holds a swap right/i);
+  // The new holder must own its own unprotected first in that draft.
+  const noOwnFirst = basePicks.map((p) =>
+    p.id === 'aa-2027-1'
+      ? { ...p, swap: { holderTeamId: 'BB' } }
+      : p.id === 'cc-2027-1'
+        ? { ...p, ownerTeamId: 'BB' }
+        : p
+  );
+  const withoutPick = validateTrade('BB', 'CC', [], [], players, teams, noOwnFirst, [], ['cc-2028-2'], CAP, {}, {
+    'aa-2027-1': 'CC',
+  });
+  assert.match(withoutPick ?? '', /own its own first-round pick/i);
+  // The swapped pick itself still cannot be traded by its owner or holder.
+  const pickAlsoSent = validateTrade('BB', 'CC', [], [], players, teams, picks, ['aa-2027-1'], ['cc-2028-2'], CAP, {}, {
+    'aa-2027-1': 'CC',
+  });
+  assert.match(pickAlsoSent ?? '', /not owned by the sending team|swap rights cannot be traded/i);
+
+  // Valuation: the holder loses outgoing value by trading the swap away, and
+  // the team receiving it gains incoming value.
+  const withoutSwap = evaluateTradeAcceptance('BB', [], [], [], ['cc-2028-2'], players, teams, picks, 2026, CAP);
+  const givingAway = evaluateTradeAcceptance(
+    'BB',
+    [],
+    [],
+    [],
+    ['cc-2028-2'],
+    players,
+    teams,
+    picks,
+    2026,
+    CAP,
+    undefined,
+    { 'aa-2027-1': 'CC' }
+  );
+  assert.ok(givingAway.outgoing > withoutSwap.outgoing + 0.01, 'trading away a swap right is outgoing value');
+  const receiving = evaluateTradeAcceptance(
+    'CC',
+    [],
+    [],
+    [],
+    [],
+    players,
+    teams,
+    picks,
+    2026,
+    CAP,
+    undefined,
+    { 'aa-2027-1': 'CC' }
+  );
+  assert.ok(receiving.incoming > 0, 'the new holder gets incoming swap value');
+});
+
 test('findTradePackages: returns realistic valid packages and keeps ripoffs out', () => {
   // The expanded name pool changes generated player order; 424244 covers
   // every selling and buying shape, including a protected CPU first.
@@ -2100,4 +2206,56 @@ test('evaluateTradeAcceptance: a clear win-now upgrade is not blocked by the dir
   );
   assert.equal(acc.accepted, true, acc.reasons.join(' | '));
   assert.deepEqual(acc.reasons, []);
+});
+
+test('validateTrade: picks in the draft in progress cannot add protections or swap rights', () => {
+  const teams = [makeTeam('AA'), makeTeam('BB')];
+  const picks = picksFor(['AA', 'BB'], [2027]);
+  const protErr = validateTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    [],
+    teams,
+    picks,
+    [],
+    [],
+    CAP,
+    { 'aa-2027-1': { topN: 4, throughYear: 2027, fallback: 'unprotected' } },
+    {},
+    2027
+  );
+  assert.match(protErr ?? '', /current draft/);
+  const swapErr = validateTrade(
+    'AA',
+    'BB',
+    [],
+    [],
+    [],
+    teams,
+    picks,
+    [],
+    [],
+    CAP,
+    {},
+    { 'aa-2027-1': 'BB' },
+    2027
+  );
+  assert.match(swapErr ?? '', /current draft/);
+});
+
+test('validateProtectionRules: a swap holder can trade its own first while transferring the swap right', () => {
+  const teams = ['AA', 'BB', 'CC'].map((id) => makeTeam(id));
+  const picks = picksFor(teams.map((t) => t.id), [2027, 2028]);
+  const withSwap = picks.map((fp) =>
+    fp.id === 'aa-2027-1' ? { ...fp, swap: { holderTeamId: 'BB' } } : fp
+  );
+  const outgoing = [{ pickId: 'bb-2027-1', senderId: 'BB' }];
+  const blocked = validateProtectionRules(outgoing, {}, withSwap);
+  assert.match(blocked ?? '', /holding a swap right/);
+  const transferred = validateProtectionRules(outgoing, {}, withSwap, undefined, {
+    'aa-2027-1': 'CC',
+  });
+  assert.equal(transferred, null);
 });

@@ -29,7 +29,8 @@ export interface FutureDraftPick {
   /**
    * Swap right (first-round picks only): the holder team may swap this pick
    * with the holder's own first-round pick in the same draft. The pick stays
-   * with its owner when the right is traded.
+   * with its owner when the right is traded, and the holder can trade the
+   * swap right itself to another team.
    */
   swap?: { holderTeamId: string };
 }
@@ -446,6 +447,8 @@ export interface OffseasonState {
   draftOrder: DraftPick[];
   /** Shared deadline for the current live draft pick. */
   draftClock?: { pick: number; deadline: string };
+  /** CPU draft-day trades already ran for this draft (runs once, before pick 1). */
+  draftDayCpuTradesRun?: boolean;
   lottery: LotteryResult[];
   freeAgencyDay: number;
   freeAgencyDays: number;

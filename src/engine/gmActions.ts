@@ -857,8 +857,11 @@ export function evaluateDraftPickTradeValue(
 
   // Once the lottery has run, value the pick by its final slot and the
   // strength of the class instead of the projected record.
-  const slot = market?.order?.find(
-    (s) => s.round === pick.round && s.originalTeamId === pick.originalTeamId
+  const marketOrder = market?.order;
+  const slot = marketOrder?.find(
+    (s) =>
+      (s.round ?? (s.pick <= marketOrder.length / 2 ? 1 : 2)) === pick.round &&
+      s.originalTeamId === pick.originalTeamId
   );
   if (slot) {
     const slotInRound =
@@ -1662,12 +1665,14 @@ export function evaluateTradeAcceptance(
     outgoingFuture += v;
   }
   // Swap rights: the holder may take the better of the granted pick and its
-  // own pick in that draft. A swap granted to the partner is incoming value;
-  // a swap granted by the partner to the other team is an outgoing cost.
+  // own pick in that draft. A swap granted or transferred to the partner is
+  // incoming value; a swap granted by the partner, or an existing swap right
+  // the partner trades away, is an outgoing cost.
   for (const [pickId, holderId] of Object.entries(pickSwaps)) {
     const grantorPick = futurePicks.find((fp) => fp.id === pickId);
     if (!grantorPick) continue;
-    if (holderId === partnerTeamId) {
+    const currentHolder = grantorPick.swap?.holderTeamId;
+    if (holderId === partnerTeamId && currentHolder !== partnerTeamId) {
       const swapValue = evaluatePickSwapValue(
         grantorPick,
         partnerTeamId,
@@ -1680,10 +1685,14 @@ export function evaluateTradeAcceptance(
       const weighted = swapValue * (1 - 0.4 * dir.winNowWeight);
       incoming += weighted;
       incomingFuture += weighted;
-    } else if (grantorPick.ownerTeamId === partnerTeamId) {
+    } else if (
+      (currentHolder === partnerTeamId && holderId !== partnerTeamId) ||
+      (currentHolder === undefined && grantorPick.ownerTeamId === partnerTeamId)
+    ) {
+      const holderForValue = currentHolder === partnerTeamId ? partnerTeamId : holderId;
       const swapValue = evaluatePickSwapValue(
         grantorPick,
-        holderId,
+        holderForValue,
         futurePicks,
         teams,
         seasonYear,
@@ -2559,7 +2568,9 @@ export function validateProtectionRules(
         (p) =>
           p.seasonYear === fp.seasonYear &&
           p.round === 1 &&
-          p.swap?.holderTeamId === senderId
+          p.swap?.holderTeamId === senderId &&
+          // The sender may trade the swap right away in the same deal.
+          pickSwaps[p.id] === undefined
       )
     ) {
       return 'A team holding a swap right cannot trade its own first-round pick in that draft.';
@@ -2610,6 +2621,68 @@ export function validateSwapRules(
     const fp = futurePicks.find((p) => p.id === pickId);
     if (!fp) return 'A pick with swap rights was not found.';
     if (fp.round !== 1) return 'Only first-round picks can carry swap rights.';
+    if (outgoingPickIds.includes(pickId)) {
+      return 'A pick traded in the deal cannot also carry a swap right.';
+    }
+    if (fp.protection !== undefined) {
+      return 'A protected pick cannot carry swap rights.';
+    }
+    if (encumbered.has(pickKey(fp.seasonYear, fp.round, fp.originalTeamId))) {
+      return 'A pick committed as the rollover for a protected pick cannot carry swap rights.';
+    }
+    // A team holding a swap right can trade it to another team in the deal;
+    // the underlying pick stays with its owner.
+    if (fp.swap !== undefined) {
+      const currentHolder = fp.swap.holderTeamId;
+      if (!teamIds.includes(currentHolder)) {
+        return 'Only the team that holds a swap right can trade it.';
+      }
+      if (holderId === currentHolder) {
+        return 'That pick already carries swap rights.';
+      }
+      if (!teamIds.includes(holderId)) {
+        return teamIds.length === 2
+          ? 'Swap rights must go to the other team in the deal.'
+          : 'Swap rights must go to another team in the deal.';
+      }
+      if (holderId === fp.ownerTeamId) {
+        return 'A team cannot swap its own first-round pick.';
+      }
+      const ownPick = futurePicks.find(
+        (p) =>
+          p.seasonYear === fp.seasonYear && p.round === 1 && p.originalTeamId === holderId
+      );
+      if (!ownPick) {
+        return 'No matching first-round pick is available for the swap.';
+      }
+      if (ownPick.ownerTeamId !== holderId) {
+        return 'The other team must still own its own first-round pick in that draft for the swap.';
+      }
+      if (ownPick.protection !== undefined || ownPick.swap !== undefined) {
+        return 'The other team\'s pick must be unprotected and not already in a swap.';
+      }
+      if (encumbered.has(pickKey(ownPick.seasonYear, ownPick.round, ownPick.originalTeamId))) {
+        return 'A pick committed as the rollover for a protected pick cannot be used in a swap.';
+      }
+      if (isProtectionTarget(ownPick)) {
+        return 'A protection rollover pick cannot be used in a swap in the same deal.';
+      }
+      if (outgoingPickIds.includes(ownPick.id)) {
+        return 'The team holding a swap cannot trade its own first-round pick in the same draft.';
+      }
+      if (
+        futurePicks.some(
+          (p) =>
+            p.id !== fp.id &&
+            p.seasonYear === fp.seasonYear &&
+            p.round === 1 &&
+            (p.swap?.holderTeamId === holderId || pickSwaps[p.id] === holderId)
+        )
+      ) {
+        return 'A team can hold only one swap right in a draft.';
+      }
+      continue;
+    }
     const grantorId = fp.ownerTeamId;
     if (!teamIds.includes(grantorId)) {
       return 'Only a team\'s own first-round pick can carry swap rights.';
@@ -2619,20 +2692,8 @@ export function validateSwapRules(
         ? 'Swap rights must go to the other team in the deal.'
         : 'Swap rights must go to another team in the deal.';
     }
-    if (outgoingPickIds.includes(pickId)) {
-      return 'A pick traded in the deal cannot also carry a swap right.';
-    }
     // Any first-round pick the grantor owns can carry swap rights, including a
     // pick acquired from another team; the holder swaps it with its own pick.
-    if (fp.protection !== undefined) {
-      return 'A protected pick cannot carry swap rights.';
-    }
-    if (fp.swap !== undefined) {
-      return 'That pick already carries swap rights.';
-    }
-    if (encumbered.has(pickKey(fp.seasonYear, fp.round, fp.originalTeamId))) {
-      return 'A pick committed as the rollover for a protected pick cannot carry swap rights.';
-    }
     if (isProtectionTarget(fp)) {
       return 'A pick carrying swap rights cannot be a protection rollover target in the same deal.';
     }
@@ -2712,10 +2773,22 @@ export function validateTrade(
   outgoingPicksFromBIds: string[] = [],
   salaryCap = BASE_SALARY_CAP,
   pickProtections: Record<string, PickProtection> = {},
-  pickSwaps: Record<string, string> = {}
+  pickSwaps: Record<string, string> = {},
+  /** Draft in progress: picks in that draft cannot add protections or swap rights. */
+  lockedPickRightsSeasonYear?: number
 ): string | null {
   if (teamAId === teamBId) {
     return 'You cannot trade with your own team.';
+  }
+  if (lockedPickRightsSeasonYear !== undefined) {
+    const rightIds = [...Object.keys(pickProtections), ...Object.keys(pickSwaps)];
+    if (
+      rightIds.some(
+        (id) => futurePicks.find((fp) => fp.id === id)?.seasonYear === lockedPickRightsSeasonYear
+      )
+    ) {
+      return 'Protections and swap rights cannot be added to picks in the current draft.';
+    }
   }
   const teamById = new Map(teams.map((t) => [t.id, t]));
   const teamA = teamById.get(teamAId);
@@ -2729,7 +2802,16 @@ export function validateTrade(
   const swapGrantors = new Set<string>();
   for (const [pickId, holderId] of Object.entries(pickSwaps)) {
     const fp = futurePicks.find((p) => p.id === pickId);
-    if (fp && fp.ownerTeamId !== holderId) swapGrantors.add(fp.ownerTeamId);
+    if (!fp) continue;
+    if (fp.swap) {
+      // Existing swap right: the current holder is the team giving it up.
+      // A no-op entry (holder unchanged) still counts both sides as present
+      // so the swap rules report the real error.
+      swapGrantors.add(fp.swap.holderTeamId);
+      if (fp.swap.holderTeamId === holderId) swapGrantors.add(fp.ownerTeamId);
+    } else if (fp.ownerTeamId !== holderId) {
+      swapGrantors.add(fp.ownerTeamId);
+    }
   }
   const hasAssetsA =
     outgoingFromAIds.length > 0 ||
@@ -3004,7 +3086,9 @@ export function executeTrade(
   currentSeasonYear?: number,
   salaryCap = BASE_SALARY_CAP,
   pickProtections: Record<string, PickProtection> = {},
-  pickSwaps: Record<string, string> = {}
+  pickSwaps: Record<string, string> = {},
+  draftMarket?: DraftPickMarket | null,
+  lockedPickRightsSeasonYear?: number
 ): ActionResult<{ players: Player[]; teams: Team[]; futurePicks: FutureDraftPick[] }> {
   const validationError = validateTrade(
     teamAId,
@@ -3018,7 +3102,8 @@ export function executeTrade(
     outgoingPicksFromBIds,
     salaryCap,
     pickProtections,
-    pickSwaps
+    pickSwaps,
+    lockedPickRightsSeasonYear
   );
   if (validationError) {
     return { ok: false, error: validationError };
@@ -3068,6 +3153,14 @@ export function executeTrade(
       const protection = pickProtections[fp.id];
       return protection ? { ...fp, protection: { ...protection } } : fp;
     });
+    const acceptanceCtx = buildTradeContext(
+      teams,
+      players,
+      picksForAcceptance,
+      inferYear,
+      salaryCap,
+      draftMarket
+    );
     const acceptance = evaluateTradeAcceptance(
       teamBId,
       outgoingFromAIds,
@@ -3079,7 +3172,7 @@ export function executeTrade(
       picksForAcceptance,
       inferYear,
       salaryCap,
-      undefined,
+      acceptanceCtx,
       pickSwaps
     );
     if (!acceptance.accepted) {

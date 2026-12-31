@@ -13,7 +13,7 @@ import { resolvePendingCpuTrades } from '../src/engine/pendingTrades';
 import { advanceOffseasonClock } from '../src/engine/offseasonClock';
 import { simulateLeagueDay } from '../src/engine/leagueDay';
 import type { LeagueSnapshot, PendingCpuTrade, Player, Team } from '../src/engine/types';
-import { makePlayer, makeSnapshotShell, makeTeam } from './helpers';
+import { makePick, makePlayer, makeSnapshotShell, makeTeam } from './helpers';
 
 const CAP = 140_000_000;
 const POS = ['PG', 'SG', 'SF', 'PF', 'C'] as const;
@@ -235,6 +235,48 @@ test('simulateLeagueDay resolves pending CPU trades at the start of the day', ()
   assert.equal(out.snapshot.players.find((p) => p.id === 'cpuA')?.teamId, 'U1');
   const tradeNews = (out.snapshot.news ?? []).filter((n) => n.text.startsWith('Trade:'));
   assert.equal(tradeNews.length, 1, 'pending CPU trade news appears exactly once');
+});
+
+test('pending CPU offers with a used draft pick are rejected', () => {
+  const { teams, players } = makeWorld();
+  const base = makeSnapshotShell(teams, players, { pendingCpuTrades: [] });
+  const snap: LeagueSnapshot = {
+    ...base,
+    league: { ...base.league, salaryCap: CAP, currentGameDay: 100 },
+    futurePicks: [makePick('u1-2027-1', 2027, 1, 'U1')],
+    offseason: {
+      phase: 'draft',
+      seasonYear: 2026,
+      report: { risers: [], fallers: [], userTeam: [], retired: [], retiredCount: 0 },
+      expiringPlayerIds: [],
+      prospects: [],
+      draftOrder: [
+        { pick: 1, teamId: 'U1', originalTeamId: 'U1', playerId: 'used-prospect', round: 1 },
+      ],
+      lottery: [],
+      freeAgencyDay: 0,
+      freeAgencyDays: 5,
+      news: [],
+    },
+    pendingCpuTrades: [
+      offer({
+        id: 'o-stale',
+        fromTeamId: 'U1',
+        toTeamId: 'CPU',
+        fromPlayerIds: [],
+        toPlayerIds: ['cpuA'],
+        fromPickIds: ['u1-2027-1'],
+      }),
+    ],
+  };
+  const res = resolvePendingCpuTrades(snap);
+  assert.deepEqual(res.executedIds, []);
+  assert.match(res.rejected[0]?.reason ?? '', /no longer available/i);
+  assert.equal(res.snapshot.players.find((p) => p.id === 'cpuA')?.teamId, 'CPU');
+  assert.equal(
+    res.snapshot.futurePicks?.find((fp) => fp.id === 'u1-2027-1')?.ownerTeamId,
+    'U1'
+  );
 });
 
 test('advanceOffseasonClock resolves pending CPU trades and keeps the trade news', () => {

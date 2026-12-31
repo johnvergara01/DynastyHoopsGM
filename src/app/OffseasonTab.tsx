@@ -5,6 +5,7 @@
 import React from 'react';
 import { Alert } from 'react-native';
 import { draftProspect, simulateDraftStep } from '../engine/draft';
+import { resolvePendingCpuTrades } from '../engine/pendingTrades';
 import { startDraftClock, submitLiveDraftPick, toggleDraftWatchlist } from '../engine/liveDraft';
 import { fetchServerTime } from '../storage/cloudSync';
 import { leagueSyncsToCloud } from '../storage/supabaseClient';
@@ -20,6 +21,7 @@ import {
   releaseExpiringPlayer,
   resignAllExpiring,
   resignPlayer,
+  runDraftDayCpuTrades,
   startNextSeasonSteps,
 } from '../engine/offseason';
 import type { GameSimulationResult } from '../engine/simulateGame';
@@ -44,6 +46,8 @@ interface OffseasonTabProps {
   onWithdrawOffer: OffseasonScreenProps['onWithdrawOffer'];
   onSignTwoWay: OffseasonScreenProps['onSignTwoWay'];
   onOpenSettings: () => void;
+  /** Opens the Trade tab so trades can be made during the draft. */
+  onOpenTrade?: () => void;
   /** Offers one-step undo for a completed action. */
   offerUndo?: (prev: LeagueSnapshot, label: string) => void;
   /** Server clock offset in ms (shared draft countdown). */
@@ -61,6 +65,7 @@ export function OffseasonTab({
   onWithdrawOffer,
   onSignTwoWay,
   onOpenSettings,
+  onOpenTrade,
   offerUndo,
   serverOffsetMs,
 }: OffseasonTabProps) {
@@ -137,7 +142,14 @@ export function OffseasonTab({
       onAdvanceToDraft={() => {
         if (snapshot.league.serverManagedClock || !canAdvanceTime) return;
         void runWithBusy('Opening the draft...', async () => {
-          const gen = advanceToDraftSteps(snapshot);
+          const pending = resolvePendingCpuTrades(snapshot);
+          const start: LeagueSnapshot = pending.news.length > 0
+            ? {
+                ...pending.snapshot,
+                news: [...pending.news, ...(pending.snapshot.news ?? [])].slice(0, 100),
+              }
+            : pending.snapshot;
+          const gen = advanceToDraftSteps(start);
           let current: LeagueSnapshot | undefined;
           for (;;) {
             const next = gen.next();
@@ -150,6 +162,7 @@ export function OffseasonTab({
             await new Promise((r) => setTimeout(r, 0));
           }
           if (current) {
+            current = runDraftDayCpuTrades(current);
             if (cloudLeague) {
               const time = await fetchServerTime();
               current = startDraftClock(current, time.ms);
@@ -233,6 +246,7 @@ export function OffseasonTab({
       onWithdrawOffer={onWithdrawOffer}
       onSignTwoWay={onSignTwoWay}
       onOpenSettings={onOpenSettings}
+      onOpenTrade={onOpenTrade}
       onStartSeason={() => {
         if (snapshot.league.serverManagedClock || !canAdvanceTime) return;
         void runWithBusy('Starting the new season...', async () => {

@@ -6,10 +6,12 @@ import { projectedPayroll, runCpuRosterManagement, runCpuTrades } from './cpuAI'
 import {
   computeDraftOrder,
   draftClassSizeFor,
+  draftPickMarket,
   ensureFutureDraftPicks,
   FUTURE_DRAFT_YEARS,
   generateDraftClass,
   simulateDraft,
+  syncDraftOrderWithPicks,
 } from './draft';
 import { clearBuyoutBlocks } from './buyouts';
 import {
@@ -1639,6 +1641,52 @@ export function advanceToDraft(snapshot: LeagueSnapshot): ActionResult<LeagueSna
   }
 }
 
+/**
+ * CPU draft-day trades: before the first pick, CPU teams can trade players and
+ * picks, including picks in the draft that is about to start. The draft order
+ * follows the moved picks. Runs once when the draft opens, before any pick is
+ * made, so a used pick can never change hands.
+ */
+export function runDraftDayCpuTrades(snapshot: LeagueSnapshot): LeagueSnapshot {
+  const off = snapshot.offseason;
+  if (!off || off.phase !== 'draft' || (off.draftOrder?.length ?? 0) === 0) return snapshot;
+  if (off.draftDayCpuTradesRun) return snapshot;
+  if (off.draftOrder.some((slot) => slot.playerId !== null)) return snapshot;
+  const draftYear = snapshot.league.seasonYear + 1;
+  const deals = runCpuTrades(
+    snapshot.teams,
+    snapshot.players,
+    snapshot.futurePicks ?? [],
+    snapshot.userTeamId,
+    snapshot.league.seasonYear,
+    2,
+    snapshot.league.salaryCap,
+    snapshot.league.currentGameDay,
+    draftPickMarket(snapshot),
+    undefined,
+    draftYear
+  );
+  const base: LeagueSnapshot = {
+    ...snapshot,
+    offseason: { ...off, draftDayCpuTradesRun: true },
+  };
+  if (deals.trades.length === 0) return base;
+  const synced = syncDraftOrderWithPicks({
+    ...base,
+    teams: deals.teams,
+    players: deals.players,
+    futurePicks: deals.futurePicks,
+  });
+  const updatedOff = synced.offseason ?? base.offseason!;
+  return {
+    ...synced,
+    offseason: {
+      ...updatedOff,
+      news: [...deals.trades, ...updatedOff.news].slice(0, 100),
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 3. Draft -> free agency
 // ---------------------------------------------------------------------------
@@ -2016,6 +2064,7 @@ export function* autoCompleteOffseasonSteps(
 
   if (snap.offseason?.phase === 'draft') {
     yield { label: 'Offseason: running the draft...', snapshot: snap };
+    snap = runDraftDayCpuTrades(snap);
     const res = advanceToFreeAgency(snap);
     if (res.ok && res.data) snap = res.data;
   }

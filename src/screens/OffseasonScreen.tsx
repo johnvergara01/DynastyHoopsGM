@@ -158,6 +158,8 @@ interface OffseasonScreenProps {
   onAutoOffseason: () => void;
   /** Opens the shared settings hub. */
   onOpenSettings?: () => void;
+  /** Opens the Trade tab so players and remaining picks can be traded on draft day. */
+  onOpenTrade?: () => void;
 }
 
 const PHASES: { id: OffseasonPhase; label: string }[] = [
@@ -264,6 +266,7 @@ export function OffseasonScreen({
   onStartSeason,
   onAutoOffseason,
   onOpenSettings,
+  onOpenTrade,
 }: OffseasonScreenProps) {
   const { theme, revealHiddenInfo } = useTheme();
   const scoutConf = useCallback(
@@ -987,8 +990,8 @@ export function OffseasonScreen({
             </Text>
           )}
           <Text style={styles.mutedText}>
-            The {nextYear} draft order is set. Trades are open during the offseason, so picks
-            can still change hands before the draft starts.
+            The {nextYear} draft order is set. Trades are open during the offseason, and
+            remaining picks can still change hands on draft day until they are used.
           </Text>
         </View>
 
@@ -1024,7 +1027,38 @@ export function OffseasonScreen({
     return (
       <>
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>{nextYear} DRAFT</Text>
+          <View style={styles.cardHeaderRow}>
+            <Text style={styles.cardTitle}>{nextYear} DRAFT</Text>
+            {onOpenTrade && (
+              <TouchableOpacity
+                activeOpacity={0.7}
+                style={styles.helpBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Trade players and remaining draft picks"
+                onPress={() => {
+                  hapticSelection();
+                  if (liveDraft && userOnClock) {
+                    confirm(
+                      'Pick timer running',
+                      'The pick timer keeps running in the Trade tab. If it expires, the CPU picks for you.',
+                      () => onOpenTrade?.(),
+                      'Open Trade'
+                    );
+                    return;
+                  }
+                  onOpenTrade?.();
+                }}
+              >
+                <Text style={styles.linkText}>Trade</Text>
+                <Icon name="chevron-right" size={13} color={theme.accentText} />
+              </TouchableOpacity>
+            )}
+          </View>
+          {clock && (
+            <Text style={styles.mutedText}>
+              You can trade players and any pick that has not been used yet during the draft.
+            </Text>
+          )}
           {clock ? (
             <View style={[styles.clockBox, userOnClock && styles.clockBoxUser]}>
               {clockTeam && <TeamLogo logo={clockTeam.logo} size={30} />}

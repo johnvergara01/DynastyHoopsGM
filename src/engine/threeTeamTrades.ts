@@ -88,7 +88,9 @@ export function validateThreeTeamTrade(
   players: Player[],
   teams: Team[],
   futurePicks: FutureDraftPick[] = [],
-  salaryCap = CAP
+  salaryCap = CAP,
+  /** Draft in progress: picks in that draft cannot add protections or swap rights. */
+  lockedPickRightsSeasonYear?: number
 ): string | null {
   const teamIds = input.teamIds;
   if (new Set(teamIds).size !== 3) return 'A three-team trade needs three different teams.';
@@ -113,6 +115,16 @@ export function validateThreeTeamTrade(
   const flows = collectThreeTeamFlows(teamIds, input.legs);
   const pickSwaps = input.pickSwaps ?? {};
   const pickProtections = input.pickProtections ?? {};
+  if (lockedPickRightsSeasonYear !== undefined) {
+    const rightIds = [...Object.keys(pickProtections), ...Object.keys(pickSwaps)];
+    if (
+      rightIds.some(
+        (id) => futurePicks.find((fp) => fp.id === id)?.seasonYear === lockedPickRightsSeasonYear
+      )
+    ) {
+      return 'Protections and swap rights cannot be added to picks in the current draft.';
+    }
+  }
 
   // One pass over the player pool collects each team's roster ids/count, cap
   // hits (for salary matching) and payroll before the trade.
@@ -154,7 +166,14 @@ export function validateThreeTeamTrade(
   const swapHolders = new Set<string>();
   for (const [pickId, holderId] of Object.entries(pickSwaps)) {
     const fp = futurePicks.find((p) => p.id === pickId);
-    if (fp && fp.ownerTeamId !== holderId) {
+    if (!fp) continue;
+    if (fp.swap) {
+      // Existing swap right: the current holder is the team giving it up.
+      if (fp.swap.holderTeamId !== holderId) {
+        swapGrantors.add(fp.swap.holderTeamId);
+        swapHolders.add(holderId);
+      }
+    } else if (fp.ownerTeamId !== holderId) {
       swapGrantors.add(fp.ownerTeamId);
       swapHolders.add(holderId);
     }
@@ -354,9 +373,17 @@ export function executeThreeTeamTrade(
   /** The human team in the deal; its acceptance is never checked */
   userTeamId?: string,
   approvedTeamIds: string[] = userTeamId ? [userTeamId] : [],
-  draftMarket?: DraftPickMarket | null
+  draftMarket?: DraftPickMarket | null,
+  lockedPickRightsSeasonYear?: number
 ): ActionResult<{ players: Player[]; teams: Team[]; futurePicks: FutureDraftPick[] }> {
-  const validationError = validateThreeTeamTrade(input, players, teams, futurePicks, salaryCap);
+  const validationError = validateThreeTeamTrade(
+    input,
+    players,
+    teams,
+    futurePicks,
+    salaryCap,
+    lockedPickRightsSeasonYear
+  );
   if (validationError) return { ok: false, error: validationError };
   const teamIds = input.teamIds;
   const flows = collectThreeTeamFlows(teamIds, input.legs);

@@ -234,6 +234,39 @@ test('rebase: concurrent prepends onto a capped news feed keep both new items', 
   assert.ok(!news.some((n) => (n as { id?: string }).id === 'n99'));
 });
 
+test('rebase: concurrent live-draft trade and pick result conflict', () => {
+  const draftOffseason = {
+    phase: 'draft',
+    seasonYear: 2026,
+    report: { risers: [], fallers: [], userTeam: [], retired: [], retiredCount: 0 },
+    expiringPlayerIds: [],
+    prospects: [],
+    draftOrder: [
+      { pick: 1, teamId: 'E1', originalTeamId: 'E1', playerId: null, round: 1 },
+      { pick: 2, teamId: 'E2', originalTeamId: 'E2', playerId: null, round: 1 },
+    ],
+    lottery: [],
+    freeAgencyDay: 0,
+    freeAgencyDays: 5,
+    news: [],
+  } as NonNullable<LeagueSnapshot['offseason']>;
+  const base: LeagueSnapshot = { ...makeLeague(), offseason: draftOffseason };
+  const local = clone(base);
+  // Local trade moves pick 1 ownership.
+  local.offseason!.draftOrder[0].teamId = 'E2';
+  local.futurePicks = [
+    { id: 'e1-2027-1', seasonYear: 2027, round: 1, originalTeamId: 'E1', ownerTeamId: 'E2' },
+  ];
+  const remote = clone(base);
+  remote.cloudRev = 12;
+  // Remote live draft uses pick 1 on the same tick.
+  remote.offseason!.draftOrder[0].playerId = 'prospect-1';
+  remote.players = [...remote.players, makePlayer({ id: 'prospect-1', teamId: 'E1', ovr: 70 })];
+
+  const result = rebaseSnapshot(base, local, remote);
+  assert.equal(result.kind, 'conflict');
+});
+
 test('rebase: shared box scores union with remote winning duplicate ids', () => {
   const base = makeLeague();
   const local = clone(base);

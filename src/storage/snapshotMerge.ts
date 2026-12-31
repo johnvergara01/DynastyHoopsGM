@@ -322,6 +322,18 @@ export function rebaseSnapshot(
   }
   const remoteOps = snapshotDiffs(base, remote, handled);
   if (opsConflict(localOps, remoteOps)) return { kind: 'conflict' };
+  // A live draft is tightly coupled: ownership changes (trade) and pick results
+  // (draft slot used) touch different fields but cannot be merged safely.
+  const draftPhase =
+    base.offseason?.phase === 'draft' ||
+    local.offseason?.phase === 'draft' ||
+    remote.offseason?.phase === 'draft';
+  if (draftPhase) {
+    const draftKeys = new Set(['offseason', 'futurePicks', 'players', 'teams']);
+    const touchesDraft = (ops: typeof localOps) =>
+      ops.some((op) => draftKeys.has(String(op.path[0])));
+    if (touchesDraft(localOps) && touchesDraft(remoteOps)) return { kind: 'conflict' };
+  }
 
   const merged = JSON.parse(JSON.stringify(remote)) as LeagueSnapshot;
   applyOps(merged, localOps);

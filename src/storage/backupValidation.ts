@@ -772,25 +772,43 @@ function offseasonProblem(raw: unknown, teamIds: Set<string>): boolean {
     !Array.isArray(raw.lottery) ||
     !isFiniteNumber(raw.freeAgencyDay) ||
     !isFiniteNumber(raw.freeAgencyDays) ||
-    !isStringArray(raw.news)
+    !isStringArray(raw.news) ||
+    (raw.draftDayCpuTradesRun !== undefined && typeof raw.draftDayCpuTradesRun !== 'boolean')
   ) {
     return true;
   }
-  const orderOk = raw.draftOrder.every(
-    (pick) =>
-      isRecord(pick) &&
-      isFiniteNumber(pick.pick) &&
-      isNonEmptyString(pick.teamId) &&
-      (pick.playerId === null || typeof pick.playerId === 'string') &&
-      (pick.round === undefined || pick.round === 1 || pick.round === 2) &&
-      isOptionString(pick.originalTeamId)
-  );
+  const orderCount = raw.draftOrder.length;
+  const seenPicks = new Set<number>();
+  let orderOk = true;
+  for (const pick of raw.draftOrder) {
+    if (
+      !isRecord(pick) ||
+      !isFiniteNumber(pick.pick) ||
+      !Number.isInteger(pick.pick) ||
+      pick.pick < 1 ||
+      pick.pick > orderCount ||
+      seenPicks.has(pick.pick) ||
+      typeof pick.teamId !== 'string' ||
+      pick.teamId === '' ||
+      !teamIds.has(pick.teamId) ||
+      (pick.playerId !== null && typeof pick.playerId !== 'string') ||
+      (pick.round !== undefined && pick.round !== 1 && pick.round !== 2) ||
+      !isOptionString(pick.originalTeamId) ||
+      (pick.originalTeamId !== undefined &&
+        (typeof pick.originalTeamId !== 'string' || !teamIds.has(pick.originalTeamId)))
+    ) {
+      orderOk = false;
+      break;
+    }
+    seenPicks.add(pick.pick);
+  }
   if (!orderOk) return true;
   if (raw.draftClock !== undefined) {
     if (
       !isRecord(raw.draftClock) ||
       !isFiniteNumber(raw.draftClock.pick) ||
-      typeof raw.draftClock.deadline !== 'string'
+      typeof raw.draftClock.deadline !== 'string' ||
+      !Number.isFinite(Date.parse(raw.draftClock.deadline))
     ) {
       return true;
     }
@@ -798,7 +816,9 @@ function offseasonProblem(raw: unknown, teamIds: Set<string>): boolean {
   const lotteryOk = raw.lottery.every(
     (entry) =>
       isRecord(entry) &&
-      isNonEmptyString(entry.teamId) &&
+      typeof entry.teamId === 'string' &&
+      entry.teamId !== '' &&
+      teamIds.has(entry.teamId) &&
       isFiniteNumber(entry.pick) &&
       isFiniteNumber(entry.seedBefore)
   );

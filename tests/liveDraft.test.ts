@@ -2,8 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { advanceLiveDraft, startDraftClock, submitLiveDraftPick, toggleDraftWatchlist } from '../src/engine/liveDraft';
+import { syncDraftOrderWithPicks } from '../src/engine/draft';
 import type { LeagueSnapshot } from '../src/engine/types';
-import { makePlayer, makeSnapshotShell, makeTeam } from './helpers';
+import { makePick, makePlayer, makeSnapshotShell, makeTeam } from './helpers';
 
 function draftFixture(): LeagueSnapshot {
   return makeSnapshotShell(
@@ -65,4 +66,47 @@ test('draft watchlist changes only the current team and preserves order', () => 
 test('invalid clock input leaves the draft unchanged', () => {
   const initial = draftFixture();
   assert.deepEqual(advanceLiveDraft(initial, NaN), { snapshot: initial, changed: false });
+});
+
+test('a traded on-clock pick gets a fresh timer for the new team', () => {
+  const teams = [
+    { ...makeTeam('A'), ownerUserId: 'gm-a' },
+    { ...makeTeam('B'), ownerUserId: 'gm-b' },
+  ];
+  const base = makeSnapshotShell(teams, [], {
+    futurePicks: [makePick('a-2027-1', 2027, 1, 'A'), makePick('b-2027-1', 2027, 1, 'B')],
+    offseason: {
+      phase: 'draft',
+      seasonYear: 2026,
+      report: { risers: [], fallers: [], userTeam: [], retired: [], retiredCount: 0 },
+      expiringPlayerIds: [],
+      prospects: [makePlayer({ id: 'p1', teamId: null, ovr: 80 })],
+      draftOrder: [
+        { pick: 1, teamId: 'A', originalTeamId: 'A', playerId: null, round: 1 },
+        { pick: 2, teamId: 'B', originalTeamId: 'B', playerId: null, round: 1 },
+      ],
+      lottery: [],
+      freeAgencyDay: 0,
+      freeAgencyDays: 5,
+      news: [],
+    },
+  });
+  const started = startDraftClock(base, 1000);
+  assert.equal(started.offseason?.draftClock?.deadline, new Date(301000).toISOString());
+  const moved: LeagueSnapshot = {
+    ...started,
+    futurePicks: (started.futurePicks ?? []).map((fp) =>
+      fp.id === 'a-2027-1' ? { ...fp, ownerTeamId: 'B' } : fp
+    ),
+  };
+  const synced = syncDraftOrderWithPicks(moved);
+  assert.equal(synced.offseason?.draftOrder[0].teamId, 'B');
+  assert.equal(synced.offseason?.draftClock, undefined, 'the old team deadline is cleared');
+  const atOldDeadline = advanceLiveDraft(synced, 301000);
+  assert.equal(atOldDeadline.snapshot.offseason?.draftOrder[0].playerId, null);
+  assert.equal(
+    atOldDeadline.snapshot.offseason?.draftClock?.deadline,
+    new Date(601000).toISOString(),
+    'the new team gets a full timer'
+  );
 });

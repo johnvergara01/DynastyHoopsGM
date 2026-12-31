@@ -1052,10 +1052,12 @@ export function Collapsible({
         easing: Easing.out(Easing.cubic),
         useNativeDriver: false,
       }),
+      // Height uses the JS driver, so opacity must use it too: one view cannot
+      // mix JS-driven and native-driven animations (native throws).
       Animated.timing(opacity, {
         toValue: open ? 1 : 0,
         duration: open ? duration : Math.min(140, duration),
-        useNativeDriver: true,
+        useNativeDriver: false,
       }),
     ]);
     anim.start();

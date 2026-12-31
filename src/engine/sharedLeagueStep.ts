@@ -1,6 +1,7 @@
 import { advanceLiveDraft } from './liveDraft';
 import { simulateLeagueDay } from './leagueDay';
 import { advanceOffseasonClock } from './offseasonClock';
+import { resolveThreeTeamProposals } from './pendingThreeTeamTrades';
 import { getSeasonPhase } from './playoffs';
 import { updateTeamInactivity } from './teamControl';
 import type { GameSimulationResult } from './simulateGame';
@@ -54,9 +55,13 @@ export function stepSharedLeague(snapshot: LeagueSnapshot, dueMs: number) {
 }
 
 
-/** Advance CPU and expired draft slots using the same stream on every runner. */
+/** Advance ready three-team deals, then CPU and expired draft slots, using the same stream on every runner. */
 export function stepSharedDraft(snapshot: LeagueSnapshot, nowMs: number) {
   const key = [snapshot.league.id, snapshot.league.seasonYear, 'draft',
     snapshot.offseason?.draftOrder.find((p) => !p.playerId)?.pick].join(':');
-  return withLeagueRandom(key, () => advanceLiveDraft(snapshot, nowMs));
+  return withLeagueRandom(key, () => {
+    const resolved = resolveThreeTeamProposals(snapshot);
+    const step = advanceLiveDraft(resolved, nowMs);
+    return { snapshot: step.snapshot, changed: step.changed || resolved !== snapshot };
+  });
 }

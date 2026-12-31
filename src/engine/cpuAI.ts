@@ -643,7 +643,8 @@ function buildCpuPackages(
   sellerId: string,
   buyerId: string,
   chip: Player,
-  gameDay: number
+  gameDay: number,
+  lockedPickRightsSeasonYear?: number
 ): CpuTradePackage[] {
   const sellerDir = ctx.directionByTeam.get(sellerId);
   const buyerDir = ctx.directionByTeam.get(buyerId);
@@ -934,7 +935,8 @@ function buildCpuPackages(
         pkg.buyerPicks,
         ctx.salaryCap,
         pkg.pickProtections ?? {},
-        pkg.pickSwaps ?? {}
+        pkg.pickSwaps ?? {},
+        lockedPickRightsSeasonYear
       );
       if (validationError) continue;
       let planCtx: TradeContext;
@@ -985,6 +987,7 @@ function buildCpuPackages(
   // the seller grants the buyer on the seller's own first-round pick.
   const encumbered = encumberedPickKeys(ctx.picks);
   const eligibleOwnFirst = (fp: FutureDraftPick, teamId: string) =>
+    fp.seasonYear !== lockedPickRightsSeasonYear &&
     fp.round === 1 &&
     fp.originalTeamId === teamId &&
     fp.ownerTeamId === teamId &&
@@ -1272,7 +1275,8 @@ function findCpuThreeTeamDeal(
   ctx: TradeContext,
   triple: [string, string, string],
   userTeamId: string,
-  gameDay: number
+  gameDay: number,
+  lockedPickRightsSeasonYear?: number
 ): CpuThreeTeamDeal | null {
   const [sellerId, buyerId, thirdId] = triple;
   const sellerDir = ctx.directionByTeam.get(sellerId);
@@ -1532,7 +1536,10 @@ function findCpuThreeTeamDeal(
             futurePicks,
             seasonYear,
             salaryCap,
-            userTeamId
+            userTeamId,
+            undefined,
+            ctx.draftMarket,
+            lockedPickRightsSeasonYear
           );
           if (res.ok && res.data) return { input, result: res.data };
         }
@@ -1704,7 +1711,8 @@ export function runCpuTrades(
   salaryCap = 140_000_000,
   gameDay = 0,
   draftMarket?: DraftPickMarket | null,
-  deadlineDay?: number
+  deadlineDay?: number,
+  lockedPickRightsSeasonYear?: number
 ): CpuTradeOutcome {
   let curTeams = teams;
   let curPlayers = players;
@@ -1797,7 +1805,11 @@ export function runCpuTrades(
           dump.senderPicks,
           dump.receiverPicks,
           seasonYear,
-          salaryCap
+          salaryCap,
+          {},
+          {},
+          draftMarket,
+          lockedPickRightsSeasonYear
         );
         const moved = res.ok && res.data ? acceptMovedPlayers(res.data.players) : null;
         if (res.ok && res.data && moved) {
@@ -1833,7 +1845,13 @@ export function runCpuTrades(
       if (buyerId && thirdPool.length > 0) {
         threeTeamTries += 1;
         const thirdId = randOf(thirdPool);
-        const deal = findCpuThreeTeamDeal(ctx, [sellerId, buyerId, thirdId], userTeamId, gameDay);
+        const deal = findCpuThreeTeamDeal(
+          ctx,
+          [sellerId, buyerId, thirdId],
+          userTeamId,
+          gameDay,
+          lockedPickRightsSeasonYear
+        );
         const moved = deal ? acceptMovedPlayers(deal.result.players) : null;
         if (deal && moved) {
           curPlayers = moved;
@@ -1892,7 +1910,14 @@ export function runCpuTrades(
             const key = `${sellerId}|${buyerId}|${starChip.id}`;
             let pkgs = packageCache.get(key);
             if (!pkgs) {
-              pkgs = buildCpuPackages(ctx, sellerId, buyerId, starChip, gameDay);
+              pkgs = buildCpuPackages(
+                ctx,
+                sellerId,
+                buyerId,
+                starChip,
+                gameDay,
+                lockedPickRightsSeasonYear
+              );
               packageCache.set(key, pkgs);
             }
             if (pkgs.length > 0) {
@@ -1973,7 +1998,14 @@ export function runCpuTrades(
       const packageKey = `${sellerId}|${buyerId}|${chip.id}`;
       let packages = packageCache.get(packageKey);
       if (!packages) {
-        packages = buildCpuPackages(ctx, sellerId, buyerId, chip, gameDay);
+        packages = buildCpuPackages(
+          ctx,
+          sellerId,
+          buyerId,
+          chip,
+          gameDay,
+          lockedPickRightsSeasonYear
+        );
         packageCache.set(packageKey, packages);
       }
       if (packages.length === 0) continue;
@@ -1994,7 +2026,9 @@ export function runCpuTrades(
         seasonYear,
         salaryCap,
         pkg.pickProtections ?? {},
-        pkg.pickSwaps ?? {}
+        pkg.pickSwaps ?? {},
+        draftMarket,
+        lockedPickRightsSeasonYear
       );
       if (applyResult(res)) {
         const chipName = fullName(curPlayers.find((p) => p.id === chip.id) ?? chip);
@@ -2088,7 +2122,11 @@ export function runCpuTrades(
         swap.aPicks,
         swap.bPicks,
         seasonYear,
-        salaryCap
+        salaryCap,
+        {},
+        {},
+        draftMarket,
+        lockedPickRightsSeasonYear
       );
       if (!applyResult(res)) continue;
       const pickNote =

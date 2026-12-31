@@ -16,8 +16,8 @@
  *    (user-to-user trades use their own accept/reject flow).
  */
 import { isHumanTeam } from './teamControl';
-import { syncDraftOrderWithPicks } from './draft';
-import { evaluateTradeAcceptance, executeTrade } from './gmActions';
+import { draftPickAssetError, draftPickMarket, syncDraftOrderWithPicks } from './draft';
+import { buildTradeContext, evaluateTradeAcceptance, executeTrade } from './gmActions';
 import { getSeasonPhase } from './playoffs';
 import { isPastTradeDeadline } from './schedule';
 import type {
@@ -67,6 +67,14 @@ const rankOffer = (offer: PendingCpuTrade, snapshot: LeagueSnapshot): RankedOffe
     const protection = offer.pickProtections?.[fp.id];
     return protection ? { ...fp, protection: { ...protection } } : fp;
   });
+  const ctx = buildTradeContext(
+    snapshot.teams,
+    snapshot.players,
+    picksForAcceptance,
+    offer.seasonYear,
+    snapshot.league.salaryCap,
+    draftPickMarket(snapshot)
+  );
   const verdict = evaluateTradeAcceptance(
     offer.toTeamId,
     offer.fromPlayerIds,
@@ -78,7 +86,7 @@ const rankOffer = (offer: PendingCpuTrade, snapshot: LeagueSnapshot): RankedOffe
     picksForAcceptance,
     offer.seasonYear,
     snapshot.league.salaryCap,
-    undefined,
+    ctx,
     offer.pickSwaps ?? {}
   );
   return {
@@ -107,6 +115,8 @@ export function resolvePendingCpuTrades(snapshot: LeagueSnapshot): PendingTrades
   const deadlineClosed =
     getSeasonPhase(snapshot) !== 'offseason' &&
     isPastTradeDeadline(snapshot.league, snapshot.schedule);
+  const lockedYear =
+    snapshot.offseason?.phase === 'draft' ? snapshot.league.seasonYear + 1 : undefined;
 
   const reject = (offer: PendingCpuTrade, reason: string) => {
     rejected.push({
@@ -154,6 +164,21 @@ export function resolvePendingCpuTrades(snapshot: LeagueSnapshot): PendingTrades
       });
 
     for (const { offer } of ranked) {
+      if (offer.seasonYear !== snapshot.league.seasonYear) {
+        reject(offer, 'This trade offer has expired.');
+        continue;
+      }
+      const working: LeagueSnapshot = { ...snapshot, players, teams, futurePicks };
+      const assetError = draftPickAssetError(
+        working,
+        [...offer.fromPickIds, ...offer.toPickIds],
+        offer.pickProtections ?? {},
+        offer.pickSwaps ?? {}
+      );
+      if (assetError) {
+        reject(offer, assetError);
+        continue;
+      }
       const assets = offerAssets(offer);
       if (assets.some((id) => consumed.has(id))) {
         reject(offer, 'Conflicting trade: another offer for the same asset was accepted.');
@@ -172,7 +197,9 @@ export function resolvePendingCpuTrades(snapshot: LeagueSnapshot): PendingTrades
         offer.seasonYear,
         snapshot.league.salaryCap,
         offer.pickProtections ?? {},
-        offer.pickSwaps ?? {}
+        offer.pickSwaps ?? {},
+        draftPickMarket(working),
+        lockedYear
       );
       if (!res.ok || !res.data) {
         reject(offer, res.error ?? 'Trade declined.');

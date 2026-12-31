@@ -4,7 +4,7 @@
  * Pure functions: snapshot in -> new snapshot out.
  */
 import { isHumanTeam } from './teamControl';
-import { syncDraftOrderWithPicks } from './draft';
+import { draftPickAssetError, draftPickMarket, syncDraftOrderWithPicks } from './draft';
 import { executeTrade, validateTrade } from './gmActions';
 import { getSeasonPhase } from './playoffs';
 import { isPastTradeDeadline } from './schedule';
@@ -64,6 +64,15 @@ export function submitUserTrade(
   if (tradeWindowClosed(snapshot)) {
     return { ok: false, error: 'The trade deadline has passed.' };
   }
+  const assetError = draftPickAssetError(
+    snapshot,
+    [...offer.fromPickIds, ...offer.toPickIds],
+    offer.pickProtections ?? {},
+    offer.pickSwaps ?? {}
+  );
+  if (assetError) return { ok: false, error: assetError };
+  const lockedYear =
+    snapshot.offseason?.phase === 'draft' ? snapshot.league.seasonYear + 1 : undefined;
   const validationError = validateTrade(
     fromTeamId,
     toTeamId,
@@ -76,7 +85,8 @@ export function submitUserTrade(
     offer.toPickIds,
     snapshot.league.salaryCap,
     offer.pickProtections ?? {},
-    offer.pickSwaps ?? {}
+    offer.pickSwaps ?? {},
+    lockedYear
   );
   if (validationError) return { ok: false, error: validationError };
 
@@ -163,6 +173,15 @@ export function respondUserTrade(
   if (tradeWindowClosed(snapshot)) {
     return { ok: false, error: 'The trade deadline has passed.' };
   }
+  const assetError = draftPickAssetError(
+    snapshot,
+    [...offer.fromPickIds, ...offer.toPickIds],
+    offer.pickProtections ?? {},
+    offer.pickSwaps ?? {}
+  );
+  if (assetError) return { ok: false, error: assetError };
+  const lockedYear =
+    snapshot.offseason?.phase === 'draft' ? snapshot.league.seasonYear + 1 : undefined;
   const res = executeTrade(
     offer.fromTeamId,
     offer.toTeamId,
@@ -176,7 +195,9 @@ export function respondUserTrade(
     offer.seasonYear,
     snapshot.league.salaryCap,
     offer.pickProtections ?? {},
-    offer.pickSwaps ?? {}
+    offer.pickSwaps ?? {},
+    draftPickMarket(snapshot),
+    lockedYear
   );
   if (!res.ok || !res.data) {
     return { ok: false, error: res.error ?? 'Trade could not be completed.' };

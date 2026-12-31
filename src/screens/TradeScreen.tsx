@@ -55,6 +55,8 @@ interface TradeScreenProps {
   seasonYear?: number;
   /** Known draft order and class strength for the next draft, when available */
   draftMarket?: DraftPickMarket | null;
+  /** Draft year in progress: picks in that draft are traded as-is, with no new protections or swaps. */
+  lockedPickRightsSeasonYear?: number;
   /** True once the trade deadline has passed — proposing is disabled */
   tradeDeadlinePassed?: boolean;
   /** Regular-season trade deadline game day (undefined during the offseason) */
@@ -135,6 +137,11 @@ function fmtMoney(amount: number): string {
   return `$${(amount / 1_000_000).toFixed(1)}M`;
 }
 
+/** True when `teamId` holds the swap right on another team's pick. */
+function isSwapRightFor(fp: FutureDraftPick, teamId: string): boolean {
+  return fp.swap !== undefined && fp.swap.holderTeamId === teamId && fp.ownerTeamId !== teamId;
+}
+
 const MODE_DOT: Record<TeamMode, (t: Theme) => string> = {
   contending: (t) => t.success,
   buying: (t) => t.brand,
@@ -150,6 +157,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   salaryCap,
   seasonYear = 2026,
   draftMarket = null,
+  lockedPickRightsSeasonYear,
   tradeDeadlinePassed = false,
   tradeDeadlineDay,
   currentGameDay,
@@ -390,10 +398,16 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         .sort((a, b) => b.ratings.overall - a.ratings.overall),
     [players, activeThirdId]
   );
+  // Picks with a swap right cannot be traded by their owner, but the team
+  // holding the swap right can trade the right itself.
   const thirdOwnedPicks = useMemo(
     () =>
       futurePicks
-        .filter((fp) => fp.ownerTeamId === activeThirdId)
+        .filter(
+          (fp) =>
+            (fp.ownerTeamId === activeThirdId && fp.swap === undefined) ||
+            isSwapRightFor(fp, activeThirdId)
+        )
         .sort((a, b) => a.seasonYear - b.seasonYear || a.round - b.round),
     [futurePicks, activeThirdId]
   );
@@ -421,7 +435,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   const userOwnedPicks = useMemo(
     () =>
       futurePicks
-        .filter((fp) => fp.ownerTeamId === userTeamId)
+        .filter(
+          (fp) =>
+            (fp.ownerTeamId === userTeamId && fp.swap === undefined) ||
+            isSwapRightFor(fp, userTeamId)
+        )
         .sort((a, b) => a.seasonYear - b.seasonYear || a.round - b.round),
     [futurePicks, userTeamId]
   );
@@ -429,7 +447,11 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   const partnerOwnedPicks = useMemo(
     () =>
       futurePicks
-        .filter((fp) => fp.ownerTeamId === activePartnerId)
+        .filter(
+          (fp) =>
+            (fp.ownerTeamId === activePartnerId && fp.swap === undefined) ||
+            isSwapRightFor(fp, activePartnerId)
+        )
         .sort((a, b) => a.seasonYear - b.seasonYear || a.round - b.round),
     [futurePicks, activePartnerId]
   );
@@ -450,10 +472,13 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       : '';
     return `${fp.seasonYear} R${fp.round}${via}${prot}${sw}`;
   };
+  const formatSwapRightLabel = (fp: FutureDraftPick) =>
+    `${fp.seasonYear} R1 swap right (${teamAbbr(fp.originalTeamId)} pick)`;
 
   // A protection can be attached only to the user's own unprotected
   // first-round pick. validateTrade checks the rollover chain and encumbrance.
   const canProtectPick = (fp: FutureDraftPick) =>
+    fp.seasonYear !== lockedPickRightsSeasonYear &&
     fp.round === 1 &&
     fp.originalTeamId === userTeamId &&
     fp.ownerTeamId === userTeamId &&
@@ -466,6 +491,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   // user holds (the user must still own its own unprotected first).
   const encumbered = useMemo(() => encumberedPickKeys(futurePicks), [futurePicks]);
   const eligibleOwnFirst = (fp: FutureDraftPick, teamId: string) =>
+    fp.seasonYear !== lockedPickRightsSeasonYear &&
     fp.round === 1 &&
     fp.originalTeamId === teamId &&
     fp.ownerTeamId === teamId &&
@@ -473,6 +499,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     fp.swap === undefined &&
     !encumbered.has(pickKey(fp.seasonYear, 1, teamId));
   const canSwapPick = (fp: FutureDraftPick) =>
+    fp.seasonYear !== lockedPickRightsSeasonYear &&
     fp.round === 1 &&
     fp.ownerTeamId === userTeamId &&
     fp.protection === undefined &&
@@ -492,7 +519,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       const draft = userPickProtections[id];
       if (!draft || draft.range === null) continue;
       const fp = futurePicks.find((p) => p.id === id);
-      if (!fp) continue;
+      if (!fp || fp.seasonYear === lockedPickRightsSeasonYear) continue;
       out[id] = {
         ...(draft.range === 'lottery' ? { lottery: true } : { topN: draft.range }),
         throughYear: fp.seasonYear + draft.years - 1,
@@ -504,7 +531,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       const draft = partnerPickProtections[id];
       if (!draft || draft.range === null) continue;
       const fp = futurePicks.find((p) => p.id === id);
-      if (!fp) continue;
+      if (!fp || fp.seasonYear === lockedPickRightsSeasonYear) continue;
       out[id] = {
         ...(draft.range === 'lottery' ? { lottery: true } : { topN: draft.range }),
         throughYear: fp.seasonYear + draft.years - 1,
@@ -518,17 +545,20 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     partnerSelectedPicks,
     partnerPickProtections,
     futurePicks,
+    lockedPickRightsSeasonYear,
   ]);
 
   const activeSwaps = useMemo(() => {
     const out: Record<string, string> = {};
     for (const id of userSelectedPicks) {
+      const fp = futurePicks.find((p) => p.id === id);
+      if (fp?.seasonYear === lockedPickRightsSeasonYear) continue;
       if (userPickSwaps.includes(id) && !activeProtections[id]) {
         out[id] = activePartnerId;
       }
     }
     return out;
-  }, [userSelectedPicks, userPickSwaps, activeProtections, activePartnerId]);
+  }, [userSelectedPicks, userPickSwaps, activeProtections, activePartnerId, futurePicks, lockedPickRightsSeasonYear]);
 
   const outgoingUserPicks = useMemo(
     () => userSelectedPicks.filter((id) => activeSwaps[id] === undefined),
@@ -537,10 +567,12 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   const activePartnerSwaps = useMemo(() => {
     const out: Record<string, string> = {};
     for (const id of partnerSelectedPicks) {
+      const fp = futurePicks.find((p) => p.id === id);
+      if (fp?.seasonYear === lockedPickRightsSeasonYear) continue;
       if (partnerPickSwaps.includes(id) && !activeProtections[id]) out[id] = userTeamId;
     }
     return out;
-  }, [partnerSelectedPicks, partnerPickSwaps, activeProtections, userTeamId]);
+  }, [partnerSelectedPicks, partnerPickSwaps, activeProtections, userTeamId, futurePicks, lockedPickRightsSeasonYear]);
   const outgoingPartnerPicks = useMemo(
     () => partnerSelectedPicks.filter((id) => activePartnerSwaps[id] === undefined),
     [partnerSelectedPicks, activePartnerSwaps]
@@ -599,9 +631,17 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   const toggleUserPick = (id: string) => {
     hapticSelection();
     setFeedback(null);
+    const pick = futurePicks.find((fp) => fp.id === id);
+    const heldSwap = pick !== undefined && isSwapRightFor(pick, userTeamId);
     setUserSelectedPicks((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
+    // A swap right held by the user is traded as a swap right (the pick stays).
+    if (heldSwap) {
+      setUserPickSwaps((prev) =>
+        prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+      );
+    }
   };
 
   const setPickProtection = (id: string, patch: Partial<PickProtectionDraft>) => {
@@ -641,9 +681,17 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   const togglePartnerPick = (id: string) => {
     hapticSelection();
     setFeedback(null);
+    const pick = futurePicks.find((fp) => fp.id === id);
+    const heldSwap = pick !== undefined && isSwapRightFor(pick, activePartnerId);
     setPartnerSelectedPicks((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
+    // A swap right held by the partner is traded as a swap right (the pick stays).
+    if (heldSwap) {
+      setPartnerPickSwaps((prev) =>
+        prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+      );
+    }
   };
 
   const togglePartnerSwap = (id: string) => {
@@ -825,6 +873,16 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     draftMarket,
   ]);
   const hasOffer = userValue > 0 && partnerValue > 0;
+  // Acceptance valuation keeps the pre-trade swap holders so a traded swap
+  // right counts as outgoing value for the team that gives it up.
+  const acceptancePicks = useMemo(
+    () =>
+      futurePicks.map((fp) => {
+        const protection = activeProtections[fp.id];
+        return protection ? { ...fp, protection } : fp;
+      }),
+    [futurePicks, activeProtections]
+  );
   // Same acceptance function executeTrade uses (shared engine rule): value
   // in/out from the partner's perspective, core/star protection, contracts,
   // age/injury risk, pick timing and team direction.
@@ -838,7 +896,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         outgoingPartnerPicks,
         players,
         teams,
-        previewPicks,
+        acceptancePicks,
         seasonYear,
         salaryCap,
         tradeCtx,
@@ -852,7 +910,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       outgoingPartnerPicks,
       players,
       teams,
-      previewPicks,
+      acceptancePicks,
       seasonYear,
       salaryCap,
       tradeCtx,
@@ -1006,6 +1064,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
   // Teams that can receive swap rights on a pick that stays with its owner:
   // both must be in the deal and own an unprotected first in the same draft.
   const threeSwapHoldersFor = (fp: FutureDraftPick, ownerTeamId: string): string[] => {
+    if (fp.seasonYear === lockedPickRightsSeasonYear) return [];
     if (fp.round !== 1 || fp.protection !== undefined || fp.swap !== undefined) return [];
     if (fp.ownerTeamId !== ownerTeamId) return [];
     if (encumbered.has(pickKey(fp.seasonYear, 1, fp.originalTeamId))) return [];
@@ -1026,7 +1085,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       const draft = threePickProtections[id];
       if (!draft || draft.range === null) continue;
       const fp = futurePicks.find((p) => p.id === id);
-      if (!fp) continue;
+      if (!fp || fp.seasonYear === lockedPickRightsSeasonYear) continue;
       out[id] = {
         ...(draft.range === 'lottery' ? { lottery: true } : { topN: draft.range }),
         throughYear: fp.seasonYear + draft.years - 1,
@@ -1034,15 +1093,34 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
       };
     }
     return out;
-  }, [threeSelectedPicksAll, threePickProtections, futurePicks]);
+  }, [threeSelectedPicksAll, threePickProtections, futurePicks, lockedPickRightsSeasonYear]);
   const threeActiveSwaps = useMemo(() => {
     const out: Record<string, string> = {};
     for (const id of threeSelectedPicksAll) {
+      // A swap right held by the selecting team is sent to the chosen team.
+      const fp = futurePicks.find((p) => p.id === id);
+      if (fp?.seasonYear === lockedPickRightsSeasonYear) continue;
+      if (fp?.swap) {
+        const sender = fp.swap.holderTeamId;
+        const others = threeTeamIds.filter((tid) => tid !== sender && tid !== '');
+        const chosen = threeDest[id];
+        const dest = chosen && others.includes(chosen) ? chosen : others[0];
+        if (dest && threeTeamIds.includes(sender) && dest !== sender) out[id] = dest;
+        continue;
+      }
       const holder = threePickSwaps[id];
       if (holder && !threeActiveProtections[id]) out[id] = holder;
     }
     return out;
-  }, [threeSelectedPicksAll, threePickSwaps, threeActiveProtections]);
+  }, [
+    threeSelectedPicksAll,
+    threePickSwaps,
+    threeActiveProtections,
+    futurePicks,
+    threeTeamIds,
+    threeDest,
+    lockedPickRightsSeasonYear,
+  ]);
   // Swap picks stay with their owner: they are not sent in the deal.
   const outgoingUserPicksThree = useMemo(
     () => userSelectedPicks.filter((id) => !threeActiveSwaps[id]),
@@ -1066,6 +1144,14 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         return fp;
       }),
     [futurePicks, threeActiveProtections, threeActiveSwaps]
+  );
+  const threeAcceptancePicks = useMemo(
+    () =>
+      futurePicks.map((fp) => {
+        const protection = threeActiveProtections[fp.id];
+        return protection ? { ...fp, protection } : fp;
+      }),
+    [futurePicks, threeActiveProtections]
   );
   const threeTradeCtx = useMemo(
     () => buildTradeContext(teams, players, threePreviewPicks, seasonYear, salaryCap, draftMarket),
@@ -1180,7 +1266,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
         outgoingPicks,
         players,
         teams,
-        threePreviewPicks,
+        threeAcceptancePicks,
         seasonYear,
         salaryCap,
         threeTradeCtx,
@@ -1203,7 +1289,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     threeLegs,
     teams,
     players,
-    threePreviewPicks,
+    threeAcceptancePicks,
     seasonYear,
     salaryCap,
     threeTradeCtx,
@@ -1427,8 +1513,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
     onToggle: () => void
   ) => {
     const previewPick = threePreviewPicks.find((x) => x.id === fp.id) ?? fp;
+    const heldSwap = isSwapRightFor(fp, fromTeamId);
     const swapHolder = threeActiveSwaps[fp.id];
-    const swapOn = swapHolder !== undefined;
+    const swapOn = swapHolder !== undefined && !heldSwap;
     const protectable = eligibleOwnFirst(fp, fromTeamId);
     const swapHolders = threeSwapHoldersFor(fp, fromTeamId);
     const draft = threePickProtections[fp.id];
@@ -1445,10 +1532,19 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           ]}
           onPress={onToggle}
         >
-          <Text style={styles.pickName}>{formatPickLabel(previewPick)}</Text>
+          <Text style={styles.pickName}>
+            {heldSwap ? formatSwapRightLabel(previewPick) : formatPickLabel(previewPick)}
+          </Text>
           <Text style={styles.pickMeta}>
             {fp.round === 1 ? '1st Round' : '2nd Round'}
-            {showValuations ? ` · ~${Math.round(pickValue(previewPick))}` : ''}
+            {heldSwap ? ' · Swap right' : ''}
+            {showValuations
+              ? ` · ~${Math.round(
+                  heldSwap
+                    ? evaluatePickSwapValue(fp, fromTeamId, threePreviewPicks, teams, seasonYear, undefined, draftMarket)
+                    : pickValue(previewPick)
+                )}`
+              : ''}
           </Text>
         </Pressable>
         {selected && !swapOn && renderDestChips(fp.id, fromTeamId)}
@@ -2389,6 +2485,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             })}
             {userOwnedPicks.map((fp) => {
             const selected = userSelectedPicks.includes(fp.id);
+            const heldSwap = isSwapRightFor(fp, userTeamId);
             const protectable = canProtectPick(fp);
             const swapOn = userPickSwaps.includes(fp.id);
             const swapable = canSwapPick(fp);
@@ -2399,6 +2496,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             const displayPick = swapOn
               ? { ...fp, swap: { holderTeamId: activePartnerId } }
               : fp;
+            const assetValue = heldSwap
+              ? evaluatePickSwapValue(fp, userTeamId, previewPicks, teams, seasonYear, undefined, draftMarket)
+              : pickValue(fp);
             return (
               <View key={fp.id}>
                 <Pressable
@@ -2409,10 +2509,13 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           ]}
                   onPress={() => toggleUserPick(fp.id)}
                 >
-                  <Text style={styles.pickName}>{formatPickLabel(displayPick)}</Text>
+                  <Text style={styles.pickName}>
+                    {heldSwap ? formatSwapRightLabel(displayPick) : formatPickLabel(displayPick)}
+                  </Text>
                   <Text style={styles.pickMeta}>
                     {fp.round === 1 ? '1st Round' : '2nd Round'}
-                    {showValuations ? ` · ~${Math.round(pickValue(fp))}` : ''}
+                    {heldSwap ? ' · Swap right' : ''}
+                    {showValuations ? ` · ~${Math.round(assetValue)}` : ''}
                   </Text>
                 </Pressable>
                 {selected && (protectable || swapable) && (
@@ -2571,6 +2674,7 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
             })}
             {partnerOwnedPicks.map((fp) => {
             const selected = partnerSelectedPicks.includes(fp.id);
+            const partnerHeldSwap = isSwapRightFor(fp, activePartnerId);
             const partnerSwapOn = partnerPickSwaps.includes(fp.id);
             const partnerSwapable = canPartnerSwapPick(fp);
             const partnerProtectable = eligibleOwnFirst(fp, activePartnerId);
@@ -2592,6 +2696,9 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
                     },
                   }
                 : fp;
+            const assetValue = partnerHeldSwap
+              ? evaluatePickSwapValue(fp, activePartnerId, previewPicks, teams, seasonYear, undefined, draftMarket)
+              : pickValue(displayPick);
             return (
               <View key={fp.id}>
                 <Pressable
@@ -2602,10 +2709,13 @@ export const TradeScreen: React.FC<TradeScreenProps> = ({
           ]}
                   onPress={() => togglePartnerPick(fp.id)}
                 >
-                  <Text style={styles.pickName}>{formatPickLabel(displayPick)}</Text>
+                  <Text style={styles.pickName}>
+                    {partnerHeldSwap ? formatSwapRightLabel(displayPick) : formatPickLabel(displayPick)}
+                  </Text>
                   <Text style={styles.pickMeta}>
                     {fp.round === 1 ? '1st Round' : '2nd Round'}
-                    {showValuations ? ` · ~${Math.round(pickValue(displayPick))}` : ''}
+                    {partnerHeldSwap ? ' · Swap right' : ''}
+                    {showValuations ? ` · ~${Math.round(assetValue)}` : ''}
                   </Text>
                 </Pressable>
                 {selected && (partnerProtectable || partnerSwapable) && (

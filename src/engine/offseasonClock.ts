@@ -15,6 +15,7 @@ import {
   advanceToLottery,
   autoFixUserRoster,
   beginOffseason,
+  runDraftDayCpuTrades,
   startNextSeason,
 } from './offseason';
 import { resolvePendingCpuTrades } from './pendingTrades';
@@ -79,7 +80,7 @@ export function advanceOffseasonClock(
       if (res.ok && res.data) next = res.data;
     } else if (off.phase === 'lottery') {
       const res = advanceToDraft(current);
-      if (res.ok && res.data) next = res.data;
+      if (res.ok && res.data) next = runDraftDayCpuTrades(res.data);
     } else if (off.phase === 'draft') {
       // Live draft: the clock pauses until the draft is finished.
       return { snapshot: current, simulated: false };

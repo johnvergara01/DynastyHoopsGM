@@ -15,6 +15,7 @@ import {
   computeDraftOrder,
   draftClassSizeFor,
   draftClassStrength,
+  draftPickAssetError,
   draftPickMarket,
   ensureFutureDraftPicks,
   FUTURE_DRAFT_YEARS,
@@ -634,12 +635,68 @@ test('getTradeableDraftPicks and syncDraftOrderWithPicks follow the offseason ph
   assert.ok(drawnSlot && drawnSlot.pick <= 4, 'the worst team is in the lottery');
   assert.equal(synced.offseason?.lottery.find((l) => l.pick === drawnSlot.pick)?.teamId, 'T30');
   assert.ok((synced.offseason?.lottery ?? []).every((l) => l.teamId !== 'T01'));
-  // Nothing changes outside the lottery phase.
+  // During the draft, a trade still moves an unpicked slot and the lottery line.
   const inDraft: LeagueSnapshot = {
     ...moved,
     offseason: { ...moved.offseason!, phase: 'draft' },
   };
-  assert.equal(syncDraftOrderWithPicks(inDraft), inDraft);
+  const syncedDraft = syncDraftOrderWithPicks(inDraft);
+  const draftSlot = syncedDraft.offseason?.draftOrder.find(
+    (p) => p.round === 1 && p.originalTeamId === 'T01'
+  );
+  assert.equal(draftSlot?.teamId, 'T30');
+  assert.equal(
+    syncedDraft.offseason?.lottery.find((l) => l.pick === drawnSlot.pick)?.teamId,
+    'T30'
+  );
+
+  // Draft day: only picks whose slot has not been used are tradeable, and
+  // trading one moves that unpicked slot without changing a pick already made.
+  const pickedSlot = drawn.order.find(
+    (p) => p.round === 1 && p.originalTeamId === 'T01'
+  );
+  assert.ok(pickedSlot);
+  const draftDayOrder = drawn.order.map((slot) =>
+    slot.pick === pickedSlot.pick ? { ...slot, teamId: 'T01', playerId: 'used-pick' } : { ...slot }
+  );
+  const draftDay: LeagueSnapshot = {
+    ...lotterySnap,
+    offseason: { ...lotterySnap.offseason!, phase: 'draft', draftOrder: draftDayOrder },
+  };
+  const draftDayPicks = getTradeableDraftPicks(draftDay);
+  assert.ok(!draftDayPicks.some((fp) => fp.id === pick.id), 'a used pick cannot be traded');
+  const secondRound = (draftDay.futurePicks ?? []).find(
+    (fp) => fp.seasonYear === DRAFT_YEAR && fp.round === 2 && fp.originalTeamId === 'T01'
+  );
+  assert.ok(secondRound, 'an unpicked second-round pick is available');
+  assert.ok(draftDayPicks.some((fp) => fp.id === secondRound.id));
+  assert.match(
+    draftPickAssetError(draftDay, [pick.id]) ?? '',
+    /no longer available/
+  );
+  assert.equal(draftPickAssetError(draftDay, [secondRound.id]), null);
+  assert.match(
+    draftPickAssetError(draftDay, [secondRound.id], {
+      [secondRound.id]: { topN: 4, throughYear: DRAFT_YEAR, fallback: 'unprotected' },
+    }) ?? '',
+    /Protections and swap rights/
+  );
+  const movedDraftDay: LeagueSnapshot = {
+    ...draftDay,
+    futurePicks: (draftDay.futurePicks ?? []).map((fp) => {
+      if (fp.id === secondRound.id) return { ...fp, ownerTeamId: 'T30' };
+      if (fp.id === pick.id) return { ...fp, ownerTeamId: 'T30' };
+      return fp;
+    }),
+  };
+  const syncedDay = syncDraftOrderWithPicks(movedDraftDay);
+  const movedRound2 = syncedDay.offseason?.draftOrder.find(
+    (p) => p.round === 2 && p.originalTeamId === 'T01'
+  );
+  assert.equal(movedRound2?.teamId, 'T30');
+  const usedSlot = syncedDay.offseason?.draftOrder.find((p) => p.pick === pickedSlot.pick);
+  assert.equal(usedSlot?.teamId, 'T01', 'a used pick stays with the team that made it');
+  assert.equal(usedSlot?.playerId, 'used-pick');
 });
 
 test('syncDraftOrderWithPicks resolves protections and swaps created during the lottery', () => {

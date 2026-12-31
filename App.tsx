@@ -37,7 +37,7 @@ import {
   toggleStarter,
 } from './src/engine/gmActions';
 import type { TradeFinderPackage } from './src/engine/gmActions';
-import { draftPickMarket, getTradeableDraftPicks, syncDraftOrderWithPicks } from './src/engine/draft';
+import { draftPickAssetError, draftPickMarket, getTradeableDraftPicks, syncDraftOrderWithPicks } from './src/engine/draft';
 import {
   canAdvanceLeagueTime,
   ensureLeagueCommissioner,
@@ -3082,6 +3082,19 @@ export default function App() {
       }
       const partner = snapshot.teams.find((t) => t.id === partnerTeamId);
       if (!partner) return { ok: false, error: 'Team not found.' };
+      // Current-draft picks are available only until used; no new pick rights on them.
+      const assetError = draftPickAssetError(
+        snapshot,
+        [...userOutgoingPickIds, ...partnerOutgoingPickIds],
+        pickProtections,
+        pickSwaps
+      );
+      if (assetError) return { ok: false, error: assetError };
+      const draftInProgress = snapshot.offseason?.phase === 'draft';
+      const lockedPickRightsSeasonYear = draftInProgress
+        ? snapshot.league.seasonYear + 1
+        : undefined;
+      const sharedLeague = leagueSyncsToCloud(snapshot);
       // Another GM's team: send a proposal; only that GM can accept or reject it.
       if (isHumanTeam(partner, '') && partner.ownerUserId !== playerId) {
         const submitted = submitUserTrade(snapshot, {
@@ -3108,7 +3121,8 @@ export default function App() {
       }
       // Cloud/multiplayer leagues: offers to CPU teams queue and resolve at the
       // start of the next simulated day (see src/engine/pendingTrades.ts).
-      if (leagueSyncsToCloud(snapshot) && !isHumanTeam(partner, '')) {
+      // During the live draft the clock pauses, so draft-day deals execute now.
+      if (sharedLeague && !isHumanTeam(partner, '') && !draftInProgress) {
         const validationError = validateTrade(
           snapshot.userTeamId,
           partnerTeamId,
@@ -3121,7 +3135,8 @@ export default function App() {
           partnerOutgoingPickIds,
           snapshot.league.salaryCap,
           pickProtections,
-          pickSwaps
+          pickSwaps,
+          lockedPickRightsSeasonYear
         );
         if (validationError) return { ok: false, error: validationError };
         const pending: PendingCpuTrade = {
@@ -3158,7 +3173,9 @@ export default function App() {
         snapshot.league.seasonYear,
         snapshot.league.salaryCap,
         pickProtections,
-        pickSwaps
+        pickSwaps,
+        draftPickMarket(snapshot),
+        lockedPickRightsSeasonYear
       );
       if (res.ok && res.data) {
         const userTeam = snapshot.teams.find((t) => t.id === snapshot.userTeamId);
@@ -3186,7 +3203,7 @@ export default function App() {
           teams: res.data.teams,
           futurePicks: res.data.futurePicks,
         });
-        offerUndo(snapshot, 'Trade completed');
+        if (!sharedLeague) offerUndo(snapshot, 'Trade completed');
         dbg(`Trade executed: ${summary}`);
         persist(
           withNews(
@@ -3253,7 +3270,19 @@ export default function App() {
       ) {
         return { ok: false, error: 'The trade deadline has passed.' };
       }
-      if (leagueSyncsToCloud(snapshot)) {
+      const assetError = draftPickAssetError(
+        snapshot,
+        pkg.legs.flatMap((leg) => leg.pickIds),
+        pkg.pickProtections ?? {},
+        pkg.pickSwaps ?? {}
+      );
+      if (assetError) return { ok: false, error: assetError };
+      const draftInProgress = snapshot.offseason?.phase === 'draft';
+      const lockedPickRightsSeasonYear = draftInProgress
+        ? snapshot.league.seasonYear + 1
+        : undefined;
+      const sharedLeague = leagueSyncsToCloud(snapshot);
+      if (sharedLeague) {
         const queued = submitThreeTeamProposal(snapshot, pkg, `three-${Date.now()}-${snapshot.userTeamId}`, new Date().toISOString());
         if (queued.ok && queued.snapshot) void persist(queued.snapshot);
         return { ok: queued.ok, error: queued.error, queued: queued.ok };
@@ -3272,7 +3301,8 @@ export default function App() {
         snapshot.league.salaryCap,
         snapshot.userTeamId,
         undefined,
-        draftPickMarket(snapshot)
+        draftPickMarket(snapshot),
+        lockedPickRightsSeasonYear
       );
       if (res.ok && res.data) {
         const abbr = (id: string) => {
@@ -3308,7 +3338,7 @@ export default function App() {
           teams: res.data.teams,
           futurePicks: res.data.futurePicks,
         });
-        offerUndo(snapshot, 'Three-team trade completed');
+        if (!sharedLeague) offerUndo(snapshot, 'Three-team trade completed');
         persist(
           withNews(
             {
@@ -3365,6 +3395,15 @@ export default function App() {
         return { ok: false, error: 'The trade deadline has passed.' };
       }
 
+      const assetError = draftPickAssetError(
+        snapshot,
+        [...offer.userPickIds, ...offer.cpuPickIds],
+        offer.pickProtections ?? {},
+        offer.pickSwaps ?? {}
+      );
+      if (assetError) return { ok: false, error: assetError };
+      const lockedPickRightsSeasonYear =
+        snapshot.offseason?.phase === 'draft' ? snapshot.league.seasonYear + 1 : undefined;
       const res = executeTrade(
         snapshot.userTeamId,
         offer.fromTeamId,
@@ -3378,7 +3417,9 @@ export default function App() {
         snapshot.league.seasonYear,
         snapshot.league.salaryCap,
         offer.pickProtections ?? {},
-        offer.pickSwaps ?? {}
+        offer.pickSwaps ?? {},
+        draftPickMarket(snapshot),
+        lockedPickRightsSeasonYear
       );
       if (res.ok && res.data) {
         const outgoingNames = offer.userPlayerIds.map((id) =>
@@ -3407,7 +3448,7 @@ export default function App() {
           pendingTradeOffer: snapshot.pendingTradeOffer?.id === offer.id ? null : snapshot.pendingTradeOffer,
           pendingTradeOffers: remainingOffers,
         });
-        offerUndo(snapshot, 'Trade accepted');
+        if (!leagueSyncsToCloud(snapshot)) offerUndo(snapshot, 'Trade accepted');
         persist(
           withNews(
             {
@@ -3677,6 +3718,7 @@ export default function App() {
               onWithdrawOffer={handleWithdrawOffer}
               onSignTwoWay={handleSignTwoWay}
               onOpenSettings={() => setSettingsOpen(true)}
+              onOpenTrade={() => setActiveTab('trade')}
               offerUndo={offerUndo}
               serverOffsetMs={serverTime.ms - Date.now()}
             />
@@ -3802,6 +3844,11 @@ export default function App() {
               salaryCap={snapshot.league.salaryCap}
               seasonYear={snapshot.league.seasonYear}
               draftMarket={tradeDraftMarket}
+              lockedPickRightsSeasonYear={
+                snapshot.offseason?.phase === 'draft'
+                  ? snapshot.league.seasonYear + 1
+                  : undefined
+              }
               tradeDeadlinePassed={
                 phase !== 'offseason' &&
                 isPastTradeDeadline(snapshot.league, snapshot.schedule)
