@@ -363,7 +363,9 @@ export function validateTrade(
   /** Draft in progress: picks in that draft cannot add protections or swap rights. */
   lockedPickRightsSeasonYear?: number,
   /** Offseason: teams may trade below the minimum roster size and carry up to 20 players. */
-  isOffseason = false
+  isOffseason = false,
+  /** First draft year the Stepien rule checks (see `stepienStartYear`). */
+  stepienFromYear?: number
 ): string | null {
   if (teamAId === teamBId) {
     return 'You cannot trade with your own team.';
@@ -650,8 +652,20 @@ export function validateTrade(
       return fp;
     });
 
-    const stepienA = violatesStepienRule(teamAId, updatedFuturePicks, outgoingPicksFromAIds, futurePicks);
-    const stepienB = violatesStepienRule(teamBId, updatedFuturePicks, outgoingPicksFromBIds, futurePicks);
+    const stepienA = violatesStepienRule(
+      teamAId,
+      updatedFuturePicks,
+      outgoingPicksFromAIds,
+      futurePicks,
+      stepienFromYear
+    );
+    const stepienB = violatesStepienRule(
+      teamBId,
+      updatedFuturePicks,
+      outgoingPicksFromBIds,
+      futurePicks,
+      stepienFromYear
+    );
     if (stepienA || stepienB) {
       const who = [stepienA ? teamALabel : null, stepienB ? teamBLabel : null]
         .filter(Boolean)
@@ -680,7 +694,9 @@ export function executeTrade(
   draftMarket?: DraftPickMarket | null,
   lockedPickRightsSeasonYear?: number,
   /** Offseason: teams may trade below the minimum roster size and fill later. */
-  isOffseason = false
+  isOffseason = false,
+  /** First draft year the Stepien rule checks (see `stepienStartYear`). */
+  stepienFromYear?: number
 ): ActionResult<{ players: Player[]; teams: Team[]; futurePicks: FutureDraftPick[] }> {
   const validationError = validateTrade(
     teamAId,
@@ -696,7 +712,8 @@ export function executeTrade(
     pickProtections,
     pickSwaps,
     lockedPickRightsSeasonYear,
-    isOffseason
+    isOffseason,
+    stepienFromYear
   );
   if (validationError) {
     return { ok: false, error: validationError };
@@ -868,7 +885,8 @@ export function buildTradeCounterOffer(
   seasonYear = 2026,
   salaryCap = BASE_SALARY_CAP,
   draftMarket?: DraftPickMarket | null,
-  isOffseason = false
+  isOffseason = false,
+  stepienFromYear?: number
 ): TradeCounter | null {
   const partner = teams.find((t) => t.id === partnerTeamId);
   if (!partner || partner.ownerUserId) return null;
@@ -904,7 +922,8 @@ export function buildTradeCounterOffer(
         {},
         {},
         undefined,
-        isOffseason
+        isOffseason,
+        stepienFromYear
       ) === null
     );
   };

@@ -35,6 +35,7 @@ import {
   getContractLengthPreference,
   extendPlayerContract,
   signFreeAgent,
+  stepienStartYear,
   toggleStarter,
 } from './src/engine/gmActions';
 import type { TradeFinderPackage } from './src/engine/gmActions';
@@ -3070,6 +3071,10 @@ export default function App() {
               seasonYear={snapshot.league.seasonYear}
               draftMarket={tradeDraftMarket}
               isOffseason={phase === 'offseason'}
+              stepienFromYear={stepienStartYear(
+                snapshot.league.seasonYear,
+                snapshot.offseason?.phase
+              )}
               freeAgencyOpen={
                 !snapshot.offseason || snapshot.offseason.phase === 'freeAgency'
               }
@@ -3115,6 +3120,10 @@ export default function App() {
               draftMarket={tradeDraftMarket}
               lockedPickRightsSeasonYear={lockedPickRightsYear(snapshot)}
               isOffseason={phase === 'offseason'}
+              stepienFromYear={stepienStartYear(
+                snapshot.league.seasonYear,
+                snapshot.offseason?.phase
+              )}
               tradeDeadlinePassed={
                 phase !== 'offseason' &&
                 isPastTradeDeadline(snapshot.league, snapshot.schedule)

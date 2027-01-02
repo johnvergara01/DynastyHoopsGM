@@ -684,7 +684,9 @@ function buildCpuPackages(
   chip: Player,
   gameDay: number,
   lockedPickRightsSeasonYear?: number,
-  isOffseason = false
+  isOffseason = false,
+  /** First draft year the Stepien rule checks (current/past draft picks are ignored). */
+  stepienFromYear?: number
 ): CpuTradePackage[] {
   const sellerDir = ctx.directionByTeam.get(sellerId);
   const buyerDir = ctx.directionByTeam.get(buyerId);
@@ -1002,7 +1004,8 @@ function buildCpuPackages(
         pkg.pickProtections ?? {},
         pkg.pickSwaps ?? {},
         lockedPickRightsSeasonYear,
-        isOffseason
+        isOffseason,
+        stepienFromYear
       );
       if (validationError) continue;
       let planCtx: TradeContext;
@@ -1270,7 +1273,8 @@ function findEvenSwap(
   bId: string,
   pA: Player,
   pB: Player,
-  isOffseason = false
+  isOffseason = false,
+  stepienFromYear?: number
 ): { aPicks: string[]; bPicks: string[] } | null {
   const pickValue = (fp: FutureDraftPick) =>
     draftPickTradeValueForTeam(
@@ -1322,7 +1326,8 @@ function findEvenSwap(
       {},
       {},
       undefined,
-      isOffseason
+      isOffseason,
+      stepienFromYear
     );
     if (validationError) continue;
     if (
@@ -1349,7 +1354,8 @@ function findCpuThreeTeamDeal(
   userTeamId: string,
   gameDay: number,
   lockedPickRightsSeasonYear?: number,
-  isOffseason = false
+  isOffseason = false,
+  stepienFromYear?: number
 ): CpuThreeTeamDeal | null {
   const [sellerId, buyerId, thirdId] = triple;
   const sellerDir = ctx.directionByTeam.get(sellerId);
@@ -1628,7 +1634,8 @@ function findCpuThreeTeamDeal(
             undefined,
             ctx.draftMarket,
             lockedPickRightsSeasonYear,
-            isOffseason
+            isOffseason,
+            stepienFromYear
           );
           if (res.ok && res.data) return { input, result: res.data };
         }
@@ -1700,7 +1707,8 @@ function findCpuSalaryDump(
   cpuIds: string[],
   seasonYear: number,
   gameDay: number,
-  isOffseason = false
+  isOffseason = false,
+  stepienFromYear?: number
 ): CpuSalaryDump | null {
   const cap = ctx.salaryCap;
   const payrollOf = (teamId: string) =>
@@ -1770,7 +1778,8 @@ function findCpuSalaryDump(
               {},
               {},
               undefined,
-              isOffseason
+              isOffseason,
+              stepienFromYear
             ) !== null
           ) {
             continue;
@@ -1808,7 +1817,9 @@ export function runCpuTrades(
   deadlineDay?: number,
   lockedPickRightsSeasonYear?: number,
   /** Offseason: CPU teams may trade below the minimum roster size and fill later. */
-  isOffseason = false
+  isOffseason = false,
+  /** First draft year the Stepien rule checks (current/past draft picks are ignored). */
+  stepienFromYear?: number
 ): CpuTradeOutcome {
   let curTeams = teams;
   let curPlayers = players;
@@ -1898,7 +1909,14 @@ export function runCpuTrades(
     // Some trade windows open with a salary-dump deal (bad contract plus a
     // pick for cap room); at most one try per trade call, on the first attempt.
     if (attempt === 0 && Math.random() < 0.5) {
-      const dump = findCpuSalaryDump(ctx, cpuIds, seasonYear, gameDay, isOffseason);
+      const dump = findCpuSalaryDump(
+        ctx,
+        cpuIds,
+        seasonYear,
+        gameDay,
+        isOffseason,
+        stepienFromYear
+      );
       if (dump) {
         const res = executeTrade(
           dump.senderId,
@@ -1916,7 +1934,8 @@ export function runCpuTrades(
           {},
           draftMarket,
           lockedPickRightsSeasonYear,
-          isOffseason
+          isOffseason,
+          stepienFromYear
         );
         const moved = res.ok && res.data ? acceptMovedPlayers(res.data.players) : null;
         if (res.ok && res.data && moved) {
@@ -1972,7 +1991,8 @@ export function runCpuTrades(
           userTeamId,
           gameDay,
           lockedPickRightsSeasonYear,
-          isOffseason
+          isOffseason,
+          stepienFromYear
         );
         const moved = deal ? acceptMovedPlayers(deal.result.players) : null;
         if (deal && moved) {
@@ -2047,7 +2067,9 @@ export function runCpuTrades(
                 buyerId,
                 starChip,
                 gameDay,
-                lockedPickRightsSeasonYear
+                lockedPickRightsSeasonYear,
+                undefined,
+                stepienFromYear
               );
               packageCache.set(key, pkgs);
             }
@@ -2165,7 +2187,8 @@ export function runCpuTrades(
           chip,
           gameDay,
           lockedPickRightsSeasonYear,
-          isOffseason
+          isOffseason,
+          stepienFromYear
         );
         packageCache.set(packageKey, packages);
       }
@@ -2190,7 +2213,8 @@ export function runCpuTrades(
         pkg.pickSwaps ?? {},
         draftMarket,
         lockedPickRightsSeasonYear,
-        isOffseason
+        isOffseason,
+        stepienFromYear
       );
       if (applyResult(res)) {
         if (chip.ratings.overall >= TRADE_STAR_OVR) starDeals += 1;
@@ -2279,7 +2303,7 @@ export function runCpuTrades(
       const swapKey = `${aId}|${bId}|${pA.id}|${pB.id}`;
       let swap = evenSwapCache.get(swapKey);
       if (swap === undefined) {
-        swap = findEvenSwap(ctx, aId, bId, pA, pB, isOffseason);
+        swap = findEvenSwap(ctx, aId, bId, pA, pB, isOffseason, stepienFromYear);
         evenSwapCache.set(swapKey, swap);
       }
       if (!swap) continue;
@@ -2299,7 +2323,8 @@ export function runCpuTrades(
         {},
         draftMarket,
         lockedPickRightsSeasonYear,
-        isOffseason
+        isOffseason,
+        stepienFromYear
       );
       if (!applyResult(res)) continue;
       const pickNote =
@@ -2338,10 +2363,13 @@ export function generateCpuTradeOffer(
     isOffseason?: boolean;
     /** Draft in progress: picks in that draft cannot gain protections or swaps. */
     lockedPickRightsSeasonYear?: number;
+    /** First draft year the Stepien rule checks (current/past draft picks are ignored). */
+    stepienFromYear?: number;
   }
 ): PendingTradeOffer | null {
   const isOffseason = Boolean(options?.isOffseason);
   const lockedYear = options?.lockedPickRightsSeasonYear;
+  const stepienFromYear = options?.stepienFromYear;
   const cpuTeams = teams.filter((t) => !isHumanTeam(t, userTeamId));
   if (cpuTeams.length === 0) return null;
   const userTeam = teams.find((t) => t.id === userTeamId);
@@ -2633,7 +2661,8 @@ export function generateCpuTradeOffer(
           protections,
           swaps,
           lockedYear,
-          isOffseason
+          isOffseason,
+          stepienFromYear
         ) !== null
       ) {
         return;

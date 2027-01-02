@@ -1690,7 +1690,9 @@ export function runDraftDayCpuTrades(snapshot: LeagueSnapshot): LeagueSnapshot {
     draftPickMarket(snapshot),
     undefined,
     draftYear,
-    true
+    true,
+    // The draft is in progress: its picks are not future picks for the Stepien rule.
+    draftYear + 1
   );
   const base: LeagueSnapshot = {
     ...snapshot,

@@ -82,6 +82,8 @@ export interface TradeScreenProps {
   tradeDeadlinePassed?: boolean;
   /** True during the offseason — trades may leave a team below the roster minimum */
   isOffseason?: boolean;
+  /** First draft year the Stepien rule checks (current/past draft picks are ignored) */
+  stepienFromYear?: number;
   /** Regular-season trade deadline game day (undefined during the offseason) */
   tradeDeadlineDay?: number;
   /** Current league game day for the deadline countdown */

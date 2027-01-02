@@ -19,6 +19,7 @@ import {
   DraftPickMarket,
   FranchiseDirection,
   FutureDraftPick,
+  OffseasonPhase,
   PickProtection,
   Player,
   Position,
@@ -255,27 +256,44 @@ export function evaluatePickSwapValue(
 }
 
 /**
+ * First draft year the Stepien rule checks. The draft in progress (draft
+ * phase) and the draft just finished (free agency) are not future drafts, so
+ * their picks do not count for or against the rule.
+ */
+export function stepienStartYear(
+  seasonYear: number,
+  offseasonPhase?: OffseasonPhase
+): number {
+  return offseasonPhase === 'draft' || offseasonPhase === 'freeAgency'
+    ? seasonYear + 2
+    : seasonYear + 1;
+}
+
+/**
  * Stepien-style check: a team cannot trade away its first-round picks in
  * consecutive future draft years (unless it still owns another 1st in at least one of those years).
+ * `startYear` is the first draft year that counts as a future draft (see `stepienStartYear`).
  */
 export function violatesStepienRule(
   teamId: string,
   postTradePicks: FutureDraftPick[],
   outgoingPickIds: string[],
-  allPicks: FutureDraftPick[]
+  allPicks: FutureDraftPick[],
+  startYear?: number
 ): boolean {
+  const isFutureYear = (seasonYear: number) => startYear === undefined || seasonYear >= startYear;
   const outgoingFirsts = allPicks.filter(
-    (p) => outgoingPickIds.includes(p.id) && p.round === 1
+    (p) => outgoingPickIds.includes(p.id) && p.round === 1 && isFutureYear(p.seasonYear)
   );
   if (outgoingFirsts.length === 0) return false;
 
   const teamFirsts = postTradePicks.filter(
-    (p) => p.ownerTeamId === teamId && p.round === 1
+    (p) => p.ownerTeamId === teamId && p.round === 1 && isFutureYear(p.seasonYear)
   );
   const yearsOwned = new Set(teamFirsts.map((p) => p.seasonYear));
-  const futureYears = Array.from(new Set(postTradePicks.map((p) => p.seasonYear))).sort(
-    (a, b) => a - b
-  );
+  const futureYears = Array.from(
+    new Set(postTradePicks.filter((p) => isFutureYear(p.seasonYear)).map((p) => p.seasonYear))
+  ).sort((a, b) => a - b);
 
   for (let i = 0; i < futureYears.length - 1; i++) {
     const y1 = futureYears[i];

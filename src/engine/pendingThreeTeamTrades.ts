@@ -1,3 +1,4 @@
+import { stepienStartYear } from './gmActions';
 import { isHumanTeam } from './teamControl';
 import {
   draftPickAssetError,
@@ -45,7 +46,8 @@ export function submitThreeTeamProposal(
     s.futurePicks ?? [],
     s.league.salaryCap,
     lockedYearOf(s),
-    getSeasonPhase(s) === 'offseason'
+    getSeasonPhase(s) === 'offseason',
+    stepienStartYear(s.league.seasonYear, s.offseason?.phase)
   );
   if (error) return { ok: false, error };
   const proposal: PendingThreeTeamTrade = {
@@ -107,7 +109,8 @@ export function resolveThreeTeamProposals(s: LeagueSnapshot): LeagueSnapshot {
       offer.approvedTeamIds,
       draftPickMarket(current),
       lockedYearOf(current),
-      getSeasonPhase(current) === 'offseason'
+      getSeasonPhase(current) === 'offseason',
+      stepienStartYear(current.league.seasonYear, current.offseason?.phase)
     );
     if (!result.ok || !result.data) continue;
     const gameDay = current.league.currentGameDay;

@@ -22,7 +22,7 @@ import {
   lockedPickRightsSeasonYear,
   syncDraftOrderWithPicks,
 } from './draft';
-import { buildTradeContext, evaluateTradeAcceptance, executeTrade } from './gmActions';
+import { buildTradeContext, evaluateTradeAcceptance, executeTrade, stepienStartYear } from './gmActions';
 import { getSeasonPhase } from './playoffs';
 import { isPastTradeDeadline } from './schedule';
 import type {
@@ -204,7 +204,8 @@ export function resolvePendingCpuTrades(snapshot: LeagueSnapshot): PendingTrades
         offer.pickSwaps ?? {},
         draftPickMarket(working),
         lockedYear,
-        getSeasonPhase(snapshot) === 'offseason'
+        getSeasonPhase(snapshot) === 'offseason',
+        stepienStartYear(snapshot.league.seasonYear, snapshot.offseason?.phase)
       );
       if (!res.ok || !res.data) {
         reject(offer, res.error ?? 'Trade declined.');

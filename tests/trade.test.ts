@@ -515,6 +515,60 @@ test('validateTrade: Stepien rule blocks consecutive future firsts, with acquire
   assert.equal(check(withAcquired, ['aa-2027-1', 'aa-2028-1']), null);
 });
 
+test('validateTrade: Stepien rule ignores the draft in progress and the draft just finished', () => {
+  const teams = [
+    makeTeam('AA', { city: 'Alpha', name: 'Apples' }),
+    makeTeam('BB', { city: 'Beta', name: 'Bears' }),
+  ];
+  const players: Player[] = [];
+  for (let i = 0; i < 10; i++) {
+    players.push(makePlayer({ id: `aa-p${i}`, teamId: 'AA', ovr: 70, salaryM: 2, years: 2 }));
+    players.push(makePlayer({ id: `bb-p${i}`, teamId: 'BB', ovr: 70, salaryM: 2, years: 2 }));
+  }
+  const years = [2027, 2028, 2029, 2030, 2031];
+  const base = picksFor(['AA', 'BB'], years);
+  const check = (
+    picks: FutureDraftPick[],
+    picksA: string[],
+    stepienFromYear?: number
+  ) =>
+    validateTrade(
+      'AA',
+      'BB',
+      [],
+      ['bb-p0'],
+      players,
+      teams,
+      picks,
+      picksA,
+      ['bb-2027-2'],
+      CAP,
+      {},
+      {},
+      undefined,
+      true,
+      stepienFromYear
+    );
+
+  // Free agency after the 2027 draft: AA already traded its 2027 first, and
+  // the draft is over. Trading the 2028 first is legal (AA keeps 2029).
+  const afterDraft = base.map((p) =>
+    p.id === 'aa-2027-1' ? { ...p, ownerTeamId: 'BB' } : p
+  );
+  assert.equal(check(afterDraft, ['aa-2028-1']), 'Stepien Rule: Alpha Apples cannot trade consecutive future 1st-round picks.');
+  assert.equal(check(afterDraft, ['aa-2028-1'], 2028), null);
+  // Two future firsts in a row are still blocked when the draft year is ignored.
+  assert.equal(check(afterDraft, ['aa-2028-1', 'aa-2029-1'], 2028), 'Stepien Rule: Alpha Apples cannot trade consecutive future 1st-round picks.');
+
+  // During the 2027 draft: AA already traded its 2028 first. Trading the 2027
+  // pick on the clock is legal (the 2027 draft is not a future draft).
+  const draftDay = base.map((p) =>
+    p.id === 'aa-2028-1' ? { ...p, ownerTeamId: 'BB' } : p
+  );
+  assert.equal(check(draftDay, ['aa-2027-1']), 'Stepien Rule: Alpha Apples cannot trade consecutive future 1st-round picks.');
+  assert.equal(check(draftDay, ['aa-2027-1'], 2028), null);
+});
+
 // ---------------------------------------------------------------------------
 // executeTrade: execution, decline message, purity
 // ---------------------------------------------------------------------------

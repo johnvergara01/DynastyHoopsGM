@@ -10,7 +10,7 @@ import {
   lockedPickRightsSeasonYear,
   syncDraftOrderWithPicks,
 } from './draft';
-import { executeTrade, validateTrade } from './gmActions';
+import { executeTrade, stepienStartYear, validateTrade } from './gmActions';
 import { getSeasonPhase } from './playoffs';
 import { isPastTradeDeadline } from './schedule';
 import type {
@@ -77,6 +77,7 @@ export function submitUserTrade(
   );
   if (assetError) return { ok: false, error: assetError };
   const lockedYear = lockedPickRightsSeasonYear(snapshot);
+  const stepienFromYear = stepienStartYear(snapshot.league.seasonYear, snapshot.offseason?.phase);
   const validationError = validateTrade(
     fromTeamId,
     toTeamId,
@@ -91,7 +92,8 @@ export function submitUserTrade(
     offer.pickProtections ?? {},
     offer.pickSwaps ?? {},
     lockedYear,
-    getSeasonPhase(snapshot) === 'offseason'
+    getSeasonPhase(snapshot) === 'offseason',
+    stepienFromYear
   );
   if (validationError) return { ok: false, error: validationError };
 
@@ -202,7 +204,8 @@ export function respondUserTrade(
     offer.pickSwaps ?? {},
     draftPickMarket(snapshot),
     lockedYear,
-    getSeasonPhase(snapshot) === 'offseason'
+    getSeasonPhase(snapshot) === 'offseason',
+    stepienStartYear(snapshot.league.seasonYear, snapshot.offseason?.phase)
   );
   if (!res.ok || !res.data) {
     return { ok: false, error: res.error ?? 'Trade could not be completed.' };

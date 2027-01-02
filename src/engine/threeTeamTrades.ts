@@ -93,7 +93,9 @@ export function validateThreeTeamTrade(
   /** Draft in progress: picks in that draft cannot add protections or swap rights. */
   lockedPickRightsSeasonYear?: number,
   /** Offseason: teams may trade below the minimum roster size and carry up to 20 players. */
-  isOffseason = false
+  isOffseason = false,
+  /** First draft year the Stepien rule checks (see `stepienStartYear`). */
+  stepienFromYear?: number
 ): string | null {
   const teamIds = input.teamIds;
   if (new Set(teamIds).size !== 3) return 'A three-team trade needs three different teams.';
@@ -314,7 +316,13 @@ export function validateThreeTeamTrade(
     });
     for (const id of teamIds) {
       if (
-        violatesStepienRule(id, updatedFuturePicks, flows.outPicks.get(id) ?? [], futurePicks)
+        violatesStepienRule(
+          id,
+          updatedFuturePicks,
+          flows.outPicks.get(id) ?? [],
+          futurePicks,
+          stepienFromYear
+        )
       ) {
         return `Stepien Rule: ${teamLabel(id)} cannot trade consecutive future 1st-round picks.`;
       }
@@ -381,7 +389,9 @@ export function executeThreeTeamTrade(
   draftMarket?: DraftPickMarket | null,
   lockedPickRightsSeasonYear?: number,
   /** Offseason: teams may trade below the minimum roster size and fill later. */
-  isOffseason = false
+  isOffseason = false,
+  /** First draft year the Stepien rule checks (see `stepienStartYear`). */
+  stepienFromYear?: number
 ): ActionResult<{ players: Player[]; teams: Team[]; futurePicks: FutureDraftPick[] }> {
   const validationError = validateThreeTeamTrade(
     input,
@@ -390,7 +400,8 @@ export function executeThreeTeamTrade(
     futurePicks,
     salaryCap,
     lockedPickRightsSeasonYear,
-    isOffseason
+    isOffseason,
+    stepienFromYear
   );
   if (validationError) return { ok: false, error: validationError };
   const teamIds = input.teamIds;
@@ -557,7 +568,8 @@ export function findThreeTeamPackages(
   salaryCap = CAP,
   maxResults = 3,
   draftMarket?: DraftPickMarket | null,
-  isOffseason = false
+  isOffseason = false,
+  stepienFromYear?: number
 ): ThreeTeamTradeFinderPackage[] {
   const target = players.find((p) => p.id === playerId);
   if (!target || !target.teamId) return [];
@@ -791,7 +803,18 @@ export function findThreeTeamPackages(
       ...(options.pickProtections ? { pickProtections: options.pickProtections } : {}),
       ...(options.pickSwaps ? { pickSwaps: options.pickSwaps } : {}),
     };
-    if (validateThreeTeamTrade(input, players, teams, futurePicks, salaryCap, undefined, isOffseason) !== null) {
+    if (
+      validateThreeTeamTrade(
+        input,
+        players,
+        teams,
+        futurePicks,
+        salaryCap,
+        undefined,
+        isOffseason,
+        stepienFromYear
+      ) !== null
+    ) {
       return false;
     }
     const flows = collectThreeTeamFlows(teamIds, legs);

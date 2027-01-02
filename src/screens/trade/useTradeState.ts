@@ -45,6 +45,7 @@ export function useTradeState({
   lockedPickRightsSeasonYear,
   tradeDeadlinePassed = false,
   isOffseason = false,
+  stepienFromYear,
   tradeDeadlineDay,
   currentGameDay,
   pendingOffer = null,
@@ -774,7 +775,8 @@ export function useTradeState({
         activeProtections,
         allSwaps,
         undefined,
-        isOffseason
+        isOffseason,
+        stepienFromYear
       ),
     [
       userTeamId,
@@ -790,6 +792,7 @@ export function useTradeState({
       activeProtections,
       allSwaps,
       isOffseason,
+      stepienFromYear,
     ]
   );
   // No-trade clause preview: how each NTC player feels about his destination.
@@ -835,7 +838,8 @@ export function useTradeState({
             seasonYear,
             salaryCap,
             draftMarket,
-            isOffseason
+            isOffseason,
+            stepienFromYear
           ),
     [
       tradeError,
@@ -854,6 +858,7 @@ export function useTradeState({
       salaryCap,
       draftMarket,
       isOffseason,
+      stepienFromYear,
     ]
   );
   const applyCounter = () => {
@@ -1055,7 +1060,8 @@ export function useTradeState({
       futurePicks,
       salaryCap,
       undefined,
-      isOffseason
+      isOffseason,
+      stepienFromYear
     );
   }, [
     threeTeamsValid,
@@ -1069,6 +1075,7 @@ export function useTradeState({
     futurePicks,
     salaryCap,
     isOffseason,
+    stepienFromYear,
   ]);
   // Acceptance verdicts for the two CPU partners (the shared engine rule).
   const threeVerdicts = useMemo(() => {

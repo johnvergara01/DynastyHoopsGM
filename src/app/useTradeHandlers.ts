@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { executeTrade, validateTrade } from '../engine/gmActions';
+import { executeTrade, stepienStartYear, validateTrade } from '../engine/gmActions';
 import {
   draftPickAssetError,
   draftPickMarket,
@@ -64,6 +64,7 @@ export function useTradeHandlers(deps: TradeHandlerDeps) {
       const partner = snapshot.teams.find((t) => t.id === partnerTeamId);
       if (!partner) return { ok: false, error: 'Team not found.' };
       const isOffseason = getSeasonPhase(snapshot) === 'offseason';
+      const stepienFromYear = stepienStartYear(snapshot.league.seasonYear, snapshot.offseason?.phase);
       // Current-draft picks are available only until used; no new pick rights on them.
       const assetError = draftPickAssetError(
         snapshot,
@@ -117,7 +118,8 @@ export function useTradeHandlers(deps: TradeHandlerDeps) {
           pickProtections,
           pickSwaps,
           lockedPickRightsSeasonYear,
-          isOffseason
+          isOffseason,
+          stepienFromYear
         );
         if (validationError) return { ok: false, error: validationError };
         const pending: PendingCpuTrade = {
@@ -157,7 +159,8 @@ export function useTradeHandlers(deps: TradeHandlerDeps) {
         pickSwaps,
         draftPickMarket(snapshot),
         lockedPickRightsSeasonYear,
-        isOffseason
+        isOffseason,
+        stepienFromYear
       );
       if (res.ok && res.data) {
         const userTeam = snapshot.teams.find((t) => t.id === snapshot.userTeamId);
@@ -270,7 +273,8 @@ export function useTradeHandlers(deps: TradeHandlerDeps) {
         undefined,
         draftPickMarket(snapshot),
         lockedPickRightsSeasonYear,
-        getSeasonPhase(snapshot) === 'offseason'
+        getSeasonPhase(snapshot) === 'offseason',
+        stepienStartYear(snapshot.league.seasonYear, snapshot.offseason?.phase)
       );
       if (res.ok && res.data) {
         const abbr = (id: string) => {
@@ -375,7 +379,8 @@ export function useTradeHandlers(deps: TradeHandlerDeps) {
         offer.pickSwaps ?? {},
         draftPickMarket(snapshot),
         lockedPickRightsSeasonYear,
-        getSeasonPhase(snapshot) === 'offseason'
+        getSeasonPhase(snapshot) === 'offseason',
+        stepienStartYear(snapshot.league.seasonYear, snapshot.offseason?.phase)
       );
       if (res.ok && res.data) {
         const outgoingNames = offer.userPlayerIds.map((id) =>

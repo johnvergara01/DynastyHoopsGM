@@ -59,7 +59,9 @@ export function findTradePackages(
   salaryCap = BASE_SALARY_CAP,
   maxResults = 5,
   draftMarket?: DraftPickMarket | null,
-  isOffseason = false
+  isOffseason = false,
+  /** First draft year the Stepien rule checks (current/past draft picks are ignored). */
+  stepienFromYear?: number
 ): TradeFinderPackage[] {
   const target = players.find((p) => p.id === playerId);
   if (!target || !target.teamId) return [];
@@ -397,7 +399,8 @@ export function findTradePackages(
           c.pickProtections ?? {},
           c.pickSwaps ?? {},
           undefined,
-          isOffseason
+          isOffseason,
+          stepienFromYear
         ) !== null
       ) {
         continue;
@@ -518,7 +521,9 @@ export function findTradePackagesForAssets(
   salaryCap = BASE_SALARY_CAP,
   maxResults = 5,
   draftMarket?: DraftPickMarket | null,
-  isOffseason = false
+  isOffseason = false,
+  /** First draft year the Stepien rule checks (current/past draft picks are ignored). */
+  stepienFromYear?: number
 ): TradeFinderPackage[] {
   if (!teams.some((t) => t.id === userTeamId)) return [];
   const ctx = buildTradeContext(teams, players, futurePicks, seasonYear, salaryCap, draftMarket);
@@ -768,7 +773,8 @@ export function findTradePackagesForAssets(
           c.pickProtections ?? {},
           c.pickSwaps ?? {},
           undefined,
-          isOffseason
+          isOffseason,
+          stepienFromYear
         ) !== null
       ) {
         continue;

@@ -150,6 +150,8 @@ interface RosterScreenProps {
   draftMarket?: import('../engine/types').DraftPickMarket | null;
   /** Offseason: the stats shown are from the season that just ended. */
   isOffseason?: boolean;
+  /** First draft year the Stepien rule checks (current/past draft picks are ignored) */
+  stepienFromYear?: number;
   /** Offseason free agency is open (after the draft). In season it is always open. */
   freeAgencyOpen?: boolean;
   nextOpponentId?: string;
@@ -201,6 +203,7 @@ export function RosterScreen({
   seasonYear = 2026,
   draftMarket = null,
   isOffseason = false,
+  stepienFromYear,
   freeAgencyOpen = true,
   onUseTradePackage,
   onExecuteThreeTeamTrade,
@@ -352,7 +355,11 @@ export function RosterScreen({
         players,
         futurePicks,
         seasonYear,
-        salaryCap
+        salaryCap,
+        undefined,
+        draftMarket,
+        isOffseason,
+        stepienFromYear
       );
       setFinderPackages(direct);
       // Three-team deals are the fallback when no two-team package fills the list.
@@ -365,7 +372,11 @@ export function RosterScreen({
               players,
               futurePicks,
               seasonYear,
-              salaryCap
+              salaryCap,
+              undefined,
+              draftMarket,
+              isOffseason,
+              stepienFromYear
             )
           : []
       );
@@ -395,7 +406,11 @@ export function RosterScreen({
         players,
         futurePicks,
         seasonYear,
-        salaryCap
+        salaryCap,
+        undefined,
+        draftMarket,
+        isOffseason,
+        stepienFromYear
       );
       setFinderPackages(direct);
       setFinderThreePackages([]);
