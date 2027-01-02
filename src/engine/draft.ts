@@ -773,6 +773,25 @@ function draftSlotRound(slot: { round?: 1 | 2; pick: number }, order: DraftPick[
 }
 
 /**
+ * Overall pick number for a future pick once the lottery has set that draft's
+ * order. Returns null before the lottery, for other draft years, or when the
+ * pick's slot is not in the order. Matches by original team and round, which is
+ * unique in the 30-team order (two rounds, one slot per team per round); if a
+ * future slot model allows duplicate originals, match on a slot id instead.
+ */
+export function draftPickNumberFor(
+  fp: FutureDraftPick,
+  market?: DraftPickMarket | null
+): number | null {
+  const order = market?.order;
+  if (!market || !order || market.draftYear !== fp.seasonYear) return null;
+  const slot = order.find(
+    (s) => draftSlotRound(s, order) === fp.round && s.originalTeamId === fp.originalTeamId
+  );
+  return slot?.pick ?? null;
+}
+
+/**
  * Draft picks that can be traded right now. During the draft, picks for that
  * draft can still be traded until their slot is used; once a pick is made (and
  * in free agency after the draft), that pick is spent even though it stays in
@@ -801,6 +820,23 @@ export function getTradeableDraftPicks(snapshot: LeagueSnapshot): FutureDraftPic
 }
 
 /**
+ * Season year whose pick rights are locked. Once the lottery has set that
+ * draft's order (or while the draft itself runs), picks in that draft can still
+ * be traded, but they cannot gain new protections or swap rights, so a shown
+ * pick number can never roll over. Returns undefined before the lottery order
+ * exists and outside the draft.
+ */
+export function lockedPickRightsSeasonYear(snapshot: LeagueSnapshot): number | undefined {
+  const off = snapshot.offseason;
+  if (!off) return undefined;
+  if (off.phase === 'draft') return snapshot.league.seasonYear + 1;
+  if (off.phase === 'lottery' && (off.draftOrder?.length ?? 0) > 0) {
+    return snapshot.league.seasonYear + 1;
+  }
+  return undefined;
+}
+
+/**
  * Shared draft-day asset check for every trade path. Rejects picks that are no
  * longer tradeable (a used pick in the draft being run) and rejects new
  * protections or swap rights on picks in the current draft.
@@ -816,10 +852,10 @@ export function draftPickAssetError(
   if ([...new Set([...pickIds, ...rightIds])].some((id) => !tradeable.has(id))) {
     return 'One or more draft picks are no longer available.';
   }
-  if (snapshot.offseason?.phase === 'draft') {
-    const draftYear = snapshot.league.seasonYear + 1;
+  const lockedYear = lockedPickRightsSeasonYear(snapshot);
+  if (lockedYear !== undefined) {
     const pickById = new Map((snapshot.futurePicks ?? []).map((fp) => [fp.id, fp]));
-    if (rightIds.some((id) => pickById.get(id)?.seasonYear === draftYear)) {
+    if (rightIds.some((id) => pickById.get(id)?.seasonYear === lockedYear)) {
       return 'Protections and swap rights cannot be added to picks in the current draft.';
     }
   }

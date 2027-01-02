@@ -78,6 +78,38 @@ function waiverEntry(playerId: string, expiresGameDay: number) {
   };
 }
 
+test('simulateLeagueDay: a recovered regular-season CPU player gets rotation minutes back', () => {
+  const { teams, players } = fourTeamLeague();
+  const schedule = generateSeasonSchedule(teams, 3, 2026);
+  const day1 = schedule.find((g) => g.gameDay === 1);
+  assert.ok(day1);
+  const userTeamId = teams[0].id;
+  const cpuTeamId =
+    day1.homeTeamId === userTeamId ? day1.awayTeamId : day1.homeTeamId;
+  assert.notEqual(cpuTeamId, userTeamId, 'day-1 game has a CPU team');
+  const hurtId = `${cpuTeamId}-p1`;
+  const withInjury = players.map((p) =>
+    p.id === hurtId
+      ? {
+          ...p,
+          injury: { description: 'Sore ankle', daysRemaining: 1, seasonEnding: false },
+          injuryReturnGames: 0,
+          rotationMinutes: 0,
+          ratings: { ...p.ratings, overall: 95 },
+        }
+      : p
+  );
+  const shell = makeSnapshotShell(teams, withInjury, { schedule });
+  const snap: LeagueSnapshot = { ...shell, userTeamId };
+
+  const out = withSeededRandom(11, () => simulateLeagueDay(snap, false));
+  assert.equal(out.simulated, true);
+  const after = out.snapshot.players.find((p) => p.id === hurtId) as Player;
+  assert.equal(after.injury, null, 'the one-day injury heals');
+  assert.equal(after.injuryReturnGames, 2);
+  assert.ok(after.rotationMinutes > 0, 'recovered CPU player gets rotation minutes back');
+});
+
 // ---------------------------------------------------------------------------
 // Regular season day
 // ---------------------------------------------------------------------------

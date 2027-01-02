@@ -8,6 +8,8 @@ import { fireEvent, render, screen } from '@testing-library/react-native';
 
 import { AppSettingsModal } from '../../src/app/AppSettingsModal';
 import { PlayerCompareModal } from '../../src/screens/roster/PlayerCompareModal';
+import { PlayerDetailModal } from '../../src/screens/roster/PlayerDetailModal';
+import { TeamPickerModal } from '../../src/screens/roster/TeamPickerModal';
 import {
   COLUMNS,
   STAT_COLUMNS,
@@ -108,6 +110,61 @@ describe('AppSettingsModal', () => {
     expect(screen.getByText('Settings')).toBeTruthy();
     expect(screen.getByText('FRANCHISE')).toBeTruthy();
     expect(screen.getByText('SIMULATION')).toBeTruthy();
+  });
+});
+
+describe('Offseason free-agency gating', () => {
+  test('PlayerDetailModal shows a phase note instead of Sign to Roster when free agency is closed', async () => {
+    const league = makeTestLeague();
+    const freeAgent = league.players.find((p) => p.teamId === null)!;
+    expect(freeAgent).toBeTruthy();
+    const props: React.ComponentProps<typeof PlayerDetailModal> = {
+      inspectedPlayer: freeAgent,
+      teams: league.teams,
+      players: league.players,
+      userTeamId: league.userTeamId,
+      salaryCap: league.league.salaryCap,
+      totalRotationMinutes: 240,
+      waiverRank: null,
+      watchlistIds: [],
+      compareIds: [],
+      onClose: jest.fn(),
+      onOpenCompare: jest.fn(),
+      toggleCompare: jest.fn(),
+      runTradeFinder: jest.fn(),
+      onSignFreeAgent: jest.fn(() => ({ ok: true })),
+    };
+    const closed = await render(<PlayerDetailModal {...props} freeAgencyOpen={false} />);
+    await fireEvent.press(screen.getByLabelText('Player actions'));
+    expect(screen.queryByText('Sign to Roster')).toBeNull();
+    expect(screen.getByText('Free agency opens after the draft.')).toBeTruthy();
+    await closed.unmount();
+
+    const open = await render(<PlayerDetailModal {...props} freeAgencyOpen />);
+    await fireEvent.press(screen.getByLabelText('Player actions'));
+    expect(screen.getByText('Sign to Roster')).toBeTruthy();
+    await open.unmount();
+  });
+
+  test('TeamPickerModal hides the Free Agents entry when free agency is closed', async () => {
+    const league = makeTestLeague();
+    const base: React.ComponentProps<typeof TeamPickerModal> = {
+      visible: true,
+      onClose: jest.fn(),
+      playersCount: league.players.length,
+      watchlistCount: 0,
+      sortedTeams: league.teams,
+      userTeamId: league.userTeamId,
+      selectedScope: league.userTeamId,
+      onSelectScope: jest.fn(),
+    };
+    const closed = await render(<TeamPickerModal {...base} showFreeAgents={false} />);
+    expect(screen.queryByText('Free Agents')).toBeNull();
+    await closed.unmount();
+
+    const open = await render(<TeamPickerModal {...base} showFreeAgents />);
+    expect(screen.getByText('Free Agents')).toBeTruthy();
+    await open.unmount();
   });
 });
 

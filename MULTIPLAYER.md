@@ -253,9 +253,10 @@ until 2027-01-27), `league-admin` and hardened `league-clock` were deployed via
 `npm run verify:supabase-security` passed 76/76 on 2026-12-29 after the
 2026-12-29 audit fixes. Still to do: install the new app build on real devices
 for a two-device check, announce the required update to players, and set
-legacy passwords before 2027-01-27. Both Edge bundles were rebuilt locally on
-2026-12-30 (schema v27 migration-on-read + engine fixes) and need redeploy to
-the live project.
+legacy passwords before 2027-01-27. Both Edge Functions were redeployed on 2027-01-01 with the current
+bundles (schema v27 migration-on-read, engine fixes, 2027-01-01 sim and
+trade-model changes): `league-clock` version 26, `league-admin` latest;
+`npm run verify:supabase-security` passed 76/76 after the deploy.
 
 ## Clock container
 

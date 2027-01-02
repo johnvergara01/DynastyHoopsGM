@@ -11,6 +11,7 @@ import {
   FUTURE_DRAFT_YEARS,
   generateDraftClass,
   getTradeableDraftPicks,
+  lockedPickRightsSeasonYear,
   simulateDraft,
   syncDraftOrderWithPicks,
 } from './draft';
@@ -860,10 +861,13 @@ export function* beginOffseasonSteps(
           }
         : // Unsigned free agents carry no contract into the new league year.
           { ...NO_CONTRACT },
-      seasonStats: emptyStats(),
+      // Keep the season that just ended on display through the offseason
+      // (stats and games missed). startNextSeason resets both when the new
+      // season officially starts.
+      seasonStats: { ...p.seasonStats },
       careerStats: updatedCareer,
       awards: updatedAwards,
-      gamesMissed: 0,
+      gamesMissed: p.gamesMissed ?? 0,
     });
   }
 
@@ -1720,6 +1724,9 @@ export function runOffseasonCpuActivity(
   const { maxTrades = 1, tradeChance = 0.5, offerChance = 0.4 } = options;
   const seasonYear = snapshot.league.seasonYear;
   const salaryCap = snapshot.league.salaryCap;
+  // After the lottery draw the upcoming draft's picks cannot gain protections
+  // or swap rights, including from CPU trades and CPU offers.
+  const lockedYear = lockedPickRightsSeasonYear(snapshot);
   let teams = snapshot.teams;
   let players = snapshot.players;
   const initialPicks = snapshot.futurePicks ?? [];
@@ -1740,7 +1747,7 @@ export function runOffseasonCpuActivity(
       snapshot.league.currentGameDay,
       draftPickMarket(working),
       undefined,
-      undefined,
+      lockedYear,
       true
     );
     if (deals.trades.length > 0) {
@@ -1782,7 +1789,7 @@ export function runOffseasonCpuActivity(
       snapshot.league.currentGameDay,
       salaryCap,
       draftPickMarket(working),
-      { avoidPlayerIds, isOffseason: true }
+      { avoidPlayerIds, isOffseason: true, lockedPickRightsSeasonYear: lockedYear }
     );
     if (!offer) continue;
     if (shared) nextOffers = [...nextOffers.filter((o) => o.toTeamId !== targetId), offer];
@@ -1897,6 +1904,7 @@ function fillCpuRostersToMinimum(
           (p) =>
             p.teamId === null &&
             !p.onWaivers &&
+            !(p.injury && p.injury.daysRemaining > 0) &&
             !isTwoWayPlayer(p) &&
             !refusesContract(p) &&
             !isBlockedFromTeam(p, team.id, seasonYear)
@@ -2141,6 +2149,9 @@ export function* startNextSeasonSteps(
         ...p,
         fatigue: 0,
         onWaivers: false,
+        // The new season starts now, so last season's stats come off the display.
+        seasonStats: emptyStats(),
+        gamesMissed: 0,
         seasonStartRatings: { ...p.ratings },
         contract: floored,
       };
@@ -2244,7 +2255,7 @@ export function autoFixUserRoster(snapshot: LeagueSnapshot): LeagueSnapshot {
   for (let guard = 0; guard < 30; guard++) {
     if (players.filter((p) => p.teamId === uid && !isTwoWayPlayer(p)).length >= 13) break;
     const candidates = players
-      .filter((p) => p.teamId === null)
+      .filter((p) => p.teamId === null && !(p.injury && p.injury.daysRemaining > 0))
       .sort((a, b) => b.ratings.overall - a.ratings.overall);
     let signed = false;
     for (const fa of candidates) {

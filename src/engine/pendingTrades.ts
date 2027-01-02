@@ -16,7 +16,12 @@
  *    (user-to-user trades use their own accept/reject flow).
  */
 import { isHumanTeam } from './teamControl';
-import { draftPickAssetError, draftPickMarket, syncDraftOrderWithPicks } from './draft';
+import {
+  draftPickAssetError,
+  draftPickMarket,
+  lockedPickRightsSeasonYear,
+  syncDraftOrderWithPicks,
+} from './draft';
 import { buildTradeContext, evaluateTradeAcceptance, executeTrade } from './gmActions';
 import { getSeasonPhase } from './playoffs';
 import { isPastTradeDeadline } from './schedule';
@@ -115,8 +120,7 @@ export function resolvePendingCpuTrades(snapshot: LeagueSnapshot): PendingTrades
   const deadlineClosed =
     getSeasonPhase(snapshot) !== 'offseason' &&
     isPastTradeDeadline(snapshot.league, snapshot.schedule);
-  const lockedYear =
-    snapshot.offseason?.phase === 'draft' ? snapshot.league.seasonYear + 1 : undefined;
+  const lockedYear = lockedPickRightsSeasonYear(snapshot);
 
   const reject = (offer: PendingCpuTrade, reason: string) => {
     rejected.push({

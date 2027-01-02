@@ -267,6 +267,9 @@ export function submitFreeAgentOffer(
   if (!off) {
     return { ok: false, error: 'The offseason has not started.' };
   }
+  if (off.phase !== 'freeAgency') {
+    return { ok: false, error: 'Free-agent offers open after the draft.' };
+  }
   if (off.freeAgencyDay >= off.freeAgencyDays) {
     return { ok: false, error: 'Free agency is over.' };
   }
@@ -634,7 +637,12 @@ export function simulateFreeAgencyDay(snapshot: LeagueSnapshot): LeagueSnapshot 
   }
 
   let pool = players
-    .filter((p) => p.teamId === null && !p.onWaivers)
+    .filter(
+      (p) =>
+        p.teamId === null &&
+        !p.onWaivers &&
+        !(p.injury && p.injury.daysRemaining > 0)
+    )
     .sort((a, b) => faValue(b) - faValue(a));
 
   // The same free agents are checked by every CPU team on this day: cache their

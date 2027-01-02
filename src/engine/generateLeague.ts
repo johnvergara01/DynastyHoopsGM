@@ -928,9 +928,11 @@ export function generateBellCurvePlayers(
     starters.sort((a, b) => b.ratings.overall - a.ratings.overall);
 
     const ordered = [...starters, ...bench];
+    // Minutes follow the rotation ladder (star-heavy starters, short bench),
+    // matching the CPU lineup optimizer and real NBA minute distribution.
+    const rotationLadder = [42, 40, 38, 36, 34, 18, 13, 9, 6, 4];
     ordered.forEach((p, idx) => {
-      p.rotationMinutes =
-        idx < 5 ? randInt(28, 36) : idx < 10 ? randInt(12, 22) : randInt(0, 10);
+      p.rotationMinutes = idx < rotationLadder.length ? rotationLadder[idx] : randInt(0, 10);
       p.jerseyNumber = ((idx * 7 + t * 13) % 99) + 1;
       p.contract = buildContractForPlayer(p, false, capScale);
     });

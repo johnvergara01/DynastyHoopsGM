@@ -438,6 +438,7 @@ function seededSweeps() {
   const seeds = [20261218, 20261219, 20261220];
   let totalTrades = 0;
   let totalStarTrades = 0;
+  let totalRoleTrades = 0;
   let totalDumps = 0;
   let totalOffers = 0;
   for (const seed of seeds) {
@@ -466,7 +467,14 @@ function seededSweeps() {
       );
       let starMoves = 0;
       for (const name of moved) if (starsBefore.has(name)) starMoves += 1;
+      const roleMoves = moved.size - starMoves;
       totalStarTrades += starMoves;
+      totalRoleTrades += roleMoves;
+      check(
+        `seed ${seed}: at most one star deal per trade window`,
+        starMoves <= 1,
+        `${starMoves} star deals`
+      );
       if (out.trades.length > 0) {
         console.log(`  seed ${seed}: ${out.trades.length} CPU trades (${starMoves} star deals)`);
         for (const line of out.trades.slice(0, 2)) console.log(`    ${line}`);
@@ -517,6 +525,11 @@ function seededSweeps() {
   }
   check('CPU trades still happen', totalTrades > 0, `${totalTrades} trades across ${seeds.length} leagues`);
   check('CPU star trades still happen', totalStarTrades > 0, `${totalStarTrades} star deals`);
+  check(
+    'CPU role-player deals outnumber star deals',
+    totalRoleTrades > totalStarTrades,
+    `${totalRoleTrades} role deals vs ${totalStarTrades} star deals`
+  );
   check('CPU salary-dump trades still happen', totalDumps > 0, `${totalDumps} salary dumps`);
   check('CPU offers still happen', totalOffers > 0, `${totalOffers} offers across ${seeds.length} leagues`);
   console.log(
@@ -530,6 +543,7 @@ function seasonSweep() {
   // seeded seasons so the news-format checks cover all trade flavours.
   const seasonSeeds = [20261218, 20261219, 20261220];
   const seenNews = new Set<string>();
+  const starNames = new Set<string>();
   let completedSeasons = 0;
   for (const seed of seasonSeeds) {
     withSeededRandom(seed, () => {
@@ -540,6 +554,11 @@ function seasonSweep() {
         140_000_000,
         '__none__'
       );
+      for (const p of gen.players) {
+        if (p.ratings.overall >= TRADE_STAR_OVR) {
+          starNames.add(`${p.firstName} ${p.lastName}`);
+        }
+      }
       const snapshot: LeagueSnapshot = {
         league: {
           id: 'trade-sweep',
@@ -575,12 +594,23 @@ function seasonSweep() {
   const talkNews = allNews.filter((t) => /^TRADE TALKS:/.test(t));
   const dumpNews = tradeNews.filter((t) => t.includes(' absorbs '));
   const sellerAddNews = tradeNews.filter((t) => t.includes(' also send '));
+  const swapNews = tradeNews.filter((t) => /^TRADE: .+ sends .+ to .+ for/.test(t));
+  const starNews = tradeNews.filter((t) => {
+    const acquired = t.match(/^TRADE: .+? acquires (.+?) from /);
+    return acquired ? starNames.has(acquired[1]) : false;
+  });
   check(
     'season completes',
     completedSeasons === seasonSeeds.length,
     `${completedSeasons}/${seasonSeeds.length} seasons`
   );
   check('CPU trades land in the news ticker', tradeNews.length > 0, `${tradeNews.length} trades, ${offerNews.length} offers`);
+  check(
+    'CPU star deals stay a minority of trades',
+    starNews.length * 2 <= tradeNews.length,
+    `${starNews.length} of ${tradeNews.length} trades`
+  );
+  check('CPU even swaps land in the news ticker', swapNews.length > 0, `${swapNews.length} swaps`);
   check('trade talks land in the news ticker', talkNews.length > 0, `${talkNews.length} items`);
   check('salary-dump trades land in the news ticker', dumpNews.length > 0, `${dumpNews.length} deals`);
   check('seller add-ons land in the news ticker', sellerAddNews.length > 0, `${sellerAddNews.length} deals`);

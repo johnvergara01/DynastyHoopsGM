@@ -342,6 +342,11 @@ test('offseason actions reject snapshots in the wrong phase', () => {
     'The offseason has not started.'
   );
 
+  // Free-agent offers open only in the free-agency phase.
+  const faNotOpen = 'Free-agent offers open after the draft.';
+  assert.equal(submitFreeAgentOffer(w.begun, w.ids.reSign, 5_000_000, 2).error, faNotOpen);
+  assert.equal(submitFreeAgentOffer(w.advanced, w.ids.reSign, 5_000_000, 2).error, faNotOpen);
+
   // Re-sign phase (advanceToDraft is the valid action that closes this phase).
   assert.equal(advanceToFreeAgency(w.begun).error, wrong);
   assert.equal(startNextSeason(w.begun).error, wrong);
@@ -368,6 +373,7 @@ test('offseason actions reject snapshots in the wrong phase', () => {
   assert.equal(advanceToLottery(lot.data).error, wrong);
   assert.equal(startNextSeason(lot.data).error, wrong);
   assert.equal(draftProspect(lot.data, 'x').error, 'The draft is not in progress.');
+  assert.equal(submitFreeAgentOffer(lot.data, w.ids.reSign, 5_000_000, 2).error, faNotOpen);
 });
 
 // ---------------------------------------------------------------------------
@@ -456,15 +462,16 @@ test('beginOffseason: progresses and ages players, retires by rule, grades goals
   }
   assert.deepEqual(begun.seasonGoals, goalResults);
 
-  // Every survivor aged one year, season stats reset, career stats accumulated,
-  // peak stored, and nobody below the retirement line remains.
+  // Every survivor aged one year, season stats stay on display through the
+  // offseason, career stats accumulated, peak stored, and nobody below the
+  // retirement line remains.
   const beforeById = new Map(season.players.map((p) => [p.id, p]));
   for (const p of begun.players) {
     const before = beforeById.get(p.id);
     assert.ok(before, `${p.id} existed before`);
     assert.equal(p.age, before.age + 1);
-    assert.equal(p.seasonStats.gamesPlayed, 0);
-    assert.equal(p.seasonStats.points, 0);
+    assert.deepEqual(p.seasonStats, before.seasonStats);
+    assert.equal(p.gamesMissed ?? 0, before.gamesMissed ?? 0, `${p.id} games missed stay on display`);
     assert.equal((p.careerStats?.gamesPlayed ?? 0), before.seasonStats.gamesPlayed);
     assert.equal((p.careerStats?.points ?? 0), before.seasonStats.points);
     assert.equal(
@@ -1225,6 +1232,47 @@ test('runOffseasonCpuActivity: runs outside the live draft and keeps the snapsho
   assert.equal(out.players.length, base.players.length);
   assert.equal(out.futurePicks?.length, base.futurePicks?.length);
   assert.equal(out.teams.length, base.teams.length);
+});
+
+test('runOffseasonCpuActivity: lottery-phase CPU deals and offers add no rights to the upcoming draft', () => {
+  const w = getFixture();
+  const lotRes = withSeededRandom(SEED + 24, () => advanceToLottery(w.begun));
+  assert.ok(lotRes.ok && lotRes.data);
+  const base = lotRes.data;
+  const draftYear = base.league.seasonYear + 1;
+  const rightKey = (fp: { id: string; protection?: unknown; swap?: { holderTeamId: string } }) =>
+    `${fp.id}:${JSON.stringify(fp.protection ?? null)}:${fp.swap?.holderTeamId ?? ''}`;
+  const rightsOn = (snap: LeagueSnapshot) =>
+    (snap.futurePicks ?? []).filter(
+      (fp) => fp.seasonYear === draftYear && (fp.protection !== undefined || fp.swap !== undefined)
+    );
+  const baseRights = new Set(rightsOn(base).map(rightKey));
+  for (let i = 0; i < 12; i++) {
+    const out = withSeededRandom(SEED + 200 + i, () =>
+      runOffseasonCpuActivity(base, { maxTrades: 1, tradeChance: 1, offerChance: 1 })
+    );
+    for (const fp of rightsOn(out)) {
+      assert.ok(
+        baseRights.has(rightKey(fp)),
+        `pick ${fp.id} gained a protection or swap right after the lottery`
+      );
+    }
+    const offer = out.pendingTradeOffer;
+    if (offer) {
+      const rightIds = [
+        ...Object.keys(offer.pickProtections ?? {}),
+        ...Object.keys(offer.pickSwaps ?? {}),
+      ];
+      for (const id of rightIds) {
+        const fp = (out.futurePicks ?? []).find((x) => x.id === id);
+        assert.notEqual(
+          fp?.seasonYear,
+          draftYear,
+          'a CPU offer adds rights to a pick in the upcoming draft'
+        );
+      }
+    }
+  }
 });
 
 test('draft preview: the class previewed during the season is the class that gets drafted', () => {
@@ -2386,9 +2434,14 @@ test('startNextSeason: simulates the remaining FA days and resets for the new se
     for (const id of t.startingLineupIds) assert.ok(rosterIds.has(id), `${id} is on ${t.id}`);
   }
 
-  // Every player starts the new season with a fresh start-of-season snapshot.
+  // Every player starts the new season with a fresh start-of-season snapshot
+  // and an empty stats line now that the new season officially starts.
   for (const p of next.players) {
     assert.deepEqual(p.seasonStartRatings, p.ratings, `${p.id} captures start-of-season ratings`);
+    assert.equal(p.seasonStats.gamesPlayed, 0, `${p.id} starts with 0 games played`);
+    assert.equal(p.seasonStats.points, 0, `${p.id} starts with 0 points`);
+    assert.equal(p.seasonStats.minutes, 0, `${p.id} starts with 0 minutes`);
+    assert.equal(p.gamesMissed ?? 0, 0, `${p.id} starts with 0 games missed`);
   }
 
   // New 82-game schedule for 2027.

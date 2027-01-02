@@ -4,7 +4,12 @@
  * Pure functions: snapshot in -> new snapshot out.
  */
 import { isHumanTeam } from './teamControl';
-import { draftPickAssetError, draftPickMarket, syncDraftOrderWithPicks } from './draft';
+import {
+  draftPickAssetError,
+  draftPickMarket,
+  lockedPickRightsSeasonYear,
+  syncDraftOrderWithPicks,
+} from './draft';
 import { executeTrade, validateTrade } from './gmActions';
 import { getSeasonPhase } from './playoffs';
 import { isPastTradeDeadline } from './schedule';
@@ -71,8 +76,7 @@ export function submitUserTrade(
     offer.pickSwaps ?? {}
   );
   if (assetError) return { ok: false, error: assetError };
-  const lockedYear =
-    snapshot.offseason?.phase === 'draft' ? snapshot.league.seasonYear + 1 : undefined;
+  const lockedYear = lockedPickRightsSeasonYear(snapshot);
   const validationError = validateTrade(
     fromTeamId,
     toTeamId,
@@ -181,8 +185,7 @@ export function respondUserTrade(
     offer.pickSwaps ?? {}
   );
   if (assetError) return { ok: false, error: assetError };
-  const lockedYear =
-    snapshot.offseason?.phase === 'draft' ? snapshot.league.seasonYear + 1 : undefined;
+  const lockedYear = lockedPickRightsSeasonYear(snapshot);
   const res = executeTrade(
     offer.fromTeamId,
     offer.toTeamId,

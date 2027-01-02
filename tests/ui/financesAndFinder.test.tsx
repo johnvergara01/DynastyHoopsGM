@@ -53,4 +53,40 @@ describe('Trade Finder position labels', () => {
     await fireEvent.press(screen.getByText('Trade Finder'));
     expect(screen.getAllByText(/\([A-Z]{1,2}, \d+ OVR\)/).length).toBeGreaterThan(0);
   });
+
+  test('shows overall pick numbers in finder pick labels after the lottery', async () => {
+    const { props, snapshot } = renderRoster();
+    const picks2027 = (snapshot.futurePicks ?? []).filter((fp) => fp.seasonYear === 2027);
+    const order = [...picks2027]
+      .sort((a, b) => a.round - b.round || a.originalTeamId.localeCompare(b.originalTeamId))
+      .map((fp, i) => ({
+        pick: i + 1,
+        teamId: fp.ownerTeamId,
+        originalTeamId: fp.originalTeamId,
+        round: fp.round,
+        playerId: null,
+      }));
+    await render(
+      <RosterScreen
+        {...props}
+        draftMarket={{ draftYear: 2027, classStrength: 1, order }}
+      />
+    );
+
+    await fireEvent.press(screen.getByText(/Marcus Reed/));
+    await fireEvent.press(screen.getByLabelText('Player actions'));
+    await fireEvent.press(screen.getByText('Trade Finder'));
+    const allowed = new Set(order.map((slot) => `2027 R${slot.round} #${slot.pick}`));
+    const shown = screen
+      .getAllByText(/2027 R[12] #\d+/)
+      .map((node) => {
+        const children = node.props.children;
+        return Array.isArray(children) ? children.join('') : String(children);
+      })
+      .join(' ')
+      .match(/2027 R[12] #\d+/g) ?? [];
+    expect(shown.length).toBeGreaterThan(0);
+    // Every shown label must match a real slot in the draft order.
+    for (const label of shown) expect(allowed.has(label)).toBe(true);
+  });
 });

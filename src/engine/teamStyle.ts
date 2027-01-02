@@ -226,26 +226,26 @@ export interface StyleDetails {
 export const OFF_STYLE_DETAILS: Record<OffStyle, StyleDetails> = {
   'pace-space': {
     label: 'Pace & Space',
-    pros: 'Highest tempo, extra possessions, and boosted 3PT/rim volume',
-    cons: 'More turnovers and worse transition defense; needs 3PT shooters and young legs',
+    pros: 'Fastest pace, most transition chances, and the most 3PT shots; make bonus grows with pace and 3PT shooting',
+    cons: 'More turnovers, fewer offensive rebounds, and weaker transition defense; needs pace and shooting',
     idealFor: 'Fast, high-stamina rosters with strong 3PT shooting',
   },
   motion: {
     label: 'Motion Offense',
-    pros: 'Highest pass rate (1.25x); scales shot quality with team Offense IQ',
-    cons: 'Needs high IQ to thrive; Switch Everything disrupts ball movement',
+    pros: 'Most assists and player movement (cuts, off-screens, handoffs); shot quality grows with team Offense IQ and passing',
+    cons: 'Needs high IQ and passing; takes few isolation shots, and Switch Everything disrupts it',
     idealFor: 'High-IQ, strong-passing lineups',
   },
   pnr: {
     label: 'Pick & Roll',
-    pros: 'Low-IQ friendly; hunts weak defenders with balanced pace and 3PT diet',
-    cons: 'Slightly fewer assists; high-IQ defenses read the action',
+    pros: 'Most pick-and-roll plays and a strong roll game; fewest turnovers; scales with ball handling and finishing',
+    cons: 'Fewer assists and offensive rebounds; high-IQ defenses read the action',
     idealFor: 'Strong ball handlers, interior finishers, and shooters',
   },
   heliocentric: {
     label: 'Heliocentric',
-    pros: 'Funnels creation to your top ball handler with a 3PT-heavy kickout diet',
-    cons: 'Slowest pace; drains star stamina and is vulnerable to Blitz/Trap',
+    pros: 'Funnels creation to your top ball handler; most isolation plays and spot-up kickouts; bonus when one star stands out',
+    cons: 'Slowest pace, more turnovers, and fewer assists; vulnerable to Blitz / Trap',
     idealFor: 'One elite creator surrounded by shooters and finishers',
   },
 };
@@ -253,26 +253,26 @@ export const OFF_STYLE_DETAILS: Record<OffStyle, StyleDetails> = {
 export const DEF_STYLE_DETAILS: Record<DefensiveSchemeStyle, StyleDetails> = {
   switch: {
     label: 'Switch Everything',
-    pros: 'Denies 3PT efficiency and counters Motion Offense',
-    cons: 'Vulnerable to mismatch hunting; gives up extra offensive rebounds',
+    pros: 'Versatile defenders cut 3PT and paint FG%; counters Motion Offense',
+    cons: 'Forces few turnovers, gives up extra offensive rebounds, and one-way defenders get exposed',
     idealFor: 'Versatile defenders strong on both the perimeter and interior',
   },
   drop: {
     label: 'Drop Coverage',
-    pros: 'Protects the paint and rim against inside and close-range shots',
-    cons: 'Concedes perimeter space and higher 3PT efficiency',
+    pros: 'Strong rim protectors cut inside and close-range FG% and protect the paint',
+    cons: 'Concedes more 3PT shots and higher 3PT efficiency, more with weak perimeter defenders',
     idealFor: 'Teams with strong interior defenders and shot blockers',
   },
   blitz: {
     label: 'Blitz / Trap',
-    pros: 'Forces extra turnovers and steals; counters Heliocentric stars',
-    cons: 'Leaves the paint open; strong passers punish the weak side',
+    pros: 'Forces extra turnovers and steals; adds star pressure against Heliocentric offenses',
+    cons: 'Gives up paint shots and paint FG%; strong passers beat the trap',
     idealFor: 'High-steal, fast perimeter defenders',
   },
   zone: {
     label: 'Zone',
-    pros: 'Protects the paint and blends ratings to hide weak individual defenders',
-    cons: 'Concedes 3PT volume/efficiency, offensive boards, and high-IQ attacks',
+    pros: 'Protects the paint and blunts post-ups; masks weak interior defenders',
+    cons: 'Concedes 3PT shots and 3PT%, extra offensive rebounds, and forces few turnovers; high-IQ passers pick it apart',
     idealFor: 'Rosters hiding weak interior defenders',
   },
 };
@@ -292,10 +292,14 @@ export const DEF_STYLE_LABELS: Record<DefensiveSchemeStyle, string> = {
 };
 
 export const OFF_PRESETS: Record<OffStyle, { pace: number; threePointRate: number }> = {
-  'pace-space': { pace: 76, threePointRate: 74 },
-  'motion': { pace: 62, threePointRate: 60 },
-  'pnr': { pace: 64, threePointRate: 52 },
-  'heliocentric': { pace: 58, threePointRate: 60 },
+  // Dials reflect the real 2024-25 team examples: fast 3-heavy pace-and-space
+  // (CHI 102.8 pace, 45.7% of shots from 3), above-average 3PA for motion
+  // (GSW 46.9%), a slightly above-average 3PA rate for PnR (IND 40.1%), and
+  // below-average 3PA for heliocentric (LAC 38.7%, DAL 38.9% vs 42.1% league).
+  'pace-space': { pace: 81, threePointRate: 73 },
+  motion: { pace: 63, threePointRate: 63 },
+  pnr: { pace: 68, threePointRate: 58 },
+  heliocentric: { pace: 53, threePointRate: 52 },
 };
 
 export const DEF_PRESETS: Record<DefensiveSchemeStyle, { scheme: number }> = {
@@ -319,11 +323,27 @@ export function strategyForStyles(
   };
 }
 
+/**
+ * Preset dial values from before the 2024-25 style retune. Saves that only
+ * carry dials and match an old preset keep their original style identity.
+ */
+const LEGACY_OFF_PRESETS: Array<{ pace: number; threePointRate: number; offStyle: OffStyle }> = [
+  { pace: 76, threePointRate: 74, offStyle: 'pace-space' },
+  { pace: 62, threePointRate: 60, offStyle: 'motion' },
+  { pace: 64, threePointRate: 52, offStyle: 'pnr' },
+  { pace: 58, threePointRate: 60, offStyle: 'heliocentric' },
+];
+
 /** Team's offensive identity — explicit offStyle wins, else nearest preset. */
 export function offStyleOf(s: TeamStrategy | undefined): OffStyle {
-  if (s?.offStyle) return s.offStyle;
+  if (!s) return 'pnr';
+  if (s.offStyle) return s.offStyle;
   const pace = s?.pace ?? 50;
   const three = s?.threePointRate ?? 50;
+  const legacy = LEGACY_OFF_PRESETS.find(
+    (p) => p.pace === pace && p.threePointRate === three
+  );
+  if (legacy) return legacy.offStyle;
   let best: OffStyle = 'motion';
   let bestDist = Infinity;
   for (const key of Object.keys(OFF_PRESETS) as OffStyle[]) {
@@ -385,40 +405,57 @@ export function suggestedStrategy(
   const versF = minDefF * 0.65 + ((perDF + intDF) / 2) * 0.35;
   const rimF = 0.5 * intDF + 0.5 * blkF;
 
+  // Offense scores are expected margin points from the 60-roster calibration:
+  // the fitted engine boost is converted at 85 points per make-multiplier unit,
+  // and the intercept is each style's measured structural margin at zero fit.
+  // The 150-game paired fit test checks that the suggested offense beats the
+  // other three styles for each suggested roster group.
+  const pnrFit = 0.45 * (hdlF - 0.45) + 0.55 * (intOF - 0.57) + 0.3 * (perOF - 0.46);
+  const paceFitScore =
+    0.5 * (spdF - 0.47) +
+    0.3 * (stmF - 0.51) +
+    0.7 * (perOF - 0.46) -
+    0.25 * (intOF - 0.57);
+  const motionFitScore =
+    0.34 * (offIqF - 0.51) + 0.55 * (passF - 0.49) + 0.06 * (perOF - 0.46);
+  const helioFitScore =
+    (p.starGap - 14) * 0.013 +
+    (p.topOffenseGap - 14) * 0.006 +
+    0.25 * (perOF - 0.46) +
+    0.15 * (intOF - 0.57) +
+    0.15 * (hdlF - 0.45);
   const offScores: Record<OffStyle, number> = {
-    pnr: -0.015 + hdlF * 0.36 + intOF * 0.4 + perOF * 0.24,
-    'pace-space':
-      0.09 + spdF * 0.45 + stmF * 0.3 + (perOF - intOF) * 0.35 + perOF * 0.15,
-    motion: -0.025 + offIqF * 0.47 + passF * 0.45 + perOF * 0.08,
-    heliocentric: 0.025 + starF * 0.6 + hdlF * 0.2 + (1 - passF) * 0.18,
+    pnr: -0.56 + 114.4 * pnrFit,
+    'pace-space': -0.095 + 128.7 * paceFitScore,
+    motion: 0.76 + 66.9 * motionFitScore,
+    heliocentric: 0.684 + 67.12 * helioFitScore,
   };
 
-  // Defense scores are calibrated to a 240-roster paired sample (8 leagues,
-  // 80 games per roster per defense, 120 held-out rosters for validation)
-  // after the named-defense sim rebalance: slopes are the measured fit
-  // signals and bases are re-centered scheme values so all four identities
-  // stay reachable. Switch: versatile two-way defenders; Drop: rim protection
-  // (interior defense + blocks); Blitz: steals; Zone: hides weak rim
-  // protection, so it scores inversely with blocks.
+  // Defense scores use fitted margin effects from the 60-roster calibration and
+  // are checked by the 150-game paired fit test: switch rewards versatile
+  // two-way defenders; drop rewards rim protection (interior defense + blocks)
+  // and penalizes high perimeter versatility; blitz rewards steals; zone hides
+  // weak interior defense, so it scores inversely with interior defense.
+  const blitzFactor = clamp(1 + 100 * (stlF - 0.542), 0.15, 8);
   const defScores: Record<DefensiveSchemeStyle, number> = {
-    switch: 0.015 + (versF - 0.485) * 22.5,
-    drop: 0.07 + (rimF - 0.458) * 24.6,
-    blitz: -0.03 + (stlF - 0.539) * 11.1,
-    zone: -0.35 - (blkF - 0.457) * 11.4,
+    switch: 0.2 + (versF - 0.484) * 36,
+    drop: -0.2 + (rimF - 0.459) * 60 - (versF - 0.48) * 15,
+    blitz: (blitzFactor - 3) * 0.5,
+    zone: -0.15 - (intDF - 0.456) * 24,
   };
   if (opponent) {
     const enemyOff = offStyleOf(opponent.strategy);
     const enemyDef = defStyleOf({ strategy: opponent.strategy });
     const enemy = opponent.profile;
     // Small matchup adjustments reflect the counters used by the game model.
-    if (enemyDef === 'switch') offScores.motion -= 0.05;
-    if (enemyDef === 'blitz') offScores.motion += 0.04 * passF;
-    if (enemyDef === 'zone') offScores.motion += 0.03 * offIqF;
-    if (enemyDef === 'drop') offScores['pace-space'] += 0.03 * perOF;
-    if (enemyOff === 'motion') defScores.switch += 0.05;
-    if (enemyOff === 'heliocentric') defScores.blitz += 0.05 * stlF;
-    if (enemyOff === 'pnr') defScores.drop += 0.03 * rimF;
-    if (enemy.perimeterOff > enemy.interiorOff + 5) defScores.zone -= 0.03;
+    if (enemyDef === 'switch') offScores.motion -= 3;
+    if (enemyDef === 'blitz') offScores.motion += 2.5 * passF;
+    if (enemyDef === 'zone') offScores.motion += 2 * offIqF;
+    if (enemyDef === 'drop') offScores['pace-space'] += 2 * perOF;
+    if (enemyOff === 'motion') defScores.switch += 1.5;
+    if (enemyOff === 'heliocentric') defScores.blitz += 2 * stlF;
+    if (enemyOff === 'pnr') defScores.drop += 1.5 * rimF;
+    if (enemy.perimeterOff > enemy.interiorOff + 5) defScores.zone -= 1;
   }
   const argmax = <K extends string>(scores: Record<K, number>): K =>
     (Object.keys(scores) as K[]).reduce((a, b) => (scores[b] > scores[a] ? b : a));

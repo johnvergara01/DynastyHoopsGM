@@ -331,6 +331,24 @@ test('signFreeAgent: rejects invalid targets and full rosters; signs a priced de
   assert.equal(JSON.stringify({ players, teams }), before);
 });
 
+test('signFreeAgent: injured free agents cannot be signed until they recover', () => {
+  const teams: Team[] = [makeTeam('AA'), makeTeam('BB')];
+  const hurt: Player = {
+    ...makePlayer({ id: 'hurt', teamId: null, pos: 'SG', ovr: 75, age: 27, salaryM: 0, years: 0 }),
+    injury: { description: 'Sore ankle', daysRemaining: 3, seasonEnding: false },
+  };
+  const players: Player[] = [...makeRoster('AA', 10), hurt];
+
+  const blocked = signFreeAgent('hurt', 'AA', players, teams, CAP);
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error ?? '', /injured/i);
+
+  // Once the injury clears, the same player can sign.
+  const healed = players.map((p) => (p.id === 'hurt' ? { ...p, injury: null } : p));
+  const ok = signFreeAgent('hurt', 'AA', healed, teams, CAP);
+  assert.ok(ok.ok && ok.data, ok.error);
+});
+
 test('signFreeAgent: over-apron teams can still sign a veteran minimum deal; other deals need an exception', () => {
   // 12 players x $15M = $180M: over 115% of the $140M cap ($161M).
   const players: Player[] = [

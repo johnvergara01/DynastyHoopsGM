@@ -29,6 +29,7 @@ import {
   getContractLengthPreference,
   getTeamDirection,
   MIN_ROSTER_SIZE,
+  TRADE_STAR_OVR,
   validateTrade,
 } from '../src/engine/gmActions';
 import type { FutureDraftPick, Player, Position, Team } from '../src/engine/types';
@@ -976,4 +977,51 @@ test('runCpuTrades: CPU three-team deals are legal, keep rosters valid and never
   }
   assert.ok(totalTrades > 0, 'expected CPU trades');
   assert.ok(threeTeamDeals > 0, 'expected at least one CPU three-team deal across 40 seeds');
+});
+
+// ---------------------------------------------------------------------------
+// CPU trade market mix
+// ---------------------------------------------------------------------------
+
+test('runCpuTrades: star deals are occasional (one per call) and role players drive the market', () => {
+  const w = buildCpuWorld(103);
+  const pristine = cloneTradeWorld(w);
+  let totalTrades = 0;
+  let starDeals = 0;
+  let roleDeals = 0;
+  let maxStarPerCall = 0;
+
+  for (let seed = 1; seed <= 40; seed++) {
+    const world = cloneTradeWorld(w);
+    const out = withSeededRandom(seed, () =>
+      runCpuTrades(world.teams, world.players, world.futurePicks, w.userTeamId, 2026, 2, CAP)
+    );
+    totalTrades += out.trades.length;
+    let starsThisCall = 0;
+    for (const line of out.trades) {
+      const acquired = line.match(/^TRADE: .+? acquires (.+?) from /);
+      if (!acquired) continue;
+      const player = world.players.find(
+        (x) => `${x.firstName} ${x.lastName}` === acquired[1]
+      );
+      assert.ok(player, `acquired player ${acquired[1]} exists`);
+      if (player.ratings.overall >= TRADE_STAR_OVR) {
+        starDeals += 1;
+        starsThisCall += 1;
+      } else {
+        roleDeals += 1;
+      }
+    }
+    maxStarPerCall = Math.max(maxStarPerCall, starsThisCall);
+    assert.deepEqual(world, pristine, 'inputs are not mutated');
+  }
+
+  assert.ok(totalTrades > 0, 'expected CPU trades');
+  assert.ok(roleDeals > 0, 'expected role-player deals');
+  assert.ok(starDeals > 0, 'expected at least one star deal across 40 seeds');
+  assert.ok(
+    roleDeals > starDeals,
+    `role deals (${roleDeals}) should outnumber star deals (${starDeals})`
+  );
+  assert.ok(maxStarPerCall <= 1, `at most one star deal per call, got ${maxStarPerCall}`);
 });

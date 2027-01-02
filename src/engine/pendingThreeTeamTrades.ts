@@ -1,5 +1,10 @@
 import { isHumanTeam } from './teamControl';
-import { draftPickAssetError, draftPickMarket, syncDraftOrderWithPicks } from './draft';
+import {
+  draftPickAssetError,
+  draftPickMarket,
+  lockedPickRightsSeasonYear,
+  syncDraftOrderWithPicks,
+} from './draft';
 import { getSeasonPhase } from './playoffs';
 import { isPastTradeDeadline } from './schedule';
 import { executeThreeTeamTrade, validateThreeTeamTrade, type ThreeTeamTradeInput } from './threeTeamTrades';
@@ -16,8 +21,7 @@ const hasStalePicks = (s: LeagueSnapshot, offer: PendingThreeTeamTrade) => {
   );
 };
 
-const lockedYearOf = (s: LeagueSnapshot): number | undefined =>
-  s.offseason?.phase === 'draft' ? s.league.seasonYear + 1 : undefined;
+const lockedYearOf = (s: LeagueSnapshot): number | undefined => lockedPickRightsSeasonYear(s);
 
 export function submitThreeTeamProposal(
   s: LeagueSnapshot, input: ThreeTeamTradeInput, id: string, submittedAt: string

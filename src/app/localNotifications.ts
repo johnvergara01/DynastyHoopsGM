@@ -55,6 +55,11 @@ async function cancelScheduled(): Promise<void> {
   }
 }
 
+/** A sim reminder is only useful when a local league sims while the player is away. */
+export function simReminderEnabled(isLocal: boolean, autoSimWhileAway: boolean): boolean {
+  return isLocal && autoSimWhileAway;
+}
+
 /**
  * Reconciles the pending sim reminder with the current league state. Call
  * after the snapshot or the auto-sim setting changes; it is cheap when

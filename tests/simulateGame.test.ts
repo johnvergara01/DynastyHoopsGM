@@ -18,9 +18,11 @@ import assert from 'node:assert/strict';
 import {
   HOME_COURT_EDGE_MAX,
   homeCourtEdgeFor,
+  setGlobalSimDiagnostics,
   simulateGame,
   type GameSimulationResult,
 } from '../src/engine/simulateGame';
+import { PLAY_TYPES } from '../src/engine/simulation/playTypes';
 import { MIN_PLAYABLE_ROSTER, simulateCurrentGameDay } from '../src/engine/schedule';
 import type {
   DefensiveSchemeStyle,
@@ -356,6 +358,64 @@ test('injury events reference roster players and carry a positive days-out value
   );
 });
 
+test('injured rotation players are replaced by healthy bench players and team minutes stay at 240', () => {
+  const rotation = [36, 34, 32, 30, 28, 22, 18, 14, 12, 10, 4, 0];
+  const build = (teamId: string, injured: Set<string>): Player[] =>
+    rotation.map((minutes, i) => {
+      const p = makePlayer({
+        id: `${teamId.toLowerCase()}-p${i + 1}`,
+        teamId,
+        pos: POSITIONS[i % POSITIONS.length],
+        ovr: 82 - i,
+        age: 25,
+        durability: 80,
+        jersey: i + 1,
+      });
+      return {
+        ...p,
+        rotationMinutes: minutes,
+        injury: injured.has(p.id)
+          ? { description: 'Ankle Sprain', daysRemaining: 5 }
+          : null,
+      };
+    });
+
+  for (const injured of [['hom-p1'], ['hom-p1', 'hom-p2', 'hom-p3', 'hom-p4']]) {
+    const idSet = new Set(injured);
+    let benchMinutes = 0;
+    let starReplacementMinutes = 0;
+    for (let seed = 1; seed <= 20; seed++) {
+      const homeTeam = makeTeam('HOM', { city: 'Home', name: 'Town' });
+      const awayTeam = makeTeam('AWY', { city: 'Away', name: 'Town' });
+      const homeRoster = build('HOM', idSet);
+      const awayRoster = build('AWY', new Set());
+      const healthyHome = [...homeRoster]
+        .filter((p) => !p.injury)
+        .sort((a, b) => b.rotationMinutes - a.rotationMinutes);
+      homeTeam.startingLineupIds = healthyHome.slice(0, 5).map((p) => p.id);
+      awayTeam.startingLineupIds = awayRoster.slice(0, 5).map((p) => p.id);
+      const m = { homeTeam, awayTeam, homeRoster, awayRoster };
+      const sim = withSeededRandom(seed, () =>
+        simulateGame(homeTeam, awayTeam, homeRoster, awayRoster)
+      );
+      checkGame(sim, m);
+      for (const id of injured) {
+        assert.equal(sim.boxScores[id].minutes, 0, `${id} must not play`);
+      }
+      benchMinutes += sim.boxScores['hom-p11'].minutes + sim.boxScores['hom-p12'].minutes;
+      starReplacementMinutes += sim.boxScores['hom-p5'].minutes;
+    }
+    assert.ok(
+      benchMinutes / 20 >= 16,
+      `${injured.length} injuries: bench averages ${(benchMinutes / 20).toFixed(1)} minutes`
+    );
+    assert.ok(
+      starReplacementMinutes / 20 <= 44,
+      `${injured.length} injuries: top healthy player averages ${(starReplacementMinutes / 20).toFixed(1)} minutes`
+    );
+  }
+});
+
 test('a team with fewer than five players forfeits in simulateCurrentGameDay', () => {
   const build = (homeSize: number, awaySize: number) => {
     const homeTeam = makeTeam('HOM', { city: 'Home', name: 'Town' });
@@ -485,4 +545,149 @@ test('assisted baskets, reach-in fouls and team rebounds appear and keep the box
   assert.ok(teamRebounds > 0, 'team rebounds occur');
   assert.ok(assists > 0, 'assists are credited');
   assert.ok(assists >= 0.35 * madeShots, `assisted share ${(assists / madeShots).toFixed(2)}`);
+});
+
+test('offensive fouls and free-throw rebounds occur and keep the box score coherent', () => {
+  let offensiveFouls = 0;
+  let ftRebounds = 0;
+  let totalTurnovers = 0;
+  let games = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const m = makeMatchup();
+    const sim = withSeededRandom(seed, () =>
+      simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster)
+    );
+    checkGame(sim, m);
+    games++;
+    offensiveFouls += sim.playByPlay.filter((line) => line.includes('offensive foul')).length;
+    ftRebounds += sim.playByPlay.filter(
+      (line) =>
+        line.includes('rebounds the missed free throw') ||
+        line.includes('offensive rebound on the missed free throw')
+    ).length;
+    for (const box of Object.values(sim.boxScores)) {
+      totalTurnovers += box.turnovers;
+      assert.ok((box.fouls ?? 0) <= 6, `${box.playerId}: fouls ${box.fouls}`);
+    }
+  }
+  assert.ok(offensiveFouls > 0, 'offensive fouls occur');
+  assert.ok(ftRebounds > 0, 'missed final free throws are rebounded');
+  const tovPerTeam = totalTurnovers / (games * 2);
+  assert.ok(tovPerTeam > 8 && tovPerTeam < 19, `turnovers per team ${tovPerTeam.toFixed(1)}`);
+});
+
+test('chain-of-events diagnostics cover plays, zones and shot quality', () => {
+  const aggregate = {
+    plays: 0,
+    fga: 0,
+    transition: 0,
+    types: new Set<string>(),
+  };
+  try {
+    setGlobalSimDiagnostics(true);
+    for (let seed = 1; seed <= 6; seed++) {
+      const m = makeMatchup();
+      const sim = withSeededRandom(seed, () =>
+        simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster)
+      );
+      checkGame(sim, m);
+      assert.ok(sim.diagnostics, 'diagnostics are attached when the script hook is on');
+      for (const team of [sim.diagnostics.home, sim.diagnostics.away]) {
+        assert.ok(team.playTypes, 'play-type lines exist');
+        assert.ok(team.quality, 'quality buckets exist');
+        let plays = 0;
+        let fga = 0;
+        let fgm = 0;
+        let points = 0;
+        for (const [type, line] of Object.entries(team.playTypes)) {
+          assert.ok((PLAY_TYPES as string[]).includes(type), `${type} is a known play type`);
+          assert.ok(line.plays >= 0 && line.fga >= 0 && line.fgm <= line.fga);
+          assert.ok(line.turnovers >= 0 && line.foulsDrawn >= 0 && line.points >= 0);
+          plays += line.plays;
+          fga += line.fga;
+          fgm += line.fgm;
+          points += line.points;
+          aggregate.types.add(type);
+        }
+        const zoneFga = Object.values(team.shotZones).reduce((sum, z) => sum + z.fga, 0);
+        const zoneFgm = Object.values(team.shotZones).reduce((sum, z) => sum + z.fgm, 0);
+        const q = team.quality;
+        assert.ok(plays > 50, `plays ${plays}`);
+        assert.equal(zoneFga, fga, 'zone attempts match play-type attempts');
+        assert.equal(zoneFgm, fgm, 'zone makes match play-type makes');
+        assert.equal(q.count, fga, 'quality buckets cover every attempt');
+        assert.equal(q.lowFga + q.midFga + q.highFga, q.count, 'bucket attempts add up');
+        assert.ok(q.lowFgm <= q.lowFga && q.midFgm <= q.midFga && q.highFgm <= q.highFga);
+        assert.ok(q.sum >= q.count * 0.05 && q.sum <= q.count * 0.95, 'mean quality is in bounds');
+        assert.ok(points > 0, 'play types score points');
+        assert.ok((team.transitionPlays ?? 0) > 0, 'transition plays occur');
+        aggregate.plays += plays;
+        aggregate.fga += fga;
+        aggregate.transition += team.transitionPlays ?? 0;
+      }
+    }
+  } finally {
+    setGlobalSimDiagnostics(false);
+  }
+  const share = aggregate.transition / aggregate.plays;
+  assert.ok(aggregate.types.size >= 8, `distinct play types used: ${aggregate.types.size}`);
+  assert.ok(share > 0.08 && share < 0.35, `transition share ${share.toFixed(3)}`);
+
+  // The hook is opt-in: a plain call carries no diagnostics.
+  const m = makeMatchup();
+  const plain = withSeededRandom(1, () =>
+    simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster)
+  );
+  assert.equal(plain.diagnostics, undefined);
+});
+
+test('playoff mode slows the game and lowers free-throw shooting', () => {
+  const games = 30;
+  let regularPoss = 0;
+  let playoffPoss = 0;
+  let regularFtPct = 0;
+  let playoffFtPct = 0;
+  let regularFta = 0;
+  let playoffFta = 0;
+  let changed = 0;
+  for (let seed = 1; seed <= games; seed++) {
+    const m = makeMatchup();
+    const reg = withSeededRandom(seed, () =>
+      simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster)
+    );
+    const post = withSeededRandom(seed, () =>
+      simulateGame(
+        m.homeTeam,
+        m.awayTeam,
+        m.homeRoster,
+        m.awayRoster,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true
+      )
+    );
+    checkGame(reg, m);
+    checkGame(post, m);
+    if (reg.homeScore !== post.homeScore || reg.awayScore !== post.awayScore) changed++;
+    regularPoss += reg.possessions;
+    playoffPoss += post.possessions;
+    for (const [sim, addFt] of [
+      [reg, (att: number, made: number) => { regularFta += att; regularFtPct += made; }],
+      [post, (att: number, made: number) => { playoffFta += att; playoffFtPct += made; }],
+    ] as const) {
+      for (const box of Object.values(sim.boxScores)) {
+        if (box.teamId !== 'HOM' && box.teamId !== 'AWY') continue;
+        addFt(box.ftAttempted, box.ftMade);
+      }
+    }
+  }
+  assert.ok(changed > 0, 'playoff mode changes game results');
+  assert.ok(playoffPoss < regularPoss, `possessions ${playoffPoss} vs ${regularPoss}`);
+  assert.ok(regularFta > 500 && playoffFta > 500, 'enough free throws to compare');
+  assert.ok(
+    playoffFtPct / playoffFta < regularFtPct / regularFta - 0.01,
+    `FT% ${(playoffFtPct / playoffFta).toFixed(3)} vs ${(regularFtPct / regularFta).toFixed(3)}`
+  );
 });

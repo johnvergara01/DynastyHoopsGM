@@ -43,6 +43,8 @@ import {
 } from '../engine/training';
 import { countTwoWayPlayers, MAX_TWO_WAY_PLAYERS } from '../engine/twoWay';
 import { standardRosterCount } from '../engine/twoWayRules';
+import { pickNumberSuffix, pickSlotLabel } from '../utils/pickLabels';
+import { formatProtection } from './trade/tradeModel';
 import type { TradeFinderPackage } from '../engine/gmActions';
 import { findThreeTeamPackages } from '../engine/threeTeamTrades';
 import type { ThreeTeamTradeFinderPackage } from '../engine/threeTeamTrades';
@@ -137,6 +139,12 @@ interface RosterScreenProps {
   onTradeForPlayer?: (player: Player) => void;
   futurePicks?: FutureDraftPick[];
   seasonYear?: number;
+  /** Draft market (final pick order after the lottery) for pick numbers. */
+  draftMarket?: import('../engine/types').DraftPickMarket | null;
+  /** Offseason: the stats shown are from the season that just ended. */
+  isOffseason?: boolean;
+  /** Offseason free agency is open (after the draft). In season it is always open. */
+  freeAgencyOpen?: boolean;
   nextOpponentId?: string;
   /** Opens the Trade screen with a Trade Finder package's assets selected. */
   onUseTradePackage?: (pkg: TradeFinderPackage) => void;
@@ -183,6 +191,9 @@ export function RosterScreen({
   onTradeForPlayer,
   futurePicks = [],
   seasonYear = 2026,
+  draftMarket = null,
+  isOffseason = false,
+  freeAgencyOpen = true,
   onUseTradePackage,
   onExecuteThreeTeamTrade,
   onUseThreeTeamTradePackage,
@@ -239,12 +250,18 @@ export function RosterScreen({
     setPrevFocusSignal(focusTeamSignal ?? 0);
     if (
       focusTeamId &&
-      (focusTeamId === 'FREE_AGENTS' || teams.some((team) => team.id === focusTeamId))
+      ((focusTeamId === 'FREE_AGENTS' && freeAgencyOpen) ||
+        teams.some((team) => team.id === focusTeamId))
     ) {
       setSelectedScopeState(focusTeamId);
       // A team jump from search should show the whole roster, not stale filters.
       setFilters(DEFAULT_PLAYER_FILTERS);
     }
+  }
+  // Free agents cannot be offered a contract until free agency opens; leave the
+  // free-agent list if the phase moves on while it is open.
+  if (!freeAgencyOpen && selectedScope === 'FREE_AGENTS') {
+    setSelectedScopeState(userTeamId || teams[0]?.id || 'ALL_PLAYERS');
   }
   const [category, setCategory] = useState<RatingCategory>('all');
   const [sortKey, setSortKey] = useState<SortKey>('overall');
@@ -352,12 +369,8 @@ export function RosterScreen({
       const fp = futurePicks.find((x) => x.id === id);
       if (!fp) return 'pick';
       const prot = protections?.[id] ?? fp.protection;
-      const protLabel = prot
-        ? ` (${prot.lottery ? 'Lottery' : `Top ${prot.topN}`} protected thru ${prot.throughYear}, then ${
-            prot.fallback === 'second' ? '2nd' : '1st'
-          })`
-        : '';
-      return `${fp.seasonYear} R${fp.round}${protLabel}`;
+      const protLabel = prot ? formatProtection(prot) : '';
+      return `${pickSlotLabel(fp, draftMarket)}${protLabel}`;
     });
     return [...playerNames, ...pickNames].join(', ') || 'nothing';
   };
@@ -398,7 +411,10 @@ export function RosterScreen({
         const holder =
           holderId === userTeamId ? 'You' : (teams.find((t) => t.id === holderId)?.abbreviation ?? holderId);
         const original = teams.find((t) => t.id === fp.originalTeamId)?.abbreviation ?? fp.originalTeamId;
-        return `${holder} can swap ${original}'s ${fp.seasonYear} 1st`;
+        return `${holder} can swap ${original}'s ${fp.seasonYear} 1st${pickNumberSuffix(
+          fp,
+          draftMarket
+        )}`;
       })
       .filter(Boolean)
       .join(', ');
@@ -1038,7 +1054,7 @@ export function RosterScreen({
   const cycleTeam = (dir: -1 | 1) => {
     const scopes = [
       ...sortedTeams.map((t) => t.id),
-      'FREE_AGENTS',
+      ...(freeAgencyOpen ? ['FREE_AGENTS'] : []),
       'ALL_PLAYERS',
       'WATCHLIST',
     ];
@@ -1210,19 +1226,21 @@ export function RosterScreen({
             My Team
           </Text>
         </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.chip, selectedScope === 'FREE_AGENTS' && styles.chipActive]}
-          onPress={() => selectScope('FREE_AGENTS')}
-        >
-          <Text
-            style={[
-              styles.chipText,
-              selectedScope === 'FREE_AGENTS' && styles.chipTextActive,
-            ]}
+        {freeAgencyOpen && (
+          <TouchableOpacity
+            style={[styles.chip, selectedScope === 'FREE_AGENTS' && styles.chipActive]}
+            onPress={() => selectScope('FREE_AGENTS')}
           >
-            Free Agents ({freeAgentCount})
-          </Text>
-        </TouchableOpacity>
+            <Text
+              style={[
+                styles.chipText,
+                selectedScope === 'FREE_AGENTS' && styles.chipTextActive,
+              ]}
+            >
+              Free Agents ({freeAgentCount})
+            </Text>
+          </TouchableOpacity>
+        )}
         <TouchableOpacity
           style={[styles.chip, selectedScope === 'ALL_PLAYERS' && styles.chipActive]}
           onPress={() => selectScope('ALL_PLAYERS')}
@@ -1671,6 +1689,7 @@ export function RosterScreen({
         userTeamId={userTeamId}
         selectedScope={selectedScope}
         onSelectScope={selectScope}
+        showFreeAgents={freeAgencyOpen}
       />
 
       {/* Player filters — edits stay in a draft until Apply or close */}
@@ -1700,6 +1719,8 @@ export function RosterScreen({
           totalRotationMinutes={totalRotationMinutes}
           playoffs={playoffs}
           schedule={schedule}
+          isOffseason={isOffseason}
+          freeAgencyOpen={freeAgencyOpen}
           waiverRank={waiverRank}
           watchlistIds={watchlistIds}
           compareIds={compareIds}

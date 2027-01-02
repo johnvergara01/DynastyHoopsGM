@@ -158,6 +158,56 @@ test('playoff injury replacements: one free agent signs with only one team', () 
   assert.equal(inputFa.teamId, null);
 });
 
+test('playoff recovery restores a CPU player\'s rotation and skips a replacement when the injury heals', () => {
+  const { teams, players } = playoffDoubleSignFixture();
+  // Ironclad durability keeps today's simulated game from adding a new
+  // injury that would legitimately trigger a replacement signing.
+  for (const p of players) p.ratings = { ...p.ratings, durability: 99 };
+  const e2p1 = players.find((p) => p.id === 'E2-p1') as Player;
+  const e3p1 = players.find((p) => p.id === 'E3-p1') as Player;
+  e2p1.injury = { description: 'Sore ankle', daysRemaining: 1, seasonEnding: false };
+  e2p1.rotationMinutes = 0;
+  e2p1.ratings = { ...e2p1.ratings, overall: 95 };
+  e3p1.injury = null;
+  const playoffs = createPlayoffState(teams, 2026);
+  const shell = makeSnapshotShell(teams, players, { playoffs });
+  const snap: LeagueSnapshot = {
+    ...shell,
+    userTeamId: 'E1',
+    league: { ...shell.league, currentGameDay: 100 },
+  };
+
+  const out = withSeededRandom(11, () => simulateLeagueDay(snap, false));
+  const after = out.snapshot.players.find((p) => p.id === 'E2-p1') as Player;
+  assert.equal(after.injury, null);
+  assert.equal(after.injuryReturnGames, 2);
+  assert.ok(after.rotationMinutes > 0, 'recovered CPU player gets rotation minutes back');
+  const fa = out.snapshot.players.find((p) => p.id === 'fa-only') as Player;
+  assert.equal(fa.teamId, null, 'no replacement signing on the day the injury heals');
+  assert.ok(
+    !(out.snapshot.news ?? []).some((n) => n.text.includes('playoff injury replacement'))
+  );
+});
+
+test('playoff injury replacements skip free agents who are themselves injured', () => {
+  const { teams, players } = playoffDoubleSignFixture();
+  const fa = players.find((p) => p.id === 'fa-only') as Player;
+  fa.injury = { description: 'Hamstring Strain', daysRemaining: 10, seasonEnding: false };
+  const playoffs = createPlayoffState(teams, 2026);
+  const shell = makeSnapshotShell(teams, players, { playoffs });
+  const snap: LeagueSnapshot = {
+    ...shell,
+    userTeamId: 'E1',
+    league: { ...shell.league, currentGameDay: 100 },
+  };
+
+  const out = withSeededRandom(11, () => simulateLeagueDay(snap, false));
+  assert.equal(out.snapshot.players.find((p) => p.id === 'fa-only')?.teamId, null);
+  assert.ok(
+    !(out.snapshot.news ?? []).some((n) => n.text.includes('playoff injury replacement'))
+  );
+});
+
 // ---------------------------------------------------------------------------
 // Free-agency news explanations
 // ---------------------------------------------------------------------------

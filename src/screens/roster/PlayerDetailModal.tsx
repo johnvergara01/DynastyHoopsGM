@@ -50,6 +50,10 @@ interface PlayerDetailModalProps {
   totalRotationMinutes: number;
   playoffs?: PlayoffState | null;
   schedule?: ScheduledGame[];
+  /** Offseason: the stats shown are from the season that just ended. */
+  isOffseason?: boolean;
+  /** Offseason free agency is open (after the draft). */
+  freeAgencyOpen?: boolean;
   waiverRank: number | null;
   watchlistIds: string[];
   compareIds: string[];
@@ -87,6 +91,8 @@ export function PlayerDetailModal({
   totalRotationMinutes,
   playoffs,
   schedule,
+  isOffseason = false,
+  freeAgencyOpen = true,
   waiverRank,
   watchlistIds,
   compareIds,
@@ -303,10 +309,14 @@ export function PlayerDetailModal({
                   );
                 })()}
               </View>
-              <Text style={styles.modalSection}>SEASON AVERAGES</Text>
+              <Text style={styles.modalSection}>
+                {isOffseason ? 'LAST SEASON AVERAGES' : 'SEASON AVERAGES'}
+              </Text>
               {inspectedPlayer.seasonStats.gamesPlayed === 0 ? (
                 <View style={styles.infoBox}>
-                  <Text style={styles.infoText}>No games played yet this season.</Text>
+                  <Text style={styles.infoText}>
+                    {isOffseason ? 'No games played last season.' : 'No games played yet this season.'}
+                  </Text>
                 </View>
               ) : (
               <View style={styles.statGrid}>
@@ -859,7 +869,7 @@ export function PlayerDetailModal({
                         <Text style={styles.signBtnText}>Claim off Waivers</Text>
                       </TouchableOpacity>
                     </>
-                  ) : (
+                  ) : freeAgencyOpen ? (
                     <TouchableOpacity
                       style={[styles.signBtn, styles.signBtnFlat]}
                       onPress={() => {
@@ -877,6 +887,10 @@ export function PlayerDetailModal({
                     >
                       <Text style={styles.signBtnText}>Sign to Roster</Text>
                     </TouchableOpacity>
+                  ) : (
+                    <Text style={styles.noteText}>
+                      Free agency opens after the draft.
+                    </Text>
                   )}
                 </>
               )}

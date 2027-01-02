@@ -232,7 +232,9 @@ export function PlayerGameLog({
                 accessibilityLabel="Recent scoring trend"
               />
             ) : (
-              <Text style={styles.trendEmpty}>Appears as games load</Text>
+              <Text style={styles.trendEmpty}>
+                {trend.points.length === 1 ? 'Needs 2+ games' : 'Appears as games load'}
+              </Text>
             )}
             <Text style={styles.trendValue}>
               {trend.points.length > 0 ? `${avg(trend.points).toFixed(1)} avg` : '—'}
@@ -249,7 +251,9 @@ export function PlayerGameLog({
                 accessibilityLabel="Recent game rating trend"
               />
             ) : (
-              <Text style={styles.trendEmpty}>Appears as games load</Text>
+              <Text style={styles.trendEmpty}>
+                {trend.ratings.length === 1 ? 'Needs 2+ games' : 'Appears as games load'}
+              </Text>
             )}
             <Text style={styles.trendValue}>
               {trend.ratings.length > 0 ? `${avg(trend.ratings).toFixed(1)} avg` : '—'}

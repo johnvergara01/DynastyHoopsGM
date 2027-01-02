@@ -270,7 +270,7 @@ test('coachNudge moves each dial 20% toward the suggestion, is deterministic and
   const before = JSON.stringify(current);
   const nudged = coachNudge(current, suggested);
 
-  assert.equal(nudged.pace, 55);
+  assert.equal(nudged.pace, 56);
   assert.equal(nudged.threePointRate, 55);
   assert.equal(nudged.defensiveScheme, 58);
   assert.equal(nudged.offStyle, 'pace-space');
@@ -280,7 +280,7 @@ test('coachNudge moves each dial 20% toward the suggestion, is deterministic and
 
   // No starting strategy: starts from the neutral 50s and adopts the identities.
   const fresh = coachNudge(undefined, suggested);
-  assert.equal(fresh.pace, 55);
+  assert.equal(fresh.pace, 56);
   assert.equal(fresh.offStyle, 'pace-space');
   assert.equal(fresh.defStyle, 'blitz');
 

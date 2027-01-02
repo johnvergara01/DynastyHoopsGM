@@ -16,6 +16,8 @@ interface TeamPickerModalProps {
   userTeamId: string;
   selectedScope: string;
   onSelectScope: (scope: string) => void;
+  /** Offseason free agency is open. Hidden during re-sign, lottery and draft. */
+  showFreeAgents?: boolean;
 }
 
 /** Jump straight to any franchise, free agency, all players or the watchlist. */
@@ -28,6 +30,7 @@ export function TeamPickerModal({
   userTeamId,
   selectedScope,
   onSelectScope,
+  showFreeAgents = true,
 }: TeamPickerModalProps) {
   const { theme } = useTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -60,25 +63,27 @@ export function TeamPickerModal({
               All Players ({playersCount})
             </Text>
           </TouchableOpacity>
-          <TouchableOpacity
-            style={[
-              styles.teamPickChip,
-              selectedScope === 'FREE_AGENTS' && styles.teamPickChipActive,
-            ]}
-            onPress={() => {
-              onSelectScope('FREE_AGENTS');
-              onClose();
-            }}
-          >
-            <Text
+          {showFreeAgents && (
+            <TouchableOpacity
               style={[
-                styles.teamPickText,
-                selectedScope === 'FREE_AGENTS' && styles.teamPickTextActive,
+                styles.teamPickChip,
+                selectedScope === 'FREE_AGENTS' && styles.teamPickChipActive,
               ]}
+              onPress={() => {
+                onSelectScope('FREE_AGENTS');
+                onClose();
+              }}
             >
-              Free Agents
-            </Text>
-          </TouchableOpacity>
+              <Text
+                style={[
+                  styles.teamPickText,
+                  selectedScope === 'FREE_AGENTS' && styles.teamPickTextActive,
+                ]}
+              >
+                Free Agents
+              </Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity
             style={[
               styles.teamPickChip,

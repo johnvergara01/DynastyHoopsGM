@@ -480,7 +480,17 @@ export function simulatePlayoffDay(
         homeProfile,
         homeTeam
       );
-      const sim = simulateGame(homeSimTeam, awaySimTeam, homeAdjusted, awayAdjusted);
+      const sim = simulateGame(
+        homeSimTeam,
+        awaySimTeam,
+        homeAdjusted,
+        awayAdjusted,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true
+      );
       results[gameId] = sim;
       if (sim.injuries) allInjuries.push(...sim.injuries);
       homeScore = sim.homeScore;

@@ -1,5 +1,23 @@
 import { DefensiveSchemeStyle, Player, Team } from './types';
+import {
+  DefStyleKey,
+  HALF_COURT_PLAY_TYPES,
+  HalfCourtPlayType,
+  halfCourtPlayTypeWeights,
+  judgeShot,
+  OffStyleKey,
+  PLAY_TYPE_LABELS,
+  PLAY_TYPE_ZONE_SHARES,
+  PlayType,
+  PlayTypeContext,
+  PossessionEndKind,
+  shotQualityModifier,
+  ShotZone,
+  transitionChance,
+} from './simulation/playTypes';
+export type { PlayType, ShotZone } from './simulation/playTypes';
 import { chemistrySimModifier, teamChemistryFromRoster } from './morale';
+import { MAX_PLAYER_ROTATION_MINUTES, TEAM_ROTATION_MINUTES } from './rotation';
 import {
   adjustedSkill,
   OffStyle,
@@ -48,6 +66,39 @@ export interface GameInjuryEvent {
   seasonEnding?: boolean;
 }
 
+export interface PlayTypeLine {
+  plays: number;
+  points: number;
+  fga: number;
+  fgm: number;
+  turnovers: number;
+  foulsDrawn: number;
+}
+
+export interface ShotZoneLine {
+  fga: number;
+  fgm: number;
+}
+
+export interface ShotQualityBuckets {
+  count: number;
+  sum: number;
+  sumSq: number;
+  lowFga: number;
+  lowFgm: number;
+  midFga: number;
+  midFgm: number;
+  highFga: number;
+  highFgm: number;
+}
+
+export interface TeamGameDiagnostics {
+  shotZones: Record<ShotZone, ShotZoneLine>;
+  playTypes?: Partial<Record<PlayType, PlayTypeLine>>;
+  quality?: ShotQualityBuckets;
+  transitionPlays?: number;
+}
+
 export interface GameSimulationResult {
   homeTeamId: string;
   awayTeamId: string;
@@ -61,10 +112,56 @@ export interface GameSimulationResult {
   boxScores: Record<string, PlayerBoxScore>;
   playByPlay: string[];
   injuries?: GameInjuryEvent[];
+  /** Optional per-team shot profile for diagnostics (scripts/tests only). */
+  diagnostics?: { home: TeamGameDiagnostics; away: TeamGameDiagnostics };
 }
 
-type ShotZone = 'inside' | 'close' | 'mid' | 'three';
 const SHOT_ZONES: ShotZone[] = ['inside', 'close', 'mid', 'three'];
+
+function emptyShotZones(): Record<ShotZone, ShotZoneLine> {
+  return {
+    inside: { fga: 0, fgm: 0 },
+    close: { fga: 0, fgm: 0 },
+    mid: { fga: 0, fgm: 0 },
+    three: { fga: 0, fgm: 0 },
+  };
+}
+
+function emptyPlayTypes(): Partial<Record<PlayType, PlayTypeLine>> {
+  return {};
+}
+
+function emptyQualityBuckets(): ShotQualityBuckets {
+  return {
+    count: 0,
+    sum: 0,
+    sumSq: 0,
+    lowFga: 0,
+    lowFgm: 0,
+    midFga: 0,
+    midFgm: 0,
+    highFga: 0,
+    highFgm: 0,
+  };
+}
+
+function playTypeEntry(
+  record: Partial<Record<PlayType, PlayTypeLine>>,
+  type: PlayType
+): PlayTypeLine {
+  let line = record[type];
+  if (!line) {
+    line = { plays: 0, points: 0, fga: 0, fgm: 0, turnovers: 0, foulsDrawn: 0 };
+    record[type] = line;
+  }
+  return line;
+}
+
+let collectDiagnosticsGlobally = false;
+/** Script hook: include per-team shot diagnostics in every simulated game. */
+export function setGlobalSimDiagnostics(enabled: boolean): void {
+  collectDiagnosticsGlobally = enabled;
+}
 
 const clamp = (val: number, min: number, max: number) =>
   Math.max(min, Math.min(max, val));
@@ -109,16 +206,16 @@ const MIN_PICK_WEIGHT = 0.0001;
  * one block with the style sweep.
  */
 // Possession model
-const POSSESSION_BASE_PER_TEAM = 98;
+const POSSESSION_BASE_PER_TEAM = 98.7;
 const POSSESSION_RANDOM_SPREAD = 4;
 const POSSESSION_MIN_PER_TEAM = 92;
 const POSSESSION_MAX_PER_TEAM = 106;
 const POSSESSION_SPEED_BASELINE = 78;
-const POSSESSION_SPEED_SHIFT = 0.15;
+const POSSESSION_SPEED_SHIFT = 0.2;
 const PACE_DIAL_MIDPOINT = 50;
 const PACE_FACTOR_WEIGHT = 0.25;
 const POSSESSION_SHARE_BASE = 0.5;
-const POSSESSION_SHARE_EDGE = 0.014;
+const POSSESSION_SHARE_EDGE = 0.002;
 const POSSESSION_SHARE_SCALE = 30;
 const POSSESSION_SHARE_MIN = 0.475;
 const POSSESSION_SHARE_MAX = 0.525;
@@ -132,7 +229,7 @@ const EFFECTIVE_RATING_MAX = 99;
 const FOUL_OUT_COUNT = 6;
 const LINEUP_WEIGHT_MIN = 0.25;
 const LINEUP_DEFICIT_WEIGHT = 2.4;
-const LINEUP_STARTER_BOOST = 4;
+const LINEUP_STARTER_BOOST = 15;
 const LINEUP_FATIGUE_WEIGHT = 0.12;
 const LINEUP_DUPLICATE_POSITION_WEIGHT = 0.35;
 const LINEUP_GARBAGE_TIME_TARGET = 42;
@@ -145,31 +242,26 @@ const CLUTCH_LINEUP_WEIGHT = 0.25;
 const TIMEOUTS_PER_GAME = 7;
 const TIMEOUT_RUN_POINTS = 7;
 const TIMEOUT_FATIGUE_RELIEF = 4;
-// Shot selection
-const SHOT_ZONE_RATING_BASELINE = 50;
-const SHOT_ZONE_PHYSICAL_BASELINE = 75;
-const FINISHING_WEIGHT_EXPONENT = 2.2;
-const CLOSE_RANGE_WEIGHT_EXPONENT = 2.0;
-const MID_RANGE_WEIGHT_EXPONENT = 1.8;
-const THREE_POINT_WEIGHT_EXPONENT = 2.1;
-// Make probability
+// Make probability: zone baselines calibrated to the 2025-26 shot chart
+// (rim 67.1%, paint 44.6%, mid-range 41.7%, three 36.0% before context and
+// scheme modifiers). The quality layer shifts individual shots around these.
 const MAKE_BASELINE_BY_ZONE: Record<ShotZone, number> = {
-  inside: 0.645,
-  close: 0.537,
-  mid: 0.467,
-  three: 0.348,
+  inside: 0.793,
+  close: 0.454,
+  mid: 0.446,
+  three: 0.330,
 };
 const MAKE_PROBABILITY_MIN = 0.18;
-const MAKE_PROBABILITY_MAX = 0.78;
+const MAKE_PROBABILITY_MAX = 0.86;
 const FOUL_TROUBLE_FOULS = 5;
 const FOUL_TROUBLE_FATIGUE = 22;
 const DEFAULT_ZONE_BLEND = 0.5;
 // Rebounds
 const REBOUND_HEIGHT_BASELINE = 70;
 const REBOUND_HEIGHT_WEIGHT = 1.4;
-const REBOUND_WEIGHT_SCALE = 0.36;
+const REBOUND_WEIGHT_SCALE = 0.356;
 // Stronger rebounders draw a bigger share of their team's boards.
-const REBOUND_SELECT_EXPONENT = 3.2;
+const REBOUND_SELECT_EXPONENT = 3.6;
 const MIN_OFFENSIVE_REBOUND_WEIGHT = 2;
 const MIN_DEFENSIVE_REBOUND_WEIGHT = 4;
 // Game flow
@@ -215,18 +307,32 @@ const FATIGUE_HUSTLE_WEIGHT = 0.35;
 const FATIGUE_RECOVERY_BASE = 0.35;
 const FATIGUE_RECOVERY_STAMINA_WEIGHT = 0.25;
 // Turnovers, passing and ball handlers
-const BASE_TURNOVER_PROB = 0.125;
+const BASE_TURNOVER_PROB = 0.133;
+// Offensive foul (charge or illegal screen) on the ball handler: a turnover
+// and a personal foul on the offense. It never sends the defense to the line
+// and does not count as a defensive team foul. BASE_TURNOVER_PROB is lowered
+// by the same share so total turnovers per game stay near the same level.
+const OFFENSIVE_FOUL_PROB = 0.012;
+const OFFENSIVE_FOUL_IQ_BASELINE = 70;
+const OFFENSIVE_FOUL_IQ_WEIGHT = 0.0002;
+const OFFENSIVE_FOUL_PROB_MIN = 0.008;
+const OFFENSIVE_FOUL_PROB_MAX = 0.04;
 const TURNOVER_RATING_WEIGHT = 0.002;
 const TURNOVER_PROB_MIN = 0.055;
 const TURNOVER_PROB_MAX = 0.28;
-const STEAL_ON_TURNOVER_PROB = 0.62;
+const STEAL_ON_TURNOVER_PROB = 0.64;
 const HANDLER_HANDLE_WEIGHT = 0.35;
 const HANDLER_PASS_WEIGHT = 0.45;
 const HANDLER_GRAVITY_WEIGHT = 0.2;
+// Extra handler concentration on high-gravity scorers (x (gravity/70)^1.5).
+const HANDLER_GRAVITY_FACTOR = 2.2;
 const DEFENDER_PERIMETER_WEIGHT = 0.6;
 const DEFENDER_STEAL_WEIGHT = 0.4;
 const HELIOCENTRIC_HANDLER_BASE = 40;
-const HELIOCENTRIC_HANDLER_EXPONENT = 1.4;
+// Real heliocentric stars (Luka, Harden) take ~26-30% of team shots. The
+// exponent and feature boost keep one creator on the ball far more often than
+// the gravity-based handler pick of other styles.
+const HELIOCENTRIC_HANDLER_EXPONENT = 2.6;
 const HELIOCENTRIC_STAMINA_BASE = 1.2;
 const HELIOCENTRIC_STAMINA_COST_MIN = 0.35;
 const HELIOCENTRIC_STAMINA_COST_MAX = 1.1;
@@ -240,16 +346,18 @@ const PASS_GRAVITY_PIVOT = 78;
 const PASS_GRAVITY_WEIGHT = 0.016;
 // Pass targets are picked by scoring gravity (weight = (gravity / base) ^ exp).
 const SHOOTER_GRAVITY_BASE = 70;
-const SHOOTER_GRAVITY_EXPONENT = 3.2;
+const SHOOTER_GRAVITY_EXPONENT = 3.5;
 // Heliocentric extra handler weight for the on-court top scorer (x (1 + boost * conc)).
-const HELIOCENTRIC_FEATURE_BOOST = 0.7;
+const HELIOCENTRIC_FEATURE_BOOST = 3.45;
 // Matchups, shooting fouls, blocks and assists
 const MISMATCH_MIN_WEIGHT = 8;
 const PNR_MISMATCH_BASE = 120;
 const PNR_HUNT_BASE = 0.65;
 const PNR_HUNT_SKILL_WEIGHT = 0.7;
 const SWITCH_MISMATCH_BASE = 50;
-const SWITCH_MISMATCH_SCALE = 2;
+// Targeted defenders on switches hold up about league average in the NBA
+// (SB Nation 2024-10-22), so switch mismatch hunting stays modest.
+const SWITCH_MISMATCH_SCALE = 1.2;
 const MISMATCH_RATING_BASELINE = 70;
 const MOTION_VS_SWITCH_PENALTY = 0.12;
 const MOTION_VS_SWITCH_FLOOR = 0.55;
@@ -272,17 +380,20 @@ const MAKE_PROB_CEILING = 0.92;
 // night settles back toward the team's true level. SHOT_LUCK_PULL is the
 // make-probability shift per point of excess scoring; 0 = pure independent
 // rolls. Tuned with scripts/analyzeBlowouts.ts (see HANDOFF §5).
-const SHOT_LUCK_PULL = 0.003;
-const SHOT_LUCK_SHIFT_MAX = 0.05;
-const FOUL_PROB_PAINT = 0.158;
-const FOUL_PROB_PERIMETER = 0.052;
+const SHOT_LUCK_PULL = 0.022;
+const SHOT_LUCK_SHIFT_MAX = 0.07;
+const FOUL_PROB_PAINT = 0.148;
+const FOUL_PROB_PERIMETER = 0.046;
 // Non-shooting reach-in foul on the ball handler. In the penalty it sends the
 // handler to the line; otherwise the offense keeps the ball. The rate is
 // neutral across schemes so it does not favor or punish a defense style.
-const REACH_FOUL_PROB = 0.11;
+const REACH_FOUL_PROB = 0.096;
 // A share of missed shots ends in a team rebound (ball out of bounds) with no
 // player credited. Adds rebound-outcome variety and trims player totals.
-const TEAM_REBOUND_PROB = 0.015;
+const TEAM_REBOUND_PROB = 0.11;
+// A missed final free throw can be rebounded, but the defense is already
+// positioned so the offense gets a lower share than on field-goal misses.
+const FT_OFF_REBOUND_MULT = 0.55;
 const AND_ONE_FACTOR = 0.22;
 const AND_ONE_MIN = 0.03;
 const AND_ONE_MAX = 0.18;
@@ -291,21 +402,105 @@ const FREE_THROW_MAX = 0.96;
 const BLOCK_WEIGHT_RATING = 0.65;
 const BLOCK_WEIGHT_VERTICAL = 0.35;
 const BLOCK_RATING_BASELINE = 50;
-const BLOCK_PROB_WEIGHT = 0.004;
-const BLOCK_PROB_MIN = 0.01;
-const BLOCK_PROB_MAX = 0.16;
+const BLOCK_PROB_WEIGHT = 0.0035;
+const BLOCK_PROB_MIN = 0.004;
+const BLOCK_PROB_MAX = 0.22;
 // Elite rim protectors draw a much larger share of their team's blocks.
-const BLOCK_SELECT_EXPONENT = 2.6;
+const BLOCK_SELECT_EXPONENT = 3.7;
 // Elite ball thieves draw a larger share of their team's steals.
-const STEAL_SELECT_EXPONENT = 2.8;
+const STEAL_SELECT_EXPONENT = 1.4;
 // Modern shot diet: more threes per two-point attempt than the raw zone weights.
-const THREE_VOLUME_SCALE = 2.05;
-const ASSIST_PASSING_DIVISOR = 62;
-const ASSIST_PROB_MIN = 0.45;
-const ASSIST_PROB_MAX = 0.95;
-// A shot created off a pass is an easier look: small make-probability bonus
-// scaled by the passer's passing rating.
-const CATCH_SHOOT_BONUS = 0.02;
+const THREE_VOLUME_SCALE = 1.96;
+const ASSIST_PROB_MIN = 0.35;
+const ASSIST_PROB_MAX = 0.99;
+// Assist chance rises with the passer's passing rating: a 60-passing roster
+// starts near 73% of pass-type makes, and each point above 60 adds 1%. The
+// headroom below the 0.98 cap lets the style pass multiplier matter.
+const ASSIST_PASSING_BASE = 0.521;
+const ASSIST_PASSING_BASELINE = 60;
+const ASSIST_PASSING_STEP = 0.0095;
+// Chain-of-events possession model (play types, shot quality, second chances)
+const PLAY_TYPE_TURNOVER_MULT: Record<PlayType, number> = {
+  transition: 0.82,
+  spotUp: 0.62,
+  pnrBallHandler: 1.05,
+  pnrRollMan: 0.86,
+  isolation: 0.98,
+  cut: 0.72,
+  offScreen: 0.68,
+  handoff: 0.85,
+  postUp: 1.15,
+  putback: 1,
+  misc: 1.75,
+};
+const PLAY_TYPE_FOUL_MULT: Record<PlayType, number> = {
+  transition: 1.15,
+  spotUp: 0.55,
+  pnrBallHandler: 1.05,
+  pnrRollMan: 1.15,
+  isolation: 1,
+  cut: 1.2,
+  offScreen: 0.5,
+  handoff: 0.8,
+  postUp: 1.25,
+  putback: 1.1,
+  misc: 0.75,
+};
+const PLAY_TYPE_MAKE_MULT: Record<PlayType, number> = {
+  transition: 1.03,
+  spotUp: 1.052,
+  pnrBallHandler: 1,
+  pnrRollMan: 1.08,
+  isolation: 1,
+  cut: 1.19,
+  offScreen: 1.085,
+  handoff: 1.02,
+  postUp: 1.09,
+  putback: 0.84,
+  misc: 0.86,
+};
+const BLOCK_ZONE_MULT: Record<ShotZone, number> = { inside: 1.2, close: 1, mid: 0.55, three: 0 };
+const BLOCK_PLAY_TYPE_MULT: Record<PlayType, number> = {
+  transition: 0.9,
+  spotUp: 0.65,
+  pnrBallHandler: 0.95,
+  pnrRollMan: 0.85,
+  isolation: 0.95,
+  cut: 0.6,
+  offScreen: 0.55,
+  handoff: 0.7,
+  postUp: 0.9,
+  putback: 1,
+  misc: 0.9,
+};
+const BLOCK_QUALITY_SLOPE = 0.8;
+const FOUL_CONTEST_SLOPE = 0.5;
+const PUTBACK_PROB = 0.55;
+const SECOND_CHANCE_ZONE_MULT: Record<ShotZone, number> = {
+  inside: 1.1,
+  close: 1.06,
+  mid: 1,
+  three: 0.86,
+};
+const TRANSITION_PASS_PROB = 0.95;
+const FREE_THROW_PCT_SHIFT = 0.001;
+// League-wide home boost on top of the per-arena edge (arena edge is 0-2%).
+const HOME_COURT_BASE_EDGE = 0.019;
+// Playoff intensity: fewer possessions, tighter defense, more fouls, fewer
+// fast breaks and assisted baskets (2025-26 regular season -> playoffs).
+const PLAYOFF_PACE_MULT = 0.96;
+const PLAYOFF_MAKE_MULT = 0.932;
+const PLAYOFF_THREE_VOLUME_MULT = 0.85;
+const PLAYOFF_TOV_MULT = 1.04;
+const PLAYOFF_FOUL_MULT = 0.98;
+const PLAYOFF_REACH_FOUL_MULT = 1.28;
+const PLAYOFF_ASSIST_MULT = 0.98;
+const PLAYOFF_BLOCK_MULT = 1.04;
+const PLAYOFF_FT_MULT = 0.958;
+const PLAYOFF_THREE_MAKE_MULT = 0.985;
+const PLAYOFF_STEAL_MULT = 0.93;
+const PLAYOFF_TEAM_REBOUND_MULT = 1.35;
+const PLAYOFF_OFFREB_MULT = 1.02;
 // Injuries
 const INJURY_SEASON_ENDING_PROB = 0.05;
 const INJURY_SEASON_ENDING_DAYS = 400;
@@ -437,6 +632,8 @@ interface LineupCacheEntry {
 interface LineupPrep {
   /** Whole roster stably sorted by rotation minutes (desc). */
   sortedRoster: Player[];
+  /** Roster with injury replacement minutes; both lineup paths use it. */
+  roster: Player[];
   startingIds: Set<string>;
   /** Set once any defender reaches 6 fouls; switches to the generic path. */
   hasFoulOuts: boolean;
@@ -451,13 +648,59 @@ function buildLineupEntry(sortedByTarget: Player[], startingIds: Set<string>): L
   return { sortedByTarget, poolIds: new Set(pool.map((p) => p.id)) };
 }
 
+/**
+ * Raises the lowest healthy minute targets with water-filling until the team
+ * reaches its 240-minute game budget. Injured players' minutes go first to
+ * deep-bench players, then split across the remaining healthy rotation so a
+ * short-handed team does not overload a few players.
+ */
+function withInjuryReplacementTargets(roster: Player[]): Player[] {
+  const healthy = roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0);
+  if (healthy.length === 0 || healthy.length === roster.length) return roster;
+  const target = new Map<string, number>();
+  let total = 0;
+  for (const p of healthy) {
+    const minutes = Math.max(0, p.rotationMinutes);
+    target.set(p.id, minutes);
+    total += minutes;
+  }
+  let need = TEAM_ROTATION_MINUTES - total;
+  while (need > 1e-9) {
+    const below = healthy.filter(
+      (p) => (target.get(p.id) ?? 0) < MAX_PLAYER_ROTATION_MINUTES - 1e-9
+    );
+    if (below.length === 0) break;
+    const minVal = Math.min(...below.map((p) => target.get(p.id) ?? 0));
+    const atMin = below.filter((p) => (target.get(p.id) ?? 0) <= minVal + 1e-9);
+    const nextVal = below
+      .filter((p) => (target.get(p.id) ?? 0) > minVal + 1e-9)
+      .reduce(
+        (lowest, p) => Math.min(lowest, target.get(p.id) ?? MAX_PLAYER_ROTATION_MINUTES),
+        MAX_PLAYER_ROTATION_MINUTES
+      );
+    const cost = (nextVal - minVal) * atMin.length;
+    if (need >= cost) {
+      for (const p of atMin) target.set(p.id, nextVal);
+      need -= cost;
+    } else {
+      const add = need / atMin.length;
+      for (const p of atMin) target.set(p.id, minVal + add);
+      need = 0;
+    }
+  }
+  return roster.map((p) =>
+    target.has(p.id) ? { ...p, rotationMinutes: target.get(p.id) ?? 0 } : p
+  );
+}
+
 function buildLineupPrep(roster: Player[], startingIds: string[]): LineupPrep {
+  const gameRoster = withInjuryReplacementTargets(roster);
   // Rotation minutes and injuries do not change during a game. Filtering this
   // stable order to an eligible subset gives the same order as sorting the
   // subset, so the orders are built once per game and reused every possession.
-  const sortedRoster = [...roster].sort((a, b) => b.rotationMinutes - a.rotationMinutes);
+  const sortedRoster = [...gameRoster].sort((a, b) => b.rotationMinutes - a.rotationMinutes);
   const healthyIds = new Set(
-    roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0).map((p) => p.id)
+    gameRoster.filter((p) => !p.injury || p.injury.daysRemaining <= 0).map((p) => p.id)
   );
   const healthySorted = sortedRoster.filter((p) => healthyIds.has(p.id));
   const availableSorted = healthySorted;
@@ -465,6 +708,7 @@ function buildLineupPrep(roster: Player[], startingIds: string[]): LineupPrep {
   const ids = new Set(startingIds);
   return {
     sortedRoster,
+    roster: gameRoster,
     startingIds: ids,
     hasFoulOuts: false,
     normal: buildLineupEntry(
@@ -575,11 +819,12 @@ function selectActiveLineup(
   if (prep && !prep.hasFoulOuts) {
     return pickFromEntry(garbageTime ? prep.garbage : prep.normal, boxScores, garbageTime, clutch);
   }
-  const healthy = roster.filter((p) => !p.injury || p.injury.daysRemaining <= 0);
+  const baseRoster = prep ? prep.roster : roster;
+  const healthy = baseRoster.filter((p) => !p.injury || p.injury.daysRemaining <= 0);
   // Foul-out rule: 6 personal fouls removes a player for the rest of the game
   const notFouledOut = healthy.filter((p) => (boxScores[p.id]?.fouls ?? 0) < FOUL_OUT_COUNT);
   const availableRoster =
-    notFouledOut.length >= 5 ? notFouledOut : healthy.length >= 5 ? healthy : roster;
+    notFouledOut.length >= 5 ? notFouledOut : healthy.length >= 5 ? healthy : baseRoster;
   const rotationPool = availableRoster.filter((p) => p.rotationMinutes > 0);
   // In garbage time the whole bench is eligible so starters can rest and
   // deep-bench players (0 rotation minutes) actually get on the floor.
@@ -590,7 +835,7 @@ function selectActiveLineup(
       : availableRoster;
   let sortedByTarget: Player[];
   if (prep) {
-    if (eligible === roster) {
+    if (eligible === baseRoster) {
       sortedByTarget = prep.sortedRoster;
     } else {
       const eligibleIds = new Set(eligible.map((p) => p.id));
@@ -668,44 +913,270 @@ function selectActiveLineup(
   return chosen;
 }
 
-function chooseShotZone(
+function freeThrowPct(player: Player, playoff = false): number {
+  return clamp(
+    (player.ratings.freeThrow / 100 + FREE_THROW_PCT_SHIFT) * (playoff ? PLAYOFF_FT_MULT : 1),
+    FREE_THROW_MIN,
+    FREE_THROW_MAX
+  );
+}
+
+/** Extra shot appetite for higher-usage scorers. */
+function usageFactor(p: Player): number {
+  return Math.pow(Math.max(1, scoringGravity(p)) / 70, 2.25);
+}
+
+/** Weighted pick among a list of players (one Math.random roll). */
+function weightedPlayerPick(players: Player[], weightAt: (p: Player) => number): Player {
+  let total = 0;
+  for (let i = 0; i < players.length; i++) {
+    const w = Math.max(MIN_PICK_WEIGHT, weightAt(players[i]));
+    pickWeights[i] = w;
+    total += w;
+  }
+  let roll = Math.random() * total;
+  for (let i = 0; i < players.length; i++) {
+    roll -= pickWeights[i];
+    if (roll <= 0) return players[i];
+  }
+  return players[players.length - 1];
+}
+
+/** Passers are picked by playmaking skill, so elite creators pile up assists. */
+function pickPlaymaker(lineup: Player[], excludeId?: string): Player {
+  const candidates = excludeId ? lineup.filter((p) => p.id !== excludeId) : lineup;
+  const pool = candidates.length > 0 ? candidates : lineup;
+  return weightedPlayerPick(pool, (p) => {
+    const r = p.ratings;
+    const score =
+      (r.passing - 30) * 0.7 + (r.ballHandling - 30) * 0.2 + (r.offenseIQ - 30) * 0.1;
+    return Math.pow(Math.max(1, score), 9.2);
+  });
+}
+
+function pickHalfCourtPlayType(ctx: PlayTypeContext): HalfCourtPlayType {
+  const weights = halfCourtPlayTypeWeights(ctx);
+  for (let i = 0; i < HALF_COURT_PLAY_TYPES.length; i++) {
+    pickWeights[i] = weights[HALF_COURT_PLAY_TYPES[i]];
+  }
+  return HALF_COURT_PLAY_TYPES[weightedIndex(HALF_COURT_PLAY_TYPES.length)];
+}
+
+/** On-court action strengths, each normalized to 0..1. */
+function lineupThreats(lineup: Player[]): {
+  post: number;
+  roll: number;
+  cut: number;
+  screen: number;
+  iso: number;
+} {
+  let post = 0;
+  let roll = 0;
+  let cut = 0;
+  let screen = 0;
+  let iso = 0;
+  for (const p of lineup) {
+    const r = p.ratings;
+    post = Math.max(
+      post,
+      r.strength * 0.34 + r.closeRange * 0.3 + r.finishing * 0.2 + (p.heightInches - 68) * 1.2 + r.offenseIQ * 0.08
+    );
+    roll = Math.max(
+      roll,
+      r.finishing * 0.42 + r.closeRange * 0.24 + r.strength * 0.2 + r.vertical * 0.14
+    );
+    cut = Math.max(
+      cut,
+      r.finishing * 0.42 + r.speed * 0.23 + r.vertical * 0.2 + r.offenseIQ * 0.15
+    );
+    screen = Math.max(screen, r.threePoint * 0.52 + r.midRange * 0.3 + r.offenseIQ * 0.18);
+    iso = Math.max(
+      iso,
+      r.ballHandling * 0.4 + ((r.finishing + r.threePoint + r.closeRange) / 3) * 0.4 + r.offenseIQ * 0.2
+    );
+  }
+  const norm = (value: number, low: number) => clamp((value - low) / (95 - low), 0.05, 1);
+  return {
+    post: norm(post, 50),
+    roll: norm(roll, 48),
+    cut: norm(cut, 48),
+    screen: norm(screen, 48),
+    iso: norm(iso, 50),
+  };
+}
+
+/** Best interior help defender on the floor, normalized to 0..1. */
+function lineupHelpDefense(lineup: Player[]): number {
+  let best = 0;
+  for (const p of lineup) {
+    const r = p.ratings;
+    best = Math.max(best, r.interiorDefense * 0.5 + r.blocks * 0.35 + r.defenseIQ * 0.15);
+  }
+  return clamp((best - 55) / 40, 0, 1);
+}
+
+/**
+ * Shot zone from the play type's base mix, tilted by the shooter's zone
+ * ratings and the team/defense scheme multipliers.
+ */
+function pickZoneForPlay(
+  playType: PlayType,
   shooter: Player,
   fatigue: number,
-  threeMult = 1,
-  insideMult = 1
+  threeMult: number,
+  insideMult: number
 ): ShotZone {
+  const shares = PLAY_TYPE_ZONE_SHARES[playType];
   const r = shooter.ratings;
-  const insideW =
-    Math.pow(
-      effectiveRating(r.finishing, r.offenseIQ, fatigue) / SHOT_ZONE_RATING_BASELINE,
-      FINISHING_WEIGHT_EXPONENT
-    ) *
-    (r.vertical / SHOT_ZONE_PHYSICAL_BASELINE) *
-    insideMult;
-  const closeW =
-    Math.pow(
-      effectiveRating(r.closeRange, r.offenseIQ, fatigue) / SHOT_ZONE_RATING_BASELINE,
-      CLOSE_RANGE_WEIGHT_EXPONENT
-    ) *
-    (r.strength / SHOT_ZONE_PHYSICAL_BASELINE) *
-    insideMult;
-  const midW =
-    Math.pow(
-      effectiveRating(r.midRange, r.offenseIQ, fatigue) / SHOT_ZONE_RATING_BASELINE,
-      MID_RANGE_WEIGHT_EXPONENT
-    ) * insideMult;
-  // Team system nudges the shot diet toward (or away from) the arc
-  const threeW =
-    Math.pow(
-      effectiveRating(r.threePoint, r.offenseIQ, fatigue) / SHOT_ZONE_RATING_BASELINE,
-      THREE_POINT_WEIGHT_EXPONENT
-    ) * threeMult;
-
-  pickWeights[0] = insideW;
-  pickWeights[1] = closeW;
-  pickWeights[2] = midW;
-  pickWeights[3] = threeW;
+  for (let i = 0; i < SHOT_ZONES.length; i++) {
+    const zone = SHOT_ZONES[i];
+    // Vertical helps for close-range and rim finishers: athletic players get
+    // to the rim more often.
+    const baseRating =
+      zone === 'inside'
+        ? r.finishing * 0.85 + r.vertical * 0.15
+        : zone === 'close'
+          ? r.closeRange * 0.87 + r.vertical * 0.13
+          : zone === 'mid'
+            ? r.midRange
+            : r.threePoint;
+    const affinity = Math.pow(effectiveRating(baseRating, r.offenseIQ, fatigue) / 70, 0.8);
+    let weight = (shares?.[zone] ?? 0.25) * affinity;
+    if (zone === 'three') weight *= threeMult;
+    else if (zone === 'inside' || zone === 'close') weight *= insideMult;
+    pickWeights[i] = Math.max(MIN_PICK_WEIGHT, weight);
+  }
   return SHOT_ZONES[weightedIndex(4)];
+}
+
+/** Who shoots and who passes for a half-court action. */
+function resolveHalfCourtActors(
+  playType: HalfCourtPlayType,
+  lineup: Player[],
+  handler: Player
+): { shooter: Player; passer: Player | null } {
+  const others = lineup.filter((p) => p.id !== handler.id);
+  const nonHandler = others.length > 0 ? others : lineup;
+  switch (playType) {
+    case 'spotUp': {
+      const shooter = weightedPlayerPick(nonHandler, (p) => {
+        const r = p.ratings;
+        const score =
+          r.threePoint * 0.62 + r.midRange * 0.18 + r.closeRange * 0.1 + r.offenseIQ * 0.1 - 20;
+        return Math.pow(Math.max(1, score), 1.58) * usageFactor(p);
+      });
+      return { shooter, passer: pickPlaymaker(lineup, shooter.id) };
+    }
+    case 'offScreen': {
+      const shooter = weightedPlayerPick(nonHandler, (p) => {
+        const r = p.ratings;
+        const score = r.threePoint * 0.5 + r.midRange * 0.32 + r.offenseIQ * 0.18 - 15;
+        return Math.pow(Math.max(1, score), 1.9) * usageFactor(p);
+      });
+      return { shooter, passer: pickPlaymaker(lineup, shooter.id) };
+    }
+    case 'cut': {
+      const shooter = weightedPlayerPick(nonHandler, (p) => {
+        const r = p.ratings;
+        const score = r.finishing * 0.42 + r.speed * 0.23 + r.vertical * 0.2 + r.offenseIQ * 0.15 - 15;
+        return Math.pow(Math.max(1, score), 2.2) * usageFactor(p);
+      });
+      return { shooter, passer: pickPlaymaker(lineup, shooter.id) };
+    }
+    case 'pnrRollMan': {
+      const shooter = weightedPlayerPick(nonHandler, (p) => {
+        const r = p.ratings;
+        const score =
+          r.finishing * 0.42 + r.closeRange * 0.24 + r.strength * 0.2 + r.vertical * 0.14 - 15;
+        return Math.pow(Math.max(1, score), 2.4) * usageFactor(p);
+      });
+      const passer = pickPlaymaker(lineup, shooter.id);
+      return { shooter, passer: passer.id === shooter.id ? handler : passer };
+    }
+    case 'handoff': {
+      const giver = weightedPlayerPick(nonHandler, (p) => {
+        const r = p.ratings;
+        const score =
+          r.passing * 0.45 + r.strength * 0.3 + r.closeRange * 0.2 + r.ballHandling * 0.15 - 15;
+        return Math.pow(Math.max(1, score), 2) * usageFactor(p);
+      });
+      return { shooter: handler, passer: giver };
+    }
+    case 'postUp': {
+      const shooter = weightedPlayerPick(lineup, (p) => {
+        const r = p.ratings;
+        const score =
+          r.strength * 0.34 + r.closeRange * 0.3 + r.finishing * 0.2 +
+          (p.heightInches - 68) * 1.2 + r.offenseIQ * 0.08 - 15;
+        return Math.pow(Math.max(1, score), 2.2) * usageFactor(p);
+      });
+      return { shooter, passer: pickPlaymaker(lineup, shooter.id) };
+    }
+    case 'isolation':
+      return { shooter: handler, passer: null };
+    case 'pnrBallHandler':
+      return { shooter: handler, passer: null };
+    case 'misc':
+    default: {
+      const shooter = weightedPlayerPick(lineup, (p) =>
+        Math.pow(Math.max(1, scoringGravity(p) / 70), 3) * usageFactor(p)
+      );
+      return { shooter, passer: null };
+    }
+  }
+}
+
+/** Fast-break shooter and (sometimes) the passer who led him. */
+function resolveTransitionActors(
+  lineup: Player[],
+  handler: Player
+): { shooter: Player; passer: Player | null } {
+  const shooter = weightedPlayerPick(lineup, (p) => {
+    const r = p.ratings;
+    const score = r.speed * 0.28 + r.finishing * 0.34 + scoringGravity(p) * 0.38 - 20;
+    return Math.pow(Math.max(1, score), 2.2) * usageFactor(p);
+  });
+  let passer: Player | null = null;
+  if (Math.random() < TRANSITION_PASS_PROB) {
+    const candidates = lineup.filter((p) => p.id !== shooter.id);
+    if (candidates.length > 0) {
+      const pool = candidates.length > 1 ? candidates.filter((p) => p.id !== handler.id) : candidates;
+      const source = pool.length > 0 ? pool : candidates;
+      passer = weightedPlayerPick(source, (p) => {
+        const r = p.ratings;
+        const score =
+          (r.passing - 30) * 0.7 + (r.ballHandling - 30) * 0.2 + (r.offenseIQ - 30) * 0.1;
+        return Math.pow(Math.max(1, score), 1.8);
+      });
+    }
+  }
+  return { shooter, passer };
+}
+
+/** Chance that a made shot is credited as assisted for this action. */
+function assistChanceFor(
+  playType: PlayType,
+  passer: Player,
+  playoff: boolean,
+  passScale = 1
+): number {
+  const base = clamp(
+    ASSIST_PASSING_BASE +
+      (passer.ratings.passing - ASSIST_PASSING_BASELINE) * ASSIST_PASSING_STEP,
+    ASSIST_PROB_MIN,
+    ASSIST_PROB_MAX
+  );
+  const typeMult =
+    playType === 'postUp'
+      ? 0.55
+      : playType === 'handoff'
+        ? 1
+        : playType === 'transition'
+          ? 0.95
+          : playType === 'offScreen'
+            ? 1
+            : 1;
+  return clamp(base * passScale * typeMult * (playoff ? PLAYOFF_ASSIST_MULT : 1), 0, 0.98);
 }
 
 function defenderZoneBase(defender: Player, zone: ShotZone): number {
@@ -735,7 +1206,7 @@ function baseMakeProbability(
     zone === 'inside'
       ? sr.finishing
       : zone === 'close'
-        ? sr.closeRange
+        ? sr.closeRange * 0.8 + sr.finishing * 0.2
         : zone === 'mid'
           ? sr.midRange
           : sr.threePoint,
@@ -753,7 +1224,16 @@ function baseMakeProbability(
   const defFatigue =
     defenderFatigue + (defenderFouls >= FOUL_TROUBLE_FOULS ? FOUL_TROUBLE_FATIGUE : 0);
   const defEff = effectiveRating(defBase, dr.defenseIQ, defFatigue);
-  const diff = (offEff - defEff) * shotRatingCoefficient;
+  // Finishing at the rim is the highest-leverage skill in the paint.
+  const zoneSkillMult = zone === 'inside' ? 1.2 : 1;
+  const finishingEdge =
+    zone === 'inside' || zone === 'close'
+      ? (sr.finishing - 75) * 0.0032
+      : zone === 'mid'
+        ? (sr.midRange - 75) * 0.0025
+        : 0;
+  const diff =
+    (offEff - defEff) * shotRatingCoefficient * zoneSkillMult + finishingEdge;
 
   return clamp(
     MAKE_BASELINE_BY_ZONE[zone] + diff,
@@ -767,11 +1247,17 @@ function resolveRebound(
   defense: Player[],
   boxScores: Record<string, PlayerBoxScore>,
   playByPlay: string[],
-  offRebMult = 1
+  offRebMult = 1,
+  ftMiss = false,
+  playoff = false
 ): { rebounder: Player | null; isOffensive: boolean } {
   // Rare team rebound: the ball bounces out of bounds off a player, so no
-  // individual gets credit and the defense takes possession.
-  if (Math.random() < TEAM_REBOUND_PROB) {
+  // individual gets credit and the defense takes possession. Field-goal
+  // misses only; a missed free throw is always rebounded by a player.
+  if (
+    !ftMiss &&
+    Math.random() < TEAM_REBOUND_PROB * (playoff ? PLAYOFF_TEAM_REBOUND_MULT : 1)
+  ) {
     playByPlay.push('The rebound goes off a player and out of bounds.');
     return { rebounder: null, isOffensive: false };
   }
@@ -815,9 +1301,14 @@ function resolveRebound(
   bs.rebounds += 1;
   if (isOffensive) {
     bs.offensiveRebounds += 1;
-    playByPlay.push(`${player.lastName} grabs an offensive rebound.`);
+    playByPlay.push(
+      ftMiss
+        ? `${player.lastName} grabs an offensive rebound on the missed free throw.`
+        : `${player.lastName} grabs an offensive rebound.`
+    );
   } else {
     bs.defensiveRebounds += 1;
+    if (ftMiss) playByPlay.push(`${player.lastName} rebounds the missed free throw.`);
   }
 
   return {
@@ -844,10 +1335,22 @@ interface TeamPlan {
   helioConc: number;
   /** Extra Blitz turnover pressure vs Heliocentric, scaled by both rosters */
   blitzVsHelioPressure: number;
-  /** Handler pass tendency, scaled by roster skills */
+  /** Handler pass tendency, scaled by roster skills and style */
   passScale: number;
+  /** Own offensive-rebound crash multiplier (style trade-off) */
+  ownOffRebMult: number;
+  /** Turnover multiplier from the offense's style */
+  styleTovMult: number;
   /** Roster-adjusted pace (deviation from 50 amplified/dampened by fit) */
   pace: number;
+  /** Roster fit inputs for the chain-of-events play caller, 0..1 */
+  perimOffFit: number;
+  intOffFit: number;
+  ballHandleFit: number;
+  passingFit: number;
+  speedFit: number;
+  /** Transition defense quality, 0..1 (higher = better) */
+  transitionDefense: number;
   /** How well the roster handles its chosen pace (1 = neutral) */
   fit: number;
   /** Shot-zone weight multipliers for this team's own offense */
@@ -910,6 +1413,7 @@ function buildTeamPlan(
   const blkFit = skillFit(rel('avgBlocks'));
   const rebFit = skillFit(rel('avgRebounding'));
   const passFit = skillFit(rel('avgPassing'));
+  const hdlFit = skillFit(rel('avgBallHandling'));
   const offIqFit = skillFit(rel('avgOffIQ'));
   // Heliocentric looks at the best scorer's shot gravity, so a star big man
   // with modest ball handling still draws the offense the same way a guard does.
@@ -944,46 +1448,85 @@ function buildTeamPlan(
     1 + ((threeRate - 50) / 100) * (perimFit - insideFit) * 0.45;
   // Fast teams get a small transition efficiency edge only if the roster fits;
   // most of the pace value is extra possessions, not a better half-court shot.
-  // Pace & Space fit: pace fit plus centered speed, stamina and perimeter
-  // shooting terms (league means 0.47 / 0.52 / 0.458) so legs and shooting
-  // decide who benefits, not just the pace dial.
+  // Every offense has a make-probability bonus built from roster fit. A
+  // roster near the league mean for the style's key skills is neutral; a
+  // strong fit gets a real boost and a poor fit is penalized. No style pays a
+  // flat bonus to every roster.
+  // Skill-fit league means (60 generated rosters): speed 0.47, stamina 0.51,
+  // perimeter offense 0.46, interior offense 0.57, Offense IQ 0.51, passing
+  // 0.49, ball handling 0.45, star gap 14, top-offense gap 14.
+  const paceSpaceFit =
+    0.5 * (spdFit - 0.47) +
+    0.3 * (stmFit - 0.51) +
+    0.7 * (perimFit - 0.46) -
+    0.25 * (insideFit - 0.57);
   const paceBonus =
-    offStyle === 'pace-space'
-      ? Math.max(0, (pace - 62) / 38) * fit * 0.018 +
-        0.15 * (spdFit - 0.47) +
-        0.1 * (stmFit - 0.52) +
-        0.15 * (perimFit - 0.458)
-      : 0;
+    offStyle === 'pace-space' ? clamp(0.010 + 1.5 * paceSpaceFit, -0.1, 0.14) : 0;
+  // Motion needs IQ and passing (Golden State 2024-25 was 17th in ORtg at
+  // 115.1, so an average roster gets no free edge).
+  const motionFit =
+    0.34 * (offIqFit - 0.51) +
+    0.55 * (passFit - 0.49) +
+    0.06 * (perimFit - 0.46);
   const iqBoost =
-    offStyle === 'motion'
-      ? clamp(
-          1.017 +
-            (rel('avgOffIQ') - 73) * 0.012 +
-            (rel('avgPassing') - 72) * 0.02,
-          0.85,
-          1.25
-        )
-      : 1;
-  // PnR needs a handler and a finisher. Centered near the league mean combo
-  // (~0.52) so the average scheme stays neutral while specialist rosters gain.
-  const pnrCombo = 0.45 * skillFit(rel('avgBallHandling')) + 0.55 * insideFit;
-  const pnrBoost = offStyle === 'pnr' ? 1.02 + 0.25 * (pnrCombo - 0.52) : 1;
+    offStyle === 'motion' ? clamp(0.95 + 1.5 * motionFit, 0.88, 1.1) : 1;
+  // Pick & Roll needs a ball handler and an interior finisher, plus shooters
+  // to space the floor.
+  const pnrFit =
+    0.45 * (hdlFit - 0.45) +
+    0.55 * (insideFit - 0.57) +
+    0.3 * (perimFit - 0.46);
+  const pnrBoost =
+    offStyle === 'pnr' ? clamp(0.9855 + 1.8 * pnrFit, 0.88, 1.12) : 1;
+  // Heliocentric needs one creator far above the supporting cast (real
+  // 2024-25: LAC and DAL ran it with a star wing and shooters).
+  const helioFit =
+    (prof.starGap - 14) * 0.013 +
+    (prof.topOffenseGap - 14) * 0.006 +
+    0.25 * (perimFit - 0.46) +
+    0.15 * (insideFit - 0.57) +
+    0.15 * (hdlFit - 0.45);
   const helioBoost =
-    offStyle === 'heliocentric'
-      ? 1 + 0.008 + clamp((prof.starGap - 10) * 0.006, 0, 0.08)
-      : 1;
-  const threeWMult = 1 + ((threeRate - 50) / 100) * (0.5 + perimFit * 1.1);
+    offStyle === 'heliocentric' ? clamp(1.092 + 1.5 * helioFit, 0.9, 1.26) : 1;
+  const threeWMult = (1 + ((threeRate - 50) / 100) * (0.5 + perimFit * 1.1)) * 0.815;
   const insideWMult = 1 + ((50 - threeRate) / 100) * (0.5 + insideFit * 1.1);
 
-  // Pass tendency scales with the roster's passing/IQ instead of a flat boost.
+  // Pass tendency scales with the roster's passing/IQ and the style:
+  // motion moves the ball most (GSW 71.3% AST/FGM, DEN 68.3%), PnR slightly
+  // above average (IND 67.0%), heliocentric near average because its star is
+  // still a passer, and pace-and-space below (BOS 62.7%, CHI 67.4% are mixed,
+  // and its extra transition/spot-up diet already adds assists through plays).
   let passScale = 1;
   if (offStyle === 'motion') {
-    passScale = 1 + 0.4 * passFit * (0.5 + 0.5 * offIqFit);
+    passScale = 1 + 1.05 * passFit * (0.5 + 0.5 * offIqFit);
   } else if (offStyle === 'heliocentric') {
-    passScale = 1 - 0.22 * helioConc;
+    passScale = 1 + 0.72 * helioConc;
   } else if (offStyle === 'pnr') {
-    passScale = 0.9 + 0.08 * passFit;
+    passScale = 1 + 0.78 * passFit;
+  } else if (offStyle === 'pace-space') {
+    passScale = 1.28;
   }
+  // Own offensive-rebound trade-offs: motion teams crash the glass (GSW 27.3%,
+  // DEN 26.7% OREB in 2024-25); PnR (IND 21.3%) and pace-and-space (CHI 22.3%)
+  // leave the glass early.
+  const ownOffRebMult =
+    offStyle === 'pace-space'
+      ? 0.97
+      : offStyle === 'motion'
+        ? 1.05
+        : offStyle === 'pnr'
+          ? 0.9
+          : 0.95;
+  // Turnover trade-offs: heliocentric and pace-and-space turn it over a bit
+  // more (LAC 13.4%, CHI 12.7% vs ~12.4% league); PnR slightly less (IND 11.8%).
+  const styleTovMult =
+    offStyle === 'pace-space'
+      ? 1.0
+      : offStyle === 'motion'
+        ? 0.995
+        : offStyle === 'pnr'
+          ? 0.955
+          : 1.1;
 
   // Defense: low scheme protects the paint, high protects the perimeter.
   // Quality scales with the roster's relevant defensive ratings.
@@ -1001,59 +1544,73 @@ function buildTeamPlan(
   let makeModAdjThree = 0;
   let makeModAdjInside = 0;
   let offRebAllowedMult = 1;
-  // Fast, 3-heavy offense leaves the defense exposed in transition after long
-  // misses and live-ball turnovers (real-world pace-and-space trade-off).
+  // Fast, 3-heavy offense leaves the defense a bit exposed in transition after
+  // long misses and live-ball turnovers. Real 2024-25 opponent fast-break
+  // points for pace-and-space teams (CHI 14.5, BOS 13.6) were not far from the
+  // league average, so keep this cost small.
   const transitionDefAdj =
     offStyle === 'pace-space'
-      ? 0.043 * (0.35 + 0.65 * oppInsideFit) * (1.15 - 0.35 * spdFit)
+      ? 0.025 * (0.35 + 0.65 * oppInsideFit) * (1.15 - 0.35 * spdFit)
       : 0;
+  // Real 2024-25 benchmarks (see scripts/nbaStyleTargets2025.ts):
+  //  - Zone: league ORtg was 112.7 vs zone and 112.1 vs man in the half-court
+  //    (The F5 / Second Spectrum), so an average zone is roughly neutral,
+  //    slightly worse than man: it protects the paint and concedes threes.
+  //  - Blitz: NBA blitz rates are only 4-15% of ball screens and blitzes rarely
+  //    force turnovers; good short-roll passers beat them. So the turnover
+  //    gain is modest and the open-paint cost is real.
+  //  - Switch: switching flattens offenses (Miami held Boston to its 3rd-lowest
+  //    shot quality) and targeted defenders hold up about league average, so
+  //    mismatch hunting is modest; the cost is defensive rebounding.
+  //  - Drop: allowed PPP as the screener's defender ranged from 0.901 (Gobert)
+  //    to 1.02 (Jokic) in 2024-25. Rim fit is centered near the league mean
+  //    (~0.465): good rim protectors get a real edge, poor ones give it back.
   if (defStyle === 'zone') {
-    // Sagging zone: protects the paint (own interior defenders), concedes
-    // threes (more vs 3-heavy/good-shooting opponents), gives up boards.
     tovMult = 0.15 + 0.45 * stlFit;
-    funnelThreeAdj =
-      0.105 * clamp(oppThreeRate / 70, 0.3, 1.25);
-    makeModAdjInside = -0.048 * (0.35 + 0.65 * intD);
-    makeModAdjThree = 0.02 * (0.35 + 0.65 * oppPerimFit);
+    funnelThreeAdj = 0.335 * clamp(oppThreeRate / 70, 0.3, 1.25);
+    // Zone protects the paint even with weak bigs: the protection is a bit
+    // stronger for low-interior-defense rosters (it hides that weakness) and
+    // fades for strong interior rosters that do not need the help.
+    makeModAdjInside = -0.018 + 0.9 * (intD - 0.46);
+    makeModAdjThree = 0.04 * (0.35 + 0.65 * oppPerimFit);
     offRebAllowedMult =
-      1 + 0.125 * (0.4 + 0.6 * oppRebFit) * (1 - 0.35 * rebFit);
+      1 + 0.24 * (0.4 + 0.6 * oppRebFit) * (1 - 0.35 * rebFit);
   } else if (defStyle === 'blitz') {
-    // Trap pressure forces turnovers but leaves the paint open; the cost grows
-    // with the opponent's interior scoring and falls with own perimeter defense.
-    tovMult = 1.2 + 0.9 * stlFit;
+    tovMult = 0.6 + 2.6 * stlFit;
     funnelInsideAdj =
-      0.147 * (0.35 + 0.65 * oppInsideFit) * (1.15 - 0.35 * perD);
+      0.11 * (0.35 + 0.65 * oppInsideFit) * (1.15 - 0.35 * perD);
+    // The trap pulls help toward the ball, so weak-side spot-up threes stay
+    // available: blitz does not talk teams out of three-point shots.
+    funnelThreeAdj = 0.30;
+    // Slight paint cost stays inside the real +0.3..+2.5 paint FG% window.
+    makeModAdjInside = -0.010;
+    makeModAdjThree = 0.023;
   } else if (defStyle === 'switch') {
-    // Switching denies clean perimeter looks and keeps the ball in front with
-    // versatile defenders, but gives up boards; weak/one-way defenders get
-    // hunted by mismatches.
-    tovMult = 0.55 + 0.6 * stlFit;
-    // Versatility is centered near the league mean (~0.49) so the average
-    // scheme stays balanced while versatile rosters gain and one-way rosters lose.
+    tovMult = 0.86 + 0.6 * stlFit;
+    funnelThreeAdj = 0.19;
+    // Versatility is centered on the league mean (0.48): versatile rosters
+    // gain, one-way rosters get exposed.
     makeModAdjThree =
-      -0.055 *
-        (0.3 + 0.7 * switchVersatility) *
-        (0.65 + 0.35 * oppPerimFit) -
-      0.08 * (switchVersatility - 0.49);
-    makeModAdjInside = -0.02 - 0.6 * (switchVersatility - 0.49);
+      0.01 -
+      0.6 * (switchVersatility - 0.48) * (0.65 + 0.35 * oppPerimFit);
+    makeModAdjInside = -0.032 - 0.9 * (switchVersatility - 0.48);
     offRebAllowedMult =
-      1 + 0.12 * (0.4 + 0.6 * oppRebFit) * (1 - 0.3 * rebFit);
+      1 + 0.32 * (0.4 + 0.6 * oppRebFit) * (1 - 0.3 * rebFit);
   } else if (defStyle === 'drop') {
-    // Drop anchors the big in the paint but concedes pull-up threes; value
-    // grows with own interior/blocking and the opponent's outside shooting.
-    // Rim fit is centered near the league mean (~0.465): good rim protectors
-    // get a real edge from Drop, poor ones get almost nothing.
-    makeModAdjInside = -0.037 - 0.8 * (rimFit - 0.465);
-    makeModAdjThree = 0.038 * (0.4 + 0.6 * oppPerimFit);
+    funnelThreeAdj = 0.17;
+    // Drop lives on its rim protector: strong rim fit protects, weak fit gives
+    // the paint back (centered on the league mean rim fit, 0.46).
+    makeModAdjInside = -0.02 - 1.55 * (rimFit - 0.46);
+    makeModAdjThree = 0.052 * (0.4 + 0.6 * oppPerimFit);
   }
 
   const blitzPressure =
     defStyle === 'blitz'
-      ? 0.016 *
+      ? 0.015 *
         (0.35 + 0.65 * stlFit) *
         (0.6 + 0.4 * perD) *
         (0.55 + 0.45 * (1 - oppHandleFit)) *
-        clamp(1 + 14 * (stlFit - 0.54), 0.4, 1.9)
+        clamp(1 + 100 * (stlFit - 0.542), 0.15, 8)
       : 0;
   const blitzVsHelioPressure =
     defStyle === 'blitz' && oppOffStyle === 'heliocentric'
@@ -1063,6 +1620,16 @@ function buildTeamPlan(
         (0.5 + 0.5 * oppStar) *
         (1.15 - 0.45 * oppPassFit)
       : 0;
+
+  const ballHandleFit = hdlFit;
+  const transitionDefense = clamp(
+    0.5 +
+      0.22 * (skillFit(rel('avgDefIQ')) - 0.5) +
+      0.18 * (spdFit - 0.5) +
+      (defStyle === 'blitz' ? 0.05 : defStyle === 'zone' ? -0.04 : 0),
+    0,
+    1
+  );
 
   return {
     offStyle,
@@ -1076,19 +1643,27 @@ function buildTeamPlan(
     helioConc,
     blitzVsHelioPressure,
     passScale,
+    ownOffRebMult,
+    styleTovMult,
     pace,
     fit,
+    perimOffFit: perimFit,
+    intOffFit: insideFit,
+    ballHandleFit,
+    passingFit: passFit,
+    speedFit: spdFit,
+    transitionDefense,
     threeWMult,
     insideWMult,
-    makeMult: dietFit * (1 + paceBonus) * iqBoost * pnrBoost * helioBoost * chemistryMult,
-    funnelThree: 1 + paintQ * 0.55 - perimQ * 0.45 + funnelThreeAdj,
-    funnelInside: 1 - paintQ * 0.3 + perimQ * 0.18 + funnelInsideAdj,
+    makeMult: dietFit * (1 + paceBonus) * iqBoost * pnrBoost * helioBoost * chemistryMult * 1.008,
+    funnelThree: 1 + paintQ * 0.24 - perimQ * 0.115 + funnelThreeAdj,
+    funnelInside: 1 - paintQ * 0.1 + perimQ * 0.05 + funnelInsideAdj,
     makeMod: (zone) =>
       zone === 'three'
-        ? 1 + paintQ * 0.1 - perimQ * 0.12 + makeModAdjThree
+        ? 1 + paintQ * 0.03 - perimQ * 0.07 + makeModAdjThree
         : 1 -
-          paintQ * 0.12 +
-          perimQ * 0.02 +
+          paintQ * 0.06 +
+          perimQ * 0.01 +
           makeModAdjInside +
           (zone === 'inside' || zone === 'close' ? transitionDefAdj : 0),
     offRebAllowedMult,
@@ -1113,8 +1688,56 @@ export function simulateGame(
   totalPossessions?: number,
   shotRatingCoefficient = DEFAULT_SHOT_RATING_COEFFICIENT,
   balancedPossessionAllocation = true,
-  rotationMode: 'incremental' | 'window' | 'possession' = 'incremental'
+  rotationMode: 'incremental' | 'window' | 'possession' = 'incremental',
+  playoff = false,
+  collectDiagnostics = false
 ): GameSimulationResult {
+  const wantDiagnostics = collectDiagnostics || collectDiagnosticsGlobally;
+  const homeDiagZones = emptyShotZones();
+  const awayDiagZones = emptyShotZones();
+  const homePlayTypes = emptyPlayTypes();
+  const awayPlayTypes = emptyPlayTypes();
+  const homeQuality = emptyQualityBuckets();
+  const awayQuality = emptyQualityBuckets();
+  let homeTransitionPlays = 0;
+  let awayTransitionPlays = 0;
+  const diagPlay = (home: boolean, type: PlayType) => {
+    if (wantDiagnostics) playTypeEntry(home ? homePlayTypes : awayPlayTypes, type).plays += 1;
+  };
+  const diagTurnover = (home: boolean, type: PlayType) => {
+    if (wantDiagnostics) playTypeEntry(home ? homePlayTypes : awayPlayTypes, type).turnovers += 1;
+  };
+  const diagFoulDrawn = (home: boolean, type: PlayType) => {
+    if (wantDiagnostics) playTypeEntry(home ? homePlayTypes : awayPlayTypes, type).foulsDrawn += 1;
+  };
+  const diagPoints = (home: boolean, type: PlayType, points: number) => {
+    if (wantDiagnostics && points > 0) {
+      playTypeEntry(home ? homePlayTypes : awayPlayTypes, type).points += points;
+    }
+  };
+  const diagShot = (home: boolean, type: PlayType, zone: ShotZone, quality: number) => {
+    if (!wantDiagnostics) return;
+    (home ? homeDiagZones : awayDiagZones)[zone].fga += 1;
+    playTypeEntry(home ? homePlayTypes : awayPlayTypes, type).fga += 1;
+    const buckets = home ? homeQuality : awayQuality;
+    buckets.count += 1;
+    buckets.sum += quality;
+    buckets.sumSq += quality * quality;
+    if (quality < 0.4) buckets.lowFga += 1;
+    else if (quality > 0.6) buckets.highFga += 1;
+    else buckets.midFga += 1;
+  };
+  const diagMake = (home: boolean, type: PlayType, zone: ShotZone, points: number, quality: number) => {
+    if (!wantDiagnostics) return;
+    (home ? homeDiagZones : awayDiagZones)[zone].fgm += 1;
+    const line = playTypeEntry(home ? homePlayTypes : awayPlayTypes, type);
+    line.fgm += 1;
+    line.points += points;
+    const buckets = home ? homeQuality : awayQuality;
+    if (quality < 0.4) buckets.lowFgm += 1;
+    else if (quality > 0.6) buckets.highFgm += 1;
+    else buckets.midFgm += 1;
+  };
   const homeProfile = profileForRotation(homeRoster);
   const awayProfile = profileForRotation(awayRoster);
   // Team chemistry (average rotation morale) nudges shooting by at most ±1.5%.
@@ -1130,7 +1753,9 @@ export function simulateGame(
   const paceFactor = 1 + ((avgPace - PACE_DIAL_MIDPOINT) / 100) * PACE_FACTOR_WEIGHT;
   const gamePossessions =
     totalPossessions ??
-    Math.round(rollGamePossessions(homeRoster, awayRoster) * paceFactor);
+    Math.round(
+      rollGamePossessions(homeRoster, awayRoster) * paceFactor * (playoff ? PLAYOFF_PACE_MULT : 1)
+    );
   // Possession share follows pace differentials with diminishing returns.
   // Real games converge to a shared tempo, so the edge is small: tanh saturates
   // near ±1.4% (~51.4/48.6 split) even at extreme mismatches.
@@ -1168,11 +1793,14 @@ export function simulateGame(
   let awayUnit: Player[] = [];
   let rotationAt = -1;
   let wasGarbage = false;
-  const homeCourtEdge = homeCourtEdgeFor(homeTeam);
+  const homeCourtEdge = homeCourtEdgeFor(homeTeam) + HOME_COURT_BASE_EDGE;
   // Running (scored − expected) points for each offense, pulled back toward
   // zero by the next make probability (SHOT_LUCK_PULL).
   let homeLuck = 0;
   let awayLuck = 0;
+  // How the previous possession ended (drives fast-break chances).
+  let lastEndKind: PossessionEndKind = 'start';
+  let lastEndZone: ShotZone | undefined;
   let homeTimeouts = TIMEOUTS_PER_GAME;
   let awayTimeouts = TIMEOUTS_PER_GAME;
   let lastScoringSide: 'home' | 'away' | null = null;
@@ -1489,6 +2117,28 @@ export function simulateGame(
       }
     };
 
+    // Shoots `count` free throws. Only a miss on the final attempt can be
+    // rebounded, so the caller resolves that rebound after the trip.
+    const shootFreeThrows = (
+      shooter: Player,
+      count: number,
+      ftPct: number
+    ): { made: number; missedLast: boolean } => {
+      let made = 0;
+      let missedLast = false;
+      for (let i = 0; i < count; i++) {
+        boxScores[shooter.id].ftAttempted += 1;
+        if (Math.random() < ftPct) {
+          boxScores[shooter.id].ftMade += 1;
+          boxScores[shooter.id].points += 1;
+          made += 1;
+        } else if (i === count - 1) {
+          missedLast = true;
+        }
+      }
+      return { made, missedLast };
+    };
+
     for (const p of offLineup) onCourtStamp[rosterIndex.get(p.id) as number] = poss;
     for (const p of defLineup) onCourtStamp[rosterIndex.get(p.id) as number] = poss;
     for (let i = 0; i < rosterBoxes.length; i++) {
@@ -1537,7 +2187,7 @@ export function simulateGame(
         }
         pickWeights[i] = w;
       } else {
-        pickWeights[i] = base;
+        pickWeights[i] = base * Math.pow(scoringGravity(p) / 70, HANDLER_GRAVITY_FACTOR);
       }
     }
     const handler = offLineup[weightedIndex(offLineup.length)];
@@ -1601,10 +2251,42 @@ export function simulateGame(
     };
     // A foul is useful when the defense is behind and time is running out.
     // Avoid fouling when a normal stop can still preserve several possessions.
-    const foulChance = secondsLeft <= 35 && offenseLead >= 1 && offenseLead <= 12
-      ? (offenseLead >= 4 ? 0.82 : secondsLeft <= 20 ? 0.56 : 0.12)
-      : 0;
+    const foulChance =
+      secondsLeft <= 22 && offenseLead >= 1 && offenseLead <= 6
+        ? offenseLead === 6
+          ? 0.12
+          : offenseLead >= 3
+            ? 0.48
+            : secondsLeft <= 14
+              ? 0.6
+              : 0.2
+        : 0;
+    // An intentional foul stops the clock near the inbound. Refund the rest of
+    // the sampled possession length so late foul games keep real possessions.
+    // Also undo the extra player minutes and fatigue/recovery credited for the
+    // refunded time, so game minutes still match the real clock.
+    const keepClockForFoul = () => {
+      const refundSeconds = Math.max(0, possessionSeconds - 2);
+      if (refundSeconds <= 0) return;
+      const fullMinutes = possessionSeconds / 60;
+      const playedMinutes = Math.max(0, fullMinutes - refundSeconds / 60);
+      const refundMinutes = fullMinutes - playedMinutes;
+      for (let i = 0; i < rosterBoxes.length; i++) {
+        const bs = rosterBoxes[i];
+        if (onCourtStamp[i] === poss) {
+          bs.minutes = Math.max(0, bs.minutes - refundMinutes);
+          const extraGain =
+            clamp(fatigueGain[i] * fullMinutes, FATIGUE_GAIN_MIN, FATIGUE_GAIN_MAX) -
+            clamp(fatigueGain[i] * playedMinutes, FATIGUE_GAIN_MIN, FATIGUE_GAIN_MAX);
+          bs.fatigueEnd = clamp(bs.fatigueEnd - extraGain, 0, 100);
+        } else {
+          bs.fatigueEnd = clamp(bs.fatigueEnd + fatigueRecovery[i] * refundMinutes, 0, 100);
+        }
+      }
+      periodClock = Math.min(periodRemaining, periodClock + refundSeconds);
+    };
     if (foulChance > 0 && Math.random() < foulChance) {
+      keepClockForFoul();
       const fouler = primaryDefender;
       const defenderBox = boxScores[fouler.id];
       // Cap personal fouls at 6: on a thin roster a fouled-out player stays on
@@ -1618,20 +2300,26 @@ export function simulateGame(
       const inPenalty = recordTeamFoul();
       if (!inPenalty) {
         playByPlay.push(`${fouler.lastName} fouls to stop the clock. Inbound.`);
-        // The offense retains possession after the inbound.
+        // The offense retains possession after the inbound (clock already stopped above).
       } else {
-        const ftPct = clamp(handler.ratings.freeThrow / 100, FREE_THROW_MIN, FREE_THROW_MAX);
-        let made = 0;
-        for (let i = 0; i < 2; i++) {
-          boxScores[handler.id].ftAttempted++;
-          if (Math.random() < ftPct) {
-            boxScores[handler.id].ftMade++;
-            boxScores[handler.id].points++;
-            made++;
-          }
-        }
+        const { made, missedLast } = shootFreeThrows(handler, 2, freeThrowPct(handler, playoff));
         addPoints(made);
         playByPlay.push(`${fouler.lastName} intentionally fouls; ${handler.lastName} makes ${made}/2.`);
+        if (missedLast) {
+          resolveRebound(
+            offLineup,
+            defLineup,
+            boxScores,
+            playByPlay,
+            defPlan.offRebAllowedMult * offPlan.ownOffRebMult * FT_OFF_REBOUND_MULT,
+            true
+          );
+          lastEndKind = 'liveRebound';
+          lastEndZone = 'inside';
+        } else {
+          lastEndKind = 'make';
+          lastEndZone = undefined;
+        }
         continue;
       }
     }
@@ -1640,7 +2328,7 @@ export function simulateGame(
     // a team foul; in the penalty the handler shoots two, otherwise play goes
     // on with the offense still in control.
     if (
-      Math.random() < REACH_FOUL_PROB &&
+      Math.random() < REACH_FOUL_PROB * (playoff ? PLAYOFF_REACH_FOUL_MULT : 1) &&
       (boxScores[primaryDefender.id].fouls ?? 0) < FOUL_OUT_COUNT
     ) {
       const fouler = primaryDefender;
@@ -1653,20 +2341,26 @@ export function simulateGame(
       }
       const inPenalty = recordTeamFoul();
       if (inPenalty) {
-        const ftPct = clamp(handler.ratings.freeThrow / 100, FREE_THROW_MIN, FREE_THROW_MAX);
-        let made = 0;
-        for (let i = 0; i < 2; i++) {
-          boxScores[handler.id].ftAttempted++;
-          if (Math.random() < ftPct) {
-            boxScores[handler.id].ftMade++;
-            boxScores[handler.id].points++;
-            made++;
-          }
-        }
+        const { made, missedLast } = shootFreeThrows(handler, 2, freeThrowPct(handler, playoff));
         addPoints(made);
         playByPlay.push(
           `${fouler.lastName} reaches in; ${handler.lastName} makes ${made}/2 FTs (bonus).`
         );
+        if (missedLast) {
+          resolveRebound(
+            offLineup,
+            defLineup,
+            boxScores,
+            playByPlay,
+            defPlan.offRebAllowedMult * offPlan.ownOffRebMult * FT_OFF_REBOUND_MULT,
+            true
+          );
+          lastEndKind = 'liveRebound';
+          lastEndZone = 'inside';
+        } else {
+          lastEndKind = 'make';
+          lastEndZone = undefined;
+        }
         continue;
       }
       playByPlay.push(
@@ -1674,7 +2368,69 @@ export function simulateGame(
       );
     }
 
-    // 2. Check for turnover / steal (Blitz/Trap specifically pressures Heliocentric)
+    // Offensive foul on the ball handler (charge or illegal screen): a
+    // turnover and a personal foul on the offense. No free throws for the
+    // defense and no defensive team foul. Lower-IQ handlers commit more.
+    const offensiveFoulProb = clamp(
+      (OFFENSIVE_FOUL_PROB +
+        (OFFENSIVE_FOUL_IQ_BASELINE - handler.ratings.offenseIQ) * OFFENSIVE_FOUL_IQ_WEIGHT) *
+        (playoff ? PLAYOFF_FOUL_MULT : 1),
+      OFFENSIVE_FOUL_PROB_MIN,
+      OFFENSIVE_FOUL_PROB_MAX
+    );
+    if (Math.random() < offensiveFoulProb) {
+      boxScores[handler.id].turnovers += 1;
+      const handlerFouls = Math.min(
+        FOUL_OUT_COUNT,
+        (boxScores[handler.id].fouls ?? 0) + 1
+      );
+      boxScores[handler.id].fouls = handlerFouls;
+      if (handlerFouls >= FOUL_OUT_COUNT) {
+        if (homeHasBall) homeLineupPrep.hasFoulOuts = true;
+        else awayLineupPrep.hasFoulOuts = true;
+      }
+      playByPlay.push(`${handler.lastName} is called for an offensive foul; turnover.`);
+      lastEndKind = 'deadBall';
+      lastEndZone = undefined;
+      continue;
+    }
+
+    // 2. Chain of events: pick the play type for this possession. Fast breaks
+    // come from how the last possession ended; half-court actions are weighted
+    // by scheme, roster skill and the opponent defense.
+    const offTeam = homeHasBall ? homeTeam : awayTeam;
+    const offThreats = lineupThreats(offLineup);
+    const playCtx: PlayTypeContext = {
+      offStyle: offPlan.offStyle as OffStyleKey,
+      defStyle: defPlan.defStyle as DefStyleKey | undefined,
+      threeRate: offTeam.strategy?.threePointRate ?? 50,
+      perimeterShooting: offPlan.perimOffFit,
+      interiorScoring: offPlan.intOffFit,
+      ballHandling: offPlan.ballHandleFit,
+      passing: offPlan.passingFit,
+      speed: offPlan.speedFit,
+      postThreat: offThreats.post,
+      rollThreat: offThreats.roll,
+      cutThreat: offThreats.cut,
+      screenThreat: offThreats.screen,
+      isoThreat: offThreats.iso,
+    };
+    const transitionProb = transitionChance({
+      previousEnd: lastEndKind,
+      reboundZone: lastEndZone,
+      offPace: offPlan.pace,
+      offStyle: offPlan.offStyle as OffStyleKey,
+      speedFit: offPlan.speedFit,
+      defTransitionDefense: defPlan.transitionDefense,
+      defStyle: defPlan.defStyle as DefStyleKey | undefined,
+      playoff,
+    });
+    const isTransition = Math.random() < transitionProb;
+    const playType: PlayType = isTransition ? 'transition' : pickHalfCourtPlayType(playCtx);
+
+    // Turnover check (Blitz/Trap specifically pressures Heliocentric). Each
+    // action carries its own risk: post-ups and broken plays turn it over more,
+    // spot-ups and cuts less.
     const handlerFatigue = boxScores[handler.id].fatigueEnd;
     const handleEff = effectiveRating(
       handler.ratings.ballHandling,
@@ -1689,18 +2445,24 @@ export function simulateGame(
     const blitzVsHelio = defPlan.blitzVsHelioPressure;
     const protectingLead = secondsLeft <= 40 && offenseLead > 0;
     const tovProb = clamp(
-      BASE_TURNOVER_PROB +
+      (BASE_TURNOVER_PROB +
         (stealEff - handleEff) * TURNOVER_RATING_WEIGHT +
         offPlan.paceRisk +
         defPlan.tovPressure +
-        blitzVsHelio - (protectingLead ? 0.015 : 0),
+        blitzVsHelio -
+        (protectingLead ? 0.015 : 0)) *
+        offPlan.styleTovMult *
+        (playoff ? PLAYOFF_TOV_MULT : 1) *
+        PLAY_TYPE_TURNOVER_MULT[playType] +
+        (playType === 'misc' ? 0.05 : 0),
       TURNOVER_PROB_MIN,
       TURNOVER_PROB_MAX
     );
-
     if (Math.random() < tovProb) {
       boxScores[handler.id].turnovers += 1;
-      if (Math.random() < STEAL_ON_TURNOVER_PROB) {
+      diagPlay(homeHasBall, playType);
+      diagTurnover(homeHasBall, playType);
+      if (Math.random() < STEAL_ON_TURNOVER_PROB * (playoff ? PLAYOFF_STEAL_MULT : 1)) {
         // Credit the steal to a defender weighted heavily by steals rating so
         // elite ball hawks post leader-level steal numbers.
         for (let i = 0; i < defLineup.length; i++) {
@@ -1712,354 +2474,458 @@ export function simulateGame(
         const thief = defLineup[weightedIndex(defLineup.length)];
         boxScores[thief.id].steals += 1;
         playByPlay.push(`${thief.lastName} steals the ball from ${handler.lastName}!`);
+        lastEndKind = 'steal';
       } else {
         playByPlay.push(`${handler.lastName} commits a turnover.`);
+        lastEndKind = 'deadBall';
       }
+      lastEndZone = undefined;
       continue;
     }
 
-    // 3. Decide if handler passes to a teammate for an assist opportunity
-    let shooter = handler;
-    let passer: Player | null = null;
-    const passScale = offPlan.passScale;
-    // Stars pass less than role players: a high scoring gravity lowers the
-    // handler's pass tendency before passing skill and style scale it.
-    const passBase =
-      PASS_TENDENCY_BASE -
-      (scoringGravity(handler) - PASS_GRAVITY_PIVOT) * PASS_GRAVITY_WEIGHT;
-    const passWeight = clamp(
-      (handler.ratings.passing / 100) * passBase * passScale * (protectingLead ? 1.12 : 1),
-      PASS_TENDENCY_MIN,
-      PASS_TENDENCY_MAX
-    );
-    if (Math.random() < passWeight) {
-      const teammates = offLineup.filter((p) => p.id !== handler.id);
-      for (let i = 0; i < teammates.length; i++) {
-        const p = teammates[i];
-        // Better scorers are more likely pass targets.
-        pickWeights[i] = Math.pow(
-          scoringGravity(p) / SHOOTER_GRAVITY_BASE,
-          SHOOTER_GRAVITY_EXPONENT
-        );
-      }
-      shooter = teammates[weightedIndex(teammates.length)];
-      passer = handler;
+    // Who shoots and who feeds the shot for this action.
+    let actionPlayType: PlayType = buzzerHeave ? 'misc' : playType;
+    const initialActors =
+      actionPlayType === 'transition'
+        ? resolveTransitionActors(offLineup, handler)
+        : resolveHalfCourtActors(actionPlayType as HalfCourtPlayType, offLineup, handler);
+    let shooter = buzzerHeave ? handler : initialActors.shooter;
+    let passer: Player | null = buzzerHeave ? null : initialActors.passer;
+    if (isTransition && wantDiagnostics) {
+      if (homeHasBall) homeTransitionPlays += 1;
+      else awayTransitionPlays += 1;
     }
 
-    // Matchup defender: PnR hunts weak defenders (scaled by handler skill);
-    // Switch gives clean matchups only with versatile defenders, otherwise the
-    // offense hunts the weak link. Zone hides weak individuals (50/50 blend).
-    let matchupDefender: Player | undefined;
-    if (offPlan.offStyle === 'pnr' || defPlan.defStyle === 'switch') {
-      const huntSkill = skillFit((handler.ratings.ballHandling + handler.ratings.offenseIQ) / 2);
-      for (let i = 0; i < defLineup.length; i++) {
-        const d = defLineup[i];
-        const defScore = (d.ratings.perimeterDefense + d.ratings.interiorDefense) / 2;
-        const pnrW = Math.max(
-          MISMATCH_MIN_WEIGHT,
-          (PNR_MISMATCH_BASE - defScore) * (PNR_HUNT_BASE + PNR_HUNT_SKILL_WEIGHT * huntSkill)
-        );
-        const switchW =
-          SWITCH_MISMATCH_BASE +
-          (1 - defPlan.switchVersatility) *
-            SWITCH_MISMATCH_SCALE *
-            (MISMATCH_RATING_BASELINE - defScore);
-        pickWeights[i] =
-          offPlan.offStyle === 'pnr' ? pnrW : Math.max(MISMATCH_MIN_WEIGHT, switchW);
-      }
-      matchupDefender = defLineup[weightedIndex(defLineup.length)];
-    } else {
-      matchupDefender = defLineup.find(
-        (d) =>
-          d.position === shooter.position ||
-          d.secondaryPosition === shooter.position
-      );
-      if (!matchupDefender) {
-        for (let i = 0; i < defLineup.length; i++) pickWeights[i] = defLineup[i].ratings.defenseIQ;
-        matchupDefender = defLineup[weightedIndex(defLineup.length)];
-      }
-    }
+    // Resolve the shot attempt. Offensive rebounds either become an immediate
+    // putback or reset into a second half-court action (second-chance shot).
+    let secondChance = false;
+    let shotAttempts = 0;
+    let possessionEnded = false;
+    while (!possessionEnded && shotAttempts < 3) {
+      shotAttempts += 1;
+      const effortPlay = actionPlayType;
 
-    // 4. Select shot zone & resolve shot attempt. The offense's style dial
-    // and the defense's funnel both reshape the shot distribution. Late and
-    // trailing, the score decides the shot: down 3+ hunt threes, down 1-2
-    // take the higher-percentage two.
-    const trailingLate = secondsLeft <= 30 && offenseLead < 0 && offenseLead >= -8;
-    const needThree = trailingLate && offenseLead <= -3;
-    const needQuickTwo = trailingLate && offenseLead >= -2;
-    const zone =
-      buzzerHeave || (needThree && Math.random() < (offenseLead === -3 ? 0.85 : 0.7))
-        ? 'three'
-        : chooseShotZone(
-            shooter,
-            boxScores[shooter.id].fatigueEnd,
-            offPlan.threeWMult * defPlan.funnelThree * THREE_VOLUME_SCALE * (needQuickTwo ? 0.55 : 1),
-            offPlan.insideWMult * defPlan.funnelInside * (needQuickTwo ? 1.15 : 1)
+      // Matchup defender: PnR and Switch hunt weak defenders; putbacks are
+      // contested by an interior defender; otherwise a position match.
+      let matchupDefender: Player;
+      if (actionPlayType === 'putback') {
+        matchupDefender =
+          defLineup.find((d) => d.position === 'C' || d.position === 'PF') ?? defLineup[0];
+      } else if (offPlan.offStyle === 'pnr' || defPlan.defStyle === 'switch') {
+        const huntSkill = skillFit((handler.ratings.ballHandling + handler.ratings.offenseIQ) / 2);
+        for (let i = 0; i < defLineup.length; i++) {
+          const d = defLineup[i];
+          const defScore = (d.ratings.perimeterDefense + d.ratings.interiorDefense) / 2;
+          const pnrW = Math.max(
+            MISMATCH_MIN_WEIGHT,
+            (PNR_MISMATCH_BASE - defScore) * (PNR_HUNT_BASE + PNR_HUNT_SKILL_WEIGHT * huntSkill)
           );
-    const pointsValue = zone === 'three' ? 3 : 2;
+          const switchW =
+            SWITCH_MISMATCH_BASE +
+            (1 - defPlan.switchVersatility) *
+              SWITCH_MISMATCH_SCALE *
+              (MISMATCH_RATING_BASELINE - defScore);
+          pickWeights[i] =
+            offPlan.offStyle === 'pnr' ? pnrW : Math.max(MISMATCH_MIN_WEIGHT, switchW);
+        }
+        matchupDefender = defLineup[weightedIndex(defLineup.length)];
+      } else {
+        const positionMatch = defLineup.find(
+          (d) =>
+            d.position === shooter.position || d.secondaryPosition === shooter.position
+        );
+        if (positionMatch) {
+          matchupDefender = positionMatch;
+        } else {
+          for (let i = 0; i < defLineup.length; i++) pickWeights[i] = defLineup[i].ratings.defenseIQ;
+          matchupDefender = defLineup[weightedIndex(defLineup.length)];
+        }
+      }
 
-    // Tactical matchup counters, all relative to both rosters' ratings:
-    // - Switch counters Motion (scaled by switch versatility and motion passing)
-    // - Smarter defense reads PnR better than the offense runs it
-    // - Good passers punish Blitz traps (scaled by passer and trap defense)
-    // - High-IQ/passing offense dissects Zone (scaled by defense discipline)
-    let matchupMod = 1;
-    if (offPlan.offStyle === 'motion' && defPlan.defStyle === 'switch') {
-      const motionPassFit = skillFit(offPlan.avgPassing);
-      matchupMod -=
-        MOTION_VS_SWITCH_PENALTY *
-        defPlan.switchVersatility *
-        (MOTION_VS_SWITCH_FLOOR + (1 - MOTION_VS_SWITCH_FLOOR) * motionPassFit);
-    }
-    if (offPlan.offStyle === 'pnr') {
-      matchupMod -= clamp(
-        (defPlan.avgDefIQ - offPlan.avgOffIQ) * PNR_IQ_PENALTY_WEIGHT,
-        0,
-        PNR_IQ_PENALTY_MAX
-      );
-    }
-    if (defPlan.defStyle === 'blitz' && passer) {
-      matchupMod +=
-        PASSER_VS_BLITZ_BONUS *
-        skillFit(passer.ratings.passing) *
-        (1 - BLITZ_PERIMETER_MITIGATION * defPlan.perimDefFit) *
-        (1 - BLITZ_IQ_MITIGATION * skillFit(defPlan.avgDefIQ));
-    }
-    if (defPlan.defStyle === 'zone') {
-      const iqEdge =
-        (offPlan.avgOffIQ - ZONE_IQ_BASELINE) * ZONE_IQ_WEIGHT +
-        (offPlan.avgPassing - ZONE_PASSING_BASELINE) * ZONE_PASSING_WEIGHT;
-      const defenseMitigation =
-        ZONE_MITIGATION_BASE - ZONE_MITIGATION_IQ_WEIGHT * skillFit(defPlan.avgDefIQ);
-      matchupMod += clamp(iqEdge * defenseMitigation, 0, ZONE_IQ_EDGE_MAX);
-    }
-
-    // Zone masks weak individual defenders by blending toward the 5-man lineup avg
-    const zoneLineupAvgDef =
-      defPlan.defStyle === 'zone'
-        ? defLineup.reduce((s, d) => s + defenderZoneBase(d, zone), 0) /
-          Math.max(1, defLineup.length)
-        : undefined;
-
-    const catchShootBonus = passer
-      ? CATCH_SHOOT_BONUS *
-        (0.4 + 0.6 * Math.max(0, Math.min(1, (passer.ratings.passing - 40) / 60)))
-      : 0;
-    const rawMakeProb = clamp(
-      (buzzerHeave ? BUZZER_HEAVE_MAKE_MULT : 1) *
-        baseMakeProbability(
+      // Shot zone: play type sets the base mix, the shooter's ratings tilt it,
+      // and the scheme dials reshape it. Late and trailing, the score decides
+      // the shot: down 3+ hunt threes, down 1-2 take the higher-percentage two.
+      const trailingLate = secondsLeft <= 30 && offenseLead < 0 && offenseLead >= -8;
+      const needThree = trailingLate && offenseLead <= -3;
+      const needQuickTwo = trailingLate && offenseLead >= -2;
+      let zone: ShotZone;
+      if (actionPlayType === 'putback') {
+        zone = 'inside';
+      } else if (buzzerHeave || (needThree && Math.random() < (offenseLead === -3 ? 0.85 : 0.7))) {
+        zone = 'three';
+      } else {
+        zone = pickZoneForPlay(
+          actionPlayType,
           shooter,
-          matchupDefender,
-          zone,
           boxScores[shooter.id].fatigueEnd,
-          boxScores[matchupDefender.id]?.fouls ?? 0,
-          zoneLineupAvgDef,
-          shotRatingCoefficient,
-          defPlan.zoneBlend,
-          boxScores[matchupDefender.id].fatigueEnd
-        ) *
-        // A pass sets up an easier shot; good passers create better looks.
-        (1 + catchShootBonus) *
-        offPlan.makeMult *
-        defPlan.makeMod(zone) *
-        matchupMod *
-        (homeHasBall ? 1 + homeCourtEdge : 1),
-      MAKE_PROB_FLOOR,
-      MAKE_PROB_CEILING
-    );
-    const makeProb = clamp(
-      rawMakeProb +
-        clamp(
-          -SHOT_LUCK_PULL * (homeHasBall ? homeLuck : awayLuck),
-          -SHOT_LUCK_SHIFT_MAX,
-          SHOT_LUCK_SHIFT_MAX
-        ),
-      MAKE_PROB_FLOOR,
-      MAKE_PROB_CEILING
-    );
+          offPlan.threeWMult *
+            defPlan.funnelThree *
+            (needQuickTwo ? 0.55 : 1) *
+            (playoff ? PLAYOFF_THREE_VOLUME_MULT : 1),
+          offPlan.insideWMult * defPlan.funnelInside * (needQuickTwo ? 1.15 : 1)
+        );
+      }
+      const pointsValue = zone === 'three' ? 3 : 2;
 
-    // Shooting foul check — committed by the matchup defender. A fouled miss
-    // does not count as a field-goal attempt; a small share of fouls are
-    // and-1s where the shot goes in and the shooter gets one free throw.
-    const foulProb =
-      zone === 'inside' || zone === 'close' ? FOUL_PROB_PAINT : FOUL_PROB_PERIMETER;
-    if (Math.random() < foulProb) {
-      recordTeamFoul();
-      const madeAndOne =
-        Math.random() < clamp(makeProb * AND_ONE_FACTOR, AND_ONE_MIN, AND_ONE_MAX);
-      if (madeAndOne) {
-        boxScores[shooter.id].fgAttempted += 1;
-        boxScores[shooter.id].fgMade += 1;
-        if (zone === 'three') {
-          boxScores[shooter.id].threePtAttempted += 1;
-          boxScores[shooter.id].threePtMade += 1;
-        }
-        boxScores[shooter.id].points += pointsValue;
-        addPoints(pointsValue);
-        const luckDelta = pointsValue * (1 - rawMakeProb);
-        if (homeHasBall) homeLuck += luckDelta;
-        else awayLuck += luckDelta;
+      // Tactical matchup counters, all relative to both rosters' ratings:
+      // - Switch counters Motion (scaled by switch versatility and motion passing)
+      // - Smarter defense reads PnR better than the offense runs it
+      // - Good passers punish Blitz traps (scaled by passer and trap defense)
+      // - High-IQ/passing offense dissects Zone (scaled by defense discipline)
+      let matchupMod = 1;
+      if (offPlan.offStyle === 'motion' && defPlan.defStyle === 'switch') {
+        const motionPassFit = skillFit(offPlan.avgPassing);
+        matchupMod -=
+          MOTION_VS_SWITCH_PENALTY *
+          defPlan.switchVersatility *
+          (MOTION_VS_SWITCH_FLOOR + (1 - MOTION_VS_SWITCH_FLOOR) * motionPassFit);
       }
-      const freeThrows = madeAndOne ? 1 : zone === 'three' ? 3 : 2;
-      const ftPct = clamp(shooter.ratings.freeThrow / 100, FREE_THROW_MIN, FREE_THROW_MAX);
-      let madeFTs = 0;
-      for (let i = 0; i < freeThrows; i++) {
-        boxScores[shooter.id].ftAttempted += 1;
-        if (Math.random() < ftPct) {
-          boxScores[shooter.id].ftMade += 1;
-          boxScores[shooter.id].points += 1;
-          madeFTs += 1;
-        }
+      if (offPlan.offStyle === 'pnr') {
+        matchupMod -= clamp(
+          (defPlan.avgDefIQ - offPlan.avgOffIQ) * PNR_IQ_PENALTY_WEIGHT,
+          0,
+          PNR_IQ_PENALTY_MAX
+        );
       }
-      // And-1s off a pass still count as an assisted basket.
+      if (defPlan.defStyle === 'blitz' && passer) {
+        matchupMod +=
+          PASSER_VS_BLITZ_BONUS *
+          skillFit(passer.ratings.passing) *
+          (1 - BLITZ_PERIMETER_MITIGATION * defPlan.perimDefFit) *
+          (1 - BLITZ_IQ_MITIGATION * skillFit(defPlan.avgDefIQ));
+      }
+      if (defPlan.defStyle === 'zone') {
+        const iqEdge =
+          (offPlan.avgOffIQ - ZONE_IQ_BASELINE) * ZONE_IQ_WEIGHT +
+          (offPlan.avgPassing - ZONE_PASSING_BASELINE) * ZONE_PASSING_WEIGHT;
+        const defenseMitigation =
+          ZONE_MITIGATION_BASE - ZONE_MITIGATION_IQ_WEIGHT * skillFit(defPlan.avgDefIQ);
+        matchupMod += clamp(iqEdge * defenseMitigation, 0, ZONE_IQ_EDGE_MAX);
+      }
+
+      // Zone masks weak individual defenders by blending toward the 5-man lineup avg
+      const zoneLineupAvgDef =
+        defPlan.defStyle === 'zone'
+          ? defLineup.reduce((s, d) => s + defenderZoneBase(d, zone), 0) /
+            Math.max(1, defLineup.length)
+          : undefined;
+
+      // Shot quality: how good is this look, given the action, the helpers,
+      // the matchup, the closeout and the clock? Centered on 0.5.
+      const helpBase = lineupHelpDefense(defLineup);
+      const helpDefense = clamp(
+        helpBase +
+          (defPlan.defStyle === 'zone'
+            ? 0.09
+            : defPlan.defStyle === 'drop'
+              ? 0.05
+              : defPlan.defStyle === 'blitz'
+                ? -0.1
+                : defPlan.defStyle === 'switch'
+                  ? -0.02
+                  : 0),
+        0,
+        1
+      );
+      const shooterZoneRating =
+        zone === 'inside'
+          ? shooter.ratings.finishing
+          : zone === 'close'
+            ? shooter.ratings.closeRange
+            : zone === 'mid'
+              ? shooter.ratings.midRange
+              : shooter.ratings.threePoint;
+      const defenderZoneRating = defenderZoneBase(matchupDefender, zone);
+      const mismatch = clamp((shooterZoneRating - defenderZoneRating) / 50, -1, 1);
+      let closeout = 0;
       if (
-        madeAndOne &&
-        passer &&
-        Math.random() <
-          clamp(passer.ratings.passing / ASSIST_PASSING_DIVISOR, ASSIST_PROB_MIN, ASSIST_PROB_MAX)
+        actionPlayType === 'spotUp' ||
+        actionPlayType === 'offScreen' ||
+        actionPlayType === 'handoff' ||
+        actionPlayType === 'transition'
       ) {
-        boxScores[passer.id].assists += 1;
+        const scheme = defPlan.defStyle;
+        closeout +=
+          scheme === 'blitz'
+            ? 0.25
+            : scheme === 'zone'
+              ? 0.12
+              : scheme === 'drop'
+                ? 0.06
+                : scheme === 'switch'
+                  ? -0.04
+                  : 0;
+        closeout += (0.55 - clamp(matchupDefender.ratings.speed / 99, 0, 1)) * 0.25;
+        closeout = clamp(closeout, -1, 1);
       }
-      const defenderFouls = Math.min(
-        FOUL_OUT_COUNT,
-        (boxScores[matchupDefender.id].fouls ?? 0) + 1
+      const clockPressure =
+        clamp((possessionSeconds - 12) / 12, 0, 1) *
+        (actionPlayType === 'misc'
+          ? 1.1
+          : actionPlayType === 'isolation' ||
+              actionPlayType === 'postUp' ||
+              actionPlayType === 'pnrBallHandler'
+            ? 0.75
+            : 0.4);
+      const quality = judgeShot({
+        playType: actionPlayType,
+        zone,
+        passerRating: passer ? passer.ratings.passing : null,
+        playmakerIQ: skillFit(offPlan.avgOffIQ),
+        helpDefense,
+        mismatch,
+        closeout,
+        clockPressure,
+        transitionDefense: defPlan.transitionDefense,
+        secondChance,
+        heave: buzzerHeave && shotAttempts === 1,
+        defStyle: defPlan.defStyle as DefStyleKey | undefined,
+      });
+
+      // Clutch urgency: in the last two minutes of a close game the trailing
+      // offense gets a small boost and the leading offense plays tighter.
+      const clutchMakeMult =
+        secondsLeft <= 120 && offenseLead !== 0 && Math.abs(offenseLead) <= 8
+          ? offenseLead < 0
+            ? 1.10
+            : 0.942
+          : 1;
+      const rawMakeProb = clamp(
+        (buzzerHeave ? BUZZER_HEAVE_MAKE_MULT : 1) *
+          clutchMakeMult *
+          baseMakeProbability(
+            shooter,
+            matchupDefender,
+            zone,
+            boxScores[shooter.id].fatigueEnd,
+            boxScores[matchupDefender.id]?.fouls ?? 0,
+            zoneLineupAvgDef,
+            shotRatingCoefficient,
+            defPlan.zoneBlend,
+            boxScores[matchupDefender.id].fatigueEnd
+          ) *
+          PLAY_TYPE_MAKE_MULT[actionPlayType] *
+          offPlan.makeMult *
+          defPlan.makeMod(zone) *
+          matchupMod *
+          (homeHasBall ? 1 + homeCourtEdge : 1) *
+          (playoff ? PLAYOFF_MAKE_MULT : 1) *
+          (playoff && zone === 'three' ? PLAYOFF_THREE_MAKE_MULT : 1) +
+          shotQualityModifier(quality.quality),
+        MAKE_PROB_FLOOR,
+        MAKE_PROB_CEILING
       );
-      boxScores[matchupDefender.id].fouls = defenderFouls;
-      addPoints(madeFTs);
-      if (defenderFouls >= FOUL_OUT_COUNT) {
-        if (homeHasBall) awayLineupPrep.hasFoulOuts = true;
-        else homeLineupPrep.hasFoulOuts = true;
-        playByPlay.push(
-          `${shooter.lastName} draws a foul — ${matchupDefender.lastName} fouls out!`
-        );
-      } else if (madeAndOne) {
-        playByPlay.push(
-          `${shooter.lastName} scores ${pointsValue} and draws the foul (and-1), ${madeFTs}/${freeThrows} FT.`
-        );
-      } else {
-        playByPlay.push(`${shooter.lastName} draws a foul and makes ${madeFTs}/${freeThrows} FTs.`);
-      }
-      continue;
-    }
-
-    boxScores[shooter.id].fgAttempted += 1;
-    if (zone === 'three') {
-      boxScores[shooter.id].threePtAttempted += 1;
-    }
-
-    // Block check on non-three shots
-    if (zone !== 'three') {
-      for (let i = 0; i < defLineup.length; i++) {
-        const d = defLineup[i];
-        const rimWeight = Math.max(
-          1,
-          (d.ratings.blocks - 45) * BLOCK_WEIGHT_RATING +
-            (d.ratings.vertical - 45) * BLOCK_WEIGHT_VERTICAL
-        );
-        pickWeights[i] = Math.pow(rimWeight, BLOCK_SELECT_EXPONENT);
-      }
-      const shotBlocker = defLineup[weightedIndex(defLineup.length)];
-      const blockProb = clamp(
-        (shotBlocker.ratings.blocks - BLOCK_RATING_BASELINE) * BLOCK_PROB_WEIGHT,
-        BLOCK_PROB_MIN,
-        BLOCK_PROB_MAX
-      );
-      if (Math.random() < blockProb) {
-        boxScores[shotBlocker.id].blocks += 1;
-        playByPlay.push(`${shotBlocker.lastName} blocks ${shooter.lastName}'s ${zone} shot!`);
-        const luckDelta = -rawMakeProb * pointsValue;
-        if (homeHasBall) homeLuck += luckDelta;
-        else awayLuck += luckDelta;
-        resolveRebound(offLineup, defLineup, boxScores, playByPlay, defPlan.offRebAllowedMult);
-        continue;
-      }
-    }
-
-    if (Math.random() < makeProb) {
-      boxScores[shooter.id].fgMade += 1;
-      if (zone === 'three') boxScores[shooter.id].threePtMade += 1;
-      boxScores[shooter.id].points += pointsValue;
-
-      addPoints(pointsValue);
-      const madeLuckDelta = pointsValue * (1 - rawMakeProb);
-      if (homeHasBall) homeLuck += madeLuckDelta;
-      else awayLuck += madeLuckDelta;
-
-      if (
-        passer &&
-        Math.random() <
+      const makeProb = clamp(
+        rawMakeProb +
           clamp(
-            passer.ratings.passing / ASSIST_PASSING_DIVISOR,
-            ASSIST_PROB_MIN,
-            ASSIST_PROB_MAX
-          )
-      ) {
-        boxScores[passer.id].assists += 1;
-        playByPlay.push(
-          `${shooter.lastName} hits a ${zone} bucket (${pointsValue} pts), assisted by ${passer.lastName}.`
+            -SHOT_LUCK_PULL * (homeHasBall ? homeLuck : awayLuck),
+            -SHOT_LUCK_SHIFT_MAX,
+            SHOT_LUCK_SHIFT_MAX
+          ),
+        MAKE_PROB_FLOOR,
+        MAKE_PROB_CEILING
+      );
+
+      // Shooting foul check — committed by the matchup defender. A fouled miss
+      // does not count as a field-goal attempt; a small share of fouls are
+      // and-1s where the shot goes in and the shooter gets one free throw.
+      const baseFoul = zone === 'inside' || zone === 'close' ? FOUL_PROB_PAINT : FOUL_PROB_PERIMETER;
+      const foulProb = clamp(
+        baseFoul *
+          PLAY_TYPE_FOUL_MULT[effortPlay] *
+          (playoff ? PLAYOFF_FOUL_MULT : 1) *
+          (1 + (0.5 - quality.quality) * FOUL_CONTEST_SLOPE),
+        0.01,
+        0.5
+      );
+      if (Math.random() < foulProb) {
+        diagPlay(homeHasBall, effortPlay);
+        diagFoulDrawn(homeHasBall, effortPlay);
+        recordTeamFoul();
+        const madeAndOne =
+          Math.random() < clamp(makeProb * AND_ONE_FACTOR, AND_ONE_MIN, AND_ONE_MAX);
+        if (madeAndOne) {
+          boxScores[shooter.id].fgAttempted += 1;
+          boxScores[shooter.id].fgMade += 1;
+          if (zone === 'three') {
+            boxScores[shooter.id].threePtAttempted += 1;
+            boxScores[shooter.id].threePtMade += 1;
+          }
+          boxScores[shooter.id].points += pointsValue;
+          diagShot(homeHasBall, effortPlay, zone, quality.quality);
+          diagMake(homeHasBall, effortPlay, zone, pointsValue, quality.quality);
+          addPoints(pointsValue);
+          const luckDelta = pointsValue * (1 - rawMakeProb);
+          if (homeHasBall) homeLuck += luckDelta;
+          else awayLuck += luckDelta;
+        }
+        const freeThrows = madeAndOne ? 1 : zone === 'three' ? 3 : 2;
+        const { made: madeFTs, missedLast: missedLastFT } = shootFreeThrows(
+          shooter,
+          freeThrows,
+          freeThrowPct(shooter, playoff)
         );
-      } else {
-        playByPlay.push(`${shooter.lastName} scores ${pointsValue} on a ${zone} attempt.`);
+        diagPoints(homeHasBall, effortPlay, madeFTs);
+        // And-1s off a pass still count as an assisted basket.
+        if (
+          madeAndOne &&
+          passer &&
+          Math.random() < assistChanceFor(effortPlay, passer, playoff, offPlan.passScale)
+        ) {
+          boxScores[passer.id].assists += 1;
+        }
+        const defenderFouls = Math.min(
+          FOUL_OUT_COUNT,
+          (boxScores[matchupDefender.id].fouls ?? 0) + 1
+        );
+        boxScores[matchupDefender.id].fouls = defenderFouls;
+        addPoints(madeFTs);
+        if (defenderFouls >= FOUL_OUT_COUNT) {
+          if (homeHasBall) awayLineupPrep.hasFoulOuts = true;
+          else homeLineupPrep.hasFoulOuts = true;
+          playByPlay.push(
+            `${shooter.lastName} draws a foul — ${matchupDefender.lastName} fouls out!`
+          );
+        } else if (madeAndOne) {
+          playByPlay.push(
+            `${shooter.lastName} scores ${pointsValue} and draws the foul (and-1), ${madeFTs}/${freeThrows} FT.`
+          );
+        } else {
+          playByPlay.push(
+            `${shooter.lastName} draws a foul and makes ${madeFTs}/${freeThrows} FTs.`
+          );
+        }
+        if (missedLastFT) {
+          resolveRebound(
+            offLineup,
+            defLineup,
+            boxScores,
+            playByPlay,
+            defPlan.offRebAllowedMult * offPlan.ownOffRebMult * FT_OFF_REBOUND_MULT,
+            true
+          );
+          lastEndKind = 'liveRebound';
+          lastEndZone = 'inside';
+        } else {
+          lastEndKind = 'make';
+          lastEndZone = undefined;
+        }
+        possessionEnded = true;
+        break;
       }
-    } else {
+
+      diagPlay(homeHasBall, effortPlay);
+      boxScores[shooter.id].fgAttempted += 1;
+      if (zone === 'three') {
+        boxScores[shooter.id].threePtAttempted += 1;
+      }
+      diagShot(homeHasBall, effortPlay, zone, quality.quality);
+
+      // Block check on non-three shots. Zone, action type and a forced
+      // (low-quality) look all raise the block chance.
+      let blockedBy: Player | null = null;
+      if (zone !== 'three') {
+        for (let i = 0; i < defLineup.length; i++) {
+          const d = defLineup[i];
+          const rimWeight = Math.max(
+            1,
+            (d.ratings.blocks - 45) * BLOCK_WEIGHT_RATING +
+              (d.ratings.vertical - 45) * BLOCK_WEIGHT_VERTICAL
+          );
+          pickWeights[i] = Math.pow(rimWeight, BLOCK_SELECT_EXPONENT);
+        }
+        const shotBlocker = defLineup[weightedIndex(defLineup.length)];
+        const blockProb = clamp(
+          (shotBlocker.ratings.blocks - BLOCK_RATING_BASELINE) *
+            BLOCK_PROB_WEIGHT *
+            BLOCK_ZONE_MULT[zone] *
+            BLOCK_PLAY_TYPE_MULT[effortPlay] *
+            (1 + (0.5 - quality.quality) * BLOCK_QUALITY_SLOPE) *
+            (playoff ? PLAYOFF_BLOCK_MULT : 1),
+          BLOCK_PROB_MIN * BLOCK_ZONE_MULT[zone],
+          BLOCK_PROB_MAX
+        );
+        if (Math.random() < blockProb) {
+          boxScores[shotBlocker.id].blocks += 1;
+          playByPlay.push(`${shotBlocker.lastName} blocks ${shooter.lastName}'s ${zone} shot!`);
+          blockedBy = shotBlocker;
+        }
+      }
+
+      if (blockedBy === null && Math.random() < makeProb) {
+        boxScores[shooter.id].fgMade += 1;
+        if (zone === 'three') boxScores[shooter.id].threePtMade += 1;
+        boxScores[shooter.id].points += pointsValue;
+        diagMake(homeHasBall, effortPlay, zone, pointsValue, quality.quality);
+        addPoints(pointsValue);
+        const madeLuckDelta = pointsValue * (1 - rawMakeProb);
+        if (homeHasBall) homeLuck += madeLuckDelta;
+        else awayLuck += madeLuckDelta;
+        const actionLabel = PLAY_TYPE_LABELS[effortPlay];
+        if (passer && Math.random() < assistChanceFor(effortPlay, passer, playoff, offPlan.passScale)) {
+          boxScores[passer.id].assists += 1;
+          playByPlay.push(
+            `${shooter.lastName} hits a ${actionLabel} ${zone} bucket (${pointsValue} pts), assisted by ${passer.lastName}.`
+          );
+        } else {
+          playByPlay.push(
+            `${shooter.lastName} scores ${pointsValue} on a ${actionLabel} ${zone} attempt.`
+          );
+        }
+        lastEndKind = 'make';
+        lastEndZone = undefined;
+        possessionEnded = true;
+        break;
+      }
+
       const missedLuckDelta = -rawMakeProb * pointsValue;
       if (homeHasBall) homeLuck += missedLuckDelta;
       else awayLuck += missedLuckDelta;
-      playByPlay.push(`${shooter.lastName} misses a ${zone} shot.`);
+      if (!blockedBy) playByPlay.push(`${shooter.lastName} misses a ${zone} shot.`);
       const reb = resolveRebound(
         offLineup,
         defLineup,
         boxScores,
         playByPlay,
-        defPlan.offRebAllowedMult
+        (playoff ? PLAYOFF_OFFREB_MULT : 1) *
+          defPlan.offRebAllowedMult *
+          offPlan.ownOffRebMult *
+          SECOND_CHANCE_ZONE_MULT[zone],
+        false,
+        playoff
       );
-      if (reb.isOffensive && reb.rebounder) {
-        const putbackDef =
-          defLineup.find((d) => d.position === 'C' || d.position === 'PF') ?? defLineup[0];
-        boxScores[reb.rebounder.id].fgAttempted += 1;
-        const rawPutbackProb = clamp(
-          baseMakeProbability(
-            reb.rebounder,
-            putbackDef,
-            'inside',
-            boxScores[reb.rebounder.id].fatigueEnd,
-            boxScores[putbackDef.id]?.fouls ?? 0,
-            undefined,
-            shotRatingCoefficient,
-            defPlan.zoneBlend,
-            boxScores[putbackDef.id].fatigueEnd
-          ) *
-            offPlan.makeMult *
-            defPlan.makeMod('inside') *
-            (homeHasBall ? 1 + homeCourtEdge : 1),
-          MAKE_PROB_FLOOR,
-          MAKE_PROB_CEILING
-        );
-        const putbackProb = clamp(
-          rawPutbackProb +
-            clamp(
-              -SHOT_LUCK_PULL * (homeHasBall ? homeLuck : awayLuck),
-              -SHOT_LUCK_SHIFT_MAX,
-              SHOT_LUCK_SHIFT_MAX
-            ),
-          MAKE_PROB_FLOOR,
-          MAKE_PROB_CEILING
-        );
-        if (Math.random() < putbackProb) {
-          boxScores[reb.rebounder.id].fgMade += 1;
-          boxScores[reb.rebounder.id].points += 2;
-          addPoints(2);
-          playByPlay.push(`${reb.rebounder.lastName} scores on the putback!`);
-          const putbackLuckDelta = 2 * (1 - rawPutbackProb);
-          if (homeHasBall) homeLuck += putbackLuckDelta;
-          else awayLuck += putbackLuckDelta;
-        } else {
-          const putbackLuckDelta = -2 * rawPutbackProb;
-          if (homeHasBall) homeLuck += putbackLuckDelta;
-          else awayLuck += putbackLuckDelta;
-        }
+      if (!reb.isOffensive || !reb.rebounder) {
+        lastEndKind = 'liveRebound';
+        lastEndZone = zone;
+        possessionEnded = true;
+        break;
       }
+      // Offensive rebound: immediate putback or reset into a new action. After
+      // the second attempt an offensive board ends the sequence.
+      if (shotAttempts >= 2) {
+        lastEndKind = 'liveRebound';
+        lastEndZone = zone;
+        possessionEnded = true;
+        break;
+      }
+      if (Math.random() < PUTBACK_PROB) {
+        actionPlayType = 'putback';
+        shooter = reb.rebounder;
+        passer = null;
+        secondChance = true;
+        continue;
+      }
+      secondChance = true;
+      actionPlayType = pickHalfCourtPlayType(playCtx);
+      const resetActors = resolveHalfCourtActors(
+        actionPlayType as HalfCourtPlayType,
+        offLineup,
+        handler
+      );
+      shooter = resetActors.shooter;
+      passer = resetActors.passer;
     }
+
   }
 
   for (const bs of Object.values(boxScores)) {
@@ -2138,5 +3004,23 @@ export function simulateGame(
     boxScores,
     playByPlay,
     injuries,
+    ...(wantDiagnostics
+      ? {
+          diagnostics: {
+            home: {
+              shotZones: homeDiagZones,
+              playTypes: homePlayTypes,
+              quality: homeQuality,
+              transitionPlays: homeTransitionPlays,
+            },
+            away: {
+              shotZones: awayDiagZones,
+              playTypes: awayPlayTypes,
+              quality: awayQuality,
+              transitionPlays: awayTransitionPlays,
+            },
+          },
+        }
+      : {}),
   };
 }

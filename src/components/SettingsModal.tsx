@@ -480,7 +480,12 @@ export function SettingsModal({
               onToggleAutoSimAway,
               'Simulates game days that pass while you are away, when you open the app again. Off by default: advance at your own pace.'
             )}
-          {showGameSettings && !leagueCloud && onSimIntervalHours && (
+          {showGameSettings && !leagueCloud && onToggleAutoSimAway && !autoSimAway && (
+            <Text style={styles.hint}>
+              Saved interval: every {snapshot.league.simIntervalHours ?? 8}h. Turn Sim while away on to change it.
+            </Text>
+          )}
+          {showGameSettings && !leagueCloud && onSimIntervalHours && autoSimAway && (
             <>
               <Text style={styles.groupLabel}>Sim interval (real time)</Text>
               <View style={styles.appearanceRow}>

@@ -58,6 +58,22 @@ function pickHeadline(options: string[], seed: string): string {
 }
 
 /**
+ * Ids of 0-minute players whose injury healed today: the day-start injury ran
+ * out (daysRemaining > 0 before, no injury after). Used to restore a CPU
+ * rotation after recoverInjuriesOneDay so a recovered player plays again.
+ */
+function recoveredZeroMinuteIds(before: Player[], after: Player[]): Set<string> {
+  const beforeById = new Map(before.map((p) => [p.id, p]));
+  const ids = new Set<string>();
+  for (const p of after) {
+    if (!p.teamId || p.rotationMinutes !== 0) continue;
+    const priorInjury = beforeById.get(p.id)?.injury;
+    if (priorInjury && priorInjury.daysRemaining > 0 && !p.injury) ids.add(p.id);
+  }
+  return ids;
+}
+
+/**
  * Derives ticker headlines from a day's games. Routine 30-point games are
  * skipped; only standout nights make the wire: 40+ scoring games, triple-
  * doubles, 20+ rebounds, 18+ assists, 8+ steals, 10+ blocks, overtime thrillers
@@ -276,7 +292,12 @@ function signPlayoffInjuryReplacements(
   const mle = midLevelExceptionAmount(salaryCap);
 
   const freeAgents = nextPlayers
-    .filter((p) => p.teamId === null && !p.onWaivers)
+    .filter(
+      (p) =>
+        p.teamId === null &&
+        !p.onWaivers &&
+        !(p.injury && p.injury.daysRemaining > 0)
+    )
     .sort((a, b) => b.ratings.overall - a.ratings.overall);
   if (freeAgents.length === 0) return { teams, players, news };
 
@@ -424,6 +445,7 @@ function applyInjuryEvents(
         daysRemaining: inj.daysRemaining,
         seasonEnding: inj.seasonEnding,
       },
+      injuryReturnGames: 0,
       injuryHistory: [
         ...(p.injuryHistory ?? []),
         { description: inj.description, daysOut: inj.daysRemaining, seasonYear },
@@ -531,8 +553,12 @@ export function simulateLeagueDay(
     );
 
     // CPU playoff teams fill injury holes from the free-agent pool (no trades/waivers).
+    // Injuries that expire today heal before this check, so a short injury does
+    // not make a team sign a replacement it no longer needs.
+    const recoveredPlayers = recoverInjuriesOneDay(withFatigue, newInjuryIds);
+    const justRecoveredIds = recoveredZeroMinuteIds(withFatigue, recoveredPlayers);
     let nextTeams = current.teams;
-    let nextPlayers = withFatigue;
+    let nextPlayers = recoveredPlayers;
     if (!out.playoffs.championId) {
       // Teams still playing: everyone in a live series this round, plus the
       // winners of decided series (they advance). A Play-In loser who wins
@@ -550,7 +576,7 @@ export function simulateLeagueDay(
       }
       const filled = signPlayoffInjuryReplacements(
         current.teams,
-        withFatigue,
+        recoveredPlayers,
         current.league.salaryCap,
         current.userTeamId,
         alive,
@@ -566,6 +592,19 @@ export function simulateLeagueDay(
         });
       }
     }
+    // A CPU player who was injured when the optimizer last ran has 0 rotation
+    // minutes; when he recovers, rebuild that team's rotation so he plays again
+    // instead of staying parked on the bench for the rest of the playoffs.
+    const recoveredRosters = restoreCpuRotationsForRecoveredPlayers(
+      nextTeams,
+      nextPlayers,
+      current.userTeamId,
+      current.league.salaryCap,
+      current.futurePicks ?? [],
+      justRecoveredIds
+    );
+    nextTeams = recoveredRosters.teams;
+    nextPlayers = recoveredRosters.players;
 
     // Write a provisional history entry as soon as the Finals end so the
     // champion shows in League → History before the offseason begins.
@@ -625,7 +664,7 @@ export function simulateLeagueDay(
         ...current,
         league: out.league,
         teams: nextTeams,
-        players: recoverInjuriesOneDay(nextPlayers, newInjuryIds),
+        players: nextPlayers,
         playoffs: out.playoffs,
         history,
         news: prependNews(current, playoffNews),
@@ -868,15 +907,7 @@ export function simulateLeagueDay(
   // A CPU player who was injured when the optimizer last ran has 0 rotation
   // minutes; when he recovers, rebuild that team's rotation so he plays again
   // instead of sitting until the next 10-day management cycle.
-  const beforeRecovery = new Map(nextPlayers.map((p) => [p.id, p]));
-  const justRecoveredIds = new Set<string>();
-  for (const p of recoveredPlayers) {
-    if (!p.teamId || p.rotationMinutes !== 0) continue;
-    const priorInjury = beforeRecovery.get(p.id)?.injury;
-    if (priorInjury && priorInjury.daysRemaining > 0 && !p.injury) {
-      justRecoveredIds.add(p.id);
-    }
-  }
+  const justRecoveredIds = recoveredZeroMinuteIds(nextPlayers, recoveredPlayers);
   const recoveredRosters = restoreCpuRotationsForRecoveredPlayers(
     nextTeams,
     recoveredPlayers,

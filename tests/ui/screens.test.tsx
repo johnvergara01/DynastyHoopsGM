@@ -255,6 +255,15 @@ describe('RosterScreen', () => {
     expect(screen.getByText('CONTRACT')).toBeTruthy();
   });
 
+  test('offseason player card shows last season stats', async () => {
+    const { props } = renderRoster({ isOffseason: true });
+    await render(<RosterScreen {...props} />);
+
+    await fireEvent.press(screen.getByText(/Marcus Reed/));
+    expect(screen.getByText('LAST SEASON AVERAGES')).toBeTruthy();
+    expect(screen.queryByText('SEASON AVERAGES')).toBeNull();
+  });
+
   test('marks two-way players with 2W next to the player name', async () => {
     const { props, snapshot } = renderRoster();
     const players = snapshot.players.map((p, i) =>
@@ -334,6 +343,28 @@ describe('RosterScreen', () => {
 
     await fireEvent.press(screen.getByText(/Free Agents \(1\)/));
     expect(screen.getByText(/Avery Free/)).toBeTruthy();
+  });
+
+  test('opens and closes the player card for a free agent from the free-agent list', async () => {
+    const { props } = renderRoster();
+    await render(<RosterScreen {...props} />);
+
+    await fireEvent.press(screen.getByText(/Free Agents \(1\)/));
+    await fireEvent.press(screen.getByText(/Avery Free/));
+    expect(screen.getByLabelText('Close player details')).toBeTruthy();
+
+    await fireEvent.press(screen.getByLabelText('Close player details'));
+
+    expect(screen.queryByLabelText('Close player details')).toBeNull();
+    expect(screen.getByText(/Avery Free/)).toBeTruthy();
+    expect(screen.getByText(/Free Agents \(1\)/)).toBeTruthy();
+  });
+
+  test('hides the free-agent scope while offseason free agency is closed', async () => {
+    const { props } = renderRoster({ freeAgencyOpen: false, isOffseason: true });
+    await render(<RosterScreen {...props} />);
+
+    expect(screen.queryByText(/Free Agents \(/)).toBeNull();
   });
 
   test('all-players scope lists players from every team', async () => {
@@ -454,9 +485,60 @@ describe('TradeScreen', () => {
     expect(screen.getAllByText('✓')).toHaveLength(2);
     expect(screen.getByText('Harbor Comets')).toBeTruthy();
   });
+
+  test('shows draft pick numbers after the lottery', async () => {
+    const { props } = renderTrade({
+      initialPartnerId: PARTNER_TEAM_ID,
+      draftMarket: {
+        draftYear: 2027,
+        classStrength: 1,
+        order: [
+          { pick: 4, teamId: USER_TEAM_ID, originalTeamId: USER_TEAM_ID, round: 1, playerId: null },
+          { pick: 2, teamId: PARTNER_TEAM_ID, originalTeamId: PARTNER_TEAM_ID, round: 1, playerId: null },
+          { pick: 31, teamId: USER_TEAM_ID, originalTeamId: USER_TEAM_ID, round: 2, playerId: null },
+        ],
+      },
+    });
+    await render(<TradeScreen {...props} />);
+
+    expect(screen.getByText('2027 R1 #4')).toBeTruthy();
+    expect(screen.getByText('2027 R1 #2')).toBeTruthy();
+    expect(screen.getByText('2027 R2 #31')).toBeTruthy();
+    // Future draft years have no order yet, so they show no pick number.
+    expect(screen.getAllByText('2028 R1').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/2028 R[12] #/)).toBeNull();
+  });
+
+  test('shows no draft pick numbers before the lottery', async () => {
+    const { props } = renderTrade({ draftMarket: { draftYear: 2027, classStrength: 1 } });
+    await render(<TradeScreen {...props} />);
+
+    expect(screen.getAllByText('2027 R1').length).toBeGreaterThan(0);
+    expect(screen.queryAllByText(/2027 R[12] #/)).toHaveLength(0);
+  });
 });
 
 describe('LeagueScreen', () => {
+  test('shows news when the current season has no items yet', async () => {
+    const snapshot = makeTestLeague();
+    const nextSeason: LeagueSnapshot = {
+      ...snapshot,
+      league: { ...snapshot.league, seasonYear: snapshot.league.seasonYear + 1 },
+    };
+    await render(
+      <LeagueScreen
+        snapshot={nextSeason}
+        boxScores={{}}
+        unreadNews={0}
+        onNewsViewed={jest.fn()}
+      />
+    );
+
+    // The only news year (the old season) is not the current year: the season
+    // bar is hidden and the feed must still show those items.
+    expect(screen.getByText('Dynamos win the opener')).toBeTruthy();
+  });
+
   test('shows the news wire and switches segments', async () => {
     const snapshot = makeTestLeague();
     const onNewsViewed = jest.fn();
@@ -521,6 +603,7 @@ describe('OffseasonScreen', () => {
     expect(screen.getByText(/2\. Lottery/)).toBeTruthy();
     expect(screen.getByText(/3\. Draft/)).toBeTruthy();
     expect(screen.getByText('Continue to the Lottery')).toBeTruthy();
+    expect(screen.queryByText('AVAILABLE FREE AGENTS')).toBeNull();
   });
 
   test('renders the lottery phase with the draw and full draft order', async () => {
@@ -537,12 +620,14 @@ describe('OffseasonScreen', () => {
     expect(screen.getByText('DRAFT ORDER • ROUND 1')).toBeTruthy();
     expect(screen.getByText(/via T2/)).toBeTruthy();
     expect(screen.getByText('Continue to the Draft')).toBeTruthy();
+    expect(screen.queryByText('AVAILABLE FREE AGENTS')).toBeNull();
   });
 
   test('renders the draft and free-agency phase headings', async () => {
     const draftSnap = { ...makeTestLeague(), offseason: makeOffseasonState('draft') };
     const first = await render(<OffseasonScreen {...renderOffseason(draftSnap)} />);
     expect(screen.getByText('2027 DRAFT')).toBeTruthy();
+    expect(screen.queryByText('AVAILABLE FREE AGENTS')).toBeNull();
     await first.unmount();
 
     const faSnap = { ...makeTestLeague(), offseason: makeOffseasonState('freeAgency') };

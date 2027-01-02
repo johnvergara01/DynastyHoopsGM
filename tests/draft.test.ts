@@ -17,6 +17,7 @@ import {
   draftClassStrength,
   draftPickAssetError,
   draftPickMarket,
+  draftPickNumberFor,
   ensureFutureDraftPicks,
   FUTURE_DRAFT_YEARS,
   GENERATIONAL_PROSPECT_CHANCE,
@@ -620,6 +621,32 @@ test('getTradeableDraftPicks and syncDraftOrderWithPicks follow the offseason ph
     (fp) => fp.seasonYear === DRAFT_YEAR && fp.round === 1 && fp.originalTeamId === 'T01'
   );
   assert.ok(pick);
+  // Once the lottery sets the order, the pick shows its overall slot and no new
+  // protections or swap rights can be added to picks in that draft.
+  const market = draftPickMarket(lotterySnap);
+  // Every pick in the draft maps to one unique overall slot 1..60, and each
+  // number matches the slot with that pick number in the drawn order.
+  const marketPicks = (lotterySnap.futurePicks ?? []).filter((fp) => fp.seasonYear === DRAFT_YEAR);
+  const numbers = marketPicks.map((fp) => draftPickNumberFor(fp, market));
+  assert.equal(numbers.filter((n) => n !== null).length, marketPicks.length);
+  assert.equal(new Set(numbers).size, marketPicks.length);
+  assert.deepEqual(
+    [...numbers].sort((a, b) => (a ?? 0) - (b ?? 0)),
+    drawn.order.map((_, i) => i + 1)
+  );
+  for (const fp of marketPicks) {
+    const n = draftPickNumberFor(fp, market);
+    assert.ok(n !== null);
+    const slot = drawn.order.find((s) => s.pick === n);
+    assert.equal(slot?.originalTeamId, fp.originalTeamId);
+    assert.equal(slot?.round, fp.round);
+  }
+  assert.match(
+    draftPickAssetError(lotterySnap, [pick.id], {
+      [pick.id]: { topN: 4, throughYear: DRAFT_YEAR, fallback: 'unprotected' },
+    }) ?? '',
+    /Protections and swap rights/
+  );
   const moved: LeagueSnapshot = {
     ...lotterySnap,
     futurePicks: (lotterySnap.futurePicks ?? []).map((fp) =>

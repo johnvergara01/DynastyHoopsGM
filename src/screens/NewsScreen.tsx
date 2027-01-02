@@ -202,14 +202,19 @@ export function NewsScreen({
     return [...years].sort((a, b) => b - a);
   }, [allNews]);
 
+  // If the chosen year has no news left (for example its last item aged out of
+  // the capped feed, or the only news year is not the current season), fall
+  // back to all seasons so the feed is never empty while the season bar hides.
+  const activeSeasonFilter =
+    seasonFilter === 'ALL' || seasons.includes(seasonFilter) ? seasonFilter : 'ALL';
   const items = useMemo(() => {
     const all = allNews.filter(
       (n) =>
-        (seasonFilter === 'ALL' || n.seasonYear === seasonFilter) &&
+        (activeSeasonFilter === 'ALL' || n.seasonYear === activeSeasonFilter) &&
         matchesNewsTopic(n.text, topicFilter)
     );
     return all.slice(0, MAX_SHOWN);
-  }, [allNews, seasonFilter, topicFilter]);
+  }, [allNews, activeSeasonFilter, topicFilter]);
 
   // Content-based keys stay stable when new items are prepended to the wire
   // (an index key shifted every row and remounted the visible list).
@@ -284,34 +289,36 @@ export function NewsScreen({
 
   return (
     <View style={styles.screen}>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.filterBar}
-        contentContainerStyle={styles.filterContent}
-      >
-        <Chip
-          label="All"
-          active={seasonFilter === 'ALL'}
-          onPress={() => {
-            hapticSelection();
-            setSeasonFilter('ALL');
-          }}
-          style={styles.seasonChip}
-        />
-        {seasons.map((y) => (
+      {seasons.length > 1 && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.filterBar}
+          contentContainerStyle={styles.filterContent}
+        >
           <Chip
-            key={y}
-            label={String(y)}
-            active={seasonFilter === y}
+            label="All"
+            active={activeSeasonFilter === 'ALL'}
             onPress={() => {
               hapticSelection();
-              setSeasonFilter(y);
+              setSeasonFilter('ALL');
             }}
             style={styles.seasonChip}
           />
-        ))}
-      </ScrollView>
+          {seasons.map((y) => (
+            <Chip
+              key={y}
+              label={String(y)}
+              active={seasonFilter === y}
+              onPress={() => {
+                hapticSelection();
+                setSeasonFilter(y);
+              }}
+              style={styles.seasonChip}
+            />
+          ))}
+        </ScrollView>
+      )}
 
       <ScrollView
         horizontal

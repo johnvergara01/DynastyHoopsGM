@@ -137,6 +137,8 @@ describe('Settings sim interval', () => {
         isSyncing={false}
         onSyncServer={jest.fn()}
         onJoinCloudLeague={jest.fn()}
+        autoSimAway
+        onToggleAutoSimAway={jest.fn()}
         onSimIntervalHours={onSimIntervalHours}
       />
     );
@@ -144,6 +146,30 @@ describe('Settings sim interval', () => {
     expect(screen.getByText('Sim interval (real time)')).toBeTruthy();
     await fireEvent.press(screen.getByLabelText('4 hour sim interval'));
     expect(onSimIntervalHours).toHaveBeenCalledWith(4);
+  });
+
+  test('hides the sim interval when Sim while away is off', async () => {
+    await render(
+      <SettingsModal
+        visible
+        onClose={jest.fn()}
+        snapshot={makeTestLeague()}
+        hasLeague
+        isCloudConfigured={false}
+        cloudOffline={false}
+        isSyncing={false}
+        onSyncServer={jest.fn()}
+        onJoinCloudLeague={jest.fn()}
+        autoSimAway={false}
+        onToggleAutoSimAway={jest.fn()}
+        onSimIntervalHours={jest.fn()}
+      />
+    );
+
+    expect(screen.getByText('Sim while away')).toBeTruthy();
+    expect(screen.queryByText('Sim interval (real time)')).toBeNull();
+    expect(screen.queryByLabelText('4 hour sim interval')).toBeNull();
+    expect(screen.getByText(/Saved interval: every \d+h/)).toBeTruthy();
   });
 });
 
