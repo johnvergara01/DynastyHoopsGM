@@ -109,6 +109,12 @@ interface RosterScreenProps {
   onSignFreeAgent?: (
     playerId: string
   ) => { ok: boolean; error?: string; handled?: boolean } | void;
+  onOfferFreeAgent?: (
+    playerId: string,
+    salary: number,
+    years: number,
+    noTrade?: boolean
+  ) => { ok: boolean; error?: string } | void;
   onWaivePlayer?: (playerId: string) => { ok: boolean; error?: string } | void;
   onClaimWaiver?: (playerId: string) => { ok: boolean; error?: string } | void;
   onBuyoutPlayer?: (playerId: string) => { ok: boolean; error?: string } | void;
@@ -175,6 +181,7 @@ export function RosterScreen({
   userTeamId,
   nextOpponentId,
   onSignFreeAgent,
+  onOfferFreeAgent,
   onWaivePlayer,
   onClaimWaiver,
   onBuyoutPlayer,
@@ -2004,6 +2011,7 @@ export function RosterScreen({
           onToggleWatchlist={onToggleWatchlist}
           onLoadBoxScore={onLoadBoxScore}
           onSignFreeAgent={onSignFreeAgent}
+          onOfferFreeAgent={onOfferFreeAgent}
           onWaivePlayer={onWaivePlayer}
           onClaimWaiver={onClaimWaiver}
           onBuyoutPlayer={onBuyoutPlayer}

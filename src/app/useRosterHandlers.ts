@@ -9,7 +9,12 @@ import {
   signFreeAgent,
   toggleStarter,
 } from '../engine/gmActions';
-import { bestRivalOffer, submitFreeAgentOffer, withdrawFreeAgentOffer } from '../engine/freeAgency';
+import {
+  bestRivalOffer,
+  negotiateFreeAgentContract,
+  submitFreeAgentOffer,
+  withdrawFreeAgentOffer,
+} from '../engine/freeAgency';
 import { getSeasonPhase } from '../engine/playoffs';
 import { optimizeTeamLineupAndRotation } from '../engine/cpuAI';
 import { buyoutPlayer } from '../engine/buyouts';
@@ -182,12 +187,25 @@ export function useRosterHandlers(deps: RosterHandlerDeps) {
   const handleOfferFreeAgent = useCallback(
     (playerId: string, salary: number, years: number, noTrade?: boolean) => {
       if (!snapshot) return { ok: false, error: 'League not loaded.' };
-      const res = submitFreeAgentOffer(snapshot, playerId, salary, years, { noTrade });
-      if (res.ok && res.data) persist(res.data);
-      else if (res.error) Alert.alert('Offer', res.error);
+      if (snapshot.offseason) {
+        const res = submitFreeAgentOffer(snapshot, playerId, salary, years, { noTrade });
+        if (res.ok && res.data) persist(res.data);
+        else if (res.error) Alert.alert('Offer', res.error);
+        return { ok: res.ok, error: res.error };
+      }
+      const res = negotiateFreeAgentContract(snapshot, playerId, salary, years, { noTrade });
+      if (res.ok && res.data) {
+        const name = playerName(snapshot.players, playerId);
+        const yearsLabel = years === 1 ? '1 year' : `${years} years`;
+        const next = withNews(res.data, [
+          `You sign ${name} at $${(salary / 1_000_000).toFixed(1)}M/yr for ${yearsLabel}${noTrade ? ' with a no-trade clause' : ''}`,
+        ]);
+        offerUndo(snapshot, `Signed ${name}`);
+        persist(next);
+      } else if (res.error) Alert.alert('Offer', res.error);
       return { ok: res.ok, error: res.error };
     },
-    [snapshot, persist]
+    [snapshot, persist, withNews, playerName, offerUndo]
   );
 
   const handleWithdrawOffer = useCallback(

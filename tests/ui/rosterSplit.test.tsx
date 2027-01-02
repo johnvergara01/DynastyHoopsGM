@@ -146,6 +146,41 @@ describe('Offseason free-agency gating', () => {
     await open.unmount();
   });
 
+  test('PlayerDetailModal offers regular-season contract negotiation for a free agent', async () => {
+    const league = makeTestLeague();
+    const freeAgent = league.players.find((p) => p.teamId === null)!;
+    const onOfferFreeAgent = jest.fn(() => ({ ok: true }));
+    const props: React.ComponentProps<typeof PlayerDetailModal> = {
+      inspectedPlayer: freeAgent,
+      teams: league.teams,
+      players: league.players,
+      userTeamId: league.userTeamId,
+      salaryCap: league.league.salaryCap,
+      totalRotationMinutes: 240,
+      waiverRank: null,
+      watchlistIds: [],
+      compareIds: [],
+      onClose: jest.fn(),
+      onOpenCompare: jest.fn(),
+      toggleCompare: jest.fn(),
+      runTradeFinder: jest.fn(),
+      onSignFreeAgent: jest.fn(() => ({ ok: true })),
+      onOfferFreeAgent,
+    };
+    const view = await render(<PlayerDetailModal {...props} freeAgencyOpen />);
+    await fireEvent.press(screen.getByLabelText('Player actions'));
+    await fireEvent.press(screen.getByText('Negotiate Contract'));
+    expect(screen.getByText('Submit Offer')).toBeTruthy();
+    await fireEvent.press(screen.getByText('Submit Offer'));
+    expect(onOfferFreeAgent).toHaveBeenCalledWith(
+      freeAgent.id,
+      expect.any(Number),
+      expect.any(Number),
+      false
+    );
+    await view.unmount();
+  });
+
   test('TeamPickerModal hides the Free Agents entry when free agency is closed', async () => {
     const league = makeTestLeague();
     const base: React.ComponentProps<typeof TeamPickerModal> = {

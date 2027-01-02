@@ -38,7 +38,7 @@ import {
 import { getMotivation } from './motivation';
 import { isTwoWayPlayer } from './twoWayRules';
 import { addRotationMinutes } from './rotation';
-import { cpuWantsNoTradeClause, NTC_SALARY_PREMIUM } from './noTradeClause';
+import { cpuWantsNoTradeClause, ntcAdjustedSalary, NTC_SALARY_PREMIUM } from './noTradeClause';
 import { FreeAgentOffer, LeagueSnapshot, OffseasonState, Player, Team } from './types';
 
 /** Days of offseason free agency (about two weeks on the league calendar). */
@@ -345,6 +345,100 @@ export function submitFreeAgentOffer(
   return {
     ok: true,
     data: { ...snapshot, offseason: { ...off, userOffers: [...rest, offer] } },
+  };
+}
+
+/**
+ * Negotiates a free-agent contract. In the offseason free-agency phase this
+ * stores a pending offer (see submitFreeAgentOffer). In the regular season the
+ * player answers at once: he signs if the salary meets his ask for that length
+ * (plus the no-trade premium when requested); otherwise the offer is rejected.
+ */
+export function negotiateFreeAgentContract(
+  snapshot: LeagueSnapshot,
+  playerId: string,
+  salary: number,
+  years: number,
+  options?: { noTrade?: boolean }
+): ActionResult<LeagueSnapshot> {
+  if (snapshot.offseason) {
+    return submitFreeAgentOffer(snapshot, playerId, salary, years, options);
+  }
+  const player = snapshot.players.find((p) => p.id === playerId);
+  if (!player) return { ok: false, error: 'Player not found.' };
+  if (player.teamId !== null) {
+    return { ok: false, error: 'Player is already on a roster.' };
+  }
+  if (player.onWaivers) {
+    return { ok: false, error: 'Player is on waivers and cannot be signed yet.' };
+  }
+  if (refusesContract(player)) {
+    return { ok: false, error: 'He refuses to sign because his morale is too low.' };
+  }
+
+  const cap = snapshot.league.salaryCap;
+  const offerYears = Math.max(1, Math.min(4, Math.round(years)));
+  const offerSalary = Math.round(salary / 100_000) * 100_000;
+  if (offerSalary < minimumSalaryFor(player)) {
+    return { ok: false, error: minimumSalaryError(player) };
+  }
+  if (offerSalary > maxSalaryFor(cap)) {
+    return {
+      ok: false,
+      error: `Offers cannot exceed the maximum salary ($${(maxSalaryFor(cap) / 1_000_000).toFixed(1)}M).`,
+    };
+  }
+  const capScale = capScaleFor(cap);
+  const ask = getAcceptableSalary(player, capScale, offerYears, 0);
+  const wantsNtc = Boolean(options?.noTrade);
+  const required = Math.min(maxSalaryFor(cap), wantsNtc ? ntcAdjustedSalary(ask) : ask);
+  if (offerSalary < required) {
+    return {
+      ok: false,
+      error: `Offer rejected. He wants at least $${(required / 1_000_000).toFixed(1)}M/yr for ${offerYears} year${offerYears === 1 ? '' : 's'}${wantsNtc ? ' with a no-trade clause' : ''}.`,
+    };
+  }
+
+  let result = signFreeAgent(
+    playerId,
+    snapshot.userTeamId,
+    snapshot.players,
+    snapshot.teams,
+    cap,
+    offerYears,
+    false,
+    offerSalary,
+    snapshot.league.seasonYear,
+    wantsNtc,
+    false
+  );
+  if (!result.ok) {
+    const retry = signFreeAgent(
+      playerId,
+      snapshot.userTeamId,
+      snapshot.players,
+      snapshot.teams,
+      cap,
+      offerYears,
+      true,
+      offerSalary,
+      snapshot.league.seasonYear,
+      wantsNtc,
+      false
+    );
+    if (!retry.ok) return { ok: false, error: retry.error ?? result.error };
+    result = retry;
+  }
+  if (!result.ok || !result.data) {
+    return { ok: false, error: result.error ?? 'Could not sign the player.' };
+  }
+  return {
+    ok: true,
+    data: {
+      ...snapshot,
+      players: result.data.players,
+      teams: result.data.teams,
+    },
   };
 }
 

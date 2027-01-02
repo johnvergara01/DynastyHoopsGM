@@ -28,10 +28,12 @@ import {
 import {
   bestRivalOffer,
   FREE_AGENCY_DAYS,
+  negotiateFreeAgentContract,
   simulateFreeAgencyDay,
   submitFreeAgentOffer,
   withdrawFreeAgentOffer,
 } from '../src/engine/freeAgency';
+import { ntcAdjustedSalary } from '../src/engine/noTradeClause';
 import { generateBellCurveLeague } from '../src/engine/generateLeague';
 import {
   acceptsContractOffer,
@@ -1450,6 +1452,39 @@ test('advanceToFreeAgency: undrafted prospects become free agents and offers are
     assert.equal(p.rotationMinutes, 0);
   }
   assert.ok(off.news.some((line) => line.startsWith('Free agency opens:')));
+});
+
+test('negotiateFreeAgentContract: regular-season offer signs at once when it meets the ask', () => {
+  const team = makeTeam('user', { wins: 30, losses: 52 });
+  const fa = makePlayer({ id: 'fa-reg', teamId: null, ovr: 74, age: 27, pot: 74, salaryM: 0, years: 0 });
+  const snap = makeSnapshotShell([team], [fa], { userTeamId: team.id });
+  const capScale = capScaleFor(snap.league.salaryCap);
+  const pref = getContractLengthPreference(fa);
+  const ask = getContractAsk(fa, capScale, pref.preferredYears);
+
+  const low = negotiateFreeAgentContract(snap, fa.id, ask - 500_000, pref.preferredYears);
+  assert.equal(low.ok, false);
+  assert.match(low.error ?? '', /Offer rejected\. He wants at least/);
+  assert.equal(playerById(snap, fa.id).teamId, null);
+
+  const signed = negotiateFreeAgentContract(snap, fa.id, ask, pref.preferredYears);
+  assert.equal(signed.ok, true, signed.error);
+  const after = playerById(signed.data!, fa.id);
+  assert.equal(after.teamId, team.id);
+  assert.equal(after.contract.annualSalary, ask);
+  assert.equal(after.contract.yearsRemaining, pref.preferredYears);
+
+  const ntcLow = negotiateFreeAgentContract(snap, fa.id, ask, pref.preferredYears, { noTrade: true });
+  assert.equal(ntcLow.ok, false);
+  assert.match(ntcLow.error ?? '', /no-trade clause/);
+  const ntcAsk = Math.min(maxSalaryFor(snap.league.salaryCap), ntcAdjustedSalary(ask));
+  const ntcSigned = negotiateFreeAgentContract(snap, fa.id, ntcAsk, pref.preferredYears, {
+    noTrade: true,
+  });
+  assert.equal(ntcSigned.ok, true, ntcSigned.error);
+  const ntcAfter = playerById(ntcSigned.data!, fa.id);
+  assert.equal(ntcAfter.teamId, team.id);
+  assert.equal(ntcAfter.contract.noTrade, true);
 });
 
 test('submitFreeAgentOffer: validation, pending state, replace and withdraw', () => {

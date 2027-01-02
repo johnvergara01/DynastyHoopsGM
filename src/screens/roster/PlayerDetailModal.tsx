@@ -12,6 +12,8 @@ import {
   capScaleFor,
   estimateFreeAgentSalary,
   getCareerHorizonYears,
+  getContractAsk,
+  getContractLengthPreference,
   getExtensionAsk,
   getExtensionMaxYearsToAdd,
   getExtensionOffer,
@@ -65,6 +67,12 @@ interface PlayerDetailModalProps {
   onSignFreeAgent?: (
     playerId: string
   ) => { ok: boolean; error?: string; handled?: boolean } | void;
+  onOfferFreeAgent?: (
+    playerId: string,
+    salary: number,
+    years: number,
+    noTrade?: boolean
+  ) => { ok: boolean; error?: string } | void;
   onWaivePlayer?: (playerId: string) => { ok: boolean; error?: string } | void;
   onClaimWaiver?: (playerId: string) => { ok: boolean; error?: string } | void;
   onBuyoutPlayer?: (playerId: string) => { ok: boolean; error?: string } | void;
@@ -102,6 +110,7 @@ export function PlayerDetailModal({
   onToggleWatchlist,
   onLoadBoxScore,
   onSignFreeAgent,
+  onOfferFreeAgent,
   onWaivePlayer,
   onClaimWaiver,
   onBuyoutPlayer,
@@ -121,18 +130,23 @@ export function PlayerDetailModal({
     box: GameSimulationResult;
   } | null>(null);
   const [prevGameLogPlayerId, setPrevGameLogPlayerId] = useState(inspectedPlayer.id);
+  const [extendOpen, setExtendOpen] = useState(false);
+  const [extendYears, setExtendYears] = useState(1);
+  const [extendSalary, setExtendSalary] = useState(0);
+  const [extendNoTrade, setExtendNoTrade] = useState(false);
+  const [faOfferOpen, setFaOfferOpen] = useState(false);
+  const [faOfferYears, setFaOfferYears] = useState(2);
+  const [faOfferSalary, setFaOfferSalary] = useState(0);
+  const [faOfferNoTrade, setFaOfferNoTrade] = useState(false);
   if (prevGameLogPlayerId !== inspectedPlayer.id) {
     setPrevGameLogPlayerId(inspectedPlayer.id);
     setGameLogBox(null);
+    setFaOfferOpen(false);
   }
   const selectInspectedTab = (tab: 'overview' | 'games' | 'actions') => {
     hapticSelection();
     setInspectedTab(tab);
   };
-  const [extendOpen, setExtendOpen] = useState(false);
-  const [extendYears, setExtendYears] = useState(1);
-  const [extendSalary, setExtendSalary] = useState(0);
-  const [extendNoTrade, setExtendNoTrade] = useState(false);
   const inspectedMinusMinutes = clampRotationMinutes(inspectedPlayer.rotationMinutes - 2);
   const inspectedPlusMinutes = clampRotationMinutes(inspectedPlayer.rotationMinutes + 2);
   const canDecreaseInspected =
@@ -885,23 +899,212 @@ export function PlayerDetailModal({
                       </TouchableOpacity>
                     </>
                   ) : freeAgencyOpen ? (
-                    <TouchableOpacity
-                      style={[styles.signBtn, styles.signBtnFlat]}
-                      onPress={() => {
-                        const res = onSignFreeAgent?.(inspectedPlayer.id);
-                        if (res && !res.ok) {
-                          // A rival-offer Alert was already shown by App; do not stack another.
-                          if (!res.handled) {
-                            Alert.alert('Free Agency', res.error ?? 'Could not sign the player.');
+                    <>
+                      <TouchableOpacity
+                        style={[styles.signBtn, styles.signBtnFlat]}
+                        onPress={() => {
+                          const res = onSignFreeAgent?.(inspectedPlayer.id);
+                          if (res && !res.ok) {
+                            // A rival-offer Alert was already shown by App; do not stack another.
+                            if (!res.handled) {
+                              Alert.alert('Free Agency', res.error ?? 'Could not sign the player.');
+                            }
+                            return;
                           }
-                          return;
+                          hapticSuccess();
+                          onClose();
+                        }}
+                      >
+                        <Text style={styles.signBtnText}>Sign to Roster</Text>
+                      </TouchableOpacity>
+                      {onOfferFreeAgent && (() => {
+                        const capScale = capScaleFor(salaryCap);
+                        const pref = getContractLengthPreference(inspectedPlayer);
+                        const maxSalary = maxSalaryFor(salaryCap);
+                        const plainAsk = Math.min(
+                          maxSalary,
+                          getContractAsk(inspectedPlayer, capScale, faOfferYears)
+                        );
+                        const displayAsk = Math.min(
+                          maxSalary,
+                          faOfferNoTrade ? ntcAdjustedSalary(plainAsk) : plainAsk
+                        );
+                        const atMaxSalary = faOfferSalary >= maxSalary;
+                        if (!faOfferOpen) {
+                          return (
+                            <TouchableOpacity
+                              style={styles.extendBtn}
+                              onPress={() => {
+                                const years = pref.preferredYears;
+                                const baseAsk = Math.min(
+                                  maxSalary,
+                                  getContractAsk(inspectedPlayer, capScale, years)
+                                );
+                                setFaOfferYears(years);
+                                setFaOfferSalary(
+                                  Math.max(minimumSalaryFor(inspectedPlayer), baseAsk)
+                                );
+                                setFaOfferNoTrade(false);
+                                setFaOfferOpen(true);
+                              }}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Negotiate Contract (default ${pref.preferredYears}y @ $${(Math.min(maxSalary, getContractAsk(inspectedPlayer, capScale, pref.preferredYears)) / 1_000_000).toFixed(1)}M/yr)`}
+                            >
+                              <Text style={styles.extendBtnTitle}>Negotiate Contract</Text>
+                              <Text style={styles.extendBtnSub}>
+                                Default {pref.preferredYears}y @ ${(Math.min(maxSalary, getContractAsk(inspectedPlayer, capScale, pref.preferredYears)) / 1_000_000).toFixed(1)}M/yr
+                              </Text>
+                            </TouchableOpacity>
+                          );
                         }
-                        hapticSuccess();
-                        onClose();
-                      }}
-                    >
-                      <Text style={styles.signBtnText}>Sign to Roster</Text>
-                    </TouchableOpacity>
+                        return (
+                          <View style={styles.extBox}>
+                            <View style={styles.extRow}>
+                              <Text style={styles.extLabel}>Salary</Text>
+                              <TouchableOpacity
+                                style={styles.extChip}
+                                onPress={() =>
+                                  setFaOfferSalary((v) =>
+                                    Math.max(minimumSalaryFor(inspectedPlayer), v - 500_000)
+                                  )
+                                }
+                              >
+                                <Text style={styles.extChipText}>−$0.5M</Text>
+                              </TouchableOpacity>
+                              <Text style={styles.extSalary}>
+                                ${(faOfferSalary / 1_000_000).toFixed(1)}M/yr
+                              </Text>
+                              <TouchableOpacity
+                                style={[styles.extChip, atMaxSalary && { opacity: 0.4 }]}
+                                disabled={atMaxSalary}
+                                onPress={() =>
+                                  setFaOfferSalary((v) => Math.min(maxSalary, v + 500_000))
+                                }
+                              >
+                                <Text style={styles.extChipText}>+$0.5M</Text>
+                              </TouchableOpacity>
+                              {atMaxSalary && <Text style={styles.extChipText}>Max</Text>}
+                              {faOfferSalary !== displayAsk && (
+                                <TouchableOpacity
+                                  style={styles.extChip}
+                                  onPress={() => setFaOfferSalary(displayAsk)}
+                                >
+                                  <Text style={styles.extChipText}>
+                                    Ask ${(displayAsk / 1_000_000).toFixed(1)}M
+                                  </Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                            <View style={styles.extRow}>
+                              <Text style={styles.extLabel}>Length</Text>
+                              {[1, 2, 3, 4].map((y) => (
+                                <TouchableOpacity
+                                  key={y}
+                                  style={[
+                                    styles.extChip,
+                                    faOfferYears === y && styles.extChipActive,
+                                  ]}
+                                  onPress={() => {
+                                    setFaOfferYears(y);
+                                    const base = getContractAsk(inspectedPlayer, capScale, y);
+                                    setFaOfferSalary(
+                                      Math.max(
+                                        minimumSalaryFor(inspectedPlayer),
+                                        Math.min(
+                                          maxSalary,
+                                          faOfferNoTrade ? ntcAdjustedSalary(base) : base
+                                        )
+                                      )
+                                    );
+                                  }}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.extChipText,
+                                      faOfferYears === y && styles.extChipTextActive,
+                                    ]}
+                                  >
+                                    {y}y
+                                  </Text>
+                                </TouchableOpacity>
+                              ))}
+                            </View>
+                            <Text style={styles.extAsk}>
+                              Asks ${(displayAsk / 1_000_000).toFixed(1)}M/yr for {faOfferYears} year
+                              {faOfferYears === 1 ? '' : 's'}
+                              {faOfferNoTrade
+                                ? ` — includes a no-trade clause (+${Math.round((NTC_SALARY_PREMIUM - 1) * 100)}%)`
+                                : ''}
+                            </Text>
+                            <TouchableOpacity
+                              style={[styles.extChip, faOfferNoTrade && styles.extChipActive]}
+                              onPress={() => {
+                                const next = !faOfferNoTrade;
+                                setFaOfferNoTrade(next);
+                                if (faOfferSalary === plainAsk || faOfferSalary === displayAsk) {
+                                  const base = getContractAsk(
+                                    inspectedPlayer,
+                                    capScale,
+                                    faOfferYears
+                                  );
+                                  setFaOfferSalary(
+                                    Math.max(
+                                      minimumSalaryFor(inspectedPlayer),
+                                      Math.min(
+                                        maxSalary,
+                                        next ? ntcAdjustedSalary(base) : base
+                                      )
+                                    )
+                                  );
+                                }
+                              }}
+                              accessibilityRole="button"
+                              accessibilityLabel="Include a no-trade clause"
+                              accessibilityState={{ selected: faOfferNoTrade }}
+                            >
+                              <Text
+                                style={[
+                                  styles.extChipText,
+                                  faOfferNoTrade && styles.extChipTextActive,
+                                ]}
+                              >
+                                No-trade clause
+                              </Text>
+                            </TouchableOpacity>
+                            {faOfferSalary < displayAsk && (
+                              <Text style={styles.extWarn}>
+                                Below his asking price — he will reject this offer.
+                              </Text>
+                            )}
+                            <View style={styles.extBtns}>
+                              <TouchableOpacity
+                                style={styles.extCancelBtn}
+                                onPress={() => setFaOfferOpen(false)}
+                              >
+                                <Text style={styles.extChipText}>Cancel</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={styles.extSubmitBtn}
+                                onPress={() => {
+                                  const res = onOfferFreeAgent(
+                                    inspectedPlayer.id,
+                                    faOfferSalary,
+                                    faOfferYears,
+                                    faOfferNoTrade
+                                  );
+                                  if (res && !res.ok) return;
+                                  hapticSuccess();
+                                  setFaOfferOpen(false);
+                                  onClose();
+                                }}
+                              >
+                                <Text style={styles.extSubmitText}>Submit Offer</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        );
+                      })()}
+                    </>
                   ) : (
                     <Text style={styles.noteText}>
                       Free agency opens after the draft.

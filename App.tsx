@@ -3050,6 +3050,7 @@ export default function App() {
               userTeamId={snapshot.userTeamId}
               salaryCap={snapshot.league.salaryCap}
               onSignFreeAgent={(id) => handleSignFreeAgent(id, 2)}
+              onOfferFreeAgent={handleOfferFreeAgent}
               onWaivePlayer={handleWaivePlayer}
               onClaimWaiver={handleClaimWaiver}
               onBuyoutPlayer={handleBuyoutPlayer}
