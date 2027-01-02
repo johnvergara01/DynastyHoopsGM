@@ -2276,6 +2276,38 @@ test('startNextSeason: new deals play at the agreed salary; older deals get the 
   assert.equal(nextLowPaid.contract.annualSalary, 2_100_000);
 });
 
+test('startNextSeason: per-year salary schedule keeps exact amounts and does not escalate', () => {
+  const w = getFixture();
+  const base = makeUserRoom(w.postFa);
+  const scheduled = base.players.find((p) => p.teamId === w.userTeamId);
+  assert.ok(scheduled);
+  const schedule = [5_000_000, 5_000_000, 20_000_000, 20_000_000, 20_000_000];
+  const room: LeagueSnapshot = {
+    ...base,
+    players: base.players.map((p) =>
+      p.id === scheduled.id
+        ? {
+            ...p,
+            contract: {
+              annualSalary: schedule[0],
+              yearsRemaining: schedule.length,
+              playerOption: false,
+              signedThisOffseason: true,
+              salaryByYear: schedule,
+            },
+          }
+        : p
+    ),
+  };
+  const res = withSeededRandom(SEED + 3, () => startNextSeason(room));
+  assert.ok(res.ok && res.data);
+  const next = res.data.players.find((p) => p.id === scheduled.id);
+  assert.ok(next);
+  assert.equal(next.contract.annualSalary, 5_000_000);
+  assert.deepEqual(next.contract.salaryByYear, schedule);
+  assert.equal(next.contract.signedThisOffseason, undefined);
+});
+
 test('beginOffseason: progression is decided from start-of-season ratings and keeps in-season training gains', () => {
   const SKILLS = [
     'finishing', 'closeRange', 'midRange', 'threePoint', 'freeThrow',

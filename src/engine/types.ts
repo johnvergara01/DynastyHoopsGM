@@ -572,6 +572,8 @@ export interface DeadMoneyEntry {
   playerId: string;
   annualSalary: number;
   yearsRemaining: number;
+  /** Optional per-year dead money schedule (index 0 = current season). */
+  salaryByYear?: number[];
 }
 
 /** Team intent for this season: contend, buy help, sell vets, or rebuild. */
@@ -670,9 +672,17 @@ export interface Over36Terms {
 }
 
 export interface PlayerContract {
+  /** Salary for the current season (same as `salaryByYear[0]` when a schedule is set). */
   annualSalary: number;
   yearsRemaining: number;
   playerOption: boolean;
+  /**
+   * Optional per-year salary schedule (index 0 = current season, length =
+   * yearsRemaining). Use this for extensions: the current deal keeps its
+   * price and the extension salary starts after it. When present, the 3%
+   * yearly escalator does not change these exact amounts.
+   */
+  salaryByYear?: number[];
   /** Final season is a team option (the team decides whether to exercise it) */
   teamOption?: boolean;
   /**

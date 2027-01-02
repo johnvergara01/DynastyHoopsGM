@@ -483,6 +483,15 @@ export function PlayerDetailModal({
                     ? `$${(inspectedPlayer.contract.annualSalary / 1_000_000).toFixed(1)}M / yr • ${inspectedPlayer.contract.yearsRemaining} yr(s) left`
                     : `Unsigned Free Agent (Est. $${(estimateFreeAgentSalary(inspectedPlayer, capScaleFor(salaryCap)) / 1_000_000).toFixed(1)}M/yr)`}
                 </Text>
+                {inspectedPlayer.contract.salaryByYear &&
+                  inspectedPlayer.contract.salaryByYear.length > 1 && (
+                    <Text style={styles.contractNote}>
+                      Salary by year (this season first):{' '}
+                      {inspectedPlayer.contract.salaryByYear
+                        .map((salary) => `$${(salary / 1_000_000).toFixed(1)}M`)
+                        .join(' · ')}
+                    </Text>
+                  )}
                 {inspectedPlayer.contract.teamOption && (
                   <Text style={styles.contractNote}>Final season is a team option</Text>
                 )}
@@ -693,6 +702,12 @@ export function PlayerDetailModal({
                             He asks ${(displayAsk / 1_000_000).toFixed(1)}M/yr to add {extendYears} year
                             {extendYears === 1 ? '' : 's'} ({newTotal} total)
                             {extendNoTrade ? ` — includes a no-trade clause (+${Math.round((NTC_SALARY_PREMIUM - 1) * 100)}%)` : ''}
+                          </Text>
+                          <Text style={styles.contractNote}>
+                            His current ${(inspectedPlayer.contract.annualSalary / 1_000_000).toFixed(1)}M/yr
+                            runs {inspectedPlayer.contract.yearsRemaining} more year
+                            {inspectedPlayer.contract.yearsRemaining === 1 ? '' : 's'}; the new salary
+                            starts after that.
                           </Text>
                           {inspectedPlayer.contract.noTrade && !extendNoTrade && (
                             <Text style={styles.extWarn}>

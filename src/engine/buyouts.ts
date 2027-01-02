@@ -100,12 +100,20 @@ export function buyoutPlayer(
           yearsRemaining: chargedYears,
         });
       }
-    } else if (contract.annualSalary > 0) {
-      deadMoney.push({
-        playerId: target.id,
-        annualSalary: buyoutDeadMoneyFor(contract),
-        yearsRemaining: Math.max(1, contract.yearsRemaining),
-      });
+    } else {
+      const fullSchedule = Array.from(
+        { length: Math.max(1, contract.yearsRemaining) },
+        (_, i) => contract.salaryByYear?.[i] ?? contract.annualSalary
+      );
+      if (fullSchedule.some((salary) => salary > 0)) {
+        const schedule = fullSchedule.map((salary) => Math.round(salary * BUYOUT_RATE));
+        deadMoney.push({
+          playerId: target.id,
+          annualSalary: schedule[0],
+          yearsRemaining: schedule.length,
+          ...(contract.salaryByYear && schedule.length > 1 ? { salaryByYear: schedule } : {}),
+        });
+      }
     }
     return repairStartingLineup(
       {

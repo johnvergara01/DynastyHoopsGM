@@ -464,11 +464,15 @@ export function useRosterHandlers(deps: RosterHandlerDeps) {
       );
       if (res.ok && res.data) {
         const name = playerName(snapshot.players, playerId);
+        const currentYears =
+          snapshot.players.find((p) => p.id === playerId)?.contract.yearsRemaining ?? 0;
         offerUndo(snapshot, `Extended ${name}`);
         persist(
           withNews(
             { ...snapshot, players: res.data },
-            [`You extend ${name} (+${years}y, $${(salary / 1_000_000).toFixed(1)}M/yr)`]
+            [
+              `You extend ${name} (+${years}y at $${(salary / 1_000_000).toFixed(1)}M/yr after ${currentYears} more year${currentYears === 1 ? '' : 's'})`,
+            ]
           )
         );
       }

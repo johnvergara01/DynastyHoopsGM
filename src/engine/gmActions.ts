@@ -11,6 +11,7 @@ import {
   MIN_ROSTER_SIZE,
   OFFSEASON_MAX_ROSTER_SIZE,
   buildContract,
+  buildContractFromSchedule,
   capScaleFor,
   estimateFreeAgentSalary,
   firstApronLine,
@@ -242,12 +243,19 @@ export function waivePlayer(
           yearsRemaining: chargedYears,
         });
       }
-    } else if (contract.annualSalary > 0 && contract.yearsRemaining > 0) {
-      deadMoney.push({
-        playerId: target.id,
-        annualSalary: contract.annualSalary,
-        yearsRemaining: contract.yearsRemaining,
-      });
+    } else if (contract.yearsRemaining > 0) {
+      const schedule = Array.from(
+        { length: contract.yearsRemaining },
+        (_, i) => contract.salaryByYear?.[i] ?? contract.annualSalary
+      );
+      if (schedule.some((salary) => salary > 0)) {
+        deadMoney.push({
+          playerId: target.id,
+          annualSalary: schedule[0],
+          yearsRemaining: schedule.length,
+          ...(contract.salaryByYear && schedule.length > 1 ? { salaryByYear: schedule } : {}),
+        });
+      }
     }
     return repairStartingLineup(
       {
@@ -435,21 +443,29 @@ export function extendPlayerContract(
     }
     annualSalary = offered;
   }
-  const newTotalYears = target.contract.yearsRemaining + added;
+  // Keep the current contract's price for its remaining years and start the
+  // extension salary after them. Each season has its own exact amount.
+  const oldSalaries = Array.from(
+    { length: target.contract.yearsRemaining },
+    (_, i) => target.contract.salaryByYear?.[i] ?? target.contract.annualSalary
+  );
+  const salaryByYear = [
+    ...oldSalaries,
+    ...Array.from({ length: added }, () => annualSalary),
+  ];
   const newContract = {
-    ...buildContract(
+    ...buildContractFromSchedule(
       target.age,
-      annualSalary,
-      newTotalYears,
+      salaryByYear,
       target.contract.playerOption,
       Boolean(target.contract.teamOption)
     ),
     ...(wantsNTC ? { noTrade: true } : {}),
-    signedThisOffseason: true,
   };
   const currentPayroll = getTeamPayroll(teamId, players, teams);
+  const extensionCapCharge = Math.max(annualSalary, getContractCapHit(newContract));
   const projectedPayroll =
-    currentPayroll - getContractCapHit(target.contract) + getContractCapHit(newContract);
+    currentPayroll - getContractCapHit(target.contract) + extensionCapCharge;
 
   // Bird-rights style extension allows up to 130% of cap (or a minimum salary)
   if (annualSalary > minimumSalaryFor(target) && projectedPayroll > secondApronLine(salaryCap)) {

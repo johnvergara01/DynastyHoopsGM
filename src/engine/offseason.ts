@@ -36,6 +36,8 @@ import { FREE_AGENCY_DAYS, simulateFreeAgencyDay } from './freeAgency';
 import { emptyStats, recalculateOverall } from './generateLeague';
 import {
   ActionResult,
+  advanceContractAtSeasonEnd,
+  advanceDeadMoneyEntry,
   buildContract,
   capScaleFor,
   getAcceptableSalary,
@@ -48,10 +50,10 @@ import {
   isBlockedFromTeam,
   maxSalaryFor,
   getYearsInLeague,
+  startSeasonContract,
   MAX_ROSTER_SIZE,
   MIN_ROSTER_SIZE,
   OFFSEASON_MAX_ROSTER_SIZE,
-  MIN_VETERAN_SALARY,
   minimumSalaryError,
   minimumSalaryFor,
   shouldPlayerRetire,
@@ -741,7 +743,12 @@ export function* beginOffseasonSteps(
     });
 
     const onTeam = p.teamId !== null;
-    const yearsLeft = onTeam ? p.contract.yearsRemaining - 1 : 0;
+    // A per-year salary schedule moves forward one season here; normal deals
+    // keep the same salary until the start-of-season escalator.
+    const contractAtSeasonEnd = onTeam ? advanceContractAtSeasonEnd(p.contract) : null;
+    const yearsLeft = contractAtSeasonEnd?.yearsRemaining ?? 0;
+    const currentOptionSalary =
+      contractAtSeasonEnd?.annualSalary ?? p.contract.annualSalary;
     const expiring = onTeam && yearsLeft <= 0;
     if (expiring) expiringPlayerIds.push(p.id);
 
@@ -762,7 +769,7 @@ export function* beginOffseasonSteps(
         { ...p, ratings: nextRatings },
         {
           marketAsk: ask,
-          optionSalary: p.contract.annualSalary,
+          optionSalary: currentOptionSalary,
           teamWins: team?.wins ?? 0,
           teamLosses: team?.losses ?? 0,
           playoffResult: describeSeasonResult(playoffs, p.teamId ?? ''),
@@ -809,7 +816,7 @@ export function* beginOffseasonSteps(
               { salaryCap: league.salaryCap, futurePicks: snapshot.futurePicks ?? [] }
             )?.mode
           : undefined;
-        const askRatio = p.contract.annualSalary / Math.max(1, ask);
+        const askRatio = currentOptionSalary / Math.max(1, ask);
         const youngUpside =
           p.age <= 25 &&
           (p.ratings.potential >= 78 || p.ratings.potential - p.ratings.overall >= 3);
@@ -846,19 +853,15 @@ export function* beginOffseasonSteps(
       onWaivers: false,
       ratings: nextRatings,
       peakOverall,
-      contract: onTeam
-        ? {
-            annualSalary: p.contract.annualSalary,
-            yearsRemaining: Math.max(0, yearsLeft),
-            playerOption: nextPlayerOption,
-            ...(p.contract.over36 ? { over36: p.contract.over36 } : {}),
-            ...(nextTeamOption ? { teamOption: true } : {}),
-            // Keep the new-deal marker (extensions/mid-season signings skip the
-            // start-of-season escalator once) and two-way status on continuing deals.
-            ...(p.contract.signedThisOffseason ? { signedThisOffseason: true } : {}),
-            ...(p.contract.twoWay ? { twoWay: true } : {}),
-            ...(p.contract.noTrade ? { noTrade: true } : {}),
-          }
+      contract: contractAtSeasonEnd
+        ? (() => {
+            const { teamOption: _oldTeamOption, ...rest } = contractAtSeasonEnd;
+            return {
+              ...rest,
+              playerOption: nextPlayerOption,
+              ...(nextTeamOption ? { teamOption: true } : {}),
+            };
+          })()
         : // Unsigned free agents carry no contract into the new league year.
           { ...NO_CONTRACT },
       // Keep the season that just ended on display through the offseason
@@ -1032,7 +1035,7 @@ export function* beginOffseasonSteps(
         const nums = retiredNumbersByTeam.get(t.id);
         // Dead money (waived contracts) ticks down one year like active deals.
         const oldDeadMoney = (t.deadMoney ?? [])
-          .map((d) => ({ ...d, yearsRemaining: d.yearsRemaining - 1 }))
+          .map((d) => advanceDeadMoneyEntry(d))
           .filter((d) => d.yearsRemaining > 0 && d.annualSalary > 0);
         // The salary-floor shortfall from the season that just ended becomes
         // dead money for the next season only.
@@ -2118,33 +2121,10 @@ export function* startNextSeasonSteps(
     // current minimum so every rostered standard contract meets the league
     // minimum. Deals signed after the last season ended (offseason re-signs,
     // free agency, draft picks, CPU signings) start at their agreed salary: the
-    // flag skips the escalator once, then it is cleared.
+    // flag skips the escalator once, then it is cleared. Per-year schedules
+    // keep their exact amounts and do not escalate.
     players: keptPlayers.map((p) => {
-      const { signedThisOffseason, ...strippedContract } = p.contract;
-      const contract = signedThisOffseason ? strippedContract : p.contract;
-      const signed = p.teamId !== null;
-      const escalated =
-        signed && !signedThisOffseason && contract.annualSalary > MIN_VETERAN_SALARY
-          ? {
-              ...contract,
-              annualSalary:
-                Math.round((contract.annualSalary * 1.03) / 10_000) * 10_000,
-              ...(contract.over36
-                ? {
-                    over36: {
-                      ...contract.over36,
-                      capHit:
-                        Math.round((contract.over36.capHit * 1.03) / 10_000) * 10_000,
-                    },
-                  }
-                : {}),
-            }
-          : contract;
-      const currentMinimum = minimumSalaryFor(p);
-      const floored =
-        signed && !isTwoWayPlayer(p) && escalated.annualSalary < currentMinimum
-          ? { ...escalated, annualSalary: currentMinimum }
-          : escalated;
+      const minimum = p.teamId !== null && !isTwoWayPlayer(p) ? minimumSalaryFor(p) : 0;
       return {
         ...p,
         fatigue: 0,
@@ -2153,7 +2133,7 @@ export function* startNextSeasonSteps(
         seasonStats: emptyStats(),
         gamesMissed: 0,
         seasonStartRatings: { ...p.ratings },
-        contract: floored,
+        contract: startSeasonContract(p.contract, minimum),
       };
     }),
     schedule,

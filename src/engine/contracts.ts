@@ -3,7 +3,7 @@
  * gmActions re-exports every symbol so existing imports keep working.
  */
 
-import { Player, PlayerContract, Team } from './types';
+import { DeadMoneyEntry, Player, PlayerContract, Team } from './types';
 import { moraleAskFactor, refusesContract } from './morale';
 import { getMotivation, motivationAskFactor } from './motivation';
 
@@ -128,6 +128,8 @@ export const OVER_36_MIN_AGE = 37;
 export const OVER_36_MIN_YEARS = 4;
 /** Longest total contract a team can reach with an extension. */
 export const MAX_EXTENSION_TOTAL_YEARS = 5;
+/** Yearly raise applied to normal contracts that are not on a fixed schedule. */
+export const CONTRACT_ESCALATOR_RATE = 1.03;
 /** ~9% of the cap — the mid-level exception amount for over-cap teams. */
 export const MID_LEVEL_EXCEPTION_RATIO = 0.09;
 export const midLevelExceptionAmount = (salaryCap: number) =>
@@ -182,12 +184,44 @@ export function getSalaryFloor(salaryCap: number): number {
 }
 
 /**
+ * Adds over-36 cap terms when the rule applies: deals of 4+ seasons that
+ * include a season at age 37 or older charge the late-season salary up front,
+ * split evenly across the earlier seasons; late seasons then carry no cap hit.
+ * The player still earns his full salary.
+ */
+function applyOver36(
+  base: PlayerContract,
+  playerAge: number,
+  totalSalary: number,
+  yearsRemaining: number
+): PlayerContract {
+  if (yearsRemaining < OVER_36_MIN_YEARS || totalSalary <= 0) return base;
+  const lastAge = playerAge + yearsRemaining - 1;
+  if (lastAge < OVER_36_MIN_AGE) return base;
+  const earlySeasons = Math.max(0, OVER_36_MIN_AGE - playerAge);
+  const zeroYears = yearsRemaining - earlySeasons;
+  const chargedSeasons = yearsRemaining - zeroYears;
+  if (chargedSeasons <= 0) {
+    // Every season is after age 36: the whole contract counts in season one.
+    return {
+      ...base,
+      over36: {
+        capHit: Math.round(totalSalary),
+        zeroYears: yearsRemaining - 1,
+      },
+    };
+  }
+  return {
+    ...base,
+    over36: {
+      capHit: Math.round(totalSalary / chargedSeasons),
+      zeroYears,
+    },
+  };
+}
+
+/**
  * Builds a contract and, when the over-36 rule applies, its cap-hit terms.
- * The rule (like the NBA's deferred-compensation rule) applies to deals of
- * 4+ seasons that include at least one season at age 37 or older (the seasons
- * after the season in which the player turns 36). The salary for those late
- * seasons is charged up front, split evenly across the earlier seasons; the
- * late seasons then carry no cap hit. The player still earns his full salary.
  */
 export function buildContract(
   playerAge: number,
@@ -203,35 +237,142 @@ export function buildContract(
     playerOption: teamOption ? false : playerOption,
   };
   if (teamOption) base.teamOption = true;
-  if (yearsRemaining < OVER_36_MIN_YEARS || annualSalary <= 0) return base;
-  const lastAge = playerAge + yearsRemaining - 1;
-  if (lastAge < OVER_36_MIN_AGE) return base;
-  const earlySeasons = Math.max(0, OVER_36_MIN_AGE - playerAge);
-  const zeroYears = yearsRemaining - earlySeasons;
-  const chargedSeasons = yearsRemaining - zeroYears;
-  if (chargedSeasons <= 0) {
-    // Every season is after age 36: the whole contract counts in season one.
-    return {
-      ...base,
-      over36: {
-        capHit: Math.round(annualSalary * yearsRemaining),
-        zeroYears: yearsRemaining - 1,
-      },
-    };
-  }
-  return {
-    ...base,
-    over36: {
-      capHit: Math.round((annualSalary * yearsRemaining) / chargedSeasons),
-      zeroYears,
-    },
+  return applyOver36(base, playerAge, annualSalary * yearsRemaining, yearsRemaining);
+}
+
+/**
+ * Builds a contract with a set salary for each season (index 0 = current
+ * season). Used by extensions so the current deal keeps its price and the new
+ * salary starts after it.
+ */
+export function buildContractFromSchedule(
+  playerAge: number,
+  salaryByYear: number[],
+  playerOption = false,
+  teamOption = false
+): PlayerContract {
+  const salaries = salaryByYear.map((s) => Math.max(0, Math.round(s)));
+  const yearsRemaining = salaries.length;
+  const base: PlayerContract = {
+    annualSalary: salaries[0] ?? 0,
+    yearsRemaining,
+    playerOption: teamOption ? false : playerOption,
+    ...(yearsRemaining > 1 ? { salaryByYear: salaries } : {}),
   };
+  if (teamOption) base.teamOption = true;
+  return applyOver36(
+    base,
+    playerAge,
+    salaries.reduce((sum, s) => sum + s, 0),
+    yearsRemaining
+  );
 }
 
 /** Cap hit a contract carries in the current season (over-36 aware). */
 export function getContractCapHit(contract: PlayerContract): number {
   if (!contract.over36) return contract.annualSalary;
   return contract.yearsRemaining > contract.over36.zeroYears ? contract.over36.capHit : 0;
+}
+
+const escalateSalary = (amount: number) =>
+  Math.round((amount * CONTRACT_ESCALATOR_RATE) / 10_000) * 10_000;
+
+/**
+ * Season-end contract step (beginOffseason): removes one year and moves a
+ * per-year salary schedule forward. Normal deals keep their current salary
+ * here; the start-of-season step applies their escalator.
+ */
+export function advanceContractAtSeasonEnd(contract: PlayerContract): PlayerContract {
+  const yearsRemaining = Math.max(0, contract.yearsRemaining - 1);
+  if (yearsRemaining <= 0) {
+    const { salaryByYear: _schedule, ...rest } = contract;
+    return { ...rest, yearsRemaining: 0 };
+  }
+  if (contract.salaryByYear && contract.salaryByYear.length > 1) {
+    const salaryByYear = contract.salaryByYear.slice(1);
+    return {
+      ...contract,
+      annualSalary: salaryByYear[0] ?? contract.annualSalary,
+      yearsRemaining,
+      salaryByYear,
+    };
+  }
+  const { salaryByYear: _schedule, ...rest } = contract;
+  return { ...rest, yearsRemaining };
+}
+
+/**
+ * Start-of-season contract step: a per-year salary schedule keeps its exact
+ * amounts (the new-deal flag is cleared), while normal deals keep the 3%
+ * escalator, the new-deal skip and the minimum-salary floor.
+ */
+export function startSeasonContract(
+  contract: PlayerContract,
+  minimumSalary: number
+): PlayerContract {
+  const { signedThisOffseason, ...stripped } = contract;
+  if (stripped.salaryByYear && stripped.salaryByYear.length > 0) {
+    let annualSalary = stripped.salaryByYear[0] ?? stripped.annualSalary;
+    let salaryByYear = stripped.salaryByYear;
+    if (minimumSalary > 0 && !stripped.twoWay && annualSalary < minimumSalary) {
+      annualSalary = minimumSalary;
+      salaryByYear = [minimumSalary, ...salaryByYear.slice(1)];
+    }
+    return { ...stripped, annualSalary, salaryByYear };
+  }
+  let next: PlayerContract;
+  if (signedThisOffseason) {
+    // Deals signed after the last season ended play at the agreed salary once.
+    next = { ...stripped };
+  } else if (stripped.annualSalary > MIN_VETERAN_SALARY) {
+    next = {
+      ...stripped,
+      annualSalary: escalateSalary(stripped.annualSalary),
+      ...(stripped.over36
+        ? { over36: { ...stripped.over36, capHit: escalateSalary(stripped.over36.capHit) } }
+        : {}),
+    };
+  } else {
+    // Minimum deals stay flat.
+    next = { ...stripped };
+  }
+  if (minimumSalary > 0 && !next.twoWay && next.annualSalary < minimumSalary) {
+    next = { ...next, annualSalary: minimumSalary };
+  }
+  return next;
+}
+
+/**
+ * One full league-year rollover for a contract (mirrors beginOffseason plus
+ * startNextSeason). Used by the future-finances projection.
+ */
+export function rolloverContractToNextSeason(
+  contract: PlayerContract,
+  minimumSalary: number
+): PlayerContract {
+  const ended = advanceContractAtSeasonEnd(contract);
+  if (ended.yearsRemaining <= 0) return ended;
+  return startSeasonContract(ended, minimumSalary);
+}
+
+/** One league-year rollover for a dead-money entry (mirrors offseason). */
+export function advanceDeadMoneyEntry(entry: DeadMoneyEntry): DeadMoneyEntry {
+  const yearsRemaining = Math.max(0, entry.yearsRemaining - 1);
+  if (yearsRemaining <= 0) {
+    const { salaryByYear: _schedule, ...rest } = entry;
+    return { ...rest, yearsRemaining: 0 };
+  }
+  if (entry.salaryByYear && entry.salaryByYear.length > 1) {
+    const salaryByYear = entry.salaryByYear.slice(1);
+    return {
+      ...entry,
+      annualSalary: salaryByYear[0] ?? entry.annualSalary,
+      yearsRemaining,
+      salaryByYear,
+    };
+  }
+  const { salaryByYear: _schedule, ...rest } = entry;
+  return { ...rest, yearsRemaining };
 }
 
 /** First-season cap charge of a new deal of `years` years at `annualSalary`. */

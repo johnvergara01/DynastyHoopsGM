@@ -219,7 +219,11 @@ function teamProblem(raw: unknown, index: number): string | null {
           isRecord(entry) &&
           typeof entry.playerId === 'string' &&
           isFiniteNumber(entry.annualSalary) &&
-          isFiniteNumber(entry.yearsRemaining)
+          isFiniteNumber(entry.yearsRemaining) &&
+          (entry.salaryByYear === undefined ||
+            (Array.isArray(entry.salaryByYear) &&
+              entry.salaryByYear.length === entry.yearsRemaining &&
+              entry.salaryByYear.every(isFiniteNumber)))
       )
     )
   ) {
@@ -286,6 +290,10 @@ function playerProblem(raw: unknown, index: number, teamIds: Set<string>): strin
     !isOptionBoolean(p.contract.twoWay) ||
     !isOptionBoolean(p.contract.signedThisOffseason) ||
     !isOptionBoolean(p.contract.noTrade) ||
+    (p.contract.salaryByYear !== undefined &&
+      (!Array.isArray(p.contract.salaryByYear) ||
+        p.contract.salaryByYear.length !== p.contract.yearsRemaining ||
+        !p.contract.salaryByYear.every(isFiniteNumber))) ||
     (p.contract.over36 !== undefined &&
       (!isRecord(p.contract.over36) ||
         !isFiniteNumber(p.contract.over36.capHit) ||

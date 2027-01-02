@@ -26,6 +26,7 @@ import {
   MIN_VETERAN_SALARY,
   SALARY_FLOOR_RATIO,
   VETERAN_MINIMUM_YEARS,
+  advanceContractAtSeasonEnd,
   buildContract,
   capScaleFor,
   estimateFreeAgentSalary,
@@ -43,6 +44,8 @@ import {
   getYearsInLeague,
   maxAgeForOverall,
   midLevelExceptionAmount,
+  rolloverContractToNextSeason,
+  startSeasonContract,
   minimumSalaryFor,
   minOverallForAge,
   retirementChance,
@@ -648,8 +651,13 @@ test('extendPlayerContract: only 2-or-fewer-year deals are eligible and the apro
   const ok = extendPlayerContract('ext', 'AA', players, CAP);
   assert.ok(ok.ok && ok.data, ok.error);
   const updated = ok.data.find((p) => p.id === 'ext');
-  assert.equal(updated?.contract.annualSalary, offer.annualSalary);
+  assert.equal(updated?.contract.annualSalary, target.contract.annualSalary);
   assert.equal(updated?.contract.yearsRemaining, offer.newTotalYears);
+  assert.deepEqual(updated?.contract.salaryByYear, [
+    target.contract.annualSalary,
+    target.contract.annualSalary,
+    ...Array.from({ length: offer.newTotalYears - target.contract.yearsRemaining }, () => offer.annualSalary),
+  ]);
   assert.equal(updated?.contract.playerOption, target.contract.playerOption);
   assert.equal(JSON.stringify(players), before, 'inputs are not mutated');
 
@@ -720,6 +728,58 @@ test('extendPlayerContract: only 2-or-fewer-year deals are eligible and the apro
   assert.ok((overContract?.over36?.capHit ?? 0) > (overContract?.annualSalary ?? 0));
 });
 
+test('extendPlayerContract: current deal keeps its price and the extension starts after it', () => {
+  const target = makePlayer({ id: 'ext-sched', teamId: 'AA', pos: 'SG', ovr: 72, age: 25, salaryM: 5, years: 2 });
+  const players = [...makeRoster('AA', 10, { salaryM: 8 }), target];
+  const offer = 20_000_000;
+  assert.ok(offer >= getExtensionAsk(target, capScaleFor(CAP), 3), 'the $20M offer is accepted');
+  const res = extendPlayerContract('ext-sched', 'AA', players, CAP, undefined, {
+    years: 3,
+    salary: offer,
+  });
+  assert.ok(res.ok && res.data, res.error);
+  const signed = res.data.find((p) => p.id === 'ext-sched');
+  assert.equal(signed?.contract.annualSalary, 5_000_000);
+  assert.equal(signed?.contract.yearsRemaining, 5);
+  assert.deepEqual(signed?.contract.salaryByYear, [
+    5_000_000,
+    5_000_000,
+    20_000_000,
+    20_000_000,
+    20_000_000,
+  ]);
+});
+
+test('per-year salary schedules roll over without applying the escalator', () => {
+  const scheduled = {
+    annualSalary: 5_000_000,
+    yearsRemaining: 5,
+    playerOption: false,
+    salaryByYear: [5_000_000, 5_000_000, 20_000_000, 20_000_000, 20_000_000],
+  };
+  const afterSeason = advanceContractAtSeasonEnd(scheduled);
+  assert.equal(afterSeason.annualSalary, 5_000_000);
+  assert.equal(afterSeason.yearsRemaining, 4);
+  assert.deepEqual(afterSeason.salaryByYear, [5_000_000, 20_000_000, 20_000_000, 20_000_000]);
+
+  const started = startSeasonContract(
+    { ...afterSeason, signedThisOffseason: true },
+    2_100_000
+  );
+  assert.equal(started.signedThisOffseason, undefined);
+  assert.equal(started.annualSalary, 5_000_000);
+  assert.deepEqual(started.salaryByYear, [5_000_000, 20_000_000, 20_000_000, 20_000_000]);
+
+  const nextSeason = startSeasonContract(advanceContractAtSeasonEnd(started), 2_100_000);
+  assert.equal(nextSeason.annualSalary, 20_000_000);
+  assert.equal(nextSeason.yearsRemaining, 3);
+  assert.deepEqual(nextSeason.salaryByYear, [20_000_000, 20_000_000, 20_000_000]);
+
+  const future = rolloverContractToNextSeason(scheduled, 2_100_000);
+  assert.equal(future.annualSalary, 5_000_000);
+  assert.deepEqual(future.salaryByYear, [5_000_000, 20_000_000, 20_000_000, 20_000_000]);
+});
+
 test('extendPlayerContract: negotiated offers are rejected below the ask and accepted at or above it', () => {
   const target = makePlayer({ id: 'ext', teamId: 'AA', pos: 'SG', ovr: 82, age: 27, salaryM: 2, years: 2 });
   const filler = makeRoster('AA', 10, { salaryM: 8 });
@@ -748,7 +808,12 @@ test('extendPlayerContract: negotiated offers are rejected below the ask and acc
   });
   assert.ok(ok.ok && ok.data, ok.error);
   const signed = ok.data.find((p) => p.id === 'ext');
-  assert.equal(signed?.contract.annualSalary, offer);
+  assert.equal(signed?.contract.annualSalary, target.contract.annualSalary);
+  assert.deepEqual(signed?.contract.salaryByYear, [
+    target.contract.annualSalary,
+    target.contract.annualSalary,
+    offer,
+  ]);
   assert.equal(signed?.contract.yearsRemaining, target.contract.yearsRemaining + 1);
 
   // The ask depends on the added length; the max added length signs at its ask.

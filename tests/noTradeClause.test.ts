@@ -179,7 +179,11 @@ test('extendPlayerContract: NTC demands the premium and stamps the clause', () =
   assert.equal(full.ok, true);
   const signed = full.data!.find((x) => x.id === p.id)!;
   assert.equal(signed.contract.noTrade, true);
-  assert.equal(signed.contract.annualSalary, premium);
+  assert.equal(signed.contract.annualSalary, 12_000_000);
+  assert.equal(
+    signed.contract.salaryByYear?.[signed.contract.yearsRemaining - 1],
+    premium
+  );
 });
 
 test('extendPlayerContract: NTC premium is capped at the maximum salary', () => {
@@ -199,7 +203,8 @@ test('extendPlayerContract: NTC premium is capped at the maximum salary', () => 
   });
   assert.equal(full.ok, true, full.error);
   const signed = full.data!.find((x) => x.id === p.id)!;
-  assert.equal(signed.contract.annualSalary, max);
+  assert.equal(signed.contract.annualSalary, 30_000_000);
+  assert.equal(signed.contract.salaryByYear?.[signed.contract.yearsRemaining - 1], max);
   assert.equal(signed.contract.noTrade, true);
 });
 

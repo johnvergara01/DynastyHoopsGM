@@ -8,24 +8,25 @@
  * assume no new signings, trades, waiver claims or retirements.
  */
 import {
+  advanceDeadMoneyEntry,
   getApronTier,
   getContractCapHit,
   getYearsInLeague,
   firstApronLine,
   getSalaryFloor,
   minimumSalaryFor,
+  rolloverContractToNextSeason,
   secondApronLine,
-  MIN_VETERAN_SALARY,
   type ApronTier,
 } from './gmActions';
-import type { Player, PlayerContract, Team } from './types';
+import type { DeadMoneyEntry, Player, PlayerContract, Team } from './types';
 
 /** Seasons ahead shown after the current season (2026 → 2027 … 2031). */
 export const FINANCE_FUTURE_YEARS = 5;
 /** Yearly salary-cap growth used by `startNextSeason` (3%). */
 export const SALARY_CAP_GROWTH_RATE = 1.03;
 /** Contract escalator applied to standard deals at each league-year rollover. */
-export const CONTRACT_ESCALATOR_RATE = 1.03;
+export { CONTRACT_ESCALATOR_RATE } from './gmActions';
 
 export interface FinanceContractRow {
   playerId: string;
@@ -74,41 +75,6 @@ interface TrackedContract {
   contract: PlayerContract;
 }
 
-const escalate = (amount: number) =>
-  Math.round((amount * CONTRACT_ESCALATOR_RATE) / 10_000) * 10_000;
-
-/** One league-year rollover for a contract (mirrors `startNextSeason`). */
-function advanceContract(contract: PlayerContract, minimumSalary: number): PlayerContract {
-  const yearsRemaining = contract.yearsRemaining - 1;
-  if (yearsRemaining <= 0) {
-    return { ...contract, yearsRemaining: 0 };
-  }
-  let next: PlayerContract;
-  if (contract.signedThisOffseason) {
-    // Deals signed after the last season ended play at the agreed salary once.
-    const { signedThisOffseason: _signed, ...stripped } = contract;
-    next = { ...stripped, yearsRemaining };
-  } else if (contract.annualSalary > MIN_VETERAN_SALARY) {
-    next = {
-      ...contract,
-      yearsRemaining,
-      annualSalary: escalate(contract.annualSalary),
-      ...(contract.over36
-        ? { over36: { ...contract.over36, capHit: escalate(contract.over36.capHit) } }
-        : {}),
-    };
-  } else {
-    // Minimum deals stay flat.
-    next = { ...contract, yearsRemaining };
-  }
-  // The rollover raises any standard contract below the current minimum (a
-  // young player's deal reaching the veteran minimum), as startNextSeason does.
-  if (!contract.twoWay && next.annualSalary < minimumSalary) {
-    next = { ...next, annualSalary: minimumSalary };
-  }
-  return next;
-}
-
 /**
  * Projects committed contracts and the cap situation for one team's roster.
  * Returns `futureYears + 1` seasons: the current season first, then the future.
@@ -123,7 +89,13 @@ export function projectTeamFinances(
 ): TeamFinanceSeason[] {
   const team = teams.find((t) => t.id === teamId);
   const playerById = new Map(players.map((p) => [p.id, p]));
-  const deadEntries = (team?.deadMoney ?? []).filter((d) => d.annualSalary > 0);
+
+  let trackedDead: DeadMoneyEntry[] = (team?.deadMoney ?? [])
+    .filter((d) => d.annualSalary > 0 && d.yearsRemaining > 0)
+    .map((d) => ({
+      ...d,
+      ...(d.salaryByYear ? { salaryByYear: [...d.salaryByYear] } : {}),
+    }));
 
   let tracked: TrackedContract[] = players
     .filter((p) => p.teamId === teamId && p.contract.yearsRemaining > 0)
@@ -131,6 +103,7 @@ export function projectTeamFinances(
       player: p,
       contract: {
         ...p.contract,
+        ...(p.contract.salaryByYear ? { salaryByYear: [...p.contract.salaryByYear] } : {}),
         ...(p.contract.over36 ? { over36: { ...p.contract.over36 } } : {}),
       },
     }));
@@ -156,15 +129,15 @@ export function projectTeamFinances(
       }))
       .sort((a, b) => b.capHit - a.capHit);
 
-    const deadMoneyRows: FinanceDeadMoneyRow[] = deadEntries
-      .filter((d) => d.yearsRemaining - offset > 0)
+    const deadMoneyRows: FinanceDeadMoneyRow[] = trackedDead
+      .filter((d) => d.yearsRemaining > 0)
       .map((d) => {
         const player = playerById.get(d.playerId);
         return {
           playerId: d.playerId,
           name: player ? `${player.firstName} ${player.lastName}` : 'Dead money',
           capHit: d.annualSalary,
-          yearsRemaining: d.yearsRemaining - offset,
+          yearsRemaining: d.yearsRemaining,
         };
       });
 
@@ -190,7 +163,7 @@ export function projectTeamFinances(
 
     tracked = tracked.map((t) => ({
       player: t.player,
-      contract: advanceContract(
+      contract: rolloverContractToNextSeason(
         t.contract,
         minimumSalaryFor({
           ...t.player,
@@ -199,6 +172,9 @@ export function projectTeamFinances(
         })
       ),
     }));
+    trackedDead = trackedDead
+      .map((d) => advanceDeadMoneyEntry(d))
+      .filter((d) => d.yearsRemaining > 0 && d.annualSalary > 0);
     cap = Math.round(cap * SALARY_CAP_GROWTH_RATE);
   }
 

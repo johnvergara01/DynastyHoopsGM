@@ -255,6 +255,33 @@ describe('RosterScreen', () => {
     expect(screen.getByText('CONTRACT')).toBeTruthy();
   });
 
+  test('player card shows a per-year salary schedule for an extension', async () => {
+    const { props, snapshot } = renderRoster();
+    const marcus = snapshot.players.find(
+      (p) => `${p.firstName} ${p.lastName}` === 'Marcus Reed'
+    )!;
+    const players = snapshot.players.map((p) =>
+      p.id === marcus.id
+        ? {
+            ...p,
+            contract: {
+              ...p.contract,
+              annualSalary: 5_000_000,
+              yearsRemaining: 5,
+              salaryByYear: [5_000_000, 5_000_000, 20_000_000, 20_000_000, 20_000_000],
+            },
+          }
+        : p
+    );
+    await render(<RosterScreen {...props} players={players} />);
+    await fireEvent.press(screen.getByText(/Marcus Reed/));
+    expect(
+      screen.getByText(
+        'Salary by year (this season first): $5.0M · $5.0M · $20.0M · $20.0M · $20.0M'
+      )
+    ).toBeTruthy();
+  });
+
   test('offseason player card shows last season stats', async () => {
     const { props } = renderRoster({ isOffseason: true });
     await render(<RosterScreen {...props} />);

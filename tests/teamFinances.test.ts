@@ -64,6 +64,39 @@ test('projects five future seasons with cap growth and contract escalators', () 
   assert.equal(seasons[0].secondApron, 182_000_000);
 });
 
+test('per-year salary schedules keep exact amounts and dead money shifts by season', () => {
+  const team = makeTeam('T1');
+  const p = makePlayer({ id: 'T1-p1', teamId: 'T1', ovr: 85, salaryM: 5, years: 5 });
+  p.contract = {
+    ...p.contract,
+    annualSalary: 5_000_000,
+    yearsRemaining: 5,
+    salaryByYear: [5_000_000, 5_000_000, 20_000_000, 20_000_000, 20_000_000],
+  };
+  const teams = [
+    {
+      ...team,
+      deadMoney: [
+        {
+          playerId: 'T1-p1',
+          annualSalary: 10_000_000,
+          yearsRemaining: 2,
+          salaryByYear: [10_000_000, 4_000_000],
+        },
+      ],
+    },
+  ];
+  const seasons = projectTeamFinances('T1', [p], teams, 2026, 140_000_000);
+  assert.deepEqual(
+    seasons.map((s) => s.activePayroll),
+    [5_000_000, 5_000_000, 20_000_000, 20_000_000, 20_000_000, 0]
+  );
+  assert.deepEqual(
+    seasons.slice(0, 3).map((s) => s.deadMoney),
+    [10_000_000, 4_000_000, 0]
+  );
+});
+
 test('over-36 cap hits drop off after the zero seasons and flag the row', () => {
   const team = makeTeam('T1');
   const contract = buildContract(35, 20_000_000, 4);
