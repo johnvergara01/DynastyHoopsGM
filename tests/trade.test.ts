@@ -513,6 +513,31 @@ test('validateTrade: Stepien rule blocks consecutive future firsts, with acquire
     p.id === 'bb-2028-1' ? { ...p, ownerTeamId: 'AA' } : p
   );
   assert.equal(check(withAcquired, ['aa-2027-1', 'aa-2028-1']), null);
+
+  // A protected pick from another team is not cover: it can roll to a later year.
+  const withProtected = withAcquired.map((p) =>
+    p.id === 'bb-2028-1'
+      ? {
+          ...p,
+          protection: { topN: 10, throughYear: 2028, fallback: 'second' as const },
+        }
+      : p
+  );
+  assert.equal(
+    check(withProtected, ['aa-2027-1', 'aa-2028-1']),
+    'Stepien Rule: Alpha Apples cannot trade consecutive future 1st-round picks.'
+  );
+
+  // A gap that already existed (no 2028 or 2029 first) does not block trading an
+  // extra 2027 first, because AA still owns its own 2027 first.
+  const preGap = base.map((p) =>
+    p.id === 'bb-2027-1'
+      ? { ...p, ownerTeamId: 'AA' }
+      : p.id === 'aa-2028-1' || p.id === 'aa-2029-1'
+        ? { ...p, ownerTeamId: 'BB' }
+        : p
+  );
+  assert.equal(check(preGap, ['bb-2027-1']), null);
 });
 
 test('validateTrade: Stepien rule ignores the draft in progress and the draft just finished', () => {

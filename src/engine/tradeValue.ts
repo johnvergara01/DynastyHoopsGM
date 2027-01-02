@@ -270,9 +270,21 @@ export function stepienStartYear(
 }
 
 /**
+ * A first-round pick that can be counted as Stepien cover for its owner. A
+ * protected pick acquired from another team does not count: it can roll into a
+ * later draft (or become a second-round pick), so it cannot promise a first in
+ * that year.
+ */
+function isStepienCover(pick: FutureDraftPick, teamId: string): boolean {
+  return pick.originalTeamId === teamId || pick.protection === undefined;
+}
+
+/**
  * Stepien-style check: a team cannot trade away its first-round picks in
  * consecutive future draft years (unless it still owns another 1st in at least one of those years).
  * `startYear` is the first draft year that counts as a future draft (see `stepienStartYear`).
+ * Only gaps this trade causes are blocked: a gap that already existed (for
+ * example from an old protection rollover) does not block an unrelated trade.
  */
 export function violatesStepienRule(
   teamId: string,
@@ -287,10 +299,20 @@ export function violatesStepienRule(
   );
   if (outgoingFirsts.length === 0) return false;
 
-  const teamFirsts = postTradePicks.filter(
-    (p) => p.ownerTeamId === teamId && p.round === 1 && isFutureYear(p.seasonYear)
-  );
-  const yearsOwned = new Set(teamFirsts.map((p) => p.seasonYear));
+  const ownedYears = (picks: FutureDraftPick[]) =>
+    new Set(
+      picks
+        .filter(
+          (p) =>
+            p.ownerTeamId === teamId &&
+            p.round === 1 &&
+            isFutureYear(p.seasonYear) &&
+            isStepienCover(p, teamId)
+        )
+        .map((p) => p.seasonYear)
+    );
+  const yearsBefore = ownedYears(allPicks);
+  const yearsAfter = ownedYears(postTradePicks);
   const futureYears = Array.from(
     new Set(postTradePicks.filter((p) => isFutureYear(p.seasonYear)).map((p) => p.seasonYear))
   ).sort((a, b) => a - b);
@@ -298,8 +320,9 @@ export function violatesStepienRule(
   for (let i = 0; i < futureYears.length - 1; i++) {
     const y1 = futureYears[i];
     const y2 = futureYears[i + 1];
-    if (!yearsOwned.has(y1) && !yearsOwned.has(y2)) {
-      return true;
+    if (!yearsAfter.has(y1) && !yearsAfter.has(y2)) {
+      // Block only when this trade removed the last first in one of the two years.
+      if (yearsBefore.has(y1) || yearsBefore.has(y2)) return true;
     }
   }
   return false;
