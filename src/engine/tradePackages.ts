@@ -495,3 +495,355 @@ export function findTradePackages(
   }
   return out;
 }
+
+/**
+ * Trade Finder for a custom user package: the user selects the players and
+ * picks to send, and the finder looks for CPU partners that accept that
+ * package and send back fair value.
+ *
+ * Every package must pass every hard rule (validateTrade) and the full
+ * acceptance rule for the CPU partner, so the CPU team says yes. The user's
+ * side must also get fair neutral market value (95%-220% of what he gives up),
+ * so one-sided ripoffs are never shown. Results are sorted by how balanced the
+ * values are and capped at maxResults.
+ */
+export function findTradePackagesForAssets(
+  userTeamId: string,
+  userPlayerIds: string[],
+  userPickIds: string[],
+  teams: Team[],
+  players: Player[],
+  futurePicks: FutureDraftPick[] = [],
+  seasonYear = 2026,
+  salaryCap = BASE_SALARY_CAP,
+  maxResults = 5,
+  draftMarket?: DraftPickMarket | null,
+  isOffseason = false
+): TradeFinderPackage[] {
+  if (!teams.some((t) => t.id === userTeamId)) return [];
+  const ctx = buildTradeContext(teams, players, futurePicks, seasonYear, salaryCap, draftMarket);
+  const playerById = ctx.playerById;
+  const pickById = new Map(futurePicks.map((fp) => [fp.id, fp]));
+  const userRosterIds = new Set((ctx.rosterByTeam.get(userTeamId) ?? []).map((p) => p.id));
+  const sendPlayers = [...new Set(userPlayerIds)].filter((id) => userRosterIds.has(id));
+  const sendPicks = [...new Set(userPickIds)].filter(
+    (id) => pickById.get(id)?.ownerTeamId === userTeamId
+  );
+  if (sendPlayers.length + sendPicks.length === 0) return [];
+  const partnerIds = teams
+    .filter((t) => t.id !== userTeamId && !t.ownerUserId)
+    .map((t) => t.id);
+  if (partnerIds.length === 0) return [];
+
+  const playerVal = (p: Player, teamId: string) =>
+    playerTradeValueForTeam(p, teamId, players, teams, salaryCap, ctx);
+  const pickVal = (fp: FutureDraftPick, teamId: string) =>
+    draftPickTradeValueForTeam(fp, teamId, players, teams, seasonYear, salaryCap, ctx);
+  const neutralPickCache = new Map<string, number>();
+  const neutralPickVal = (fp: FutureDraftPick): number => {
+    const key = pickStateKey(fp);
+    const cached = neutralPickCache.get(key);
+    if (cached !== undefined) return cached;
+    const value = evaluateDraftPickTradeValue(fp, teams, seasonYear, players, undefined, draftMarket);
+    neutralPickCache.set(key, value);
+    return value;
+  };
+  const encumbered = encumberedPickKeys(futurePicks);
+  const eligibleOwnFirst = (fp: FutureDraftPick, teamId: string) =>
+    fp.round === 1 &&
+    fp.originalTeamId === teamId &&
+    fp.ownerTeamId === teamId &&
+    fp.protection === undefined &&
+    fp.swap === undefined &&
+    !encumbered.has(pickKey(fp.seasonYear, 1, teamId));
+  const swapGrantsFrom = (grantorId: string, holderId: string): FutureDraftPick[] =>
+    futurePicks
+      .filter(
+        (fp) =>
+          eligibleOwnFirst(fp, grantorId) &&
+          futurePicks.some(
+            (own) => own.seasonYear === fp.seasonYear && eligibleOwnFirst(own, holderId)
+          )
+      )
+      .sort((a, b) => a.seasonYear - b.seasonYear)
+      .slice(0, 2);
+  const swapValueCache = new Map<string, number>();
+  const swapNeutralValue = (fp: FutureDraftPick, holderId: string): number => {
+    const key = `${pickStateKey(fp)}|${holderId}`;
+    const cached = swapValueCache.get(key);
+    if (cached !== undefined) return cached;
+    const picksWithSwap = futurePicks.map((x) =>
+      x.id === fp.id ? { ...x, swap: { holderTeamId: holderId } } : x
+    );
+    const value = evaluatePickSwapValue(
+      fp,
+      holderId,
+      picksWithSwap,
+      teams,
+      seasonYear,
+      players,
+      draftMarket
+    );
+    swapValueCache.set(key, value);
+    return value;
+  };
+  const protectionOptions = (fp: FutureDraftPick): PickProtection[] => [
+    { topN: 4, throughYear: fp.seasonYear, fallback: 'unprotected' },
+    { topN: 8, throughYear: fp.seasonYear, fallback: 'second' },
+    { lottery: true, throughYear: fp.seasonYear, fallback: 'second' },
+  ];
+  const userNeutral =
+    sendPlayers.reduce((s, id) => s + playerTradeValue(playerById.get(id)!), 0) +
+    sendPicks.reduce((s, id) => s + neutralPickVal(pickById.get(id)!), 0);
+  const userSalary = sendPlayers.reduce(
+    (s, id) => s + (playerById.get(id)?.contract.annualSalary ?? 0),
+    0
+  );
+
+  interface PartnerBundle {
+    players: string[];
+    picks: string[];
+  }
+  const bundleKey = (b: PartnerBundle) =>
+    `${[...b.players].sort().join(',')}|${[...b.picks].sort().join(',')}`;
+
+  interface Candidate {
+    partnerPlayers: string[];
+    partnerPicks: string[];
+    userIncomingValue: number;
+    partnerOutgoingValue: number;
+    pickSwaps?: Record<string, string>;
+    pickProtections?: Record<string, PickProtection>;
+    balance: number;
+  }
+
+  const found: { pkg: TradeFinderPackage; balance: number }[] = [];
+  const seen = new Set<string>();
+
+  for (const partnerId of partnerIds) {
+    const roster = ctx.rosterByTeam.get(partnerId) ?? [];
+    const byValue = [...roster]
+      .sort((a, b) => playerVal(b, partnerId) - playerVal(a, partnerId))
+      .slice(0, 4);
+    const bySalary = [...roster]
+      .sort(
+        (a, b) =>
+          Math.abs(a.contract.annualSalary - userSalary) -
+          Math.abs(b.contract.annualSalary - userSalary)
+      )
+      .slice(0, 4);
+    const pool: Player[] = [];
+    for (const p of [...byValue, ...bySalary]) {
+      if (!pool.some((x) => x.id === p.id)) pool.push(p);
+    }
+    const poolTrim = pool.slice(0, 8);
+    const ownedPicks = futurePicks
+      .filter((fp) => fp.ownerTeamId === partnerId)
+      .sort((a, b) => pickVal(b, partnerId) - pickVal(a, partnerId));
+    const pickPool: FutureDraftPick[] = [];
+    for (const fp of [...ownedPicks.slice(0, 3), ownedPicks[ownedPicks.length - 1]]) {
+      if (fp && !pickPool.some((x) => x.id === fp.id)) pickPool.push(fp);
+    }
+    const pickTrim = pickPool.slice(0, 4);
+    const bundles: PartnerBundle[] = [];
+    const addBundle = (b: PartnerBundle) => {
+      const key = bundleKey(b);
+      if (!bundles.some((x) => bundleKey(x) === key)) bundles.push(b);
+    };
+    for (const p of poolTrim) addBundle({ players: [p.id], picks: [] });
+    for (let i = 0; i < poolTrim.length; i++) {
+      for (let j = i + 1; j < poolTrim.length; j++) {
+        addBundle({ players: [poolTrim[i].id, poolTrim[j].id], picks: [] });
+      }
+    }
+    for (const p of poolTrim.slice(0, 6)) {
+      for (const fp of pickTrim.slice(0, 3)) {
+        addBundle({ players: [p.id], picks: [fp.id] });
+      }
+    }
+    for (const fp of pickTrim) addBundle({ players: [], picks: [fp.id] });
+    if (pickTrim.length >= 2) {
+      addBundle({ players: [], picks: pickTrim.slice(0, 2).map((fp) => fp.id) });
+    }
+    if (pickTrim.length >= 3) {
+      addBundle({ players: [], picks: pickTrim.slice(0, 3).map((fp) => fp.id) });
+    }
+
+    const partnerInValue =
+      sendPlayers.reduce((s, id) => s + playerVal(playerById.get(id)!, partnerId), 0) +
+      sendPicks.reduce((s, id) => s + pickVal(pickById.get(id)!, partnerId), 0);
+    const partnerWinNow = tradeAssetWinNowWeight(ctx.directionByTeam.get(partnerId));
+    const swapChoices = swapGrantsFrom(partnerId, userTeamId);
+    const candidates: Candidate[] = [];
+    for (const bundle of bundles) {
+      const baseNeutral =
+        bundle.players.reduce((s, id) => s + playerTradeValue(playerById.get(id)!), 0) +
+        bundle.picks.reduce((s, id) => s + neutralPickVal(pickById.get(id)!), 0);
+      const basePartner =
+        bundle.players.reduce((s, id) => s + playerVal(playerById.get(id)!, partnerId), 0) +
+        bundle.picks.reduce((s, id) => s + pickVal(pickById.get(id)!, partnerId), 0);
+      const protectionChoices = bundle.picks
+        .map((id) => pickById.get(id))
+        .filter((fp): fp is FutureDraftPick => fp !== undefined && eligibleOwnFirst(fp, partnerId))
+        .slice(0, 2)
+        .flatMap((fp) =>
+          protectionOptions(fp).map((protection) => ({ protectPick: fp, protection }))
+        );
+      const variants: {
+        swapPick?: FutureDraftPick;
+        protectPick?: FutureDraftPick;
+        protection?: PickProtection;
+      }[] = [
+        {},
+        ...swapChoices
+          .filter((fp) => !bundle.picks.includes(fp.id))
+          .map((fp) => ({ swapPick: fp })),
+        ...protectionChoices,
+      ];
+      for (const variant of variants) {
+        const swapValue = variant.swapPick
+          ? swapNeutralValue(variant.swapPick, userTeamId)
+          : 0;
+        const swapPartnerValue = swapValue * (1 - 0.4 * partnerWinNow);
+        const pickSwaps = variant.swapPick ? { [variant.swapPick.id]: userTeamId } : undefined;
+        let userIncoming = baseNeutral + swapValue;
+        let partnerOutgoing = basePartner + swapPartnerValue;
+        let pickProtections: Record<string, PickProtection> | undefined;
+        if (variant.protectPick && variant.protection) {
+          const protectedPick: FutureDraftPick = {
+            ...variant.protectPick,
+            protection: { ...variant.protection },
+          };
+          userIncoming =
+            baseNeutral - neutralPickVal(variant.protectPick) + neutralPickVal(protectedPick);
+          partnerOutgoing =
+            basePartner -
+            pickVal(variant.protectPick, partnerId) +
+            neutralPickVal(protectedPick) * (1 - 0.4 * partnerWinNow);
+          pickProtections = { [variant.protectPick.id]: { ...variant.protection } };
+        }
+        if (userIncoming + 0.01 < userNeutral * 0.95) continue;
+        if (userIncoming > userNeutral * 2.2 + 5) continue;
+        if (partnerInValue + 0.01 < partnerOutgoing * 0.9) continue;
+        if (partnerInValue > partnerOutgoing * 2.2 + 5) continue;
+        candidates.push({
+          partnerPlayers: bundle.players,
+          partnerPicks: bundle.picks,
+          userIncomingValue: userIncoming,
+          partnerOutgoingValue: partnerOutgoing,
+          ...(pickSwaps ? { pickSwaps } : {}),
+          ...(pickProtections ? { pickProtections } : {}),
+          balance:
+            Math.abs(userIncoming - userNeutral) +
+            Math.abs(partnerInValue - partnerOutgoing),
+        });
+      }
+    }
+    candidates.sort((a, b) => a.balance - b.balance);
+    let checked = 0;
+    for (const c of candidates) {
+      if (checked >= 12) break;
+      const swapKey = c.pickSwaps ? Object.keys(c.pickSwaps).join(',') : '';
+      const protectionKey = c.pickProtections
+        ? Object.entries(c.pickProtections)
+            .map(([id, p]) => `${id}:${p.lottery ? 'L' : p.topN}`)
+            .join(',')
+        : '';
+      const key = `${partnerId}:${sendPlayers.join(',')}:${c.partnerPlayers.join(',')}:${sendPicks.join(',')}:${c.partnerPicks.join(',')}:${swapKey}:${protectionKey}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      checked += 1;
+      if (
+        validateTrade(
+          userTeamId,
+          partnerId,
+          sendPlayers,
+          c.partnerPlayers,
+          players,
+          teams,
+          futurePicks,
+          sendPicks,
+          c.partnerPicks,
+          salaryCap,
+          c.pickProtections ?? {},
+          c.pickSwaps ?? {},
+          undefined,
+          isOffseason
+        ) !== null
+      ) {
+        continue;
+      }
+      const accPicks = c.pickProtections
+        ? futurePicks.map((fp) =>
+            c.pickProtections![fp.id]
+              ? { ...fp, protection: { ...c.pickProtections![fp.id] } }
+              : fp
+          )
+        : futurePicks;
+      const accCtx = c.pickProtections
+        ? { ...ctx, picks: accPicks, pickValues: new Map<string, number>() }
+        : ctx;
+      const partnerAcc = evaluateTradeAcceptance(
+        partnerId,
+        sendPlayers,
+        sendPicks,
+        c.partnerPlayers,
+        c.partnerPicks,
+        players,
+        teams,
+        accPicks,
+        seasonYear,
+        salaryCap,
+        accCtx,
+        c.pickSwaps ?? {}
+      );
+      if (!partnerAcc.accepted) continue;
+      if (c.userIncomingValue + 0.01 < userNeutral * 0.95) continue;
+      found.push({
+        pkg: {
+          partnerTeamId: partnerId,
+          userPlayerIds: sendPlayers,
+          userPickIds: sendPicks,
+          partnerPlayerIds: c.partnerPlayers,
+          partnerPickIds: c.partnerPicks,
+          userIncomingValue: c.userIncomingValue,
+          userOutgoingValue: userNeutral,
+          partnerIncomingValue: partnerAcc.incoming,
+          partnerOutgoingValue: partnerAcc.outgoing,
+          ...(c.pickSwaps ? { pickSwaps: c.pickSwaps } : {}),
+          ...(c.pickProtections ? { pickProtections: c.pickProtections } : {}),
+        },
+        balance:
+          Math.abs(c.userIncomingValue - userNeutral) +
+          Math.abs(partnerAcc.incoming - partnerAcc.outgoing),
+      });
+    }
+  }
+
+  found.sort((a, b) => a.balance - b.balance);
+  const out: TradeFinderPackage[] = [];
+  const isDuplicate = (x: TradeFinderPackage, p: TradeFinderPackage) =>
+    x.partnerTeamId === p.partnerTeamId &&
+    x.userPlayerIds.join(',') === p.userPlayerIds.join(',') &&
+    x.partnerPlayerIds.join(',') === p.partnerPlayerIds.join(',') &&
+    [...x.userPickIds].sort().join(',') === [...p.userPickIds].sort().join(',') &&
+    [...x.partnerPickIds].sort().join(',') === [...p.partnerPickIds].sort().join(',') &&
+    (x.pickSwaps ? Object.keys(x.pickSwaps).join(',') : '') ===
+      (p.pickSwaps ? Object.keys(p.pickSwaps).join(',') : '') &&
+    (x.pickProtections
+      ? Object.entries(x.pickProtections)
+          .map(([id, pr]) => `${id}:${pr.lottery ? 'L' : pr.topN}`)
+          .join(',')
+      : '') ===
+      (p.pickProtections
+        ? Object.entries(p.pickProtections)
+            .map(([id, pr]) => `${id}:${pr.lottery ? 'L' : pr.topN}`)
+            .join(',')
+        : '');
+  for (const f of found) {
+    if (out.some((x) => isDuplicate(x, f.pkg))) continue;
+    out.push(f.pkg);
+    if (out.length >= maxResults) break;
+  }
+  return out;
+}

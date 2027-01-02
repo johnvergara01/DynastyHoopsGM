@@ -78,7 +78,9 @@ function applyPreset<T>(
 }
 
 interface TradeFinderModalProps {
-  player: Player;
+  player?: Player | null;
+  /** Custom package label shown in the header when there is no single player. */
+  packageLabel?: string;
   teams: Team[];
   players?: Player[];
   userTeamId: string;
@@ -99,6 +101,7 @@ interface TradeFinderModalProps {
 /** Trade Finder results: two-team packages and three-team fallback deals. */
 export function TradeFinderModal({
   player,
+  packageLabel,
   teams,
   players = [],
   userTeamId,
@@ -168,15 +171,21 @@ export function TradeFinderModal({
         <View>
           <Text style={styles.modalTitle}>Trade Finder</Text>
           <Text style={styles.modalSub}>
-            {player.firstName} {player.lastName} • {player.position} • OVR{' '}
-            <Text
-              style={{
-                color: ratingValueColor(player.ratings.overall),
-                fontWeight: '800',
-              }}
-            >
-              {player.ratings.overall}
-            </Text>
+            {player ? (
+              <>
+                {player.firstName} {player.lastName} • {player.position} • OVR{' '}
+                <Text
+                  style={{
+                    color: ratingValueColor(player.ratings.overall),
+                    fontWeight: '800',
+                  }}
+                >
+                  {player.ratings.overall}
+                </Text>
+              </>
+            ) : (
+              packageLabel ?? 'Your trade package'
+            )}
           </Text>
         </View>
       }
@@ -199,8 +208,9 @@ export function TradeFinderModal({
       <ScrollView style={styles.finderScroll} contentContainerStyle={styles.finderResults}>
         {preset === 'best' && packages.length === 0 && threeTeamPackages.length === 0 ? (
           <Text style={styles.finderHint}>
-            No realistic trade packages found for {player.firstName} {player.lastName} right
-            now.
+            {player
+              ? `No realistic trade packages found for ${player.firstName} ${player.lastName} right now.`
+              : 'No realistic trade packages found for this package right now.'}
           </Text>
         ) : null}
         {noMatches ? (

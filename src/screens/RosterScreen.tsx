@@ -26,6 +26,7 @@ import {
 import { useReducedMotion } from '../components/menuBackgroundShared';
 import {
   findTradePackages,
+  findTradePackagesForAssets,
   getSalaryFloor,
   apronTierLabel,
   getTeamPayroll,
@@ -272,6 +273,13 @@ export function RosterScreen({
   const [finderThreePackages, setFinderThreePackages] = useState<
     ThreeTeamTradeFinderPackage[]
   >([]);
+  const [finderPackage, setFinderPackage] = useState<{
+    playerIds: string[];
+    pickIds: string[];
+  } | null>(null);
+  const [packageMode, setPackageMode] = useState(false);
+  const [packagePlayerIds, setPackagePlayerIds] = useState<string[]>([]);
+  const [packagePickIds, setPackagePickIds] = useState<string[]>([]);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [teamPickerOpen, setTeamPickerOpen] = useState(false);
@@ -301,6 +309,20 @@ export function RosterScreen({
       return [...prev, playerId];
     });
   };
+
+  const togglePackagePlayer = useCallback((playerId: string) => {
+    hapticSelection();
+    setPackagePlayerIds((prev) =>
+      prev.includes(playerId) ? prev.filter((id) => id !== playerId) : [...prev, playerId]
+    );
+  }, []);
+
+  const togglePackagePick = useCallback((pickId: string) => {
+    hapticSelection();
+    setPackagePickIds((prev) =>
+      prev.includes(pickId) ? prev.filter((id) => id !== pickId) : [...prev, pickId]
+    );
+  }, []);
 
   const allowTeamFilter = selectedScope === 'ALL_PLAYERS' || selectedScope === 'WATCHLIST';
   const activeFilterCount = countActiveFilters(filters, allowTeamFilter);
@@ -341,7 +363,37 @@ export function RosterScreen({
           : []
       );
       setFinderPlayerId(player.id);
+      setFinderPackage(null);
       // Hide the player card while the finder window is open (no nested modals).
+      setInspectedPlayerId(null);
+    };
+    if (onRunBusy) void onRunBusy('Searching for trades...', async () => search());
+    else search();
+  };
+
+  const runPackageTradeFinder = () => {
+    const playerIds = packagePlayerIds.filter(
+      (id) => players.find((p) => p.id === id)?.teamId === userTeamId
+    );
+    const pickIds = packagePickIds.filter(
+      (id) => futurePicks.find((fp) => fp.id === id)?.ownerTeamId === userTeamId
+    );
+    if (playerIds.length + pickIds.length === 0) return;
+    const search = () => {
+      const direct = findTradePackagesForAssets(
+        userTeamId,
+        playerIds,
+        pickIds,
+        teams,
+        players,
+        futurePicks,
+        seasonYear,
+        salaryCap
+      );
+      setFinderPackages(direct);
+      setFinderThreePackages([]);
+      setFinderPlayerId(null);
+      setFinderPackage({ playerIds, pickIds });
       setInspectedPlayerId(null);
     };
     if (onRunBusy) void onRunBusy('Searching for trades...', async () => search());
@@ -350,6 +402,7 @@ export function RosterScreen({
 
   const closeTradeFinder = () => {
     setFinderPlayerId(null);
+    setFinderPackage(null);
     setFinderPackages([]);
     setFinderThreePackages([]);
   };
@@ -422,6 +475,11 @@ export function RosterScreen({
 
   const openFinderPackage = (pkg: TradeFinderPackage) => {
     onUseTradePackage?.(pkg);
+    if (finderPackage) {
+      setPackageMode(false);
+      setPackagePlayerIds([]);
+      setPackagePickIds([]);
+    }
     closeTradeFinder();
   };
 
@@ -458,6 +516,57 @@ export function RosterScreen({
   );
 
   const watchlistSet = useMemo(() => new Set(watchlistIds), [watchlistIds]);
+
+  const selectedTeamPicks = useMemo(() => {
+    if (!selectedTeam) return [];
+    return futurePicks
+      .filter((fp) => fp.ownerTeamId === selectedTeam.id)
+      .sort(
+        (a, b) =>
+          a.seasonYear - b.seasonYear ||
+          a.round - b.round ||
+          a.originalTeamId.localeCompare(b.originalTeamId)
+      );
+  }, [futurePicks, selectedTeam]);
+
+  const pickChipSubLabel = (fp: FutureDraftPick): string => {
+    const parts: string[] = [];
+    if (fp.originalTeamId !== fp.ownerTeamId) {
+      const orig = teamMap.get(fp.originalTeamId)?.abbreviation ?? fp.originalTeamId;
+      parts.push(`via ${orig}`);
+    }
+    if (fp.protection) {
+      parts.push(
+        fp.protection.lottery ? 'Lottery protected' : `Top ${fp.protection.topN} protected`
+      );
+    }
+    if (fp.swap && fp.swap.holderTeamId !== fp.ownerTeamId) {
+      const holder = teamMap.get(fp.swap.holderTeamId)?.abbreviation ?? fp.swap.holderTeamId;
+      parts.push(`Swap: ${holder}`);
+    }
+    return parts.join(' · ');
+  };
+
+  const activePackagePlayerIds = useMemo(
+    () =>
+      packagePlayerIds.filter((id) => players.find((p) => p.id === id)?.teamId === userTeamId),
+    [packagePlayerIds, players, userTeamId]
+  );
+  const activePackagePickIds = useMemo(
+    () =>
+      packagePickIds.filter(
+        (id) => futurePicks.find((fp) => fp.id === id)?.ownerTeamId === userTeamId
+      ),
+    [packagePickIds, futurePicks, userTeamId]
+  );
+  const packagePlayerSet = useMemo(
+    () => new Set(activePackagePlayerIds),
+    [activePackagePlayerIds]
+  );
+  const packagePickSet = useMemo(
+    () => new Set(activePackagePickIds),
+    [activePackagePickIds]
+  );
 
   // Standard roster count (two-way deals live in separate slots and do not
   // count toward the 15-man limit).
@@ -925,6 +1034,8 @@ export function RosterScreen({
       shownPlayers.map((item, index) => {
         const rowNumber = activeWindow.start + index;
         const isStarter = starterSet.has(item.id);
+        const inPackage = packageMode && item.teamId === userTeamId;
+        const selectedForPackage = packagePlayerSet.has(item.id);
         const teamTag =
           selectedScope === 'ALL_PLAYERS' || selectedScope === 'WATCHLIST'
             ? `${item.teamId ? teamMap.get(item.teamId)?.abbreviation ?? '—' : 'FA'} • `
@@ -932,21 +1043,44 @@ export function RosterScreen({
         return (
           <View
             key={item.id}
-            style={[styles.row, rowNumber % 2 === 1 && styles.altRow]}
+            style={[
+              styles.row,
+              rowNumber % 2 === 1 && styles.altRow,
+              selectedForPackage && styles.rowSelected,
+            ]}
             onLayout={(ev) => recordRowHeight(item.id, ev.nativeEvent.layout.height)}
           >
             <TouchableOpacity
               style={styles.playerCol}
               activeOpacity={0.7}
               accessibilityRole="button"
-              accessibilityLabel={`Open ${item.firstName} ${item.lastName}`}
+              accessibilityLabel={
+                inPackage
+                  ? `${selectedForPackage ? 'Remove' : 'Add'} ${item.firstName} ${item.lastName} ${
+                      selectedForPackage ? 'from' : 'to'
+                    } package`
+                  : `Open ${item.firstName} ${item.lastName}`
+              }
               onPress={() => {
+                if (inPackage) {
+                  togglePackagePlayer(item.id);
+                  return;
+                }
                 hapticSelection();
                 setInspectedPlayerId(item.id);
                 onPlayerOpened?.();
               }}
             >
               <View style={styles.playerNameRow}>
+                {inPackage && (
+                  <View
+                    style={[styles.packageCheck, selectedForPackage && styles.packageCheckOn]}
+                  >
+                    {selectedForPackage && (
+                      <Text style={styles.packageCheckText}>✓</Text>
+                    )}
+                  </View>
+                )}
                 {isStarter && (
                   <View style={styles.starterBadge}>
                     <Text style={styles.starterBadgeText}>S</Text>
@@ -1038,6 +1172,10 @@ export function RosterScreen({
       styles,
       recordRowHeight,
       onPlayerOpened,
+      packageMode,
+      packagePlayerSet,
+      userTeamId,
+      togglePackagePlayer,
       theme.goldLight,
       theme.success,
       theme.danger,
@@ -1049,6 +1187,19 @@ export function RosterScreen({
     hapticSelection();
     resetTableWindow();
     setSelectedScopeState(scope);
+  };
+
+  const togglePackageMode = () => {
+    if (packageMode) {
+      hapticSelection();
+      setPackageMode(false);
+      setPackagePlayerIds([]);
+      setPackagePickIds([]);
+      return;
+    }
+    setPackageMode(true);
+    if (selectedScope !== userTeamId) selectScope(userTeamId);
+    else hapticSelection();
   };
 
   const cycleTeam = (dir: -1 | 1) => {
@@ -1481,6 +1632,126 @@ export function RosterScreen({
         </View>
       )}
 
+      {selectedTeam && (
+        <View style={styles.picksCard}>
+          <View style={styles.picksHeader}>
+            <Text style={styles.picksTitle}>DRAFT PICKS ({selectedTeamPicks.length})</Text>
+            {selectedTeam.id === userTeamId && (
+              <TouchableOpacity
+                style={styles.picksBuildBtn}
+                activeOpacity={0.75}
+                onPress={togglePackageMode}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  packageMode ? 'Close trade package builder' : 'Build trade package'
+                }
+              >
+                <Text style={styles.picksBuildBtnText}>
+                  {packageMode ? 'Done' : 'Build package'}
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
+          {selectedTeamPicks.length === 0 ? (
+            <Text style={styles.picksEmpty}>No draft picks.</Text>
+          ) : (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.picksScroll}
+              contentContainerStyle={styles.picksRow}
+            >
+              {selectedTeamPicks.map((fp) => {
+                const label = pickSlotLabel(fp, draftMarket);
+                const sub = pickChipSubLabel(fp);
+                const selectable = packageMode && selectedTeam.id === userTeamId;
+                const selected = packagePickSet.has(fp.id);
+                const chipContent = (
+                  <>
+                    <Text
+                      style={[styles.pickChipLabel, selected && styles.pickChipLabelSelected]}
+                    >
+                      {label}
+                    </Text>
+                    {sub ? (
+                      <Text style={[styles.pickChipSub, selected && styles.pickChipSubSelected]}>
+                        {sub}
+                      </Text>
+                    ) : null}
+                  </>
+                );
+                if (!selectable) {
+                  return (
+                    <View key={fp.id} style={styles.pickChip}>
+                      {chipContent}
+                    </View>
+                  );
+                }
+                return (
+                  <TouchableOpacity
+                    key={fp.id}
+                    style={[styles.pickChip, selected && styles.pickChipSelected]}
+                    activeOpacity={0.75}
+                    onPress={() => togglePackagePick(fp.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${label} pick`}
+                    accessibilityState={{ selected }}
+                  >
+                    {chipContent}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          )}
+        </View>
+      )}
+
+      {packageMode && (
+        <View style={styles.packageBar}>
+          <View style={styles.packageBarHead}>
+            <Text style={styles.packageBarTitle}>TRADE PACKAGE</Text>
+            <Text style={styles.packageBarSummary}>
+              {activePackagePlayerIds.length === 0 && activePackagePickIds.length === 0
+                ? 'Tap players and picks to add them'
+                : `${activePackagePlayerIds.length} ${
+                    activePackagePlayerIds.length === 1 ? 'player' : 'players'
+                  }, ${activePackagePickIds.length} ${
+                    activePackagePickIds.length === 1 ? 'pick' : 'picks'
+                  } selected`}
+            </Text>
+          </View>
+          <View style={styles.packageBarBtns}>
+            <TouchableOpacity
+              style={styles.packageClearBtn}
+              activeOpacity={0.75}
+              onPress={() => {
+                hapticSelection();
+                setPackagePlayerIds([]);
+                setPackagePickIds([]);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Clear trade package"
+            >
+              <Text style={styles.packageClearText}>Clear</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[
+                styles.packageFindBtn,
+                activePackagePlayerIds.length + activePackagePickIds.length === 0 &&
+                  styles.packageFindBtnDisabled,
+              ]}
+              activeOpacity={0.75}
+              disabled={activePackagePlayerIds.length + activePackagePickIds.length === 0}
+              onPress={runPackageTradeFinder}
+              accessibilityRole="button"
+              accessibilityLabel="Find trades for package"
+            >
+              <Text style={styles.packageFindText}>Find Trades</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
       <View style={styles.tabFilterRow}>
         <ScrollView
           horizontal
@@ -1746,9 +2017,14 @@ export function RosterScreen({
       )}
 
       {/* Trade Finder results Modal */}
-      {finderPlayer && (
+      {(finderPlayer || finderPackage) && (
         <TradeFinderModal
-          player={finderPlayer}
+          player={finderPlayer ?? undefined}
+          packageLabel={
+            finderPackage
+              ? finderAssetLabel(finderPackage.playerIds, finderPackage.pickIds)
+              : undefined
+          }
           teams={teams}
           players={players}
           userTeamId={userTeamId}

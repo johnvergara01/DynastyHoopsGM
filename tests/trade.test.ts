@@ -19,6 +19,7 @@ import {
   evaluateTradeAcceptance,
   executeTrade,
   findTradePackages,
+  findTradePackagesForAssets,
   getTeamDirection,
   playerTradeValue,
   playerTradeValueForTeam,
@@ -1914,6 +1915,124 @@ test('findTradePackages: returns realistic valid packages and keeps ripoffs out'
   const freeAgent = makePlayer({ id: 'fa', teamId: null, ovr: 75, age: 26, salaryM: 0, years: 0 });
   assert.deepEqual(
     findTradePackages(userTeamId, freeAgent.id, teams, [...players, freeAgent], picks, 2026, CAP),
+    []
+  );
+});
+
+test('findTradePackagesForAssets: custom multi-asset package finds fair returns', () => {
+  const world = withSeededRandom(424244, () => {
+    const gen = generateBellCurveLeague(30, 9, 24);
+    const ai = runCpuRosterManagement(
+      gen.teams.map((t) => ({ ...t, ownerUserId: null })),
+      gen.players,
+      CAP,
+      '__none__'
+    );
+    const picks = generateFutureDraftPicks(ai.teams, 2026);
+    return { teams: ai.teams, players: ai.players, picks };
+  });
+  const { teams, players, picks } = world;
+  const userTeamId = teams[0].id;
+  const roster = players
+    .filter((p) => p.teamId === userTeamId)
+    .sort((a, b) => b.ratings.overall - a.ratings.overall);
+  const top = roster[0];
+  const ownFirst = picks.find(
+    (fp) => fp.ownerTeamId === userTeamId && fp.seasonYear === 2027 && fp.round === 1
+  )!;
+
+  const checkPackages = (
+    packages: ReturnType<typeof findTradePackagesForAssets>,
+    playerIds: string[],
+    pickIds: string[]
+  ) => {
+    assert.ok(packages.length > 0, 'expected at least one realistic package');
+    assert.ok(packages.length <= 5, 'results are capped at 5');
+    for (const pkg of packages) {
+      assert.notEqual(pkg.partnerTeamId, userTeamId);
+      assert.deepEqual([...pkg.userPlayerIds].sort(), [...playerIds].sort());
+      assert.deepEqual([...pkg.userPickIds].sort(), [...pickIds].sort());
+      assert.ok(pkg.partnerPlayerIds.length + pkg.partnerPickIds.length > 0);
+      assert.equal(
+        validateTrade(
+          userTeamId,
+          pkg.partnerTeamId,
+          pkg.userPlayerIds,
+          pkg.partnerPlayerIds,
+          players,
+          teams,
+          picks,
+          pkg.userPickIds,
+          pkg.partnerPickIds,
+          CAP,
+          pkg.pickProtections ?? {},
+          pkg.pickSwaps ?? {}
+        ),
+        null,
+        'package must be a legal trade'
+      );
+      const accPicks = picks.map((fp) =>
+        pkg.pickProtections?.[fp.id] ? { ...fp, protection: { ...pkg.pickProtections[fp.id] } } : fp
+      );
+      const partnerAcc = evaluateTradeAcceptance(
+        pkg.partnerTeamId,
+        pkg.userPlayerIds,
+        pkg.userPickIds,
+        pkg.partnerPlayerIds,
+        pkg.partnerPickIds,
+        players,
+        teams,
+        accPicks,
+        2026,
+        CAP,
+        undefined,
+        pkg.pickSwaps ?? {}
+      );
+      assert.ok(partnerAcc.accepted, 'partner accepts: ' + partnerAcc.reasons.join('; '));
+      assert.ok(pkg.userIncomingValue + 0.01 >= pkg.userOutgoingValue * 0.95);
+      assert.ok(pkg.userIncomingValue <= pkg.userOutgoingValue * 2.2 + 5.01);
+    }
+  };
+
+  // One player plus one pick.
+  const playerPick = findTradePackagesForAssets(
+    userTeamId,
+    [top.id],
+    [ownFirst.id],
+    teams,
+    players,
+    picks,
+    2026,
+    CAP
+  );
+  checkPackages(playerPick, [top.id], [ownFirst.id]);
+
+  // Two players together.
+  const twoPlayers = [roster[0].id, roster[2].id];
+  const pair = findTradePackagesForAssets(
+    userTeamId,
+    twoPlayers,
+    [],
+    teams,
+    players,
+    picks,
+    2026,
+    CAP
+  );
+  checkPackages(pair, twoPlayers, []);
+
+  // Nothing selected, missing players, and picks owned by another team are ignored.
+  assert.deepEqual(
+    findTradePackagesForAssets(userTeamId, [], [], teams, players, picks, 2026, CAP),
+    []
+  );
+  assert.deepEqual(
+    findTradePackagesForAssets(userTeamId, ['missing'], [], teams, players, picks, 2026, CAP),
+    []
+  );
+  const otherPick = picks.find((fp) => fp.ownerTeamId !== userTeamId)!;
+  assert.deepEqual(
+    findTradePackagesForAssets(userTeamId, [], [otherPick.id], teams, players, picks, 2026, CAP),
     []
   );
 });

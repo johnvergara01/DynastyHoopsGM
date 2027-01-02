@@ -43,6 +43,39 @@ describe('Roster future finances', () => {
   });
 });
 
+describe('Roster draft picks and trade package builder', () => {
+  test('shows the owned draft picks for the selected team', async () => {
+    const { props } = renderRoster();
+    await render(<RosterScreen {...props} />);
+
+    // Fixture: the user team owns four picks (two rounds in 2027 and 2028).
+    expect(screen.getByText('DRAFT PICKS (4)')).toBeTruthy();
+    expect(screen.getByText('2027 R1')).toBeTruthy();
+    expect(screen.getByText('2028 R2')).toBeTruthy();
+  });
+
+  test('builds a package with multiple players and picks and runs the finder', async () => {
+    const { props } = renderRoster();
+    await render(<RosterScreen {...props} />);
+
+    await fireEvent.press(screen.getByLabelText('Build trade package'));
+    expect(screen.getByText('TRADE PACKAGE')).toBeTruthy();
+    expect(screen.getByText('Tap players and picks to add them')).toBeTruthy();
+
+    await fireEvent.press(screen.getByLabelText('Add Marcus Reed to package'));
+    await fireEvent.press(screen.getByLabelText('Add Dante Cruz to package'));
+    await fireEvent.press(screen.getByLabelText('2027 R1 pick'));
+    expect(screen.getByText('2 players, 1 pick selected')).toBeTruthy();
+
+    await fireEvent.press(screen.getByLabelText('Find trades for package'));
+    expect(screen.getByText('Trade Finder')).toBeTruthy();
+    // The finder header shows the custom package assets.
+    expect(
+      screen.getAllByText(/Marcus Reed \(PG, \d+ OVR\)/).length
+    ).toBeGreaterThan(0);
+  });
+});
+
 describe('Trade Finder position labels', () => {
   test('shows player positions in finder packages', async () => {
     const { props } = renderRoster();
