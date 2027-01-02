@@ -83,6 +83,15 @@ test('draftPickMarket: class strength during the season, order once the lottery 
   assert.equal(lottery.draftYear, 2031);
   assert.equal(lottery.order?.length, 2);
   assert.ok(lottery.classStrength < 0.95, `${lottery.classStrength}`);
+  // With a previewed class, removing prospects during the draft does not change
+  // class strength: the full previewed class stays the reference.
+  const lotteryWithPreview = draftPickMarket({
+    ...base,
+    draftPreview: { draftYear: 2031, prospects: strong },
+    offseason: { phase: 'draft', draftOrder: order, prospects: weak },
+  } as unknown as LeagueSnapshot);
+  assert.ok(lotteryWithPreview);
+  assert.equal(lotteryWithPreview.classStrength, preview.classStrength);
 });
 
 const SEED = 20261221;

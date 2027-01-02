@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import {
   BUYOUT_RATE,
   buyoutDeadMoneyFor,
+  buyoutDeadMoneyTerms,
   buyoutPlayer,
   clearBuyoutBlocks,
 } from '../src/engine/buyouts';
@@ -151,6 +152,10 @@ test('signTwoWayContract: validation, contract terms, slot limits, no input muta
     makePlayer({ id: 'pro-fa', teamId: null, age: 23, yearsPro: 3, ovr: 70, salaryM: 0, years: 0 }),
     { ...youngFreeAgent('wired'), onWaivers: true },
     { ...youngFreeAgent('blocked'), buyoutBlock: { teamId: 'AA', seasonYear: 2026 } },
+    {
+      ...youngFreeAgent('hurt'),
+      injury: { description: 'Hamstring strain', daysRemaining: 5, seasonEnding: false },
+    },
   ];
   const before = JSON.stringify({ teams, players });
 
@@ -161,6 +166,7 @@ test('signTwoWayContract: validation, contract terms, slot limits, no input muta
   assert.match(signTwoWayContract(teams, players, 'AA', 'old-fa', 2026, CAP).error ?? '', /Two-way deals/);
   assert.match(signTwoWayContract(teams, players, 'AA', 'pro-fa', 2026, CAP).error ?? '', /Two-way deals/);
   assert.match(signTwoWayContract(teams, players, 'AA', 'blocked', 2026, CAP).error ?? '', /bought out/);
+  assert.match(signTwoWayContract(teams, players, 'AA', 'hurt', 2026, CAP).error ?? '', /Injured/);
 
   // Success: one-year two-way deal at the two-way salary.
   const res = signTwoWayContract(teams, players, 'AA', 'fa1', 2026, CAP);
@@ -401,6 +407,35 @@ test('buyoutDeadMoneyFor: applies BUYOUT_RATE to the remaining salary', () => {
   assert.equal(
     buyoutDeadMoneyFor({ annualSalary: 8_000_000, yearsRemaining: 3, playerOption: false }),
     6_000_000
+  );
+});
+
+test('buyoutDeadMoneyTerms: matches scheduled and over-36 dead-money terms', () => {
+  assert.deepEqual(
+    buyoutDeadMoneyTerms({
+      annualSalary: 5_000_000,
+      yearsRemaining: 5,
+      playerOption: false,
+      salaryByYear: [5_000_000, 5_000_000, 20_000_000, 20_000_000, 20_000_000],
+    }),
+    {
+      annualSalary: 3_750_000,
+      yearsRemaining: 5,
+      salaryByYear: [3_750_000, 3_750_000, 15_000_000, 15_000_000, 15_000_000],
+    }
+  );
+  assert.deepEqual(
+    buyoutDeadMoneyTerms({
+      annualSalary: 20_000_000,
+      yearsRemaining: 3,
+      playerOption: false,
+      over36: { capHit: 20_000_000, zeroYears: 1 },
+    }),
+    { annualSalary: 15_000_000, yearsRemaining: 2 }
+  );
+  assert.equal(
+    buyoutDeadMoneyTerms({ annualSalary: 0, yearsRemaining: 0, playerOption: false }),
+    null
   );
 });
 

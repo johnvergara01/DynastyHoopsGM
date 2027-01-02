@@ -13,6 +13,7 @@ import { DashboardScreen } from '../../src/screens/DashboardScreen';
 import { LeagueScreen } from '../../src/screens/LeagueScreen';
 import { OffseasonScreen } from '../../src/screens/OffseasonScreen';
 import { RosterScreen } from '../../src/screens/RosterScreen';
+import { profileForRoster, profileForRotation, suggestedStrategy } from '../../src/engine/teamStyle';
 import { TradeScreen } from '../../src/screens/TradeScreen';
 import {
   makeGameBox,
@@ -427,6 +428,35 @@ describe('RosterScreen', () => {
     await fireEvent.press(screen.getByLabelText('Open style guide'));
     expect(screen.getByText('Team Style & Training Guide')).toBeTruthy();
     expect(screen.getByText(/Standard practice: every player takes \+7 fatigue/)).toBeTruthy();
+  });
+
+  test('AUTO ignores players with no rotation minutes', async () => {
+    const { props, snapshot } = renderRoster();
+    const onAutoTeamPlan = jest.fn();
+    // Three bench players with extreme skills would dominate the full-roster
+    // profile, but they have 0 rotation minutes and must not count.
+    const userPlayers = snapshot.players.filter((p) => p.teamId === USER_TEAM_ID);
+    const players = snapshot.players.map((p) => {
+      const idx = userPlayers.findIndex((u) => u.id === p.id);
+      if (idx === -1) return p;
+      return idx < 2
+        ? { ...p, rotationMinutes: 30 }
+        : {
+            ...p,
+            rotationMinutes: 0,
+            ratings: { ...p.ratings, threePoint: 40, speed: 45, stamina: 50, passing: 95, offenseIQ: 98 },
+          };
+    });
+    await render(
+      <RosterScreen {...props} players={players} onAutoTeamPlan={onAutoTeamPlan} />
+    );
+    await fireEvent.press(screen.getByText('AUTO'));
+    const [strategy] = onAutoTeamPlan.mock.calls[0];
+    const active = players.filter((p) => p.teamId === USER_TEAM_ID && p.rotationMinutes > 0);
+    expect(strategy).toEqual(suggestedStrategy(profileForRotation(active)));
+    expect(strategy).not.toEqual(
+      suggestedStrategy(profileForRoster(players.filter((p) => p.teamId === USER_TEAM_ID)))
+    );
   });
 
   test('waiving a player asks for confirmation first', async () => {

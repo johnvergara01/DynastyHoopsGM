@@ -236,6 +236,7 @@ export function FreeAgencyPhase({
                         </TouchableOpacity>
                         {onSignTwoWay &&
                           isTwoWayEligible(p) &&
+                          !(p.injury && p.injury.daysRemaining > 0) &&
                           twoWayCount < MAX_TWO_WAY_PLAYERS && (
                             <TouchableOpacity activeOpacity={0.7}
                               style={[styles.smallBtn, styles.smallBtnGhost, isBusy && styles.disabled]}

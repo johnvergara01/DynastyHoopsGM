@@ -182,8 +182,12 @@ export function draftPickMarket(snapshot: LeagueSnapshot): DraftPickMarket | nul
     (off.phase === 'lottery' || off.phase === 'draft') &&
     (off.draftOrder?.length ?? 0) > 0
   ) {
+    // Use the previewed full class so class strength stays fixed while the
+    // draft runs and `off.prospects` shrinks pick by pick.
     const prospects =
-      (off.prospects?.length ?? 0) > 0 ? off.prospects : (preview?.prospects ?? []);
+      preview && preview.prospects.length > 0
+        ? preview.prospects
+        : (off.prospects ?? []);
     return {
       draftYear,
       order: off.draftOrder,

@@ -263,6 +263,9 @@ export function submitFreeAgentOffer(
   years: number,
   options?: { noTrade?: boolean }
 ): ActionResult<LeagueSnapshot> {
+  if (!Number.isFinite(salary) || !Number.isFinite(years)) {
+    return { ok: false, error: 'Enter a valid salary and contract length.' };
+  }
   const off = snapshot.offseason;
   if (!off) {
     return { ok: false, error: 'The offseason has not started.' };
@@ -361,6 +364,9 @@ export function negotiateFreeAgentContract(
   years: number,
   options?: { noTrade?: boolean }
 ): ActionResult<LeagueSnapshot> {
+  if (!Number.isFinite(salary) || !Number.isFinite(years)) {
+    return { ok: false, error: 'Enter a valid salary and contract length.' };
+  }
   if (snapshot.offseason) {
     return submitFreeAgentOffer(snapshot, playerId, salary, years, options);
   }

@@ -77,6 +77,9 @@ export function signTwoWayContract(
   if (target.onWaivers) {
     return { ok: false, error: 'Player is on waivers and cannot be signed yet.' };
   }
+  if (target.injury && target.injury.daysRemaining > 0) {
+    return { ok: false, error: 'Injured players cannot be signed until they recover.' };
+  }
   if (isBlockedFromTeam(target, teamId, seasonYear)) {
     return { ok: false, error: 'You cannot re-sign a player you bought out this season.' };
   }

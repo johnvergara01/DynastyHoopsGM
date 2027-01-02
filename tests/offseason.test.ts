@@ -1474,6 +1474,10 @@ test('negotiateFreeAgentContract: regular-season offer signs at once when it mee
   assert.equal(after.contract.annualSalary, ask);
   assert.equal(after.contract.yearsRemaining, pref.preferredYears);
 
+  // Non-finite inputs never build a contract.
+  assert.equal(negotiateFreeAgentContract(snap, fa.id, ask, NaN).ok, false);
+  assert.equal(negotiateFreeAgentContract(snap, fa.id, NaN, pref.preferredYears).ok, false);
+
   const ntcLow = negotiateFreeAgentContract(snap, fa.id, ask, pref.preferredYears, { noTrade: true });
   assert.equal(ntcLow.ok, false);
   assert.match(ntcLow.error ?? '', /no-trade clause/);
@@ -1498,6 +1502,11 @@ test('submitFreeAgentOffer: validation, pending state, replace and withdraw', ()
   const rosterPlayer = room.players.find((p) => p.teamId === room.userTeamId);
   assert.ok(rosterPlayer);
 
+  assert.equal(submitFreeAgentOffer(room, fa.id, ask, NaN).ok, false);
+  assert.equal(submitFreeAgentOffer(room, fa.id, NaN, 2).ok, false);
+  const resignStart = getFixture();
+  assert.equal(resignPlayer(resignStart.begun, resignStart.ids.reSign, NaN).ok, false);
+  assert.equal(resignPlayer(resignStart.begun, resignStart.ids.reSign, 2, NaN).ok, false);
   assert.equal(submitFreeAgentOffer(room, 'missing', ask, 2).error, 'Player not found.');
   assert.equal(
     submitFreeAgentOffer(room, rosterPlayer.id, ask, 2).error,
@@ -2309,6 +2318,78 @@ test('startNextSeason: new deals play at the agreed salary; older deals get the 
   );
   // Three years of service raises the minimum salary from $1M to $2.1M.
   assert.equal(nextLowPaid.contract.annualSalary, 2_100_000);
+});
+
+test('startNextSeason: CPU roster trims keep waived salary as dead money', () => {
+  const w = getFixture();
+  const base = makeUserRoom(w.postFa);
+  const cpuTeam = base.teams.find((t) => t.id !== base.userTeamId);
+  assert.ok(cpuTeam);
+  const others = base.players.filter((p) => p.teamId !== cpuTeam.id);
+  const roster: Player[] = [];
+  for (let i = 0; i < 16; i++) {
+    roster.push(
+      makePlayer({
+        id: `trim-${i}`,
+        teamId: cpuTeam.id,
+        pos: POSITIONS_FOR_TEST[0],
+        ovr: i === 15 ? 55 : 72,
+        age: 27,
+        salaryM: i === 15 ? 10 : 2,
+        years: i === 15 ? 2 : 1,
+      })
+    );
+  }
+  const off = base.offseason as NonNullable<LeagueSnapshot['offseason']>;
+  const room: LeagueSnapshot = {
+    ...base,
+    players: [...others, ...roster],
+    teams: base.teams.map((t) =>
+      t.id === cpuTeam.id ? { ...t, startingLineupIds: [] } : t
+    ),
+    offseason: { ...off, freeAgencyDay: off.freeAgencyDays },
+  };
+  const res = withSeededRandom(SEED + 3, () => startNextSeason(room));
+  assert.ok(res.ok && res.data, res.error);
+  const dead = res.data.teams.find((t) => t.id === cpuTeam.id)?.deadMoney ?? [];
+  const entry = dead.find((d) => d.playerId === 'trim-15');
+  assert.ok(entry, 'waived guaranteed salary becomes dead money');
+  assert.equal(entry.annualSalary, 10_000_000);
+});
+
+test('startNextSeason: an undecided expiring player traded to a CPU team cannot keep a 0-year deal', () => {
+  const w = getFixture();
+  const base = makeUserRoom(w.postFa);
+  const cpuPlayer = base.players.find((p) => p.teamId && p.teamId !== base.userTeamId);
+  assert.ok(cpuPlayer);
+  const originalTeamId = cpuPlayer.teamId;
+  const off = base.offseason as NonNullable<LeagueSnapshot['offseason']>;
+  const room: LeagueSnapshot = {
+    ...base,
+    players: base.players.map((p) =>
+      p.id === cpuPlayer.id
+        ? {
+            ...p,
+            contract: { annualSalary: 2_100_000, yearsRemaining: 0, playerOption: false },
+          }
+        : p
+    ),
+    offseason: {
+      ...off,
+      expiringPlayerIds: [
+        ...off.expiringPlayerIds.filter((id) => id !== cpuPlayer.id),
+        cpuPlayer.id,
+      ],
+      freeAgencyDay: off.freeAgencyDays,
+    },
+  };
+  const res = withSeededRandom(SEED + 3, () => startNextSeason(room));
+  assert.ok(res.ok && res.data, res.error);
+  const after = res.data.players.find((p) => p.id === cpuPlayer.id);
+  assert.ok(
+    !after || after.teamId !== originalTeamId || after.contract.yearsRemaining > 0,
+    'expired player cannot stay on the CPU roster with a 0-year contract'
+  );
 });
 
 test('startNextSeason: per-year salary schedule keeps exact amounts and does not escalate', () => {

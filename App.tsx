@@ -397,9 +397,9 @@ export default function App() {
       saveLocalSnapshot,
       pushSnapshotToCloud,
       forcePushSnapshotToCloud,
-      pullLeagueFromCloud: (leagueId, userTeamId) => {
+      pullLeagueFromCloud: (leagueId, userTeamId, cacheLocally = true) => {
         const local = controllerRef.current?.latest ?? snapshotRef.current;
-        return pullLeagueFromCloud(leagueId, userTeamId, true, {
+        return pullLeagueFromCloud(leagueId, userTeamId, cacheLocally, {
           includeBoxScores: true,
           ...(local && local.league.id === leagueId
             ? {

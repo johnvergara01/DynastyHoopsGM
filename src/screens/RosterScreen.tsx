@@ -58,7 +58,7 @@ import {
   defStyleOf,
   OFF_STYLE_LABELS,
   offStyleOf,
-  profileForRoster,
+  profileForRotation,
   suggestedStrategy,
 } from '../engine/teamStyle';
 import { textOn, useTheme, withAlpha } from '../theme';
@@ -663,10 +663,12 @@ export function RosterScreen({
     [onUpdateMinutes, onUpdateMinutesBulk, userRosterSorted, starterSet]
   );
 
+  // Match the game engine: only healthy players with rotation minutes shape
+  // the style suggestion.
   const suggestedTeamStyle = useMemo(
     () =>
       selectedTeam?.id === userTeamId
-        ? suggestedStrategy(profileForRoster(userRosterSorted))
+        ? suggestedStrategy(profileForRotation(userRosterSorted))
         : null,
     [selectedTeam?.id, userTeamId, userRosterSorted]
   );
@@ -674,8 +676,8 @@ export function RosterScreen({
   const matchupStyle = useMemo(() => {
     const opponent = teams.find((t) => t.id === nextOpponentId);
     if (!opponent || selectedTeam?.id !== userTeamId) return null;
-    return suggestedStrategy(profileForRoster(userRosterSorted), {
-      profile: profileForRoster(players.filter((p) => p.teamId === opponent.id), (p) => p.injury ? 0 : p.rotationMinutes),
+    return suggestedStrategy(profileForRotation(userRosterSorted), {
+      profile: profileForRotation(players.filter((p) => p.teamId === opponent.id)),
       strategy: opponent.strategy,
     });
   }, [teams, players, nextOpponentId, selectedTeam?.id, userTeamId, userRosterSorted]);

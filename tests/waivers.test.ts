@@ -53,7 +53,7 @@ function waiverPlayer(id: string, ovr = 70): Player {
   };
 }
 
-function entryFor(playerId: string, expiresGameDay: number, formerTeamId = 'USR'): WaiverEntry {
+function entryFor(playerId: string, expiresGameDay: number, formerTeamId = 'GOOD'): WaiverEntry {
   return {
     playerId,
     formerTeamId,
@@ -171,6 +171,12 @@ test('claimWaiverPlayer: rejects missing, unlisted, expired or full-roster claim
   const full = claimWaiverPlayer(fullWorld, 'waivee');
   assert.equal(full.ok, false);
   assert.match(full.error ?? '', /Roster full/);
+
+  // The team that waived the player cannot claim him back.
+  const own = makeWorld({ day: 2, entries: [entryFor('waivee', 5, 'USR')], waivees: [waiverPlayer('waivee')] });
+  const ownRes = claimWaiverPlayer(own, 'waivee');
+  assert.equal(ownRes.ok, false);
+  assert.match(ownRes.error ?? '', /you waived/i);
 });
 
 test('claimWaiverPlayer: moves the player to the user at a market deal and clears the wire', () => {

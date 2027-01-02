@@ -491,7 +491,7 @@ export function runCpuRosterManagement(
         const sal = getContractAsk(fa, capScale, years);
         const charge = firstYearCapHit(fa.age, sal, years);
         const projected = payroll + charge;
-        if (strainsFutureApron(teamState, currentPlayers, sal, years, salaryCap, minimumSalaryFor(fa))) continue;
+        if (strainsFutureApron(teamState, currentPlayers, charge, years, salaryCap, minimumSalaryFor(fa))) continue;
         if (fitsCapRoom(charge, projected, fa)) {
           upgrade = fa;
           upgradeYears = years;
@@ -1014,9 +1014,11 @@ function buildCpuPackages(
         if (cachedCtx) {
           planCtx = cachedCtx;
         } else {
+          // The acceptance check gets swap rights through its `pickSwaps`
+          // argument, so the context picks carry protections only.
           planCtx = {
             ...ctx,
-            picks: pickWithTerms(pkg.pickProtections, pkg.pickSwaps),
+            picks: pickWithTerms(pkg.pickProtections),
             pickValues: new Map<string, number>(),
           };
           planCtxCache.set(termKey, planCtx);
@@ -2068,7 +2070,7 @@ export function runCpuTrades(
                 starChip,
                 gameDay,
                 lockedPickRightsSeasonYear,
-                undefined,
+                isOffseason,
                 stepienFromYear
               );
               packageCache.set(key, pkgs);
@@ -2575,9 +2577,14 @@ export function generateCpuTradeOffer(
           if (holder) return { ...fp, swap: { holderTeamId: holder } };
           return fp;
         });
+        // The acceptance check gets swap rights through its `swaps` argument,
+        // so its context picks carry protections only.
+        const ctxPicks = futurePicks.map((fp) =>
+          protections?.[fp.id] ? { ...fp, protection: { ...protections[fp.id] } } : fp
+        );
         term = {
           planPicks,
-          planCtx: { ...ctx, picks: planPicks, pickValues: new Map<string, number>() },
+          planCtx: { ...ctx, picks: ctxPicks, pickValues: new Map<string, number>() },
         };
         termCache.set(termKey, term);
       }

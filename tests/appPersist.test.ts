@@ -756,6 +756,48 @@ test('offline retry: a failed Keep Mine force-pushes the newest snapshot on retr
   assert.equal(h.isOffline(), false);
 });
 
+test('conflict: speculative pull does not overwrite the local save before Keep Mine', async () => {
+  const remote = makeLeague(9);
+  remote.league = { ...remote.league, simIntervalHours: 4 };
+  let disk = makeLeague(3);
+  const cacheFlags: boolean[] = [];
+  let pushes = 0;
+  const h = createHarness({
+    saveLocalSnapshot: async (snap) => {
+      disk = snap;
+      h.calls.save.push(snap);
+      return { ok: true };
+    },
+    pushSnapshotToCloud: async (snap) => {
+      h.calls.push.push(snap);
+      pushes += 1;
+      return pushes === 1 ? { synced: true, rev: 4 } : { synced: false, conflict: true };
+    },
+    forcePushSnapshotToCloud: async () => ({ synced: false, error: 'Network down' }),
+    pullLeagueFromCloud: async (leagueId, userTeamId, cacheLocally = true) => {
+      h.calls.pull.push([leagueId, userTeamId]);
+      cacheFlags.push(cacheLocally);
+      if (cacheLocally) disk = { ...remote, userTeamId };
+      return { snapshot: { ...remote, userTeamId } };
+    },
+  });
+
+  await h.controller.persist(makeLeague(3));
+  const next: LeagueSnapshot = {
+    ...h.controller.latest!,
+    league: { ...h.controller.latest!.league, simIntervalHours: 12 },
+  };
+  await h.controller.persist(next);
+  assert.equal(h.alerts[0].title, 'Sync Conflict');
+  assert.deepEqual(cacheFlags, [false]);
+  assert.equal(disk.league.simIntervalHours, 12, 'local save holds the local change');
+
+  // Keep Mine fails offline: the queued change must still be on disk.
+  await h.alerts[0].buttons?.[1].onPress?.();
+  assert.equal(h.controller.hasPendingPush(), true);
+  assert.equal(disk.league.simIntervalHours, 12, 'failed Keep Mine keeps the local save');
+});
+
 // ---------------------------------------------------------------------------
 // Prepare for replace / reset
 // ---------------------------------------------------------------------------
@@ -907,6 +949,74 @@ test('conflict rebase: disjoint remote change merges and re-pushes without promp
   assert.equal(h.controller.cloudRev, 10);
   assert.equal(h.getSnapshot()?.cloudRev, 10);
   assert.equal(h.getSnapshot()?.teams.find((t) => t.id === 'E1')?.startingLineupIds?.[0], 'p1');
+});
+
+test('conflict rebase: a local edit during the merged push rebases onto the merged row', async () => {
+  // Remote moved to rev 9 with a league-field change; the local team-lineup
+  // change merges with it and pushes. While that merged push is in flight a
+  // second local edit arrives and must not overwrite the remote change.
+  let remoteRev = 3;
+  let remoteSnap: LeagueSnapshot = { ...makeLeague(3), cloudRev: 3 };
+  let pushes = 0;
+  let mergedStartedResolve!: () => void;
+  const mergedStarted = new Promise<void>((resolve) => {
+    mergedStartedResolve = resolve;
+  });
+  let releaseMerged!: () => void;
+  const mergedGate = new Promise<void>((resolve) => {
+    releaseMerged = resolve;
+  });
+  const h = createHarness({
+    saveLocalSnapshot: async (snap) => {
+      h.calls.save.push(snap);
+      return { ok: true };
+    },
+    pushSnapshotToCloud: async (snap) => {
+      h.calls.push.push(snap);
+      pushes += 1;
+      if (snap.cloudRev !== remoteRev) return { synced: false, conflict: true };
+      if (pushes === 3) {
+        mergedStartedResolve();
+        await mergedGate;
+      }
+      remoteRev += 1;
+      remoteSnap = { ...snap, cloudRev: remoteRev };
+      return { synced: true, rev: remoteRev };
+    },
+    pullLeagueFromCloud: async (leagueId, userTeamId) => {
+      h.calls.pull.push([leagueId, userTeamId]);
+      return { snapshot: { ...remoteSnap, userTeamId } };
+    },
+  });
+
+  await h.controller.persist(makeLeague(3));
+  const remoteBase = makeLeague(9);
+  remoteSnap = {
+    ...remoteBase,
+    league: { ...remoteBase.league, simIntervalHours: 4 },
+    cloudRev: 9,
+  };
+  remoteRev = 9;
+  const first: LeagueSnapshot = {
+    ...h.controller.latest!,
+    teams: h.controller.latest!.teams.map((t) =>
+      t.id === 'E1' ? { ...t, startingLineupIds: ['p1'] } : t
+    ),
+  };
+  const firstJob = h.controller.persist(first);
+  await mergedStarted;
+  const second: LeagueSnapshot = { ...first, watchlistIds: ['p2'] };
+  const secondJob = h.controller.persist(second);
+  releaseMerged();
+  await Promise.all([firstJob, secondJob]);
+
+  assert.equal(h.alerts.length, 0, 'both changes merge without a conflict prompt');
+  assert.equal(remoteSnap.league.simIntervalHours, 4, 'remote league change is kept');
+  assert.equal(
+    remoteSnap.teams.find((t) => t.id === 'E1')?.startingLineupIds?.[0],
+    'p1'
+  );
+  assert.deepEqual(remoteSnap.watchlistIds, ['p2']);
 });
 
 test('conflict rebase: overlapping remote change still shows the prompt', async () => {

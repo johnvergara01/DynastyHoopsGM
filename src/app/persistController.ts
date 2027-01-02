@@ -53,7 +53,11 @@ export interface PersistControllerDeps {
   saveLocalSnapshot: (snapshot: LeagueSnapshot) => Promise<SaveLocalResult>;
   pushSnapshotToCloud: (snapshot: LeagueSnapshot) => Promise<CloudPushResult>;
   forcePushSnapshotToCloud: (snapshot: LeagueSnapshot) => Promise<CloudPushResult>;
-  pullLeagueFromCloud: (leagueId: string, userTeamId: string) => Promise<CloudPullResult>;
+  pullLeagueFromCloud: (
+    leagueId: string,
+    userTeamId: string,
+    cacheLocally?: boolean
+  ) => Promise<CloudPullResult>;
   saveLocalBoxScores: (
     boxes: Record<string, GameSimulationResult>
   ) => Promise<string[] | null>;
@@ -529,9 +533,12 @@ export class PersistController {
   ): Promise<boolean> {
     const base = this.lastSynced;
     if (!base || base.league.id !== effective.league.id) return false;
+    // Do not cache this speculative pull on disk: a conflict keeps the local
+    // save intact for Keep Mine / offline retry. Only adopt-remote saves it.
     const pulled = await this.deps.pullLeagueFromCloud(
       effective.league.id,
-      effective.userTeamId
+      effective.userTeamId,
+      false
     );
     if (pulled.terminal) {
       this.clearPendingPush();
@@ -544,6 +551,10 @@ export class PersistController {
       return true;
     }
     if (!pulled.snapshot) return false;
+    // A newer local change arrived during the pull: leave the cloud state and
+    // sync base untouched. That newer persist job will hit the revision
+    // conflict itself and rebase its own snapshot against the remote row.
+    if (seq !== this.seq) return true;
     const remote = pulled.snapshot;
     const rebase = rebaseSnapshot(base, effective, remote);
     if (rebase.kind === 'conflict') return false;
@@ -552,9 +563,13 @@ export class PersistController {
       // No cloud-visible local changes — the remote state is strictly newer.
       this.clearPendingPush();
       this.recordPulledCloudState(remote);
-      if (seq === this.seq) {
-        this.latest = remote;
-        this.deps.onSnapshot(remote);
+      this.latest = remote;
+      this.deps.onSnapshot(remote);
+      const saved = await this.deps.saveLocalSnapshot(remote);
+      if (saved.ok) this.deps.onLocalSaved?.(remote);
+      if (!this.storageAlerted && (!saved.ok || saved.warning)) {
+        this.storageAlerted = true;
+        alertPersistSaveIssue(this.deps.alert, saved);
       }
       return true;
     }
@@ -562,6 +577,10 @@ export class PersistController {
     const merged = rebase.snapshot;
     const push = await this.deps.pushSnapshotToCloud(merged);
     if (this.handleTerminalPush(push, merged.league.id)) return true;
+    // A newer local edit arrived during the merged push: leave the sync base
+    // and rev untouched so that newer job conflicts and rebases its snapshot
+    // onto the merged remote row instead of overwriting it.
+    if (seq !== this.seq) return true;
     if (push.conflict) return false;
     if (!push.synced) {
       // Couldn't reach the cloud — keep the merged change and retry on reconnect.
@@ -575,15 +594,13 @@ export class PersistController {
       push.rev !== undefined ? { ...merged, cloudRev: push.rev } : merged;
     this.lastSynced = syncedSnap;
     if (push.rev !== undefined) this.cloudRev = push.rev;
-    if (seq === this.seq) {
-      this.latest = syncedSnap;
-      this.deps.onSnapshot(syncedSnap);
-      const saved = await this.deps.saveLocalSnapshot(syncedSnap);
-      if (saved.ok) this.deps.onLocalSaved?.(syncedSnap);
-      if (!this.storageAlerted && (!saved.ok || saved.warning)) {
-        this.storageAlerted = true;
-        alertPersistSaveIssue(this.deps.alert, saved);
-      }
+    this.latest = syncedSnap;
+    this.deps.onSnapshot(syncedSnap);
+    const saved = await this.deps.saveLocalSnapshot(syncedSnap);
+    if (saved.ok) this.deps.onLocalSaved?.(syncedSnap);
+    if (!this.storageAlerted && (!saved.ok || saved.warning)) {
+      this.storageAlerted = true;
+      alertPersistSaveIssue(this.deps.alert, saved);
     }
     return true;
   }

@@ -148,7 +148,7 @@ function playSeries(
 // both shared by the tests below.
 const control = playSeries(SEEDS);
 const controlLowDurability = playSeries(
-  Array.from({ length: 80 }, (_, i) => i + 1),
+  Array.from({ length: 300 }, (_, i) => i + 1),
   {},
   35
 );
@@ -267,8 +267,9 @@ test('hustle wins rebounds but costs more fatigue; stamina cuts fatigue', () => 
 
 test('durability cuts injuries', () => {
   // Low-durability control (35) against the same roster at 99 durability.
+  // Injuries are rare, so use a larger seed sample for a stable ratio.
   const treat = playSeries(
-    Array.from({ length: 80 }, (_, i) => i + 1),
+    Array.from({ length: 300 }, (_, i) => i + 1),
     { durability: ELITE },
     35
   );

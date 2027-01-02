@@ -61,6 +61,7 @@ import {
   secondApronLine,
   signFreeAgent,
   TRADE_STAR_OVR,
+  waivePlayer,
 } from './gmActions';
 import { autoCompletePlayoffs } from './leagueDay';
 import { describeSeasonResult, sortStandings } from './playoffs';
@@ -1134,6 +1135,9 @@ export function resignPlayer(
   if (!player || player.teamId !== snapshot.userTeamId || !off.expiringPlayerIds.includes(playerId)) {
     return { ok: false, error: 'That player is not awaiting a contract decision.' };
   }
+  if (!Number.isFinite(years) || (offerSalary !== undefined && !Number.isFinite(offerSalary))) {
+    return { ok: false, error: 'Enter a valid salary and contract length.' };
+  }
   if (isBlockedFromTeam(player, snapshot.userTeamId, snapshot.league.seasonYear)) {
     return { ok: false, error: 'You cannot re-sign a player you bought out this season.' };
   }
@@ -1869,20 +1873,47 @@ export function advanceToFreeAgency(snapshot: LeagueSnapshot): ActionResult<Leag
 // 4. Start the next season
 // ---------------------------------------------------------------------------
 
-/** Waives the lowest-rated players on any CPU team that is over the roster limit. */
-function trimCpuRosters(players: Player[], teams: Team[], userTeamId: string): Player[] {
-  let next = players;
+/**
+ * Waives the lowest-rated players on any CPU team that is over the roster
+ * limit. Waived guarantees stay on the team's cap as dead money, the same as
+ * a manual waiver.
+ */
+function trimCpuRosters(
+  players: Player[],
+  teams: Team[],
+  userTeamId: string
+): { players: Player[]; teams: Team[] } {
+  let nextPlayers = players;
+  let nextTeams = teams;
   for (const team of teams) {
     if (isHumanTeam(team, userTeamId)) continue;
     // Trim standard players only: two-way deals live in their own slots.
-    const roster = next
+    const roster = nextPlayers
       .filter((p) => p.teamId === team.id && !isTwoWayPlayer(p))
       .sort((a, b) => b.ratings.overall - a.ratings.overall);
     if (roster.length <= MAX_ROSTER_SIZE) continue;
-    const cut = new Set(roster.slice(MAX_ROSTER_SIZE).map((p) => p.id));
-    next = next.map((p) => (cut.has(p.id) ? releaseToFreeAgency(p) : p));
+    for (const p of roster.slice(MAX_ROSTER_SIZE)) {
+      const waived = waivePlayer(p.id, team.id, nextPlayers, nextTeams, true);
+      if (!waived.ok || !waived.data) {
+        nextPlayers = nextPlayers.map((x) =>
+          x.id === p.id ? releaseToFreeAgency(x) : x
+        );
+        continue;
+      }
+      nextTeams = waived.data.teams;
+      nextPlayers = waived.data.players.map((x) =>
+        x.id === p.id
+          ? {
+              ...x,
+              lastTeamId: x.lastTeamId ?? team.id,
+              onWaivers: false,
+              contract: { ...NO_CONTRACT },
+            }
+          : x
+      );
+    }
   }
-  return next;
+  return { players: nextPlayers, teams: nextTeams };
 }
 
 /**
@@ -1967,10 +1998,11 @@ export function* startNextSeasonSteps(
   if (openExpiring.size > 0 || openOptions.size > 0) {
     const capScale = capScaleFor(prepared.league.salaryCap);
     const news: string[] = [];
+    // Resolve open decisions for every team: a user player traded to a CPU
+    // team must not enter the new season with an expired contract or an
+    // undecided team option.
     const players = prepared.players.map((p) => {
       if (!p.teamId) return p;
-      const team = prepared.teams.find((t) => t.id === p.teamId);
-      if (!isHumanTeam(team, prepared.userTeamId)) return p;
       if (openOptions.has(p.id)) {
         const ask = getContractAsk(p, capScale);
         const name = `${p.firstName} ${p.lastName}`;
@@ -2021,12 +2053,13 @@ export function* startNextSeasonSteps(
   const finishedOff = (snapshot.offseason ?? off0) as OffseasonState;
 
   yield { label: 'Setting CPU rosters...', snapshot };
-  const players = trimCpuRosters(snapshot.players, teams, userTeamId);
+  const trimmed = trimCpuRosters(snapshot.players, teams, userTeamId);
+  const players = trimmed.players;
 
   // Role promises last one season: clear them BEFORE CPU management assigns
   // fresh ones for the new rosters (the old code deleted them afterwards, so
   // no team started a season with promises).
-  const resetTeams: Team[] = teams.map((t) => {
+  const resetTeams: Team[] = trimmed.teams.map((t) => {
     const reset: Team = {
       ...t,
       wins: 0,
@@ -2211,8 +2244,24 @@ export function autoFixUserRoster(snapshot: LeagueSnapshot): LeagueSnapshot {
     .filter((p) => p.teamId === uid && !isTwoWayPlayer(p))
     .sort((a, b) => b.ratings.overall - a.ratings.overall);
   if (roster.length > MAX_ROSTER_SIZE) {
-    const cut = new Set(roster.slice(MAX_ROSTER_SIZE).map((p) => p.id));
-    players = players.map((p) => (cut.has(p.id) ? releaseToFreeAgency(p) : p));
+    for (const p of roster.slice(MAX_ROSTER_SIZE)) {
+      const waived = waivePlayer(p.id, uid, players, teams, true);
+      if (!waived.ok || !waived.data) {
+        players = players.map((x) => (x.id === p.id ? releaseToFreeAgency(x) : x));
+        continue;
+      }
+      teams = waived.data.teams;
+      players = waived.data.players.map((x) =>
+        x.id === p.id
+          ? {
+              ...x,
+              lastTeamId: x.lastTeamId ?? uid,
+              onWaivers: false,
+              contract: { ...NO_CONTRACT },
+            }
+          : x
+      );
+    }
   }
 
   const sign = (faId: string, useMle: boolean) => {

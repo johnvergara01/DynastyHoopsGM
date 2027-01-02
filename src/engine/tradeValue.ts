@@ -270,13 +270,80 @@ export function stepienStartYear(
 }
 
 /**
- * A first-round pick that can be counted as Stepien cover for its owner. A
- * protected pick acquired from another team does not count: it can roll into a
- * later draft (or become a second-round pick), so it cannot promise a first in
- * that year.
+ * True when some outcome of the outstanding protections leaves this team with
+ * no first-round pick in either year of a consecutive pair. Each protection
+ * resolves on its own; picks already promised as rollover targets are handled
+ * by the protection that encumbers them, not counted as extra cover.
  */
-function isStepienCover(pick: FutureDraftPick, teamId: string): boolean {
-  return pick.originalTeamId === teamId || pick.protection === undefined;
+function canAvoidConsecutivePair(
+  teamId: string,
+  picks: FutureDraftPick[],
+  y1: number,
+  y2: number,
+  isFutureYear: (seasonYear: number) => boolean
+): boolean {
+  const encumbered = encumberedPickKeys(picks);
+  const inPair = (year: number) => year === y1 || year === y2;
+  for (const p of picks) {
+    if (p.round !== 1) continue;
+    const protection = p.protection;
+    const ownProtectedElsewhere =
+      p.originalTeamId === teamId && p.ownerTeamId !== teamId && protection !== undefined;
+    const acquiredProtected =
+      p.ownerTeamId === teamId && p.originalTeamId !== teamId && protection !== undefined;
+    if (ownProtectedElsewhere && protection) {
+      // This team's own pick, protected and held by another team. If the
+      // protection first fails in year k, the team keeps its protected picks
+      // before k and its rollover targets after k. If it holds through the
+      // last protected year, the team keeps only the protected years.
+      const y0 = p.seasonYear;
+      const lastYear = Math.min(protection.throughYear, y0 + 2);
+      const lastFirstTarget = protection.fallback === 'second' ? lastYear : lastYear + 1;
+      let canAvoid = false;
+      for (let failYear = y0; failYear <= lastYear + 1; failYear++) {
+        let hasFirst = false;
+        for (let year = y0; year < failYear; year++) {
+          if (isFutureYear(year) && inPair(year)) hasFirst = true;
+        }
+        for (let year = failYear + 1; year <= lastFirstTarget; year++) {
+          if (isFutureYear(year) && inPair(year)) hasFirst = true;
+        }
+        if (!hasFirst) {
+          canAvoid = true;
+          break;
+        }
+      }
+      if (!canAvoid) return false;
+    } else if (acquiredProtected && protection) {
+      // A protected pick from another team: it pays a first in the first year
+      // the protection fails, or the final rollover first, or a second-round
+      // pick when the protection holds every year.
+      const y0 = p.seasonYear;
+      const lastYear = Math.min(protection.throughYear, y0 + 2);
+      let canAvoid = false;
+      for (let year = y0; year <= lastYear; year++) {
+        if (!(isFutureYear(year) && inPair(year))) {
+          canAvoid = true;
+          break;
+        }
+      }
+      if (!canAvoid) {
+        if (protection.fallback === 'second') {
+          canAvoid = true;
+        } else {
+          const year = lastYear + 1;
+          canAvoid = !(isFutureYear(year) && inPair(year));
+        }
+      }
+      if (!canAvoid) return false;
+    } else if (p.ownerTeamId === teamId && isFutureYear(p.seasonYear)) {
+      const isCover =
+        (p.originalTeamId === teamId || protection === undefined) &&
+        !encumbered.has(pickKey(p.seasonYear, p.round, p.originalTeamId));
+      if (isCover && inPair(p.seasonYear)) return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -299,30 +366,17 @@ export function violatesStepienRule(
   );
   if (outgoingFirsts.length === 0) return false;
 
-  const ownedYears = (picks: FutureDraftPick[]) =>
-    new Set(
-      picks
-        .filter(
-          (p) =>
-            p.ownerTeamId === teamId &&
-            p.round === 1 &&
-            isFutureYear(p.seasonYear) &&
-            isStepienCover(p, teamId)
-        )
-        .map((p) => p.seasonYear)
-    );
-  const yearsBefore = ownedYears(allPicks);
-  const yearsAfter = ownedYears(postTradePicks);
   const futureYears = Array.from(
     new Set(postTradePicks.filter((p) => isFutureYear(p.seasonYear)).map((p) => p.seasonYear))
   ).sort((a, b) => a - b);
-
   for (let i = 0; i < futureYears.length - 1; i++) {
     const y1 = futureYears[i];
     const y2 = futureYears[i + 1];
-    if (!yearsAfter.has(y1) && !yearsAfter.has(y2)) {
-      // Block only when this trade removed the last first in one of the two years.
-      if (yearsBefore.has(y1) || yearsBefore.has(y2)) return true;
+    if (
+      canAvoidConsecutivePair(teamId, postTradePicks, y1, y2, isFutureYear) &&
+      !canAvoidConsecutivePair(teamId, allPicks, y1, y2, isFutureYear)
+    ) {
+      return true;
     }
   }
   return false;

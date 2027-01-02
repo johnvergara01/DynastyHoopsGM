@@ -60,6 +60,7 @@ test('achievements: title unlocks first-title and playoff-berth, not dynasty', (
   assert.equal(byId(snapshot, 'first-title').unlocked, true);
   assert.equal(byId(snapshot, 'first-title').detail, '2026 season');
   assert.equal(byId(snapshot, 'playoff-berth').unlocked, true);
+  assert.equal(byId(snapshot, 'conf-finals').unlocked, true);
   assert.equal(byId(snapshot, 'dynasty').unlocked, false);
   assert.equal(byId(snapshot, 'dynasty').progress?.current, 1);
 });

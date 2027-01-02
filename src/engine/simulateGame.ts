@@ -608,7 +608,7 @@ function createEmptyBoxScore(player: Player): PlayerBoxScore {
     fouls: 0,
     isStarter: false,
     plusMinus: 0,
-    fatigueEnd: player.fatigue,
+    fatigueEnd: player.fatigue ?? 0,
   };
 }
 
@@ -756,7 +756,7 @@ function pickFromEntry(
       !garbageTime && poolIds.has(p.id) && minsPlayed < p.rotationMinutes
         ? LINEUP_STARTER_BOOST
         : 0;
-    const fatiguePenalty = (bs?.fatigueEnd ?? p.fatigue) * LINEUP_FATIGUE_WEIGHT;
+    const fatiguePenalty = (bs?.fatigueEnd ?? p.fatigue ?? 0) * LINEUP_FATIGUE_WEIGHT;
     const clutchBoost =
       clutch && !garbageTime
         ? Math.max(0, clutchLineupScore(p) * CLUTCH_LINEUP_WEIGHT)
@@ -863,7 +863,7 @@ function selectActiveLineup(
         ? LINEUP_STARTER_BOOST
         : 0;
     const fatiguePenalty =
-      (boxScores[p.id]?.fatigueEnd ?? p.fatigue) * LINEUP_FATIGUE_WEIGHT;
+      (boxScores[p.id]?.fatigueEnd ?? p.fatigue ?? 0) * LINEUP_FATIGUE_WEIGHT;
     const clutchBoost =
       clutch && !garbageTime
         ? Math.max(0, clutchLineupScore(p) * CLUTCH_LINEUP_WEIGHT)
@@ -1877,11 +1877,27 @@ export function simulateGame(
           boxScores[shooter.id].ftAttempted += 1;
           boxScores[shooter.id].ftMade += 1;
           boxScores[shooter.id].points += 1;
-          // The shooter's team scored, so the shooter is plus one.
-          boxScores[shooter.id].plusMinus = (boxScores[shooter.id].plusMinus ?? 0) + 1;
           playByPlay.push(
             `${shooter.lastName} hits the go-ahead free throw in overtime ${overtimes}.`
           );
+        }
+        // Credit the point to the five players on each side, like every other score.
+        const homeDelta = homeWins ? 1 : -1;
+        const homeOnCourt =
+          homeUnit.length === 5
+            ? homeUnit
+            : homeRoster.filter((p) => (boxScores[p.id]?.minutes ?? 0) > 0);
+        const awayOnCourt =
+          awayUnit.length === 5
+            ? awayUnit
+            : awayRoster.filter((p) => (boxScores[p.id]?.minutes ?? 0) > 0);
+        for (const p of homeOnCourt) {
+          const bs = boxScores[p.id];
+          bs.plusMinus = (bs.plusMinus ?? 0) + homeDelta;
+        }
+        for (const p of awayOnCourt) {
+          const bs = boxScores[p.id];
+          bs.plusMinus = (bs.plusMinus ?? 0) - homeDelta;
         }
         if (homeWins) {
           homeScore += 1;
@@ -2008,7 +2024,7 @@ export function simulateGame(
     const rotationPriority = (p: Player) => {
       const bs = boxScores[p.id];
       return p.rotationMinutes - (bs?.minutes ?? 0) -
-        (bs?.fatigueEnd ?? p.fatigue) * LINEUP_FATIGUE_WEIGHT -
+        (bs?.fatigueEnd ?? p.fatigue ?? 0) * LINEUP_FATIGUE_WEIGHT -
         Math.max(0, (bs?.fouls ?? 0) - 3) * 1.5;
     };
     const updateUnit = (old: Player[], proposed: Player[]) => {
@@ -2217,7 +2233,6 @@ export function simulateGame(
     // the unit as usual. Returns the player now guarding the ball handler so a
     // second foul in the same possession is charged to the replacement.
     const subOutFouledDefender = (fouledOut: Player): Player => {
-      if (fouledOut.id !== primaryDefender.id) return fouledOut;
       const defRoster = homeHasBall ? awayRoster : homeRoster;
       const defTeam = homeHasBall ? awayTeam : homeTeam;
       const defPrep = homeHasBall ? awayLineupPrep : homeLineupPrep;
@@ -2237,7 +2252,7 @@ export function simulateGame(
       if (!replacement) return fouledOut;
       const idx = defLineup.findIndex((p) => p.id === fouledOut.id);
       if (idx >= 0) defLineup[idx] = replacement;
-      return replacement;
+      return fouledOut.id === primaryDefender.id ? replacement : primaryDefender;
     };
 
     // Team foul penalty: last two minutes of the period (real clock).
@@ -2779,10 +2794,14 @@ export function simulateGame(
           (boxScores[matchupDefender.id].fouls ?? 0) + 1
         );
         boxScores[matchupDefender.id].fouls = defenderFouls;
-        addPoints(madeFTs);
         if (defenderFouls >= FOUL_OUT_COUNT) {
           if (homeHasBall) awayLineupPrep.hasFoulOuts = true;
           else homeLineupPrep.hasFoulOuts = true;
+          // Swap the fouled-out defender before the free throws and rebound.
+          primaryDefender = subOutFouledDefender(matchupDefender);
+        }
+        addPoints(madeFTs);
+        if (defenderFouls >= FOUL_OUT_COUNT) {
           playByPlay.push(
             `${shooter.lastName} draws a foul — ${matchupDefender.lastName} fouls out!`
           );

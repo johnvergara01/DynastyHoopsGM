@@ -131,7 +131,7 @@ export function HubChecklists({
     {
       id: 'player',
       title: 'Open a player card',
-      detail: 'Tap a player in Roster or Draft for ratings and actions.',
+      detail: 'Tap a player in Roster for ratings and actions.',
       done: doneIds.includes('player'),
       actionLabel: doneIds.includes('player') ? undefined : 'Open Roster',
       onPress: onOpenRoster,

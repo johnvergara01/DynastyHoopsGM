@@ -538,6 +538,44 @@ test('validateTrade: Stepien rule blocks consecutive future firsts, with acquire
         : p
   );
   assert.equal(check(preGap, ['bb-2027-1']), null);
+
+  // AA's 2027 first is owned by BB with protection through 2028: that
+  // encumbers AA's 2028 first and 2029 second, so the 2028 first is not cover.
+  // Sending the 2029 first would leave AA with no first in 2028 or 2029 if
+  // the protections hold.
+  const withRollover = base.map((p) =>
+    p.id === 'aa-2027-1'
+      ? {
+          ...p,
+          ownerTeamId: 'BB',
+          protection: { topN: 4, throughYear: 2028, fallback: 'second' as const },
+        }
+      : p
+  );
+  assert.equal(
+    check(withRollover, ['aa-2029-1'], ['bb-2031-2']),
+    'Stepien Rule: Alpha Apples cannot trade consecutive future 1st-round picks.'
+  );
+
+  // A protection created in this trade encumbers its rollover targets too:
+  // sending the protected 2027 first plus the 2029 first leaves no cover for
+  // 2027-2029 if the protections hold.
+  assert.equal(
+    validateTrade(
+      'AA',
+      'BB',
+      [],
+      ['bb-p0'],
+      players,
+      teams,
+      base,
+      ['aa-2027-1', 'aa-2029-1'],
+      ['bb-2027-2'],
+      CAP,
+      { 'aa-2027-1': { topN: 4, throughYear: 2028, fallback: 'second' } }
+    ),
+    'Stepien Rule: Alpha Apples cannot trade consecutive future 1st-round picks.'
+  );
 });
 
 test('validateTrade: Stepien rule ignores the draft in progress and the draft just finished', () => {
@@ -592,6 +630,30 @@ test('validateTrade: Stepien rule ignores the draft in progress and the draft ju
   );
   assert.equal(check(draftDay, ['aa-2027-1']), 'Stepien Rule: Alpha Apples cannot trade consecutive future 1st-round picks.');
   assert.equal(check(draftDay, ['aa-2027-1'], 2028), null);
+
+  // AA already traded its 2027 first, then protects its 2028 first through
+  // 2028: if the 2028 pick lands outside the top 4 it conveys to BB, the 2029
+  // rollover never triggers, and AA has no first in 2027 or 2028.
+  assert.equal(
+    validateTrade(
+      'AA',
+      'BB',
+      [],
+      ['bb-p0'],
+      players,
+      teams,
+      afterDraft,
+      ['aa-2028-1'],
+      ['bb-2027-2'],
+      CAP,
+      { 'aa-2028-1': { topN: 4, throughYear: 2028, fallback: 'unprotected' } },
+      {},
+      undefined,
+      true,
+      2027
+    ),
+    'Stepien Rule: Alpha Apples cannot trade consecutive future 1st-round picks.'
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -2227,6 +2289,24 @@ test('three-team trade: validate and execute move each asset along its leg', () 
     ],
   };
   assert.match(validateThreeTeamTrade(stepien, players, claimed, picks, CAP) ?? '', /Stepien/i);
+  // A protection created in the same deal still encumbers AAA's rollover
+  // targets: protected 2027 first plus the 2029 first leaves no cover.
+  const protectedStepien: ThreeTeamTradeInput = {
+    teamIds: ['AAA', 'BBB', 'CCC'],
+    legs: [
+      { fromTeamId: 'AAA', toTeamId: 'BBB', playerIds: [], pickIds: ['aaa-2027-1'] },
+      { fromTeamId: 'AAA', toTeamId: 'CCC', playerIds: [], pickIds: ['aaa-2029-1'] },
+      { fromTeamId: 'BBB', toTeamId: 'AAA', playerIds: ['b9'], pickIds: [] },
+      { fromTeamId: 'CCC', toTeamId: 'AAA', playerIds: ['c8'], pickIds: [] },
+    ],
+    pickProtections: {
+      'aaa-2027-1': { topN: 4, throughYear: 2028, fallback: 'second' },
+    },
+  };
+  assert.match(
+    validateThreeTeamTrade(protectedStepien, players, claimed, picks, CAP) ?? '',
+    /Stepien/i
+  );
 });
 
 test('three-team trade: protection rollover cannot collide with a same-deal swap', () => {

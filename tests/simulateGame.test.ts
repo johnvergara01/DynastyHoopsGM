@@ -300,6 +300,28 @@ test('fatigue starts from the player value, rises for heavy minutes and stays in
   assert.ok(all.every((p) => p.fatigue === 15));
 });
 
+test('missing player fatigue defaults to zero and keeps the rotation intact', () => {
+  const m = makeMatchup();
+  const strip = (p: Player): Player => {
+    const copy: Partial<Player> = { ...p };
+    delete copy.fatigue;
+    return copy as Player;
+  };
+  m.homeRoster = m.homeRoster.map(strip);
+  m.awayRoster = m.awayRoster.map(strip);
+  const sim = withSeededRandom(7, () =>
+    simulateGame(m.homeTeam, m.awayTeam, m.homeRoster, m.awayRoster)
+  );
+  checkGame(sim, m);
+  const starterMinutes = m.homeRoster
+    .filter((p) => p.rotationMinutes >= 30)
+    .map((p) => sim.boxScores[p.id].minutes);
+  assert.ok(
+    starterMinutes.every((min) => min > 0),
+    'rotation starters play when fatigue is missing'
+  );
+});
+
 const OFF_STYLES: OffensiveSchemeStyle[] = ['pace-space', 'motion', 'pnr', 'heliocentric'];
 const DEF_STYLES: DefensiveSchemeStyle[] = ['switch', 'drop', 'blitz', 'zone'];
 

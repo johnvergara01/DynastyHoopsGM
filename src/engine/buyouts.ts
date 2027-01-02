@@ -12,9 +12,43 @@ import type { Player, PlayerContract, Team } from './types';
  */
 export const BUYOUT_RATE = 0.75;
 
-/** Dead-money amount for one year of a bought-out contract. */
+export interface BuyoutDeadMoneyTerms {
+  annualSalary: number;
+  yearsRemaining: number;
+  salaryByYear?: number[];
+}
+
+/**
+ * Dead-money terms the team takes on if it buys out this contract: the first
+ * charged year's amount, the number of charged years, and (for a scheduled
+ * contract) each year's amount. Mirrors the logic in buyoutPlayer.
+ */
+export function buyoutDeadMoneyTerms(contract: PlayerContract): BuyoutDeadMoneyTerms | null {
+  if (contract.yearsRemaining <= 0) return null;
+  if (contract.over36) {
+    const chargedYears = Math.max(0, contract.yearsRemaining - contract.over36.zeroYears);
+    if (chargedYears <= 0 || contract.over36.capHit <= 0) return null;
+    return {
+      annualSalary: Math.round(contract.over36.capHit * BUYOUT_RATE),
+      yearsRemaining: chargedYears,
+    };
+  }
+  const fullSchedule = Array.from(
+    { length: Math.max(1, contract.yearsRemaining) },
+    (_, i) => contract.salaryByYear?.[i] ?? contract.annualSalary
+  );
+  if (!fullSchedule.some((salary) => salary > 0)) return null;
+  const schedule = fullSchedule.map((salary) => Math.round(salary * BUYOUT_RATE));
+  return {
+    annualSalary: schedule[0],
+    yearsRemaining: schedule.length,
+    ...(contract.salaryByYear && schedule.length > 1 ? { salaryByYear: schedule } : {}),
+  };
+}
+
+/** Dead-money amount for the first charged year of a bought-out contract. */
 export function buyoutDeadMoneyFor(contract: PlayerContract): number {
-  return Math.round(contract.annualSalary * BUYOUT_RATE);
+  return buyoutDeadMoneyTerms(contract)?.annualSalary ?? 0;
 }
 
 /** Drops every buyout block (called when a new league year starts). */
@@ -91,30 +125,8 @@ export function buyoutPlayer(
     if (t.id !== teamId) return t;
     // Mirror waivePlayer's dead-money convention, discounted by BUYOUT_RATE.
     const deadMoney = (t.deadMoney ?? []).filter((d) => d.playerId !== playerId);
-    if (contract.over36) {
-      const chargedYears = Math.max(0, contract.yearsRemaining - contract.over36.zeroYears);
-      if (chargedYears > 0 && contract.over36.capHit > 0) {
-        deadMoney.push({
-          playerId: target.id,
-          annualSalary: Math.round(contract.over36.capHit * BUYOUT_RATE),
-          yearsRemaining: chargedYears,
-        });
-      }
-    } else {
-      const fullSchedule = Array.from(
-        { length: Math.max(1, contract.yearsRemaining) },
-        (_, i) => contract.salaryByYear?.[i] ?? contract.annualSalary
-      );
-      if (fullSchedule.some((salary) => salary > 0)) {
-        const schedule = fullSchedule.map((salary) => Math.round(salary * BUYOUT_RATE));
-        deadMoney.push({
-          playerId: target.id,
-          annualSalary: schedule[0],
-          yearsRemaining: schedule.length,
-          ...(contract.salaryByYear && schedule.length > 1 ? { salaryByYear: schedule } : {}),
-        });
-      }
-    }
+    const terms = buyoutDeadMoneyTerms(contract);
+    if (terms) deadMoney.push({ playerId: target.id, ...terms });
     return repairStartingLineup(
       {
         ...t,

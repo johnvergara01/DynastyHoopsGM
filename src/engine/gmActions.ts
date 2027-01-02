@@ -58,6 +58,9 @@ export function signFreeAgent(
   /** Offseason: teams may carry more than the 15-man roster limit until the season starts. */
   isOffseason = false
 ): ActionResult<{ players: Player[]; teams: Team[] }> {
+  if (!Number.isFinite(years) || (offerSalary !== undefined && !Number.isFinite(offerSalary))) {
+    return { ok: false, error: 'Enter a valid salary and contract length.' };
+  }
   const target = players.find((p) => p.id === playerId);
   if (!target) return { ok: false, error: 'Player not found.' };
   if (target.teamId !== null) {

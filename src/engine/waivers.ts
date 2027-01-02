@@ -162,6 +162,9 @@ export function claimWaiverPlayer(
   if (!entry || !player || !player.onWaivers || player.teamId !== null) {
     return { ok: false, error: 'Player is not on waivers.' };
   }
+  if (entry.formerTeamId === snapshot.userTeamId) {
+    return { ok: false, error: 'You cannot claim a player you waived.' };
+  }
   if (snapshot.league.currentGameDay >= entry.expiresGameDay) {
     return { ok: false, error: 'The waiver window has already expired.' };
   }

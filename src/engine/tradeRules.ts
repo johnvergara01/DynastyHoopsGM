@@ -646,9 +646,21 @@ export function validateTrade(
     (fp) => fp.round === 1 && (outPickASet.has(fp.id) || outPickBSet.has(fp.id))
   );
   if (hasOutgoingFirst) {
+    // Match executeTrade: moved picks carry their new protection (and drop an
+    // old one if they return to their original team), so protections created in
+    // this deal encumber the sender's rollover targets for the Stepien check.
+    const transferPick = (fp: FutureDraftPick, newOwner: string): FutureDraftPick => {
+      const protection = pickProtections[fp.id];
+      const nextPick: FutureDraftPick = { ...fp, ownerTeamId: newOwner };
+      delete nextPick.protection;
+      if (protection && newOwner !== fp.originalTeamId) {
+        nextPick.protection = { ...protection };
+      }
+      return nextPick;
+    };
     const updatedFuturePicks = futurePicks.map((fp) => {
-      if (outPickASet.has(fp.id)) return { ...fp, ownerTeamId: teamBId };
-      if (outPickBSet.has(fp.id)) return { ...fp, ownerTeamId: teamAId };
+      if (outPickASet.has(fp.id)) return transferPick(fp, teamBId);
+      if (outPickBSet.has(fp.id)) return transferPick(fp, teamAId);
       return fp;
     });
 

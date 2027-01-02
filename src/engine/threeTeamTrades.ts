@@ -310,9 +310,19 @@ export function validateThreeTeamTrade(
     (fp) => fp.round === 1 && pickDestination.has(fp.id)
   );
   if (hasOutgoingFirst) {
+    // Match executeThreeTeamTrade: moved picks carry their new protection (and
+    // drop an old one when they return to their original team), so protections
+    // created in this deal encumber the sender's rollover targets for Stepien.
     const updatedFuturePicks = futurePicks.map((fp) => {
       const toTeamId = pickDestination.get(fp.id);
-      return toTeamId !== undefined ? { ...fp, ownerTeamId: toTeamId } : fp;
+      if (toTeamId === undefined) return fp;
+      const protection = pickProtections[fp.id];
+      const nextPick: FutureDraftPick = { ...fp, ownerTeamId: toTeamId };
+      delete nextPick.protection;
+      if (protection && toTeamId !== fp.originalTeamId) {
+        nextPick.protection = { ...protection };
+      }
+      return nextPick;
     });
     for (const id of teamIds) {
       if (

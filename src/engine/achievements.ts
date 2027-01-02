@@ -92,7 +92,9 @@ export function computeAchievements(snapshot: LeagueSnapshot): Achievement[] {
   const berths = results.filter(isPlayoffBerth);
   const finalsAppearances =
     results.filter((r) => r === 'Lost in the Finals').length + titles.length;
-  const confFinals = results.filter((r) => r === 'Lost in the Conference Finals').length;
+  // A Finals trip or title also means the team reached the Conference Finals.
+  const confFinals =
+    results.filter((r) => r === 'Lost in the Conference Finals').length + finalsAppearances;
 
   // "50-Win Season" is the most wins in a season, not the best win percentage
   // (a 49-31 season can have a higher percentage than 50-32).

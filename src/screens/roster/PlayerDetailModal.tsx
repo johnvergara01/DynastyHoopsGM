@@ -7,7 +7,7 @@ import { PlayerPortrait } from '../../components/PlayerPortrait';
 import { PlayerRatingsBreakdown } from '../../components/PlayerRatingsBreakdown';
 import { Icon, ModalShell } from '../../components/ui';
 import { getPlayerArchetype } from '../../engine/archetype';
-import { buyoutDeadMoneyFor } from '../../engine/buyouts';
+import { buyoutDeadMoneyTerms } from '../../engine/buyouts';
 import {
   capScaleFor,
   estimateFreeAgentSalary,
@@ -1073,7 +1073,9 @@ export function PlayerDetailModal({
                             </TouchableOpacity>
                             {faOfferSalary < displayAsk && (
                               <Text style={styles.extWarn}>
-                                Below his asking price — he will reject this offer.
+                                {isOffseason
+                                  ? 'Below his asking price — he may reject and wait for a better offer.'
+                                  : 'Below his asking price — he will reject this offer.'}
                               </Text>
                             )}
                             <View style={styles.extBtns}>
@@ -1152,11 +1154,23 @@ export function PlayerDetailModal({
                       <TouchableOpacity
                         style={[styles.gmActionBtn, styles.gmDangerBtn]}
                         onPress={() => {
-                          const cost = buyoutDeadMoneyFor(inspectedPlayer.contract);
-                          const years = Math.max(1, inspectedPlayer.contract.yearsRemaining);
+                          const terms = buyoutDeadMoneyTerms(inspectedPlayer.contract);
+                          const schedule =
+                            terms?.salaryByYear ??
+                            Array.from(
+                              { length: Math.max(1, terms?.yearsRemaining ?? 1) },
+                              () => terms?.annualSalary ?? 0
+                            );
+                          const amounts = schedule.map(
+                            (v) => `$${(v / 1_000_000).toFixed(1)}M`
+                          );
+                          const same = amounts.every((a) => a === amounts[0]);
+                          const payText = same
+                            ? `${amounts[0]}/yr for ${schedule.length} year(s)`
+                            : `${amounts.join(' / ')} over ${schedule.length} year(s)`;
                           Alert.alert(
                             'Buy out contract?',
-                            `Release ${inspectedPlayer.firstName} ${inspectedPlayer.lastName} and pay $${(cost / 1_000_000).toFixed(1)}M/yr for ${years} year(s) against the cap. He cannot re-sign with you this season.`,
+                            `Release ${inspectedPlayer.firstName} ${inspectedPlayer.lastName} and pay ${payText} against the cap. He cannot re-sign with you this season.`,
                             [
                               { text: 'Cancel', style: 'cancel' },
                               {
